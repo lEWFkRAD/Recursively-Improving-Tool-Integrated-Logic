@@ -10,11 +10,11 @@ UI_ONLY="${3:-false}"
 
 cd "$REPO_DIR"
 
-echo "[self_rebuild] 1/4 Checking Electron JavaScript syntax..."
-node --check "$REPO_DIR/desktop/main.js"
-node --check "$REPO_DIR/desktop/preload.js"
-node --check "$REPO_DIR/desktop/renderer/app.js"
-echo "[self_rebuild] Electron JS syntax OK."
+echo "[self_rebuild] 1/4 Checking Electron & ACP bridge syntax..."
+node --check "$REPO_DIR/desktop-grok/scripts/modesty-acp.mjs"
+npm --prefix "$REPO_DIR/desktop-grok" run typecheck
+npm --prefix "$REPO_DIR/desktop-grok" run build
+echo "[self_rebuild] Desktop UI build OK."
 
 if [[ "$UI_ONLY" != "true" ]]; then
   echo "[self_rebuild] 2/4 Backing up last-known-good binary & running Rust tests..."

@@ -15,13 +15,12 @@ Your complete source code lives in `/home/jeffrey-watts/modesty` (git-tracked on
 - `crates/modesty-rsi/src/lib.rs` — Zero-PII turn trace SQLite store (`~/.modesty/rsi.db`), scorecard, JSONL exporter, Surgical MoE trainer config.
 - `crates/modesty-cli/src/main.rs` — CLI entrypoint (`modesty tui|ask|serve|status|secret|rsi|audit|plugins`, global `--yolo` / `--auto-approve`).
 
-### Electron MAGI Desktop UI (`/home/jeffrey-watts/modesty/desktop/`)
-- `desktop/main.js` — Electron main process, backend health check, local HTML preview IPC (`modesty:read-html-file`, `modesty:open-path`).
-- `desktop/preload.js` — Context-isolated IPC bridge (`window.modestyDesktop`).
-- `desktop/renderer/index.html` — Evangelion MAGI HUD markup (`01 TERMINAL` .. `06 VAULT & MCP`, MAGI Consensus Triad SVG).
-- `desktop/renderer/styles.css` — MAGI amber/obsidian/teal theme, segmented VRAM bar, inline HTML/image/lightbox styling.
-- `desktop/renderer/app.js` — Markdown/table/image/sandboxed-HTML renderer, SSE streaming (`consumeSseStream`), approval continuation, gateways/vault/RSI panels.
-- `desktop/launch.sh` — Desktop launcher (`~/.local/bin/modesty` routes GUI launches here).
+### Electron Desktop Workspace (`/home/jeffrey-watts/modesty/desktop-grok/`)
+- React 19 + TypeScript + Vite + Electron 42 workspace speaking ACP (`@agentclientprotocol/sdk`) to `modesty.service`.
+- `desktop-grok/scripts/modesty-acp.mjs` — Modesty ACP stdio bridge translating ACP JSON-RPC 2.0 directly to `http://127.0.0.1:8790` (`/api/chat`, `/api/sessions`, `/api/approvals/:id/decide-stream`, `/api/policy/auto-approve`).
+- `desktop-grok/src/electron/` — Electron main process (`main.ts`, `preload.ts`, `findGrok.ts`, `grokAccount.ts`, `openGrokTui.ts`, `acp/sessionManager.ts`).
+- `desktop-grok/src/renderer/` — React 19 chat UI, streaming Markdown + `highlight.js`, live TIR/tool cards, permission modal, split file/diff/browser/terminal panels, Settings dialog (`components/settings/ModestySettings.tsx`), and cozy soft themes (`styles/modesty-themes.css`: Fireside, Matcha, Twilight, Daylight).
+- `desktop-grok/launch.sh` — Desktop launcher (`~/.local/bin/modesty` routes GUI launches here).
 
 ### Runtime & Deployment
 - Persistent service: `~/.config/systemd/user/modesty.service` (`systemctl --user status|restart modesty.service`, binds `127.0.0.1:8790`).
