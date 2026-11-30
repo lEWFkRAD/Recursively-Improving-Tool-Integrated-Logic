@@ -97,10 +97,34 @@ impl ModestyConfig {
         PathBuf::from(raw)
     }
 
+    pub fn default_system_prompt() -> &'static str {
+        SYSTEM_PROMPT
+    }
+
+    pub fn config_file_path(&self) -> PathBuf {
+        Self::expand_path(&self.data_dir).join("config.toml")
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let body = toml::to_string_pretty(self)?;
+        std::fs::write(path, body)?;
+        Ok(())
+    }
+
     pub fn load_or_default(path: Option<&Path>) -> Self {
         let mut cfg = Self::default();
-        if let Some(p) = path {
-            if let Ok(text) = std::fs::read_to_string(p) {
+        let candidate = match path {
+            Some(p) => Some(p.to_path_buf()),
+            None => {
+                let p = Self::expand_path(DEFAULT_DATA_DIR).join("config.toml");
+                if p.exists() { Some(p) } else { None }
+            }
+        };
+        if let Some(p) = candidate {
+            if let Ok(text) = std::fs::read_to_string(&p) {
                 if let Ok(parsed) = toml::from_str::<ModestyConfig>(&text) {
                     cfg = parsed;
                 }
@@ -798,6 +822,7 @@ impl BasaltClient {
 
 pub struct ModestyRuntime {
     pub config: ModestyConfig,
+    pub live_system_prompt: RwLock<String>,
     pub basalt: BasaltClient,
     pub sessions: Arc<SessionStore>,
     pub effects: Arc<EffectEngine>,
@@ -824,8 +849,10 @@ impl ModestyRuntime {
         let rsi = RsiStore::open(&data_dir.join("rsi.db"))
             .unwrap_or_else(|_| RsiStore::in_memory().expect("rsi in-memory"));
         let plugins = PluginRegistry::new();
+        let initial_prompt = config.system_prompt.clone();
         let runtime = Arc::new(Self {
             basalt: BasaltClient::new(&config),
+            live_system_prompt: RwLock::new(initial_prompt),
             config,
             sessions: Arc::new(store),
             effects: Arc::new(effects),
@@ -1096,9 +1123,10 @@ impl ModestyRuntime {
         let mut verified_diff_applied = false;
 
         for _round in 0..8 {
+            let sys_prompt = self.live_system_prompt.read().await.clone();
             let mut messages = vec![ChatMessage {
                 role: "system".to_string(),
-                content: self.config.system_prompt.clone(),
+                content: sys_prompt,
                 tool_call_id: None,
                 name: None,
                 tool_calls: None,

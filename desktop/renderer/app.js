@@ -14,6 +14,7 @@ const VIEW_TITLES = {
   rsi: 'RSI Loop',
   audit: 'Audit Log',
   plugins: 'Vault & MCP',
+  settings: 'Settings',
 };
 
 function escHtml(s) {
@@ -96,9 +97,38 @@ function renderHtmlCard(lang, code, streaming) {
   </div>`;
 }
 
+function highlightCode(code, lang) {
+  let s = escHtml(code);
+  const l = String(lang || '').toLowerCase();
+  if (!['rust', 'rs', 'python', 'py', 'js', 'javascript', 'ts', 'typescript', 'bash', 'sh', 'json', 'toml', 'sql', 'css'].includes(l)) {
+    return s;
+  }
+  const tokens = [];
+  const stash = (cls, match) => {
+    const idx = tokens.length;
+    tokens.push(`<span class="tok-${cls}">${match}</span>`);
+    return `\u0000TOK${idx}\u0000`;
+  };
+  // Stash comments & strings first so keywords inside them are untouched
+  if (['python', 'py', 'bash', 'sh', 'toml'].includes(l)) {
+    s = s.replace(/(#[^\n]*)/g, (m) => stash('com', m));
+  } else if (['rust', 'rs', 'js', 'javascript', 'ts', 'typescript', 'css'].includes(l)) {
+    s = s.replace(/(\/\/[^\n]*|\/\*[\s\S]*?\*\/)/g, (m) => stash('com', m));
+  } else if (l === 'sql') {
+    s = s.replace(/(--[^\n]*)/g, (m) => stash('com', m));
+  }
+  s = s.replace(/(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;|&#39;(?:\\.|[^&]|&(?!#39;))*?&#39;|"(?:\\.|[^"\n])*"|'(?:\\.|[^'\n])*')/g, (m) => stash('str', m));
+  if (l === 'json') {
+    s = s.replace(/\b(true|false|null)\b/g, (m) => stash('kw', m));
+  } else {
+    s = s.replace(/\b(fn|let|mut|pub|struct|enum|impl|async|await|match|if|else|for|while|loop|return|use|mod|const|type|trait|where|def|class|import|from|try|except|finally|with|as|pass|raise|yield|lambda|None|True|False|function|var|export|default|new|throw|catch|SELECT|FROM|WHERE|INSERT|INTO|UPDATE|DELETE|CREATE|TABLE|ORDER|BY|GROUP|JOIN|LEFT|LIMIT|true|false|null|undefined)\b/g, (m) => stash('kw', m));
+  }
+  s = s.replace(/\b(\d+(?:\.\d+)?)\b/g, (m) => stash('num', m));
+  return s.replace(/\u0000TOK(\d+)\u0000/g, (_m, i) => tokens[Number(i)]);
+}
+
 function renderMarkdown(raw, streaming = false) {
-  let text = String(raw || '');
-  // Auto-fence raw standalone HTML documents or inline <svg> outside fences when not streaming
+  let text = String(raw || '').replace(/\r\n/g, '\n');
   if (!streaming && !text.includes('```')) {
     if (/^\s*(?:<!doctype\s+html|<html[\s>])/i.test(text)) {
       return renderHtmlCard('html', text, false);
@@ -108,7 +138,7 @@ function renderMarkdown(raw, streaming = false) {
 
   // Handle unclosed trailing fence while streaming
   let trailingFenceHtml = '';
-  const openFenceMatch = streaming ? text.match(/```([a-zA-Z0-9_-]*)\n([\s\S]*)$/) : null;
+  const openFenceMatch = streaming ? text.match(/```([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*)$/) : null;
   if (openFenceMatch && (text.match(/```/g) || []).length % 2 === 1) {
     text = text.slice(0, openFenceMatch.index);
     const flang = (openFenceMatch[1] || 'text').toLowerCase();
@@ -116,11 +146,11 @@ function renderMarkdown(raw, streaming = false) {
     if (flang === 'html' || flang === 'htm' || flang === 'svg') {
       trailingFenceHtml = renderHtmlCard(flang, fcode, true);
     } else {
-      trailingFenceHtml = `<div class="code-wrap"><div class="code-head"><span>${escHtml(flang)}</span></div><pre><code>${escHtml(fcode)}</code></pre></div>`;
+      trailingFenceHtml = `<div class="code-wrap"><div class="code-head"><span>${escHtml(flang)}</span></div><pre><code>${highlightCode(fcode, flang)}</code></pre></div>`;
     }
   }
 
-  const parts = text.split(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g);
+  const parts = text.split(/```([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)```/g);
   let html = '';
   for (let i = 0; i < parts.length; i += 3) {
     const prose = parts[i] || '';
@@ -128,50 +158,88 @@ function renderMarkdown(raw, streaming = false) {
     if (i + 2 < parts.length) {
       const lang = (parts[i + 1] || 'text').trim();
       const langLow = lang.toLowerCase();
-      const code = parts[i + 2] || '';
+      const code = (parts[i + 2] || '').replace(/\n$/, '');
       if (langLow === 'html' || langLow === 'htm' || langLow === 'svg') {
         html += renderHtmlCard(langLow, code, false);
       } else {
         const id = 'code_' + Math.random().toString(36).slice(2, 9);
-        html += `<div class="code-wrap"><div class="code-head"><span>${escHtml(lang || 'text')}</span><button class="copy-btn" data-copy="${id}">Copy</button></div><pre><code id="${id}">${escHtml(code)}</code></pre></div>`;
+        html += `<div class="code-wrap"><div class="code-head"><span>${escHtml(lang || 'text')}</span><button class="copy-btn" data-copy="${id}">Copy</button></div><pre><code id="${id}">${highlightCode(code, langLow)}</code></pre></div>`;
       }
     }
   }
   return (html + trailingFenceHtml) || '<p></p>';
 }
 
+function isBlockStart(lines, i) {
+  const line = lines[i];
+  const t = line.trim();
+  if (!t) return true;
+  if (/^#{1,4}\s+/.test(t)) return true;
+  if (/^(?:---+|\*\*\*+|___+)$/.test(t)) return true;
+  if (/^>\s?/.test(t)) return true;
+  if (/^\s*[-*•]\s+/.test(line)) return true;
+  if (/^\s*\d+[.)]\s+/.test(line)) return true;
+  if (/^!\[([^\]]*)\]\(([^)]+)\)$/.test(t)) return true;
+  if (t.startsWith('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]+\s*$/.test(lines[i + 1])) return true;
+  return false;
+}
+
 function renderProse(text) {
   const lines = text.split('\n');
   let out = '';
-  let inList = false;
   let i = 0;
+
   while (i < lines.length) {
     const line = lines[i].trimEnd();
+    const trimmed = line.trim();
+
+    if (!trimmed) { i++; continue; }
+
+    // Horizontal rule
+    if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
+      out += '<hr />';
+      i++;
+      continue;
+    }
+
+    // Headings H1-H4
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.*)$/);
+    if (hMatch) {
+      const lvl = hMatch[1].length;
+      out += `<h${lvl}>${inlineMd(hMatch[2])}</h${lvl}>`;
+      i++;
+      continue;
+    }
 
     // Markdown table block
     if (
-      line.trim().startsWith('|') &&
+      trimmed.startsWith('|') &&
       i + 1 < lines.length &&
       /^\s*\|?[\s:-]+\|[\s|:-]+\s*$/.test(lines[i + 1])
     ) {
-      if (inList) { out += '</ul>'; inList = false; }
       const parseRow = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
       const headers = parseRow(line);
+      const aligns = parseRow(lines[i + 1]).map((sep) => {
+        if (sep.startsWith(':') && sep.endsWith(':')) return 'center';
+        if (sep.endsWith(':')) return 'right';
+        return 'left';
+      });
       i += 2;
-      out += '<div class="table-wrap"><table><thead><tr>' + headers.map((h) => `<th>${inlineMd(h)}</th>`).join('') + '</tr></thead><tbody>';
+      out += '<div class="table-wrap"><table><thead><tr>' +
+        headers.map((h, idx) => `<th style="text-align:${aligns[idx] || 'left'}">${inlineMd(h)}</th>`).join('') +
+        '</tr></thead><tbody>';
       while (i < lines.length && lines[i].trim().startsWith('|')) {
         const cells = parseRow(lines[i]);
-        out += '<tr>' + cells.map((c) => `<td>${inlineMd(c)}</td>`).join('') + '</tr>';
+        out += '<tr>' + headers.map((_h, idx) => `<td style="text-align:${aligns[idx] || 'left'}">${inlineMd(cells[idx] ?? '')}</td>`).join('') + '</tr>';
         i++;
       }
       out += '</tbody></table></div>';
       continue;
     }
 
-    // Standalone markdown image line ![alt](src)
-    const imgMatch = line.trim().match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+    // Standalone image ![alt](src)
+    const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
     if (imgMatch) {
-      if (inList) { out += '</ul>'; inList = false; }
       const alt = imgMatch[1] || 'Image';
       const src = resolveAssetSrc(imgMatch[2]);
       out += `<figure class="inline-img-card"><img class="inline-img" src="${escAttr(src)}" alt="${escAttr(alt)}" data-fullsrc="${escAttr(src)}" data-caption="${escAttr(alt)}" loading="lazy" />${alt ? `<figcaption>${escHtml(alt)}</figcaption>` : ''}</figure>`;
@@ -179,33 +247,110 @@ function renderProse(text) {
       continue;
     }
 
-    if (/^\s*[-*•]\s+/.test(line)) {
-      if (!inList) { out += '<ul>'; inList = true; }
-      out += '<li>' + inlineMd(line.replace(/^\s*[-*•]\s+/, '')) + '</li>';
-      i++;
+    // Multi-line blockquote
+    if (/^>\s?/.test(trimmed)) {
+      const bqLines = [];
+      while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+        bqLines.push(lines[i].trim().replace(/^>\s?/, ''));
+        i++;
+      }
+      out += `<blockquote>${renderProse(bqLines.join('\n'))}</blockquote>`;
       continue;
     }
-    if (inList) { out += '</ul>'; inList = false; }
-    if (!line.trim()) { i++; continue; }
-    if (line.startsWith('### ')) out += '<h3>' + inlineMd(line.slice(4)) + '</h3>';
-    else if (line.startsWith('## ')) out += '<h2>' + inlineMd(line.slice(3)) + '</h2>';
-    else if (line.startsWith('# ')) out += '<h1>' + inlineMd(line.slice(2)) + '</h1>';
-    else if (line.startsWith('> ')) out += '<blockquote>' + inlineMd(line.slice(2)) + '</blockquote>';
-    else out += '<p>' + inlineMd(line) + '</p>';
-    i++;
+
+    // Unordered or ordered list (with nested sub-items & continuation lines)
+    const listMatch = line.match(/^(\s*)(?:([-*•])|(\d+)[.)])\s+(.*)$/);
+    if (listMatch) {
+      const tag = listMatch[3] ? 'ol' : 'ul';
+      const baseIndent = listMatch[1].length;
+      out += `<${tag}>`;
+      while (i < lines.length) {
+        const cur = lines[i].trimEnd();
+        const m = cur.match(/^(\s*)(?:([-*•])|(\d+)[.)])\s+(.*)$/);
+        if (!m) break;
+        const curTag = m[3] ? 'ol' : 'ul';
+        const indent = m[1].length;
+        if (indent < baseIndent || (indent === baseIndent && curTag !== tag)) break;
+
+        if (indent > baseIndent) {
+          // Nested sub-list
+          const subLines = [];
+          while (i < lines.length) {
+            const sl = lines[i].trimEnd();
+            const sm = sl.match(/^(\s*)(?:[-*•]|\d+[.)])\s+/);
+            if (sm && sm[1].length > baseIndent) {
+              subLines.push(sl.slice(indent));
+              i++;
+            } else {
+              break;
+            }
+          }
+          if (out.endsWith('</li>')) {
+            out = out.slice(0, -5) + renderProse(subLines.join('\n')) + '</li>';
+          } else {
+            out += renderProse(subLines.join('\n'));
+          }
+          continue;
+        }
+
+        let itemBody = m[4];
+        i++;
+        // Gather indented continuation lines belonging to this list item
+        while (i < lines.length) {
+          const nxt = lines[i].trimEnd();
+          if (!nxt.trim()) break;
+          if (/^\s*(?:[-*•]|\d+[.)])\s+/.test(nxt)) break;
+          if (/^\s{2,}/.test(nxt)) {
+            itemBody += ' ' + nxt.trim();
+            i++;
+          } else {
+            break;
+          }
+        }
+        // Task checklist support: [x] / [ ]
+        const cb = itemBody.match(/^\[([ xX])\]\s+(.*)$/);
+        if (cb) {
+          const checked = cb[1].toLowerCase() === 'x';
+          out += `<li class="task-li"><span class="task-box ${checked ? 'checked' : ''}">${checked ? '✓' : ''}</span><span>${inlineMd(cb[2])}</span></li>`;
+        } else {
+          out += `<li>${inlineMd(itemBody)}</li>`;
+        }
+      }
+      out += `</${tag}>`;
+      continue;
+    }
+
+    // Standard multi-line paragraph (merges consecutive prose lines cleanly!)
+    const paraLines = [];
+    while (i < lines.length) {
+      const cur = lines[i].trimEnd();
+      if (paraLines.length > 0 && isBlockStart(lines, i)) break;
+      paraLines.push(cur.trim());
+      i++;
+    }
+    out += `<p>${paraLines.map((pl) => inlineMd(pl)).join('<br />')}</p>`;
   }
-  if (inList) out += '</ul>';
+
   return out;
 }
 
 function inlineMd(s) {
   let e = escHtml(s);
-  // Inline markdown images ![alt](src)
+  // 1. Stash inline code spans first so *, _, ~ inside code are never touched
+  const codeSlots = [];
+  e = e.replace(/`([^`\n]+)`/g, (_m, inner) => {
+    const idx = codeSlots.length;
+    codeSlots.push(`<code>${inner}</code>`);
+    return `\u0000CODE${idx}\u0000`;
+  });
+
+  // 2. Inline markdown images ![alt](src)
   e = e.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m, alt, rawSrc) => {
     const src = resolveAssetSrc(rawSrc);
     return `<img class="inline-img inline-img-sm" src="${escAttr(src)}" alt="${escAttr(alt)}" data-fullsrc="${escAttr(src)}" data-caption="${escAttr(alt)}" loading="lazy" />`;
   });
-  // Markdown links [label](url) — add inline Preview chip for local .html/.svg files
+
+  // 3. Markdown links [label](url)
   e = e.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label, rawUrl) => {
     const cleanUrl = rawUrl.replace(/&amp;/g, '&');
     const isLocalHtml = /\.(html?|svg)$/i.test(cleanUrl) && !/^https?:\/\//i.test(cleanUrl);
@@ -214,10 +359,16 @@ function inlineMd(s) {
       : '';
     return `<a class="md-link" href="#" data-open-path="${escAttr(cleanUrl)}">${label}</a>${previewBtn}`;
   });
-  e = e.replace(/`([^`]+)`/g, '<code>$1</code>');
-  e = e.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  e = e.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  return e;
+
+  // 4. Bold-italic, bold, safe italic (won't corrupt math like 2 * 3 * 4), strikethrough
+  e = e.replace(/\*\*\*([^\s*](?:[^*]*[^\s*])?)\*\*\*/g, '<strong><em>$1</em></strong>');
+  e = e.replace(/\*\*([^\s*](?:[^*]*[^\s*])?)\*\*/g, '<strong>$1</strong>');
+  e = e.replace(/(^|[\s([{"'])_([^\s_](?:[^_]*[^\s_])?)_(?=[\s)\]}.,!?;:'"]|$)/g, '$1<em>$2</em>');
+  e = e.replace(/(^|[\s([{"'])\*([^\s*](?:[^*]*[^\s*])?)\*(?=[\s)\]}.,!?;:'"]|$)/g, '$1<em>$2</em>');
+  e = e.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+
+  // 5. Restore stashed inline code spans
+  return e.replace(/\u0000CODE(\d+)\u0000/g, (_m, i) => codeSlots[Number(i)]);
 }
 
 window.addEventListener('message', (ev) => {
@@ -358,8 +509,56 @@ async function init() {
   $('#refresh-rsi').onclick = loadRsi;
   $('#refresh-audit').onclick = loadAudit;
   $('#refresh-plugins').onclick = loadPluginsAndVault;
+  $('#refresh-settings').onclick = loadSettings;
   $('#rsi-export-btn').onclick = exportRsi;
   $('#sec-save').onclick = saveSecretHandle;
+
+  $('#set-save-model').onclick = saveModelSettings;
+  $('#set-reset-prompt').onclick = () => {
+    if (defaultSystemPrompt) $('#set-system-prompt').value = defaultSystemPrompt;
+  };
+  $('#set-save-policy').onclick = savePolicySettings;
+  $('#set-open-data').onclick = () => window.modestyDesktop?.openPath?.('~/.modesty');
+  $('#set-open-repo').onclick = () => window.modestyDesktop?.openPath?.('~/modesty');
+  $('#set-open-reports').onclick = () => window.modestyDesktop?.openPath?.('~/modesty/reports');
+
+  // Local appearance & reading preferences
+  const savedFont = localStorage.getItem('modesty_font_size') || '15px';
+  const savedWidth = localStorage.getItem('modesty_col_width') || '920px';
+  const savedLiveTir = localStorage.getItem('modesty_live_tir') !== '0';
+  const savedDefTrace = localStorage.getItem('modesty_default_trace') === '1';
+  applyReadingPrefs(savedFont, savedWidth, savedLiveTir, savedDefTrace);
+
+  $('#set-font-size').value = savedFont;
+  $('#set-col-width').value = savedWidth;
+  $('#set-live-tir').checked = savedLiveTir;
+  $('#set-default-trace').checked = savedDefTrace;
+  $('#show-thinking').checked = savedDefTrace;
+
+  $('#set-font-size').onchange = () => {
+    localStorage.setItem('modesty_font_size', $('#set-font-size').value);
+    applyReadingPrefs($('#set-font-size').value, $('#set-col-width').value, $('#set-live-tir').checked, $('#set-default-trace').checked);
+  };
+  $('#set-col-width').onchange = () => {
+    localStorage.setItem('modesty_col_width', $('#set-col-width').value);
+    applyReadingPrefs($('#set-font-size').value, $('#set-col-width').value, $('#set-live-tir').checked, $('#set-default-trace').checked);
+  };
+  $('#set-live-tir').onchange = () => {
+    localStorage.setItem('modesty_live_tir', $('#set-live-tir').checked ? '1' : '0');
+    liveTirEnabled = $('#set-live-tir').checked;
+  };
+  $('#set-default-trace').onchange = () => {
+    localStorage.setItem('modesty_default_trace', $('#set-default-trace').checked ? '1' : '0');
+    $('#show-thinking').checked = $('#set-default-trace').checked;
+  };
+  $$('[data-pick-theme]').forEach((card) => {
+    card.onclick = () => {
+      const t = card.dataset.pickTheme;
+      applyTheme(t);
+      localStorage.setItem('modesty_theme', t);
+      if ($('#theme-select')) $('#theme-select').value = t;
+    };
+  });
 
   $('#auto-exec-btn').onclick = async () => {
     const next = !autoApproveEnabled;
@@ -427,15 +626,26 @@ function switchView(name) {
   if (name === 'rsi') loadRsi();
   if (name === 'audit') loadAudit();
   if (name === 'plugins') loadPluginsAndVault();
+  if (name === 'settings') loadSettings();
 }
 
 let pendingCount = 0;
 let autoApproveEnabled = false;
+let liveTirEnabled = true;
+let defaultSystemPrompt = '';
 
 function applyTheme(name) {
   const valid = ['tactical', 'fireside', 'matcha', 'twilight'];
   const t = valid.includes(name) ? name : 'tactical';
   document.body.dataset.theme = t;
+  $$('[data-pick-theme]').forEach((c) => c.classList.toggle('active', c.dataset.pickTheme === t));
+}
+
+function applyReadingPrefs(fontSize, colWidth, liveTir, defaultTrace) {
+  document.documentElement.style.setProperty('--chat-font-size', fontSize || '15px');
+  document.documentElement.style.setProperty('--chat-max-width', colWidth || '920px');
+  liveTirEnabled = liveTir !== false;
+  if (defaultTrace) $('#show-thinking').checked = true;
 }
 
 function renderAutoExecBtn() {
@@ -615,7 +825,7 @@ async function consumeSseStream(res, onToolExecuted) {
 
   // Live in-flight activity / TIR background status bar (prevents "frozen" look)
   const liveBox = document.createElement('div');
-  liveBox.className = 'live-activity';
+  liveBox.className = 'live-activity' + (liveTirEnabled ? '' : ' hidden');
   liveBox.innerHTML = `<div class="live-head"><span class="live-pulse"></span><span class="live-status">Connecting to Basalt TIR…</span><span class="live-elapsed">0.0s</span></div><div class="live-feed"></div>`;
   row.insertBefore(liveBox, row.querySelector('.bubble'));
   const liveStatus = liveBox.querySelector('.live-status');
@@ -1172,6 +1382,86 @@ async function saveSecretHandle() {
     } else {
       msg.textContent = `⚠ ${d.error || text}`;
     }
+  } catch (err) {
+    msg.textContent = `⚠ ${err.message}`;
+  }
+}
+
+/* Settings */
+async function loadSettings() {
+  try {
+    const r = await fetch(`${API}/api/settings`);
+    const d = await r.json();
+    const cfg = d.config || {};
+    const pol = cfg.policy || {};
+    defaultSystemPrompt = d.default_system_prompt || '';
+
+    $('#set-git-rev').textContent = `git ${d.git_rev || 'dev'}`;
+    $('#set-cfg-path').textContent = `Config file: ${d.config_path || '~/.modesty/config.toml'}`;
+    $('#set-base-url').value = cfg.base_url || '';
+    $('#set-model').value = cfg.model || '';
+    $('#set-tir-mode').value = cfg.tir_mode || 'kernel_merge';
+    $('#set-cwd').value = cfg.cwd || '';
+    $('#set-system-prompt').value = cfg.system_prompt || '';
+
+    $('#set-auto-approve').checked = Boolean(cfg.auto_approve);
+    $('#set-auto-diff').checked = pol.auto_apply_verified_diff !== false;
+    $('#set-pol-write').value = pol.write_file || 'confirm';
+    $('#set-pol-exec').value = pol.exec_command || 'confirm';
+    $('#set-pol-plugin').value = pol.plugin_tool || 'confirm';
+    $('#set-pol-msg').value = pol.send_message || 'confirm';
+    $('#set-workspaces').value = (pol.allowed_workspaces || []).join('\n');
+    $('#set-deny-patterns').value = (pol.deny_command_patterns || []).join('\n');
+  } catch {}
+}
+
+async function saveModelSettings() {
+  const msg = $('#set-model-msg');
+  msg.textContent = 'Saving…';
+  try {
+    const r = await fetch(`${API}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        base_url: $('#set-base-url').value,
+        model: $('#set-model').value,
+        tir_mode: $('#set-tir-mode').value,
+        cwd: $('#set-cwd').value,
+        system_prompt: $('#set-system-prompt').value,
+      }),
+    });
+    const d = await r.json();
+    msg.textContent = d.restart_needed
+      ? 'Saved to config.toml (restart modesty.service to apply endpoint/model changes)'
+      : 'Saved & applied live!';
+  } catch (err) {
+    msg.textContent = `⚠ ${err.message}`;
+  }
+}
+
+async function savePolicySettings() {
+  const msg = $('#set-policy-msg');
+  msg.textContent = 'Saving…';
+  const splitLines = (s) => s.split('\n').map((x) => x.trim()).filter(Boolean);
+  try {
+    const r = await fetch(`${API}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        auto_approve: $('#set-auto-approve').checked,
+        auto_apply_verified_diff: $('#set-auto-diff').checked,
+        write_file: $('#set-pol-write').value,
+        exec_command: $('#set-pol-exec').value,
+        plugin_tool: $('#set-pol-plugin').value,
+        send_message: $('#set-pol-msg').value,
+        allowed_workspaces: splitLines($('#set-workspaces').value),
+        deny_command_patterns: splitLines($('#set-deny-patterns').value),
+      }),
+    });
+    const d = await r.json();
+    autoApproveEnabled = Boolean(d.auto_approve);
+    renderAutoExecBtn();
+    msg.textContent = 'Safety policy applied live & saved!';
   } catch (err) {
     msg.textContent = `⚠ ${err.message}`;
   }

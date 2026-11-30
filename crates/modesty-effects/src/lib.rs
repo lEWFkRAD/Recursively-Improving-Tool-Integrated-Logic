@@ -608,7 +608,7 @@ pub fn apply_unified_diff(
 // ---------------------------------------------------------------------------
 
 pub struct EffectEngine {
-    policy: EffectPolicy,
+    policy: RwLock<EffectPolicy>,
     audit: Arc<AuditLog>,
     redactor: Arc<RwLock<modesty_secrets::SecretRedactor>>,
     backup_root: Option<PathBuf>,
@@ -626,13 +626,21 @@ impl EffectEngine {
         let initial_auto =
             policy.write_file == EffectDecision::Auto && policy.exec_command == EffectDecision::Auto;
         Self {
-            policy,
+            policy: RwLock::new(policy),
             audit,
             redactor,
             backup_root,
             pending: Mutex::new(Vec::new()),
             auto_approve: AtomicBool::new(initial_auto),
         }
+    }
+
+    pub fn policy(&self) -> EffectPolicy {
+        self.policy.read().unwrap().clone()
+    }
+
+    pub fn set_policy(&self, policy: EffectPolicy) {
+        *self.policy.write().unwrap() = policy;
     }
 
     pub fn set_auto_approve(&self, enabled: bool) {
@@ -644,7 +652,8 @@ impl EffectEngine {
     }
 
     pub fn evaluate(&self, req: &EffectRequest) -> EffectDecision {
-        match self.policy.evaluate(req) {
+        let decision = self.policy.read().unwrap().evaluate(req);
+        match decision {
             EffectDecision::Deny => EffectDecision::Deny,
             EffectDecision::Confirm if self.is_auto_approve() => EffectDecision::Auto,
             other => other,

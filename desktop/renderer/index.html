@@ -59,6 +59,10 @@
           <span class="nav-icon">06</span>
           <span class="nav-lbl">Vault &amp; MCP</span>
         </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-icon">07</span>
+          <span class="nav-lbl">Settings</span>
+        </button>
       </nav>
 
       <div class="section-label">
@@ -356,6 +360,243 @@
             <div class="panel-card">
               <div class="card-head"><h3>Active MCP Plugins &amp; Tools</h3></div>
               <div id="plugins-list" class="stack"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section class="view" id="view-settings">
+        <div class="page-scroll">
+          <div class="page-column">
+            <div class="page-intro row-between">
+              <div>
+                <h2 class="display-serif">Settings</h2>
+                <p>Configure appearance, reading ergonomics, Basalt engine parameters, system prompt, and approval policies. Backend changes persist to <code>~/.modesty/config.toml</code>.</p>
+              </div>
+              <button class="btn-ghost" id="refresh-settings">Reload</button>
+            </div>
+
+            <!-- Appearance & Reading -->
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>Appearance &amp; Reading</h3>
+                  <div class="card-sub">Changes apply immediately and are saved locally.</div>
+                </div>
+              </div>
+              <div class="theme-grid" id="settings-theme-grid">
+                <button class="theme-card" data-pick-theme="tactical">
+                  <div class="theme-swatch">
+                    <span style="background:#050507"></span>
+                    <span style="background:#ff9426"></span>
+                    <span style="background:#1fe8b5"></span>
+                  </div>
+                  <div class="theme-card-name">Amber HUD</div>
+                  <div class="theme-card-sub">Crisp dark amber &amp; emerald</div>
+                </button>
+                <button class="theme-card" data-pick-theme="fireside">
+                  <div class="theme-swatch">
+                    <span style="background:#171412"></span>
+                    <span style="background:#e09a6c"></span>
+                    <span style="background:#8cc5a2"></span>
+                  </div>
+                  <div class="theme-card-name">Fireside</div>
+                  <div class="theme-card-sub">Warm cocoa &amp; peach dark</div>
+                </button>
+                <button class="theme-card" data-pick-theme="matcha">
+                  <div class="theme-swatch">
+                    <span style="background:#f6f2ea"></span>
+                    <span style="background:#4f7d60"></span>
+                    <span style="background:#c07852"></span>
+                  </div>
+                  <div class="theme-card-name">Matcha</div>
+                  <div class="theme-card-sub">Oat-milk paper &amp; soft sage</div>
+                </button>
+                <button class="theme-card" data-pick-theme="twilight">
+                  <div class="theme-swatch">
+                    <span style="background:#16151f"></span>
+                    <span style="background:#b89ce8"></span>
+                    <span style="background:#89d4bc"></span>
+                  </div>
+                  <div class="theme-card-name">Twilight</div>
+                  <div class="theme-card-sub">Soft lavender dusk</div>
+                </button>
+              </div>
+
+              <div class="form-grid two-col">
+                <label>
+                  <span>Chat Font Size</span>
+                  <select id="set-font-size">
+                    <option value="13.5px">Compact (13.5px)</option>
+                    <option value="15px">Default (15px)</option>
+                    <option value="16.5px">Comfortable (16.5px)</option>
+                    <option value="18px">Large (18px)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Reading Column Width</span>
+                  <select id="set-col-width">
+                    <option value="740px">Focused (740px)</option>
+                    <option value="920px">Standard (920px)</option>
+                    <option value="1160px">Wide (1160px)</option>
+                    <option value="100%">Full Width</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="toggle-list">
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Live TIR Activity Feed</div>
+                    <div class="toggle-sub">Show pulsing status and rolling TIR hops while a response is generating.</div>
+                  </div>
+                  <input type="checkbox" id="set-live-tir" checked />
+                </label>
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Show Reasoning Trace by Default</div>
+                    <div class="toggle-sub">Display raw model thinking blocks above assistant messages.</div>
+                  </div>
+                  <input type="checkbox" id="set-default-trace" />
+                </label>
+              </div>
+            </div>
+
+            <!-- Model & Basalt Engine -->
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>Model &amp; Basalt Engine</h3>
+                  <div class="card-sub">Live system prompt updates immediately; endpoint/model changes apply after service restart.</div>
+                </div>
+                <span class="state-pill" id="set-git-rev">rev —</span>
+              </div>
+              <div class="form-grid two-col">
+                <label>
+                  <span>Basalt Base URL</span>
+                  <input type="text" id="set-base-url" placeholder="http://127.0.0.1:8010/v1" />
+                </label>
+                <label>
+                  <span>Model ID</span>
+                  <input type="text" id="set-model" placeholder="inkling2-mini" />
+                </label>
+                <label>
+                  <span>TIR Mode</span>
+                  <select id="set-tir-mode">
+                    <option value="kernel_merge">kernel_merge (Native TIR + After-Effects)</option>
+                    <option value="intercept">intercept (Hermes-style Intercept)</option>
+                    <option value="off">off (Plain Chat Completions)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Default Working Directory (cwd)</span>
+                  <input type="text" id="set-cwd" placeholder="/home/jeffrey-watts" />
+                </label>
+              </div>
+              <div class="form-grid">
+                <label>
+                  <span>System Prompt</span>
+                  <textarea id="set-system-prompt" rows="5" class="settings-textarea"></textarea>
+                </label>
+              </div>
+              <div class="card-actions">
+                <button class="btn-primary" id="set-save-model">Save Engine Settings</button>
+                <button class="btn-ghost" id="set-reset-prompt">Reset Default Prompt</button>
+                <span class="inline-msg" id="set-model-msg"></span>
+              </div>
+            </div>
+
+            <!-- Safety & Approval Policy -->
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>Safety &amp; Approval Policy</h3>
+                  <div class="card-sub">Applied live immediately and persisted to <code>~/.modesty/config.toml</code>. Telegram always auto-approves non-denied actions.</div>
+                </div>
+              </div>
+              <div class="toggle-list">
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Auto-Approval Mode (Desktop GUI &amp; TUI)</div>
+                    <div class="toggle-sub">Automatically execute non-denied writes and commands without pausing. Hard-deny patterns always remain blocked.</div>
+                  </div>
+                  <input type="checkbox" id="set-auto-approve" />
+                </label>
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Auto-Apply Verified Shadow Diffs</div>
+                    <div class="toggle-sub">Automatically commit diffs tagged <code>VERIFIED PASS</code> by TIR sandbox tests (with automatic backups).</div>
+                  </div>
+                  <input type="checkbox" id="set-auto-diff" checked />
+                </label>
+              </div>
+
+              <div class="form-grid two-col">
+                <label>
+                  <span>Write File Policy</span>
+                  <select id="set-pol-write">
+                    <option value="confirm">Confirm</option>
+                    <option value="auto">Auto</option>
+                    <option value="deny">Deny</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Exec Command Policy</span>
+                  <select id="set-pol-exec">
+                    <option value="confirm">Confirm</option>
+                    <option value="auto">Auto</option>
+                    <option value="deny">Deny</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Plugin Tool Policy</span>
+                  <select id="set-pol-plugin">
+                    <option value="confirm">Confirm</option>
+                    <option value="auto">Auto</option>
+                    <option value="deny">Deny</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Outbound Message Policy</span>
+                  <select id="set-pol-msg">
+                    <option value="confirm">Confirm</option>
+                    <option value="auto">Auto</option>
+                    <option value="deny">Deny</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="form-grid two-col">
+                <label>
+                  <span>Allowed Workspaces (one per line, blank = any)</span>
+                  <textarea id="set-workspaces" rows="3" class="settings-textarea" placeholder="/home/jeffrey-watts"></textarea>
+                </label>
+                <label>
+                  <span>Hard-Deny Command Patterns (one per line)</span>
+                  <textarea id="set-deny-patterns" rows="3" class="settings-textarea"></textarea>
+                </label>
+              </div>
+
+              <div class="card-actions">
+                <button class="btn-primary" id="set-save-policy">Save Safety Policy</button>
+                <span class="inline-msg" id="set-policy-msg"></span>
+              </div>
+            </div>
+
+            <!-- System & Files -->
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>System &amp; Directories</h3>
+                  <div class="card-sub" id="set-cfg-path">Config file: ~/.modesty/config.toml</div>
+                </div>
+              </div>
+              <div class="card-actions">
+                <button class="btn-ghost" id="set-open-data">Open ~/.modesty</button>
+                <button class="btn-ghost" id="set-open-repo">Open ~/modesty Source</button>
+                <button class="btn-ghost" id="set-open-reports">Open Benchmark Reports</button>
+              </div>
             </div>
           </div>
         </div>

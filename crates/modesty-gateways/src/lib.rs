@@ -16,7 +16,7 @@ use axum::{
 use modesty_core::{
     BasaltStatus, ChatMessage, ModestyConfig, ModestyRuntime, SessionSummary, StreamEvent,
 };
-use modesty_effects::{AuditRecord, EffectOutcome, PendingApproval};
+use modesty_effects::{AuditRecord, EffectDecision, EffectOutcome, EffectPolicy, PendingApproval};
 use modesty_rsi::{RsiScorecard, RsiTrainConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -311,11 +311,118 @@ async fn api_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     }))
 }
 
+#[derive(Debug, Deserialize)]
+struct SettingsUpdateReq {
+    base_url: Option<String>,
+    model: Option<String>,
+    tir_mode: Option<String>,
+    cwd: Option<String>,
+    system_prompt: Option<String>,
+    auto_approve: Option<bool>,
+    auto_apply_verified_diff: Option<bool>,
+    write_file: Option<EffectDecision>,
+    exec_command: Option<EffectDecision>,
+    plugin_tool: Option<EffectDecision>,
+    send_message: Option<EffectDecision>,
+    allowed_workspaces: Option<Vec<String>>,
+    deny_command_patterns: Option<Vec<String>>,
+}
+
+async fn api_get_settings(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    let mut cfg = rt.config.clone();
+    cfg.system_prompt = rt.live_system_prompt.read().await.clone();
+    cfg.policy = rt.effects.policy();
+    cfg.auto_approve = rt.effects.is_auto_approve();
+    let cfg_path = cfg.config_file_path();
+    let git_rev = tokio::process::Command::new("git")
+        .args(["-C", "/home/jeffrey-watts/modesty", "rev-parse", "--short", "HEAD"])
+        .output()
+        .await
+        .ok()
+        .and_then(|o| if o.status.success() { Some(String::from_utf8_lossy(&o.stdout).trim().to_string()) } else { None })
+        .unwrap_or_else(|| "dev".to_string());
+    Json(json!({
+        "config": cfg,
+        "default_system_prompt": ModestyConfig::default_system_prompt(),
+        "config_path": cfg_path.to_string_lossy(),
+        "git_rev": git_rev,
+    }))
+}
+
+async fn api_save_settings(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(req): Json<SettingsUpdateReq>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let mut cfg = ModestyConfig::load_or_default(Some(&rt.config.config_file_path()));
+    let mut restart_needed = false;
+
+    if let Some(v) = req.base_url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        if v != rt.config.base_url { restart_needed = true; }
+        cfg.base_url = v;
+    }
+    if let Some(v) = req.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        if v != rt.config.model { restart_needed = true; }
+        cfg.model = v;
+    }
+    if let Some(v) = req.tir_mode.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        if v != rt.config.tir_mode { restart_needed = true; }
+        cfg.tir_mode = v;
+    }
+    if let Some(v) = req.cwd.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        if v != rt.config.cwd { restart_needed = true; }
+        cfg.cwd = v;
+    }
+    if let Some(sp) = req.system_prompt {
+        let trimmed = sp.trim().to_string();
+        let next_sp = if trimmed.is_empty() {
+            ModestyConfig::default_system_prompt().to_string()
+        } else {
+            trimmed
+        };
+        *rt.live_system_prompt.write().await = next_sp.clone();
+        cfg.system_prompt = next_sp;
+    } else {
+        cfg.system_prompt = rt.live_system_prompt.read().await.clone();
+    }
+
+    let mut pol: EffectPolicy = rt.effects.policy();
+    if let Some(b) = req.auto_apply_verified_diff { pol.auto_apply_verified_diff = b; }
+    if let Some(d) = req.write_file { pol.write_file = d; }
+    if let Some(d) = req.exec_command { pol.exec_command = d; }
+    if let Some(d) = req.plugin_tool { pol.plugin_tool = d; }
+    if let Some(d) = req.send_message { pol.send_message = d; }
+    if let Some(ws) = req.allowed_workspaces { pol.allowed_workspaces = ws; }
+    if let Some(dp) = req.deny_command_patterns { pol.deny_command_patterns = dp; }
+    rt.effects.set_policy(pol.clone());
+    cfg.policy = pol;
+
+    if let Some(aa) = req.auto_approve {
+        rt.effects.set_auto_approve(aa);
+        cfg.auto_approve = aa;
+    } else {
+        cfg.auto_approve = rt.effects.is_auto_approve();
+    }
+
+    let path = rt.config.config_file_path();
+    cfg.save_to(&path)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "restart_needed": restart_needed,
+        "config_path": path.to_string_lossy(),
+        "auto_approve": cfg.auto_approve,
+    })))
+}
+
 async fn api_set_auto_approve(
     State(rt): State<Arc<ModestyRuntime>>,
     Json(body): Json<AutoApproveReq>,
 ) -> Json<Value> {
     rt.effects.set_auto_approve(body.enabled);
+    let mut cfg = ModestyConfig::load_or_default(Some(&rt.config.config_file_path()));
+    cfg.auto_approve = body.enabled;
+    let _ = cfg.save_to(&rt.config.config_file_path());
     Json(json!({"ok": true, "auto_approve": rt.effects.is_auto_approve()}))
 }
 
@@ -1168,6 +1275,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/approvals/:id/decide", post(api_decide))
         .route("/api/approvals/:id/decide-stream", post(api_decide_stream))
         .route("/api/policy/auto-approve", post(api_set_auto_approve))
+        .route("/api/settings", get(api_get_settings).post(api_save_settings))
         .route("/api/plugins", get(api_plugins))
         .route("/api/secrets", get(api_secrets_list).post(api_secrets_set))
         .route("/api/secrets/:scope/:name", delete(api_secrets_delete))
