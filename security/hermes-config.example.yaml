@@ -1,0 +1,16 @@
+# Sanitized Hermes provider snippet for transparent Basalt TIR Kernel v4 interception.
+# Merge the `extra_headers` block under your local Basalt provider in ~/.hermes/config.yaml
+# (ensure ~/.hermes/config.yaml is chmod 0600 and NEVER commit real keys/tokens).
+
+providers:
+  inkling-local:
+    base_url: "http://127.0.0.1:8010/v1"
+    api_key: "REPLACE_WITH_YOUR_LOCAL_BASALT_API_KEY"
+    extra_headers:
+      # 256-bit local-only token matching Basalt's --tir-kernel-token-file (chmod 0600)
+      X-Basalt-Kernel-Token: "REPLACE_WITH_CONTENTS_OF_TIR_KERNEL_TOKEN_FILE"
+      # "intercept" = transparently absorb read-only Hermes tools mid-thought without altering Hermes's prompt/tool list
+      # "kernel"    = inject clean Tier 1 TIR syscalls (fs_inspect, kb_recall, sys_probe, fork_think, sandbox_*)
+      # "both"      = enable both modes depending on whether client tools are supplied
+      X-Basalt-TIR: "intercept"
+      X-Basalt-Cwd: "/home/your-user"

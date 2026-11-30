@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Model weights & checkpoints (never commit multi-GB packs or raw deltas)
+*.basalt
+*.pt
+*.pth
+*.safetensors
+*.gguf
+*.bin
+*.bng
+
+# Secrets, tokens, local env & databases (NEVER commit!)
+.env
+.env.*
+*.key
+.api_key
+.tir_kernel_token
+*_token
+*.db
+*.sqlite
+*.sqlite3
+config.yaml
+auth.json
+
+# Runtime artifacts & logs
+*.log
+runs/
+tir-monitor-reports/
+synthetic_tir_ws/
+backup-*/

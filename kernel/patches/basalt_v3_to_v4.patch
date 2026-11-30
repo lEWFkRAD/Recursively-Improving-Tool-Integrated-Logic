@@ -1,0 +1,1128 @@
+--- /home/user/model-tests/basalt-inkling-20261121/backup-tir-v3-20261130/calc.py	2026-11-29 21:40:36.439024448 -0500
++++ /home/user/model-tests/basalt-inkling-20261121/basalt-0.5.6-32slot/serve/calc.py	2026-11-30 10:00:17.955197184 -0500
+@@ -101,6 +101,37 @@
+     "typing",
+ })
+ 
++# Additional stdlib modules allowed ONLY inside authenticated Tier 1 local read-only sandboxes.
++TIER1_RO_EXTRA_MODULES = frozenset({
++    "base64",
++    "difflib",
++    "fnmatch",
++    "hashlib",
++    "pathlib",
++    "pprint",
++    "textwrap",
++    "time",
++    "tomllib",
++})
++
++_TIER1_MUTATING_ATTRS = frozenset({
++    "write_text",
++    "write_bytes",
++    "unlink",
++    "rmdir",
++    "mkdir",
++    "rename",
++    "replace",
++    "chmod",
++    "chown",
++    "touch",
++    "symlink_to",
++    "hardlink_to",
++    "rmtree",
++    "system",
++    "popen",
++})
++
+ BLOCKED_NAMES = frozenset({
+     "__import__",
+     "breakpoint",
+@@ -137,9 +168,10 @@
+ 
+ # Persistent per-request REPL worker executed inside `python3 -I -S` with minimal env.
+ _PERSISTENT_WORKER = r"""
+-import bisect, calendar, cmath, collections, contextlib, copy, csv, dataclasses, datetime, decimal
+-import enum, fractions, functools, heapq, importlib, io, itertools, json, math, operator, os, random, re
+-import resource, socket as _priv_socket, sqlite3, statistics, string, sys, typing
++import base64, bisect, calendar, cmath, collections, contextlib, copy, csv, dataclasses, datetime, decimal
++import difflib, enum, fnmatch, fractions, functools, hashlib, heapq, importlib, io, itertools, json, math
++import operator, os, posixpath as _posixpath, pprint, random, re
++import resource, socket as _priv_socket, sqlite3, statistics, string, sys, textwrap, time, tomllib, types as _types, typing
+ 
+ _BASALT_ROOT = os.environ.get("CALC_BASALT_ROOT", "")
+ _SYMPY_SITE = os.environ.get("CALC_SYMPY_SITE", "")
+@@ -261,7 +293,123 @@
+     def ws_rg(pattern, path=".", ignore_case=False):
+         return _rpc("fs_inspect", {"op": "rg", "pattern": str(pattern), "path": str(path), "cwd": default_cwd, "ignore_case": bool(ignore_case)})
+ 
+-    return ws_read, ws_ls, ws_rg
++    def ws_json(path):
++        return json.loads(ws_read(path))
++
++    def ws_csv(path, max_rows=500):
++        txt = ws_read(path)
++        reader = csv.DictReader(io.StringIO(txt))
++        out = []
++        cap = max(1, min(2000, int(max_rows)))
++        for idx, row in enumerate(reader):
++            if idx >= cap:
++                break
++            out.append(dict(row))
++        return out
++
++    def ws_sqlite(db_path, sql, params=None, max_rows=200):
++        raw = _rpc("ws_sqlite", {
++            "path": str(db_path),
++            "cwd": default_cwd,
++            "sql": str(sql),
++            "params": list(params) if params is not None else [],
++            "max_rows": max(1, min(200, int(max_rows))),
++        })
++        return json.loads(raw)
++
++    def ws_open(path, mode="r", encoding="utf-8", errors="replace", **kwargs):
++        m = str(mode or "r").strip()
++        if any(ch in m for ch in ("w", "a", "x", "+")) or m not in ("r", "rt", "tr", "rb", "br"):
++            raise PermissionError(f"read-only TIR sandbox: open mode {mode!r} is not allowed")
++        txt = ws_read(str(path))
++        if "b" in m:
++            return io.BytesIO(txt.encode(encoding or "utf-8", errors=errors or "replace"))
++        return io.StringIO(txt)
++
++    class _RoPath:
++        def __init__(self, *parts):
++            p = _posixpath.join(*(str(x) for x in parts)) if parts else "."
++            self._p = p
++
++        def __str__(self):
++            return self._p
++
++        def __repr__(self):
++            return f"Path({self._p!r})"
++
++        def __truediv__(self, other):
++            return _RoPath(_posixpath.join(self._p, str(other)))
++
++        def __eq__(self, other):
++            return str(self) == str(other)
++
++        def __hash__(self):
++            return hash(self._p)
++
++        @property
++        def name(self):
++            return _posixpath.basename(self._p.rstrip("/"))
++
++        @property
++        def stem(self):
++            n = self.name
++            i = n.rfind(".")
++            return n[:i] if i > 0 else n
++
++        @property
++        def suffix(self):
++            n = self.name
++            i = n.rfind(".")
++            return n[i:] if i > 0 else ""
++
++        @property
++        def parent(self):
++            return _RoPath(_posixpath.dirname(self._p.rstrip("/")) or ".")
++
++        @property
++        def parts(self):
++            return tuple(x for x in self._p.split("/") if x)
++
++        def as_posix(self):
++            return self._p
++
++        def _stat_info(self):
++            try:
++                return json.loads(_rpc("ws_stat", {"path": self._p, "cwd": default_cwd}))
++            except Exception:
++                return {"exists": False, "is_file": False, "is_dir": False, "size": 0}
++
++        def exists(self):
++            return bool(self._stat_info().get("exists"))
++
++        def is_file(self):
++            return bool(self._stat_info().get("is_file"))
++
++        def is_dir(self):
++            return bool(self._stat_info().get("is_dir"))
++
++        def read_text(self, encoding="utf-8", errors="replace"):
++            return ws_read(self._p)
++
++        def read_bytes(self):
++            return ws_read(self._p).encode("utf-8", errors="replace")
++
++        def open(self, mode="r", encoding="utf-8", errors="replace"):
++            return ws_open(self._p, mode=mode, encoding=encoding, errors=errors)
++
++        def glob(self, pattern):
++            raw = _rpc("fs_inspect", {"op": "find", "path": self._p, "glob": str(pattern), "cwd": default_cwd, "max_depth": 4})
++            hits = []
++            for ln in raw.splitlines()[1:]:
++                s = ln.strip()
++                if s and not s.startswith("(") and not s.startswith("..."):
++                    hits.append(self / s)
++            return hits
++
++        def rglob(self, pattern):
++            return self.glob(pattern)
++
++    return ws_read, ws_ls, ws_rg, ws_json, ws_csv, ws_sqlite, ws_open, _RoPath
+ 
+ def _mem_sql(sql, tables=None):
+     con = sqlite3.connect(":memory:")
+@@ -445,10 +593,37 @@
+ }
+ 
+ if _TIR_WORKER_SOCK:
+-    _ws_read, _ws_ls, _ws_rg = _make_ws_helpers(_TIR_WORKER_SOCK, _TIR_CWD)
++    _ws_read, _ws_ls, _ws_rg, _ws_json, _ws_csv, _ws_sqlite, _ws_open, _RoPath = _make_ws_helpers(_TIR_WORKER_SOCK, _TIR_CWD)
+     _NS["ws_read"] = _ws_read
+     _NS["ws_ls"] = _ws_ls
+     _NS["ws_rg"] = _ws_rg
++    _NS["ws_json"] = _ws_json
++    _NS["ws_csv"] = _ws_csv
++    _NS["ws_sqlite"] = _ws_sqlite
++    _NS["ws_open"] = _ws_open
++    _NS["Path"] = _RoPath
++    def _safe_type(obj):
++        return type(obj)
++
++    _SAFE_BUILTINS["open"] = _ws_open
++    _SAFE_BUILTINS["type"] = _safe_type
++    _SAFE_BUILTINS["PermissionError"] = PermissionError
++    _SAFE_BUILTINS["FileNotFoundError"] = FileNotFoundError
++    _ro_pathlib = _types.ModuleType("pathlib")
++    _ro_pathlib.Path = _RoPath
++    _ro_pathlib.PosixPath = _RoPath
++    _ro_pathlib.PurePosixPath = _RoPath
++    _ALLOWED_STD.update({
++        "base64": base64,
++        "difflib": difflib,
++        "fnmatch": fnmatch,
++        "hashlib": hashlib,
++        "pathlib": _ro_pathlib,
++        "pprint": pprint,
++        "textwrap": textwrap,
++        "time": time,
++        "tomllib": tomllib,
++    })
+ 
+ for raw_line in sys.stdin:
+     raw_line = raw_line.strip()
+@@ -494,9 +669,11 @@
+     return m.group(1).strip() if m else s
+ 
+ 
+-def _validate_and_prepare(code: str) -> tuple[str | None, str | None]:
++def _validate_and_prepare(code: str, *, allow_tier1_ro: bool = False) -> tuple[str | None, str | None]:
+     """Validate `code` against the AST sandbox allowlist and auto-print a trailing expression.
+     Returns `(prepared_source, error_message)` — exactly one is non-None.
++    When `allow_tier1_ro=True` (authenticated local Tier 1 ONLY), read-only `open`, `pathlib.Path`,
++    and safe read-only stdlib data modules are permitted; any mutating call is rejected so Hermes handles it.
+     """
+     src = _strip_fences(code)
+     if not src:
+@@ -508,24 +685,48 @@
+     except SyntaxError as exc:
+         return None, f"ERROR: SyntaxError: {exc.msg} (line {exc.lineno})"
+ 
++    allowed_mods = (ALLOWED_MODULES | TIER1_RO_EXTRA_MODULES) if allow_tier1_ro else ALLOWED_MODULES
++    blocked_names = (BLOCKED_NAMES - {"open", "type"}) if allow_tier1_ro else BLOCKED_NAMES
++
+     for node in ast.walk(tree):
+         if isinstance(node, ast.Import):
+             for alias in node.names:
+                 root = alias.name.split(".")[0]
+-                if root not in ALLOWED_MODULES:
++                if root not in allowed_mods:
+                     return None, f"ERROR: import of {alias.name!r} is not allowed"
+         elif isinstance(node, ast.ImportFrom):
+             root = (node.module or "").split(".")[0]
+-            if node.level != 0 or root not in ALLOWED_MODULES:
++            if node.level != 0 or root not in allowed_mods:
+                 return None, f"ERROR: import from {node.module!r} is not allowed"
+         elif isinstance(node, ast.Attribute):
+             # Allow normal private fields like `self._lots` for class self-testing,
+             # while strictly blocking ALL dunder attribute escapes (`__class__`, `__globals__`, etc.).
+             if node.attr.startswith("__"):
+                 return None, f"ERROR: attribute access {node.attr!r} is not allowed"
++            if allow_tier1_ro and node.attr in _TIER1_MUTATING_ATTRS:
++                return None, f"ERROR: mutating attribute {node.attr!r} is not allowed in read-only sandbox"
+         elif isinstance(node, ast.Name):
+-            if node.id in BLOCKED_NAMES or (node.id.startswith("__") and node.id.endswith("__")):
++            if node.id in blocked_names or (node.id.startswith("__") and node.id.endswith("__")):
+                 return None, f"ERROR: name {node.id!r} is not allowed"
++        elif allow_tier1_ro and isinstance(node, ast.Call):
++            fn = node.func
++            if isinstance(fn, ast.Name) and fn.id == "type":
++                if len(node.args) != 1 or node.keywords:
++                    return None, "ERROR: only 1-argument type(x) is allowed in read-only sandbox"
++            is_open = (isinstance(fn, ast.Name) and fn.id == "open") or (isinstance(fn, ast.Attribute) and fn.attr == "open")
++            if is_open:
++                mode_node = None
++                if len(node.args) >= 2:
++                    mode_node = node.args[1]
++                for kw in node.keywords:
++                    if kw.arg == "mode":
++                        mode_node = kw.value
++                if mode_node is not None:
++                    if not (isinstance(mode_node, ast.Constant) and isinstance(mode_node.value, str)):
++                        return None, "ERROR: dynamic open() mode is not allowed in read-only sandbox"
++                    mval = mode_node.value.strip()
++                    if any(ch in mval for ch in ("w", "a", "x", "+")) or mval not in ("r", "rt", "tr", "rb", "br"):
++                        return None, f"ERROR: write mode {mval!r} is not allowed in read-only sandbox"
+ 
+     # Auto-print final bare expression (REPL ergonomics), unless it's already a print(...) call.
+     if tree.body and isinstance(tree.body[-1], ast.Expr):
+@@ -618,7 +819,7 @@
+     def run(self, code: str, *, timeout_s: float | None = None) -> tuple[str, float]:
+         t0 = time.perf_counter()
+         limit = self.timeout_s if timeout_s is None else timeout_s
+-        prepared, err = _validate_and_prepare(code)
++        prepared, err = _validate_and_prepare(code, allow_tier1_ro=bool(self._worker_socket))
+         if err is not None:
+             return err, (time.perf_counter() - t0) * 1000.0
+         assert prepared is not None
+--- /home/user/model-tests/basalt-inkling-20261121/backup-tir-v3-20261130/tir_worker.py	2026-11-29 22:58:09.794130990 -0500
++++ /home/user/model-tests/basalt-inkling-20261121/basalt-0.5.6-32slot/serve/tir_worker.py	2026-11-30 09:56:32.600169869 -0500
+@@ -64,10 +64,14 @@
+         *,
+         hermes_dir: Path | None = None,
+         sidecar_url: str | None = None,
++        hindsight_url: str | None = None,
++        hindsight_bank: str = "hermes",
+     ):
+         self.policy = policy or TirPolicy()
+         self.hermes_dir = Path(os.path.realpath(str(hermes_dir or (Path.home() / ".hermes"))))
+         self.sidecar_url = (sidecar_url or "").rstrip("/")
++        self.hindsight_url = (hindsight_url or "").rstrip("/")
++        self.hindsight_bank = (hindsight_bank or "hermes").strip() or "hermes"
+         self.shadows = ShadowWorkspaceManager(self.policy)
+ 
+     def dispatch(self, method: str, params: dict[str, Any] | None) -> str:
+@@ -82,6 +86,10 @@
+             out = self.sys_probe(p)
+         elif method == "ws_read":
+             out = self.ws_read(p)
++        elif method == "ws_stat":
++            out = self.ws_stat(p)
++        elif method == "ws_sqlite":
++            out = self.ws_sqlite(p)
+         elif method == "sandbox_patch":
+             out = self.shadows.sandbox_patch(p)
+         elif method == "sandbox_test":
+@@ -493,12 +501,70 @@
+             text += f"\n... [truncated at {max_bytes} bytes]"
+         return text
+ 
++    def ws_stat(self, params: dict[str, Any]) -> str:
++        """Read-only stat check for Tier 1 sandbox Path shim."""
++        try:
++            target = self.policy.check_path(params.get("path"), cwd=params.get("cwd"))
++            st = target.stat()
++            return json.dumps({
++                "exists": True,
++                "is_file": target.is_file(),
++                "is_dir": target.is_dir(),
++                "size": st.st_size,
++            })
++        except FileNotFoundError:
++            return json.dumps({"exists": False, "is_file": False, "is_dir": False, "size": 0})
++
++    def ws_sqlite(self, params: dict[str, Any]) -> str:
++        """Strictly read-only SQLite query against a policy-approved database file."""
++        target = self.policy.check_path(params.get("path"), cwd=params.get("cwd"))
++        if target.is_dir():
++            raise PolicyDenied(f"{target} is a directory")
++        sql = str(params.get("sql") or "").strip()
++        if not sql:
++            raise ValueError("ws_sqlite requires a non-empty SQL query")
++        # Strip trailing semicolon only; forbid multi-statement queries
++        sql_clean = sql.rstrip(";").strip()
++        if ";" in sql_clean:
++            raise PolicyDenied("multi-statement SQL is not allowed in read-only sandbox")
++        head = re.sub(r"\s+", " ", sql_clean).upper()
++        allowed_prefixes = ("SELECT ", "WITH ", "EXPLAIN ", "PRAGMA TABLE_INFO", "PRAGMA TABLE_LIST", "PRAGMA INDEX_LIST")
++        if not head.startswith(allowed_prefixes):
++            raise PolicyDenied("ws_sqlite only allows SELECT / WITH / EXPLAIN / read-only PRAGMA queries")
++        for forbidden in ("INSERT ", "UPDATE ", "DELETE ", "DROP ", "ALTER ", "CREATE ", "REPLACE ", "ATTACH ", "DETACH ", "VACUUM"):
++            if re.search(rf"\b{forbidden.strip()}\b", head):
++                raise PolicyDenied(f"mutating SQL keyword {forbidden.strip()!r} is not allowed")
++        qparams = params.get("params") or []
++        max_rows = max(1, min(200, int(params.get("max_rows") or 100)))
++        con = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=1.5)
++        try:
++            con.execute("PRAGMA query_only = ON")
++            cur = con.cursor()
++            cur.execute(sql_clean, tuple(qparams))
++            cols = [d[0] for d in (cur.description or [])]
++            rows = cur.fetchmany(max_rows + 1)
++            truncated = len(rows) > max_rows
++            rows = rows[:max_rows]
++            # Redact string cells so secrets inside any readable DB cannot leak
++            safe_rows = [
++                [redact_secrets(v) if isinstance(v, str) else v for v in r]
++                for r in rows
++            ]
++            return json.dumps({
++                "columns": cols,
++                "rows": safe_rows,
++                "truncated": truncated,
++            }, ensure_ascii=False, default=str)
++        finally:
++            con.close()
++
+     # ── 2. kb_recall ───────────────────────────────────────────────────────────
+ 
+     def kb_recall(self, params: dict[str, Any]) -> str:
+         source = str(params.get("source") or "all").strip().lower()
+         query = str(params.get("query") or "").strip()
+         name = str(params.get("name") or "").strip()
++        bank = str(params.get("bank") or self.hindsight_bank).strip() or self.hindsight_bank
+         max_results = max(1, min(12, int(params.get("limit") or 6)))
+         limit = min(int(params.get("max_chars") or self.policy.max_output_chars), self.policy.max_output_chars)
+ 
+@@ -507,12 +573,55 @@
+             sections.append(self._recall_skills(query=query, name=name, limit=max_results))
+         if source in ("memories", "all"):
+             sections.append(self._recall_memories(query=query, limit=max_results))
++        if source in ("hindsight",):
++            hs = self._recall_hindsight(query=query, bank=bank, limit=max_results)
++            if hs:
++                sections.append(hs)
++            else:
++                sections.append(self._recall_sessions(query=query, limit=max_results))
++        elif source == "all" and query and self.hindsight_url:
++            hs = self._recall_hindsight(query=query, bank=bank, limit=min(4, max_results))
++            if hs:
++                sections.append(hs)
+         if source in ("sessions", "all"):
+             sections.append(self._recall_sessions(query=query, limit=max_results))
+         if not sections:
+-            return f"ERROR: unsupported kb_recall source={source!r} (use skills, memories, sessions, all)"
++            return f"ERROR: unsupported kb_recall source={source!r} (use skills, memories, sessions, hindsight, all)"
+         return _clip("\n\n".join(s for s in sections if s), limit)
+ 
++    def _recall_hindsight(self, *, query: str, bank: str, limit: int) -> str:
++        """Query local Hindsight read-only recall API (strictly read-only, short timeout)."""
++        if not self.hindsight_url or not query:
++            return ""
++        safe_bank = re.sub(r"[^A-Za-z0-9_.-]", "", bank) or "hermes"
++        url = f"{self.hindsight_url}/v1/default/banks/{safe_bank}/memories/recall"
++        try:
++            body = json.dumps({"query": query, "max_tokens": 900}).encode("utf-8")
++            req = urllib.request.Request(
++                url,
++                data=body,
++                headers={"Content-Type": "application/json"},
++                method="POST",
++            )
++            with urllib.request.urlopen(req, timeout=0.65) as resp:
++                data = json.loads(resp.read().decode("utf-8", errors="replace"))
++        except Exception:
++            return ""
++        results = data.get("results") or []
++        if not results:
++            return f"[hindsight:{safe_bank}] no matches for {query!r}"
++        lines = []
++        for item in results[:limit]:
++            if not isinstance(item, dict):
++                continue
++            kind = str(item.get("type") or "fact")
++            txt = redact_secrets(str(item.get("text") or "").replace("\n", " ").strip())
++            if txt:
++                lines.append(f"- [{kind}] {txt[:320]}")
++        if not lines:
++            return f"[hindsight:{safe_bank}] no matches for {query!r}"
++        return f"[hindsight:{safe_bank}] top matches for {query!r}:\n" + "\n".join(lines)
++
+     def _recall_skills(self, *, query: str, name: str, limit: int) -> str:
+         skills_dir = self.hermes_dir / "skills"
+         if not skills_dir.is_dir():
+@@ -615,16 +724,33 @@
+             terms = [t for t in re.findall(r"[A-Za-z0-9_.-]{2,}", query.lower())][:5]
+             if not terms:
+                 return "[sessions] query too short"
+-            like_clause = " AND ".join("LOWER(COALESCE(m.content, '')) LIKE ?" for _ in terms)
+-            args = [f"%{t}%" for t in terms] + [limit * 3]
+-            cur.execute(
+-                f"SELECT m.session_id, COALESCE(s.title, s.display_name, ''), m.role, m.content "
+-                f"FROM messages m JOIN sessions s ON s.id = m.session_id "
+-                f"WHERE m.role IN ('user', 'assistant') AND {like_clause} "
+-                f"ORDER BY m.timestamp DESC LIMIT ?",
+-                args,
+-            )
+-            rows = cur.fetchall()
++            rows = []
++            # Fast FTS5 path when messages_fts exists; clean fallback to LIKE
++            try:
++                fts_q = " AND ".join(f'"{t}"' for t in terms)
++                cur.execute(
++                    "SELECT m.session_id, COALESCE(s.title, s.display_name, ''), m.role, m.content "
++                    "FROM messages_fts f "
++                    "JOIN messages m ON m.id = f.rowid "
++                    "JOIN sessions s ON s.id = m.session_id "
++                    "WHERE messages_fts MATCH ? AND m.role IN ('user', 'assistant') "
++                    "ORDER BY m.timestamp DESC LIMIT ?",
++                    (fts_q, limit * 3),
++                )
++                rows = cur.fetchall()
++            except sqlite3.Error:
++                rows = []
++            if not rows:
++                like_clause = " AND ".join("LOWER(COALESCE(m.content, '')) LIKE ?" for _ in terms)
++                args = [f"%{t}%" for t in terms] + [limit * 3]
++                cur.execute(
++                    f"SELECT m.session_id, COALESCE(s.title, s.display_name, ''), m.role, m.content "
++                    f"FROM messages m JOIN sessions s ON s.id = m.session_id "
++                    f"WHERE m.role IN ('user', 'assistant') AND {like_clause} "
++                    f"ORDER BY m.timestamp DESC LIMIT ?",
++                    args,
++                )
++                rows = cur.fetchall()
+             if not rows:
+                 return f"[sessions] no matches for {query!r}"
+             # Optional fast sidecar rerank if configured
+@@ -881,6 +1007,8 @@
+         allowed_roots: tuple[str, ...] | None = None,
+         hermes_dir: str | Path | None = None,
+         sidecar_url: str | None = None,
++        hindsight_url: str | None = None,
++        hindsight_bank: str = "hermes",
+     ):
+         self._proc: subprocess.Popen | None = None
+         self._lock = threading.Lock()
+@@ -889,6 +1017,8 @@
+         self._allowed_roots = allowed_roots
+         self._hermes_dir = str(hermes_dir) if hermes_dir else None
+         self._sidecar_url = sidecar_url
++        self._hindsight_url = hindsight_url
++        self._hindsight_bank = hindsight_bank
+         if socket_path:
+             self.socket_path = Path(socket_path)
+         else:
+@@ -914,6 +1044,10 @@
+                 cmd.extend(["--hermes-dir", self._hermes_dir])
+             if self._sidecar_url:
+                 cmd.extend(["--sidecar-url", self._sidecar_url])
++            if self._hindsight_url:
++                cmd.extend(["--hindsight-url", self._hindsight_url])
++            if self._hindsight_bank:
++                cmd.extend(["--hindsight-bank", self._hindsight_bank])
+             env = dict(os.environ)
+             env["PYTHONPATH"] = basalt_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+             self._proc = subprocess.Popen(
+@@ -983,10 +1117,18 @@
+     ap.add_argument("--root", action="append", dest="roots", help="Allowed workspace root (repeatable)")
+     ap.add_argument("--hermes-dir", default=None, help="Path to ~/.hermes directory for kb_recall")
+     ap.add_argument("--sidecar-url", default=None, help="Optional local reranker URL (e.g. http://127.0.0.1:8120)")
++    ap.add_argument("--hindsight-url", default=None, help="Optional local Hindsight API URL (e.g. http://127.0.0.1:9177)")
++    ap.add_argument("--hindsight-bank", default="hermes", help="Default Hindsight memory bank ID (default: hermes)")
+     args = ap.parse_args(argv)
+ 
+     policy = TirPolicy.from_roots(args.roots) if args.roots else TirPolicy()
+-    worker = TirWorker(policy, hermes_dir=Path(args.hermes_dir) if args.hermes_dir else None, sidecar_url=args.sidecar_url)
++    worker = TirWorker(
++        policy,
++        hermes_dir=Path(args.hermes_dir) if args.hermes_dir else None,
++        sidecar_url=args.sidecar_url,
++        hindsight_url=args.hindsight_url,
++        hindsight_bank=args.hindsight_bank,
++    )
+     srv = TirUnixServer(args.socket, worker)
+     srv.start()
+     try:
+--- /home/user/model-tests/basalt-inkling-20261121/backup-tir-v3-20261130/tir_kernel.py	2026-11-29 23:41:05.057690162 -0500
++++ /home/user/model-tests/basalt-inkling-20261121/basalt-0.5.6-32slot/serve/tir_kernel.py	2026-11-30 09:56:32.601148179 -0500
+@@ -25,7 +25,7 @@
+     _validate_and_prepare,
+     extract_tool_calc_code,
+ )
+-from serve.security import key_matches, loopback_peer, peer_of, remote_reason
++from serve.security import key_matches, remote_reason
+ from serve.tir_policy import PolicyDenied, TirPolicy, classify_readonly_terminal
+ 
+ TIER1_KERNEL_NAMES = frozenset({
+@@ -85,15 +85,16 @@
+ KB_RECALL_TOOL_SPEC = {
+     "name": "kb_recall",
+     "description": (
+-        "Fast (<10ms) read-only recall over local Hermes skills, memories, and past sessions. "
+-        "Use `source='skills'` (with `name` or `query`), `source='memories'`, `source='sessions'`, or `source='all'`."
++        "Fast (<15ms) read-only recall over local Hermes skills, memories, past sessions (FTS5), and Hindsight deep memory. "
++        "Use `source='skills'` (with `name` or `query`), `source='memories'`, `source='sessions'`, `source='hindsight'`, or `source='all'`."
+     ),
+     "parameters": {
+         "type": "object",
+         "properties": {
+-            "source": {"type": "string", "enum": ["skills", "memories", "sessions", "all"]},
+-            "query": {"type": "string", "description": "Keyword search query."},
++            "source": {"type": "string", "enum": ["skills", "memories", "sessions", "hindsight", "all"]},
++            "query": {"type": "string", "description": "Keyword or semantic search query."},
+             "name": {"type": "string", "description": "Exact skill name when source='skills'."},
++            "bank": {"type": "string", "description": "Optional Hindsight bank ID (default 'hermes')."},
+             "limit": {"type": "integer", "description": "Max results (default 6)."},
+         },
+         "required": ["source"],
+@@ -189,11 +190,15 @@
+ 
+ SANDBOX_DIFF_TOOL_SPEC = {
+     "name": "sandbox_diff",
+-    "description": "Return the complete unified diff of all edits made in the ephemeral shadow workspace.",
++    "description": (
++        "Return the verification badge, unified diff, and ready-to-apply single-commit patch block of all edits "
++        "made in the ephemeral shadow workspace (collapsing iterative shadow edits into one clean patch)."
++    ),
+     "parameters": {
+         "type": "object",
+         "properties": {
+             "repo": {"type": "string", "description": "Project directory path matching sandbox_patch."},
++            "format": {"type": "string", "enum": ["unified", "hermes_patch"], "description": "Output format (default unified; verified passes automatically include single-commit patch blocks)."},
+         },
+         "required": ["repo"],
+     },
+@@ -204,7 +209,8 @@
+     "description": (
+         CALC_TOOL_SPEC["description"]
+         + " Also available: `ctx_grep(pattern)` / `ctx_lines(start, end)` over the current prompt, "
+-        "and read-only workspace helpers `ws_read(path)` / `ws_ls(path)` / `ws_rg(pattern, path)`."
++        "and read-only workspace data helpers `ws_read(path)` / `ws_json(path)` / `ws_csv(path)` / "
++        "`ws_sqlite(db_path, sql)` / `ws_ls(path)` / `ws_rg(pattern, path)` plus read-only `open()` and `Path()`."
+     ),
+ }
+ 
+@@ -253,20 +259,8 @@
+     if not expected_token:
+         return False, "tier1-disabled"
+     why = remote_reason(client_address, headers)
+-    fleet_door = False
+     if why:
+-        # Fleet path (2026-11-29, Jeff's order): fleet Hermes reaches the
+-        # engine through the local door (:8010) from the tailnet, and the
+-        # door adds X-Forwarded-For, so strict loopback fails with
+-        # "forwarded". remote_reason returns "forwarded" only after its
+-        # peer checks pass, so the immediate peer is the loopback door
+-        # itself; verify that once more here, then let the 256-bit kernel
+-        # token checked below be the boundary. Every other reason refuses.
+-        if why == "forwarded":
+-            peer = peer_of(client_address)
+-            fleet_door = bool(peer) and loopback_peer(peer)
+-        if not fleet_door:
+-            return False, f"non-local:{why}"
++        return False, f"non-local:{why}"
+     given = ""
+     if headers is not None:
+         given = (headers.get("X-Basalt-Kernel-Token") or headers.get("x-basalt-kernel-token") or "").strip()
+@@ -274,7 +268,7 @@
+         return False, "missing-token"
+     if not key_matches(given, expected_token):
+         return False, "bad-token"
+-    return True, "ok-fleet-door" if fleet_door else "ok"
++    return True, "ok"
+ 
+ 
+ def build_tir_context(
+@@ -489,7 +483,16 @@
+                 "params": {"source": "skills"},
+                 "summary": "skills_list()"}
+ 
+-    if call_name in ("session_search", "hindsight_recall"):
++    if call_name == "hindsight_recall":
++        q = str(args.get("query") or args.get("q") or args.get("pattern") or "")
++        params = {"source": "hindsight", "query": q, "limit": int(args.get("limit") or 6)}
++        if args.get("bank"):
++            params["bank"] = str(args.get("bank"))
++        return {"action": "tier1_worker", "name": call_name, "method": "kb_recall",
++                "params": params,
++                "summary": f"hindsight_recall({q[:50]})"}
++
++    if call_name == "session_search":
+         q = str(args.get("query") or args.get("q") or args.get("pattern") or "")
+         return {"action": "tier1_worker", "name": call_name, "method": "kb_recall",
+                 "params": {"source": "sessions", "query": q, "limit": int(args.get("limit") or 6)},
+@@ -522,10 +525,11 @@
+         code = str(args.get("code") or args.get("script") or "").strip()
+         if not code:
+             return None
+-        # Only intercept if it passes the strict pure-Python read-only AST allowlist
+-        prepared, err = _validate_and_prepare(code)
++        # Intercept strictly read-only Python data/analysis scripts (including RO open/Path/ws_json/ws_csv/ws_sqlite).
++        # Any write mode, mutating Path op, subprocess, or network import returns None -> passes through to Hermes.
++        prepared, err = _validate_and_prepare(code, allow_tier1_ro=True)
+         if err is not None or prepared is None:
+-            return None  # Needs real filesystem/network/subprocess → pass through to Hermes
++            return None
+         return {
+             "action": "tier1_calc",
+             "name": call_name,
+--- /home/user/model-tests/basalt-inkling-20261121/backup-tir-v3-20261130/tir_shadow.py	2026-11-29 22:57:39.885870958 -0500
++++ /home/user/model-tests/basalt-inkling-20261121/basalt-0.5.6-32slot/serve/tir_shadow.py	2026-11-30 09:56:32.601960753 -0500
+@@ -14,6 +14,7 @@
+ from __future__ import annotations
+ 
+ import difflib
++import json
+ import os
+ import re
+ import resource
+@@ -149,6 +150,8 @@
+                 "orig_root": orig_root,
+                 "originals": originals,
+                 "copied_files": copied_files,
++                "last_test_passed": None,
++                "last_test_summary": "",
+                 "touched": time.monotonic(),
+             }
+             self._entries[key] = entry
+@@ -224,6 +227,9 @@
+ 
+         target.parent.mkdir(parents=True, exist_ok=True)
+         target.write_text(after, encoding="utf-8")
++        # Invalidate any prior test pass whenever shadow code changes again
++        entry["last_test_passed"] = None
++        entry["last_test_summary"] = ""
+         diff_lines = list(difflib.unified_diff(
+             before.splitlines(keepends=True),
+             after.splitlines(keepends=True),
+@@ -234,12 +240,38 @@
+         diff_txt = "".join(diff_lines) or "(no diff — content unchanged)"
+         return redact_secrets(f"SHADOW PATCH OK (real disk untouched) — {rel_str}:\n{diff_txt[:2800]}")
+ 
++    @staticmethod
++    def _minimal_hermes_patch(abs_path: str, orig_txt: str, cur_txt: str) -> dict[str, str]:
++        """Collapse arbitrary multi-step edits into one minimal contiguous old_string -> new_string patch."""
++        orig_lines = orig_txt.splitlines(keepends=True)
++        cur_lines = cur_txt.splitlines(keepends=True)
++        if not orig_lines:
++            return {"tool": "write_file", "path": abs_path, "content": cur_txt}
++        sm = difflib.SequenceMatcher(None, orig_lines, cur_lines)
++        opcodes = [op for op in sm.get_opcodes() if op[0] != "equal"]
++        if not opcodes:
++            return {"tool": "patch", "path": abs_path, "old_string": "", "new_string": ""}
++        i1 = max(0, opcodes[0][1] - 1)
++        i2 = min(len(orig_lines), opcodes[-1][2] + 1)
++        j1 = max(0, opcodes[0][3] - 1)
++        j2 = min(len(cur_lines), opcodes[-1][4] + 1)
++        old_s = "".join(orig_lines[i1:i2])
++        new_s = "".join(cur_lines[j1:j2])
++        # Guarantee unique match in original file; widen if duplicated
++        if orig_txt.count(old_s) != 1:
++            old_s = orig_txt
++            new_s = cur_txt
++        return {"tool": "patch", "path": abs_path, "old_string": old_s, "new_string": new_s}
++
+     def sandbox_diff(self, params: dict[str, Any]) -> str:
+         sid = str(params.get("session_id") or "default")
+         repo = params.get("repo") or params.get("path")
++        fmt = str(params.get("format") or "unified").strip().lower()
+         entry = self._ensure_shadow(sid, repo, params.get("cwd"))
+         shadow_root: Path = entry["shadow_root"]
++        orig_root: Path = entry["orig_root"]
+         diffs: list[str] = []
++        commit_patches: list[dict[str, str]] = []
+         for rel_str, orig_txt in sorted(entry["originals"].items()):
+             cur_p = shadow_root / rel_str
+             cur_txt = cur_p.read_text(encoding="utf-8", errors="replace") if cur_p.exists() else ""
+@@ -251,9 +283,24 @@
+                     tofile=f"b/{rel_str}",
+                     n=3,
+                 ))
++                commit_patches.append(
++                    self._minimal_hermes_patch(str(orig_root / rel_str), orig_txt, cur_txt)
++                )
+         if not diffs:
+             return "(no shadow modifications yet)"
+-        return redact_secrets("".join(diffs)[:3800])
++        verified = entry.get("last_test_passed") is True
++        badge = (
++            f"SHADOW DIFF [VERIFIED PASS: {entry.get('last_test_summary') or 'sandbox_test'}]"
++            if verified
++            else "SHADOW DIFF [UNVERIFIED — run sandbox_test before committing]"
++        )
++        if fmt == "hermes_patch":
++            payload = json.dumps({"verified": verified, "patches": commit_patches}, indent=2, ensure_ascii=False)
++            return redact_secrets(f"{badge}\n{payload}"[:3800])
++        out = f"{badge}\n" + "".join(diffs)
++        if verified and commit_patches:
++            out += "\n--- READY-TO-COMMIT SINGLE-SHOT PATCHES ---\n" + json.dumps(commit_patches, indent=2, ensure_ascii=False)
++        return redact_secrets(out[:3800])
+ 
+     def sandbox_test(self, params: dict[str, Any]) -> str:
+         sid = str(params.get("session_id") or "default")
+@@ -320,5 +367,9 @@
+         combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+         combined = redact_secrets(combined)
+         if proc.returncode == 0:
++            entry["last_test_passed"] = True
++            entry["last_test_summary"] = f"{runner}" + (f" {target}" if target else "")
+             return f"PASS (exit=0, shadow workspace):\n{combined[-2400:]}"
++        entry["last_test_passed"] = False
++        entry["last_test_summary"] = f"{runner} exit={proc.returncode}"
+         return f"ERROR: FAIL (exit={proc.returncode}, shadow workspace):\n{combined[-2400:]}"
+--- /home/user/model-tests/basalt-inkling-20261121/backup-tir-v3-20261130/service.py	2026-11-29 22:58:22.316239191 -0500
++++ /home/user/model-tests/basalt-inkling-20261121/basalt-0.5.6-32slot/serve/service.py	2026-11-30 09:56:32.602760324 -0500
+@@ -194,6 +194,8 @@
+         self.tir_local_mode: str = "both"                # off | kernel | intercept | both
+         self.tir_max_calls: int = 16
+         self.tir_kv_rollback: bool = True                # auto-rewind failed speculative TIR branches in KV
++        self.tir_kv_fold: bool = True                    # auto-fold older TIR hops in KV on deep multi-hop turns
++        self.tir_kv_fold_trigger_tokens: int = 1200      # min older-hop token count before folding into digest
+         self.tir_policy: TirPolicy = TirPolicy()
+         self.tir_worker = None                           # optional isolated TirWorkerClient
+         self.anthropic_think_unasked = True               # "anthropic_thinking": "on_request" -> False
+@@ -1640,6 +1642,9 @@
+                     pass_has_passthrough = False
+                     calc_limit_warned = False
+                     kv_rollbacks = 0
++                    kv_folds = 0
++                    tir_base_prompt = prompt
++                    tir_hops: list[dict] = []
+                     shadow_session_id = f"req-{id(st)}-{int(time.time() * 1000)}"
+                     used_shadow = False
+                     calc_session: CalcSession | None = None
+@@ -2021,6 +2026,13 @@
+                                 tail = ""
+                                 # Rewind: drop `seg` from the live KV sequence, keep only `prompt + tombstone`!
+                                 prompt = prompt + extra
++                                tir_hops.append({
++                                    "seg": [],
++                                    "extra": list(extra),
++                                    "summary": f"rollback({executed_items[0][0]})",
++                                    "preview": executed_items[0][2].replace("\n", " ")[:140],
++                                    "tokens": len(extra),
++                                })
+                                 continue
+ 
+                             extra = self.tok.encode("".join(tool_blocks), parse_special=True)
+@@ -2034,6 +2046,65 @@
+                             parser = self.dialect.parser(thinking, tools, stream_tools=True)
+                             tail = ""
+                             prompt = prompt + seg + extra
++                            hop_summary = "; ".join(f"{cn}:{sm[:45]}" for cn, sm, _ in executed_items)
++                            hop_preview = "; ".join(co.replace("\n", " ")[:140] for _, _, co in executed_items)
++                            tir_hops.append({
++                                "seg": list(seg),
++                                "extra": list(extra),
++                                "summary": hop_summary,
++                                "preview": hop_preview,
++                                "tokens": len(seg) + len(extra),
++                            })
++                            # In-KV Context Folding: on deep multi-hop TIR turns (>=4 hops), compress older hops
++                            # (keeping the 2 most recent hops verbatim) into a compact digest to save KV & prevent compaction.
++                            if (
++                                self.tir_kv_fold
++                                and tir_ctx.kv_rollback
++                                and not calc_limit_warned
++                                and kv_folds < 2
++                                and len(tir_hops) >= 4
++                            ):
++                                older = tir_hops[:-2]
++                                recent = tir_hops[-2:]
++                                older_toks = sum(h["tokens"] for h in older)
++                                if older_toks >= self.tir_kv_fold_trigger_tokens:
++                                    fold_lines = [
++                                        f"- Hop {idx + 1} ({h['summary']}): {h['preview']}"
++                                        for idx, h in enumerate(older)
++                                    ]
++                                    fold_body = (
++                                        f"[KV-FOLDED {len(older)} earlier TIR hops ({older_toks} tok -> compact digest); "
++                                        f"most recent 2 hops kept verbatim]\n" + "\n".join(fold_lines)
++                                    )
++                                    fold_extra = self.tok.encode(
++                                        format_inkling2_tool_result("tir_kv_fold", fold_body),
++                                        parse_special=True,
++                                    )
++                                    if len(fold_extra) + 32 < older_toks:
++                                        recent_toks: list[int] = []
++                                        for h in recent:
++                                            recent_toks.extend(h["seg"])
++                                            recent_toks.extend(h["extra"])
++                                        saved_toks = older_toks - len(fold_extra)
++                                        prompt = tir_base_prompt + fold_extra + recent_toks
++                                        tir_hops = [
++                                            {
++                                                "seg": [],
++                                                "extra": list(fold_extra),
++                                                "summary": f"folded({len(older)} hops)",
++                                                "preview": fold_body.replace("\n", " ")[:140],
++                                                "tokens": len(fold_extra),
++                                            }
++                                        ] + recent
++                                        kv_folds += 1
++                                        yield "event", Event(
++                                            "reasoning",
++                                            f"\n[tir:kv-fold] compressed {len(older)} older TIR hops ({older_toks} -> {len(fold_extra)} tok, saved {saved_toks} tok)\n",
++                                        )
++                                        print(
++                                            f"[server] KV fold #{kv_folds}: compressed {len(older)} older TIR hops ({older_toks} -> {len(fold_extra)} tok, saved {saved_toks} tok)",
++                                            flush=True,
++                                        )
+                             continue
+                         # budget reached, mid-thought calc, or turn ended in thinking: inject tokens and continue;
+                         # the next prompt extends this one, so the engine keeps its prefix
+--- /home/user/model-tests/basalt-inkling-20261121/backup-tir-v3-20261130/config.py	2026-11-29 21:46:48.222502295 -0500
++++ /home/user/model-tests/basalt-inkling-20261121/basalt-0.5.6-32slot/serve/config.py	2026-11-30 09:56:32.603612487 -0500
+@@ -666,4 +666,8 @@
+                     help="maximum Tier 1 TIR executions per request (default 16)")
+     ap.add_argument("--tir-sidecar-url", default=None, metavar="URL",
+                     help="optional local reranker sidecar URL for kb_recall (e.g. http://127.0.0.1:8120)")
++    ap.add_argument("--tir-hindsight-url", default=None, metavar="URL",
++                    help="optional local Hindsight read-only recall API URL (e.g. http://127.0.0.1:9177)")
++    ap.add_argument("--tir-hindsight-bank", default="hermes", metavar="BANK",
++                    help="default Hindsight memory bank ID for kb_recall (default: hermes)")
+     return ap
+--- /home/user/model-tests/basalt-inkling-20261121/backup-tir-v3-20261130/server.py	2026-11-29 21:41:19.560153442 -0500
++++ /home/user/model-tests/basalt-inkling-20261121/basalt-0.5.6-32slot/serve/server.py	2026-11-30 09:56:32.604370556 -0500
+@@ -322,6 +322,8 @@
+             auto_spawn=not bool(getattr(a, "tir_worker_socket", None)),
+             allowed_roots=tuple(str(r) for r in svc.tir_policy.allowed_roots),
+             sidecar_url=getattr(a, "tir_sidecar_url", None),
++            hindsight_url=getattr(a, "tir_hindsight_url", None),
++            hindsight_bank=getattr(a, "tir_hindsight_bank", "hermes") or "hermes",
+         )
+     svc.gpu_indices = gpus_in_play(cfg, engine_args(cfg) if not a.mock_engine else [])   # the cards /metrics reads
+     svc.gpu_index = svc.gpu_indices[0]
+--- /home/user/model-tests/basalt-inkling-20261121/backup-tir-v3-20261130/tests/test_tir_kernel.py	2026-11-29 22:58:40.830398471 -0500
++++ /home/user/model-tests/basalt-inkling-20261121/basalt-0.5.6-32slot/serve/tests/test_tir_kernel.py	2026-11-30 10:00:17.956315734 -0500
+@@ -659,6 +659,234 @@
+         )
+         self.assertIn("POLICY_DENIED", out_deny)
+ 
++    def test_v4_execute_code_ro_data_sandbox_and_write_passthrough(self):
++        import sqlite3
++        # Create sample JSON, CSV, and SQLite DB inside allowed root
++        (self.root / "data.json").write_text(json.dumps({"items": [10, 20, 30]}), encoding="utf-8")
++        (self.root / "items.csv").write_text("name,price\nalpha,12\nbeta,18\n", encoding="utf-8")
++        db_path = self.root / "sample.db"
++        con = sqlite3.connect(db_path)
++        con.execute("CREATE TABLE metrics (k TEXT, v INT)")
++        con.executemany("INSERT INTO metrics VALUES (?, ?)", [("a", 7), ("b", 13)])
++        con.commit()
++        con.close()
++
++        hermes_tools = [
++            {"name": "execute_code", "description": "Run Python", "parameters": {"type": "object", "properties": {"code": {"type": "string"}}}},
++        ]
++        # Pass 1: Read-only execute_code using open(), type(), Path().read_text(), ws_csv(), ws_sqlite() -> INTERCEPTED!
++        ro_code = (
++            "import json\n"
++            "from pathlib import Path\n"
++            "j = json.load(open('data.json'))\n"
++            "assert type(j) is dict\n"
++            "c = ws_csv('items.csv')\n"
++            "p = Path('src/bug.py').read_text().strip()\n"
++            "q = ws_sqlite('sample.db', 'SELECT SUM(v) FROM metrics')['rows'][0][0]\n"
++            "print(sum(j['items']), sum(int(r['price']) for r in c), p, q)"
++        )
++        # Pass 2: Mutating execute_code (open(..., 'w')) -> MUST PASS THROUGH to Hermes!
++        rw_code = "with open('out.txt', 'w') as f:\n    f.write('real disk')\n"
++        passes = [
++            '<|message_model|><|content_thinking|>Analyze data in RO sandbox<|end_message|>'
++            f'<|message_model|>execute_code<|content_invoke_tool_json|>{json.dumps({"name": "execute_code", "args": {"code": ro_code}})}'
++            '<|end_message|><|content_model_end_sampling|>',
++            '<|message_model|><|content_thinking|>Now write out.txt via Hermes<|end_message|>'
++            f'<|message_model|>execute_code<|content_invoke_tool_json|>{json.dumps({"name": "execute_code", "args": {"code": rw_code}})}'
++            '<|end_message|><|content_model_end_sampling|>',
++        ]
++        svc, eng, _ = _make_inkling_service(passes, token=self.secret, policy=self.policy, worker=self.client)
++        req = {"model": "inkling2-mini", "messages": [{"role": "user", "content": "Analyze data then write out.txt"}]}
++        req[TIR_CTX_KEY] = build_tir_context(
++            ("127.0.0.1", 40000),
++            _hdrs({"X-Basalt-Kernel-Token": self.secret, "X-Basalt-TIR": "intercept", "X-Basalt-Cwd": str(self.root)}),
++            expected_token=self.secret,
++            policy=self.policy,
++            messages=req["messages"],
++        )
++        ids, thinking, max_new = svc.prepare(req["messages"], hermes_tools, {}, 1024, req=req)
++        events = [ev for kind, ev in svc.run(ids, thinking, hermes_tools, max_new, req, threading.Event()) if kind == "event"]
++        self.assertEqual(len(eng.prompts), 2)
++        # Pass 2 saw the exact computed results from JSON (60), CSV (30), Path (VALUE = 42), SQLite (20)!
++        self.assertIn("60 30 VALUE = 42 20", eng.prompts[1])
++        # Only the mutating execute_code passed through to Hermes!
++        tcs = [e.call for e in events if e.kind == "tool_call"]
++        self.assertEqual(len(tcs), 1)
++        self.assertEqual(tcs[0].name, "execute_code")
++        self.assertIn("open('out.txt', 'w')", str(tcs[0].arguments))
++        self.assertFalse((self.root / "out.txt").exists())
++
++        # Secret file access via open('.env') and mutating SQLite MUST still be hard-blocked!
++        t1_sess = CalcSession(worker_socket=str(self.sock_path), cwd=str(self.root))
++        try:
++            out_env, _ = t1_sess.run("open('.env').read()")
++            self.assertIn("POLICY_DENIED", out_env)
++            out_sql, _ = t1_sess.run("ws_sqlite('sample.db', 'DROP TABLE metrics')")
++            self.assertIn("POLICY_DENIED", out_sql)
++        finally:
++            t1_sess.close()
++
++        # Tier 0 (public/cloud) MUST STILL hard-block open() and pathlib!
++        t0_sess = CalcSession()
++        try:
++            out_t0, _ = t0_sess.run("open('data.json').read()")
++            self.assertIn("not allowed", out_t0)
++            out_t0p, _ = t0_sess.run("import pathlib")
++            self.assertIn("not allowed", out_t0p)
++        finally:
++            t0_sess.close()
++
++    def test_v4_hindsight_kb_recall_and_hermes_intercept(self):
++        from http.server import BaseHTTPRequestHandler, HTTPServer
++
++        class MockHindsight(BaseHTTPRequestHandler):
++            def log_message(self, *args):
++                pass
++
++            def do_POST(self):
++                length = int(self.headers.get("Content-Length") or 0)
++                body = json.loads(self.rfile.read(length).decode("utf-8"))
++                resp = {
++                    "results": [
++                        {
++                            "id": "obs-1",
++                            "type": "observation",
++                            "text": f"Hindsight recall for {body.get('query')}: Basalt TIR v4 active; token sk-123456789012345678901234",
++                        }
++                    ]
++                }
++                raw = json.dumps(resp).encode("utf-8")
++                self.send_response(200)
++                self.send_header("Content-Type", "application/json")
++                self.send_header("Content-Length", str(len(raw)))
++                self.end_headers()
++                self.wfile.write(raw)
++
++        hs_srv = HTTPServer(("127.0.0.1", 0), MockHindsight)
++        hs_port = hs_srv.server_address[1]
++        hs_thread = threading.Thread(target=hs_srv.serve_forever, daemon=True)
++        hs_thread.start()
++        try:
++            hs_sock = Path(self.tmp.name) / "hs_worker.sock"
++            hs_worker = TirWorker(
++                self.policy,
++                hermes_dir=self.root / ".hermes",
++                hindsight_url=f"http://127.0.0.1:{hs_port}",
++                hindsight_bank="hermes",
++            )
++            hs_unix = TirUnixServer(hs_sock, hs_worker)
++            hs_unix.start()
++            try:
++                hs_client = TirWorkerClient(socket_path=hs_sock)
++                out, _ = hs_client.call("kb_recall", {"source": "hindsight", "query": "Basalt TIR"})
++                self.assertIn("[hindsight:hermes]", out)
++                self.assertIn("Basalt TIR v4 active", out)
++                self.assertNotIn("sk-123456789012345678901234", out)
++                self.assertIn("[REDACTED_SECRET]", out)
++
++                # Verify Hermes `hindsight_recall` tool is transparently intercepted!
++                hermes_tools = [
++                    {"name": "hindsight_recall", "description": "Recall memory", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}}},
++                ]
++                passes = [
++                    '<|message_model|><|content_thinking|>Recall via Hindsight<|end_message|>'
++                    '<|message_model|>hindsight_recall<|content_invoke_tool_json|>'
++                    '{"name":"hindsight_recall","args":{"query":"Basalt TIR"}}'
++                    '<|end_message|><|content_model_end_sampling|>',
++                    '<|message_model|><|content_thinking|>Got it<|end_message|>'
++                    '<|message_model|><|content_text|>TIR v4 is active.<|end_message|><|content_model_end_sampling|>',
++                ]
++                svc, eng, _ = _make_inkling_service(passes, token=self.secret, policy=self.policy, worker=hs_client)
++                req = {"model": "inkling2-mini", "messages": [{"role": "user", "content": "Check Hindsight"}]}
++                req[TIR_CTX_KEY] = build_tir_context(
++                    ("127.0.0.1", 40000),
++                    _hdrs({"X-Basalt-Kernel-Token": self.secret, "X-Basalt-TIR": "intercept", "X-Basalt-Cwd": str(self.root)}),
++                    expected_token=self.secret,
++                    policy=self.policy,
++                    messages=req["messages"],
++                )
++                ids, thinking, max_new = svc.prepare(req["messages"], hermes_tools, {}, 1024, req=req)
++                events = [ev for kind, ev in svc.run(ids, thinking, hermes_tools, max_new, req, threading.Event()) if kind == "event"]
++                self.assertEqual(len(eng.prompts), 2)
++                self.assertIn("Basalt TIR v4 active", eng.prompts[1])
++                self.assertEqual([e for e in events if e.kind == "tool_call"], [])
++            finally:
++                hs_unix.stop()
++        finally:
++            hs_srv.shutdown()
++            hs_srv.server_close()
++
++    def test_v4_shadow_verified_single_commit_diff(self):
++        proj = self.root / "proj_commit"
++        proj.mkdir()
++        (proj / "math_mod.py").write_text("HEADER = 1\ndef triple(x):\n    return x * 2\nFOOTER = 9\n", encoding="utf-8")
++        (proj / "test_math_mod.py").write_text(
++            "import unittest\nfrom math_mod import triple\n"
++            "class T(unittest.TestCase):\n    def test_t(self):\n        self.assertEqual(triple(5), 15)\n",
++            encoding="utf-8",
++        )
++        sid = "commit-test"
++        # Edit 1 (still wrong) -> diff must say UNVERIFIED
++        self.client.call("sandbox_patch", {"session_id": sid, "repo": str(proj), "file_path": "math_mod.py", "old_text": "return x * 2", "new_text": "return x * 4"})
++        d1, _ = self.client.call("sandbox_diff", {"session_id": sid, "repo": str(proj)})
++        self.assertIn("UNVERIFIED", d1)
++        # Edit 2 (fixed) + unittest PASS -> diff must say VERIFIED PASS and collapse 2 edits into 1 minimal patch!
++        self.client.call("sandbox_patch", {"session_id": sid, "repo": str(proj), "file_path": "math_mod.py", "old_text": "return x * 4", "new_text": "return x * 3"})
++        t_out, _ = self.client.call("sandbox_test", {"session_id": sid, "repo": str(proj), "runner": "unittest", "target": "test_math_mod"})
++        self.assertIn("PASS (exit=0", t_out)
++        d2, _ = self.client.call("sandbox_diff", {"session_id": sid, "repo": str(proj)})
++        self.assertIn("VERIFIED PASS", d2)
++        self.assertIn("READY-TO-COMMIT SINGLE-SHOT PATCHES", d2)
++        self.assertIn("return x * 2", d2)
++        self.assertIn("return x * 3", d2)
++        self.assertNotIn("return x * 4", d2)
++        self.client.call("shadow_cleanup", {"session_id": sid})
++
++    def test_v4_in_kv_context_folding_compresses_older_hops(self):
++        # 4 big TIR hops -> after hop 4, hops 1 & 2 fold into a compact digest while hops 3 & 4 stay verbatim!
++        pad1 = "HOP1_VERBOSE_DETAIL " * 25
++        pad2 = "HOP2_VERBOSE_DETAIL " * 25
++        passes = [
++            f'<|message_model|><|content_thinking|>{pad1}<|end_message|>'
++            '<|message_model|>python_calc<|content_invoke_tool_json|>{"name":"python_calc","args":{"code":"10 + 1"}}'
++            '<|end_message|><|content_model_end_sampling|>',
++            f'<|message_model|><|content_thinking|>{pad2}<|end_message|>'
++            '<|message_model|>python_calc<|content_invoke_tool_json|>{"name":"python_calc","args":{"code":"20 + 2"}}'
++            '<|end_message|><|content_model_end_sampling|>',
++            '<|message_model|><|content_thinking|>HOP3_KEEP_VERBATIM<|end_message|>'
++            '<|message_model|>python_calc<|content_invoke_tool_json|>{"name":"python_calc","args":{"code":"30 + 3"}}'
++            '<|end_message|><|content_model_end_sampling|>',
++            '<|message_model|><|content_thinking|>HOP4_KEEP_VERBATIM<|end_message|>'
++            '<|message_model|>python_calc<|content_invoke_tool_json|>{"name":"python_calc","args":{"code":"40 + 4"}}'
++            '<|end_message|><|content_model_end_sampling|>',
++            '<|message_model|><|content_thinking|>All 4 hops done<|end_message|>'
++            '<|message_model|><|content_text|>Sum verified.<|end_message|><|content_model_end_sampling|>',
++        ]
++        svc, eng, _ = _make_inkling_service(passes, token=self.secret, policy=self.policy, worker=self.client)
++        svc.tir_kv_fold_trigger_tokens = 200
++        req = {"model": "inkling2-mini", "messages": [{"role": "user", "content": "Run 4 hops"}]}
++        req[TIR_CTX_KEY] = build_tir_context(
++            ("127.0.0.1", 40000),
++            _hdrs({"X-Basalt-Kernel-Token": self.secret, "X-Basalt-TIR": "kernel", "X-Basalt-Cwd": str(self.root)}),
++            expected_token=self.secret,
++            policy=self.policy,
++            messages=req["messages"],
++        )
++        ids, thinking, max_new = svc.prepare(req["messages"], [], {}, 4096, req=req)
++        events = [ev for kind, ev in svc.run(ids, thinking, [], max_new, req, threading.Event()) if kind == "event"]
++        self.assertEqual(len(eng.prompts), 5)
++        # Pass 5 prompt MUST be shorter than Pass 4 prompt (net KV savings!)
++        self.assertLess(len(eng.prompts[4]), len(eng.prompts[3]))
++        # Verbose Hop 1 & Hop 2 raw thoughts were folded out!
++        self.assertNotIn("HOP1_VERBOSE_DETAIL", eng.prompts[4])
++        self.assertNotIn("HOP2_VERBOSE_DETAIL", eng.prompts[4])
++        # Compact fold digest WAS injected, and recent Hop 3 & Hop 4 stayed 100% verbatim!
++        self.assertIn("[KV-FOLDED 2 earlier TIR hops", eng.prompts[4])
++        self.assertIn("HOP3_KEEP_VERBATIM", eng.prompts[4])
++        self.assertIn("HOP4_KEEP_VERBATIM", eng.prompts[4])
++        reasoning = "".join(e.text for e in events if e.kind == "reasoning")
++        self.assertIn("[tir:kv-fold]", reasoning)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
