@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" font-family="monospace">
+  <defs>
+    <radialGradient id="bg" cx="30%" cy="20%" r="90%">
+      <stop offset="0%" stop-color="#11151f"/>
+      <stop offset="55%" stop-color="#090b10"/>
+      <stop offset="100%" stop-color="#05060a"/>
+    </radialGradient>
+    <linearGradient id="membrane" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#73daca"/>
+      <stop offset="100%" stop-color="#7aa2f7"/>
+    </linearGradient>
+    <radialGradient id="core" cx="50%" cy="45%" r="60%">
+      <stop offset="0%" stop-color="#ffd9a0"/>
+      <stop offset="45%" stop-color="#e0af68"/>
+      <stop offset="100%" stop-color="#7a4a1f"/>
+    </radialGradient>
+    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="14" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1600" height="900" fill="url(#bg)"/>
+
+  <!-- circuit traces -->
+  <g stroke="#1c2433" stroke-width="2" fill="none" opacity="0.9">
+    <path d="M0 220 H420 L520 320 H700"/>
+    <path d="M0 620 H360 L460 520 H660"/>
+    <path d="M1600 200 H1180 L1060 320 H900"/>
+    <path d="M1600 640 H1240 L1080 540 H920"/>
+    <path d="M820 0 V160"/>
+    <path d="M400 900 V760 H620"/>
+    <path d="M1250 900 V740 H1030"/>
+  </g>
+  <g fill="#2a3648">
+    <circle cx="420" cy="220" r="5"/><circle cx="700" cy="320" r="5"/>
+    <circle cx="360" cy="620" r="5"/><circle cx="660" cy="520" r="5"/>
+    <circle cx="1180" cy="200" r="5"/><circle cx="900" cy="320" r="5"/>
+    <circle cx="1240" cy="640" r="5"/><circle cx="920" cy="540" r="5"/>
+  </g>
+
+  <!-- membrane shield -->
+  <g filter="url(#glow)">
+    <path d="M800 130 C 1050 130 1230 300 1230 470 C 1230 660 1030 780 800 780 C 570 780 370 660 370 470 C 370 300 550 130 800 130 Z"
+          fill="rgba(115,218,202,0.05)" stroke="url(#membrane)" stroke-width="10" opacity="0.95"/>
+    <path d="M800 175 C 1015 175 1180 320 1180 465 C 1180 635 1000 735 800 735 C 600 735 420 635 420 465 C 420 320 585 175 800 175 Z"
+          fill="none" stroke="rgba(122,162,247,0.35)" stroke-width="3" stroke-dasharray="14 10"/>
+  </g>
+
+  <!-- agent core -->
+  <g filter="url(#glow)">
+    <circle cx="800" cy="455" r="120" fill="url(#core)" opacity="0.95"/>
+    <circle cx="800" cy="455" r="120" fill="none" stroke="#ffe9c4" stroke-width="3" opacity="0.8"/>
+  </g>
+  <!-- core inner terminal glyph -->
+  <g stroke="#3a2410" stroke-width="9" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M740 420 L790 455 L740 490"/>
+    <line x1="810" y1="505" x2="868" y2="505"/>
+  </g>
+
+  <!-- orbiting nodes -->
+  <g filter="url(#glow)">
+    <circle cx="620" cy="300" r="16" fill="#73daca"/>
+    <circle cx="1000" cy="300" r="16" fill="#7aa2f7"/>
+    <circle cx="800" cy="220" r="12" fill="#e0af68"/>
+  </g>
+  <g stroke="rgba(115,218,202,0.35)" stroke-width="2" fill="none">
+    <path d="M620 300 Q800 200 1000 300"/>
+  </g>
+
+  <!-- title -->
+  <text x="800" y="795" text-anchor="middle" font-size="24" fill="#b7c2d4" letter-spacing="1">A lightweight, auditable Rust harness for reliable agents</text>
+  <text x="800" y="850" text-anchor="middle" font-size="58" font-weight="bold" fill="#eef2f7" letter-spacing="6">MODESTY</text>
+  <text x="800" y="60" text-anchor="middle" font-size="20" fill="#73daca" letter-spacing="4">RUST AGENT HARNESS</text>
+</svg>

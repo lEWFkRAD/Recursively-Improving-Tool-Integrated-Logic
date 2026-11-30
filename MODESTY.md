@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/hero-modesty.svg" alt="Modesty hero" width="100%"/></p>
+
 # Modesty
 
 **Modesty** is a lightweight, fast Rust agent harness purpose-built around **Inkling-2-Mini**, **Basalt Engine**, **TIR Kernel v4 (`X-Basalt-TIR: kernel_merge`)**, and **Surgical MoE RSI**.
