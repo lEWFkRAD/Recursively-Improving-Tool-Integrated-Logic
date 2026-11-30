@@ -8,12 +8,12 @@ let busy = false;
 let frameSeq = 0;
 
 const VIEW_TITLES = {
-  chat: 'TERMINAL // DIRECT ACCESS',
-  gateways: 'COMMS // GATEWAYS',
-  approvals: 'CASPER-3 // DECISION VOTE',
-  rsi: 'MELCHIOR-1 // RSI TELEMETRY',
-  audit: 'RECORD // AUDIT LOG',
-  plugins: 'CASPER-3 // PLUGINS & VAULT',
+  chat: 'Chat',
+  gateways: 'Gateways',
+  approvals: 'Approvals',
+  rsi: 'RSI Loop',
+  audit: 'Audit Log',
+  plugins: 'Vault & MCP',
 };
 
 function escHtml(s) {
@@ -368,12 +368,27 @@ async function init() {
 
   const themeSel = $('#theme-select');
   if (themeSel) {
-    const savedTheme = localStorage.getItem('modesty_theme') || 'magi';
+    const rawTheme = localStorage.getItem('modesty_theme') || 'tactical';
+    const savedTheme = ['tactical', 'fireside', 'matcha', 'twilight'].includes(rawTheme)
+      ? rawTheme
+      : 'tactical';
     applyTheme(savedTheme);
     themeSel.value = savedTheme;
     themeSel.onchange = () => {
       applyTheme(themeSel.value);
       localStorage.setItem('modesty_theme', themeSel.value);
+    };
+  }
+
+  const sbToggle = $('#sidebar-toggle');
+  const sidebar = $('#sidebar');
+  if (sbToggle && sidebar) {
+    if (localStorage.getItem('modesty_sidebar_collapsed') === '1') {
+      sidebar.classList.add('collapsed');
+    }
+    sbToggle.onclick = () => {
+      const collapsed = sidebar.classList.toggle('collapsed');
+      localStorage.setItem('modesty_sidebar_collapsed', collapsed ? '1' : '0');
     };
   }
 
@@ -418,8 +433,8 @@ let pendingCount = 0;
 let autoApproveEnabled = false;
 
 function applyTheme(name) {
-  const valid = ['magi', 'fireside', 'matcha', 'twilight'];
-  const t = valid.includes(name) ? name : 'magi';
+  const valid = ['tactical', 'fireside', 'matcha', 'twilight'];
+  const t = valid.includes(name) ? name : 'tactical';
   document.body.dataset.theme = t;
 }
 
@@ -427,7 +442,7 @@ function renderAutoExecBtn() {
   const btn = $('#auto-exec-btn');
   if (!btn) return;
   btn.classList.toggle('on', autoApproveEnabled);
-  btn.textContent = autoApproveEnabled ? 'AUTO-EXEC: ON' : 'AUTO-EXEC: OFF';
+  btn.textContent = autoApproveEnabled ? 'Auto: On' : 'Auto: Off';
 }
 
 async function setAutoApprove(enabled) {
@@ -443,20 +458,16 @@ async function setAutoApprove(enabled) {
   } catch {}
 }
 
-function updateMagiState() {
+function updateSysState() {
   const mode = pendingCount > 0 ? 'alert' : busy ? 'busy' : 'normal';
-  document.body.dataset.magiState = mode;
+  document.body.dataset.sysState = mode;
   const cond = $('#condition-pill');
-  const pill = $('#magi-mode-pill');
   if (mode === 'alert') {
-    if (cond) cond.textContent = `決議 VOTE REQ (${pendingCount})`;
-    if (pill) pill.textContent = 'ALERT';
+    if (cond) cond.textContent = `Approval (${pendingCount})`;
   } else if (mode === 'busy') {
-    if (cond) cond.textContent = '演算 COMPUTING';
-    if (pill) pill.textContent = 'ACTIVE';
+    if (cond) cond.textContent = 'Working…';
   } else {
-    if (cond) cond.textContent = '状態 NORMAL';
-    if (pill) pill.textContent = 'NORMAL';
+    if (cond) cond.textContent = 'Ready';
   }
 }
 
@@ -486,7 +497,7 @@ async function pollStatus() {
     const badge = $('#approval-count');
     badge.textContent = n;
     badge.classList.toggle('hidden', n === 0);
-    updateMagiState();
+    updateSysState();
   } catch {
     $('#conn-dot').classList.remove('online');
     $('#vram-label').textContent = 'OFFLINE';
@@ -541,12 +552,16 @@ function addMessage(role, content) {
   row.className = `msg-row ${role}`;
   const tag = document.createElement('div');
   tag.className = 'msg-tag';
-  tag.textContent = role === 'user' ? 'OPERATOR // DIRECTIVE' : 'MAGI-01 // RESPONSE';
+  tag.textContent = role === 'user' ? 'You' : 'Modesty';
   row.appendChild(tag);
   const bubble = document.createElement('div');
   bubble.className = 'bubble' + (role === 'assistant' ? ' md' : '');
   if (role === 'assistant') {
-    bubble.innerHTML = renderMarkdown(content);
+    if (!content) {
+      bubble.classList.add('hidden');
+    } else {
+      bubble.innerHTML = renderMarkdown(content);
+    }
   } else {
     bubble.textContent = content;
   }
@@ -601,7 +616,7 @@ async function consumeSseStream(res, onToolExecuted) {
   // Live in-flight activity / TIR background status bar (prevents "frozen" look)
   const liveBox = document.createElement('div');
   liveBox.className = 'live-activity';
-  liveBox.innerHTML = `<div class="live-head"><span class="live-pulse"></span><span class="live-status">MAGI-01 // Connecting to Basalt TIR…</span><span class="live-elapsed">0.0s</span></div><div class="live-feed"></div>`;
+  liveBox.innerHTML = `<div class="live-head"><span class="live-pulse"></span><span class="live-status">Connecting to Basalt TIR…</span><span class="live-elapsed">0.0s</span></div><div class="live-feed"></div>`;
   row.insertBefore(liveBox, row.querySelector('.bubble'));
   const liveStatus = liveBox.querySelector('.live-status');
   const liveElapsed = liveBox.querySelector('.live-elapsed');
@@ -666,7 +681,9 @@ async function consumeSseStream(res, onToolExecuted) {
           liveStatus.textContent = hopCount > 0
             ? `✦ Streaming response (${hopCount} TIR · ${hopMs.toFixed(1)}ms)`
             : '✦ Streaming response…';
-          ensureRow().querySelector('.bubble').innerHTML = renderMarkdown(rawMarkdown, true);
+          const bub = ensureRow().querySelector('.bubble');
+          bub.classList.remove('hidden');
+          bub.innerHTML = renderMarkdown(rawMarkdown, true);
           scrollChat();
         } else if (kind === 'tir_hop') {
           hopCount += 1;
@@ -711,12 +728,14 @@ async function consumeSseStream(res, onToolExecuted) {
             tray.querySelector('.tir-details').appendChild(item);
           }
         } else if (kind === 'tool_call_pending' && ev.approval) {
-          liveStatus.textContent = `⚠ Halted for CASPER-3 authorization (${ev.approval.request?.kind || 'effect'})`;
+          liveStatus.textContent = `⚠ Waiting for approval (${ev.approval.request?.kind || 'effect'})`;
           makeApprovalCard(ev.approval, $('#chat'));
           pollStatus();
         } else if (kind === 'error') {
           rawMarkdown += `\n\n> **Error:** ${ev.message || 'unknown'}`;
-          ensureRow().querySelector('.bubble').innerHTML = renderMarkdown(rawMarkdown, false);
+          const bub = ensureRow().querySelector('.bubble');
+          bub.classList.remove('hidden');
+          bub.innerHTML = renderMarkdown(rawMarkdown, false);
         } else if (kind === 'done' && ev.trace) {
           if (ev.trace.session_id) currentSession = ev.trace.session_id;
           liveBox.remove();
@@ -765,7 +784,7 @@ function makeApprovalCard(ap, container) {
   const card = document.createElement('div');
   card.className = 'approval-card';
   const h = document.createElement('h4');
-  h.textContent = `CASPER-3 VOTE REQUIRED · ${(ap.risk || 'medium').toUpperCase()} · ${ap.request?.kind || 'effect'}`;
+  h.textContent = `Approval required · ${(ap.risk || 'medium').toUpperCase()} · ${ap.request?.kind || 'effect'}`;
   const pre = document.createElement('pre');
   pre.textContent = ap.summary || JSON.stringify(ap.request, null, 2);
   const actions = document.createElement('div');
@@ -773,13 +792,13 @@ function makeApprovalCard(ap, container) {
 
   const ok = document.createElement('button');
   ok.className = 'btn-approve';
-  ok.textContent = 'AUTHORIZE';
+  ok.textContent = 'Approve';
   const okAuto = document.createElement('button');
   okAuto.className = 'btn-primary';
-  okAuto.textContent = 'AUTH + AUTO-EXEC';
+  okAuto.textContent = 'Approve + Auto';
   const no = document.createElement('button');
   no.className = 'btn-deny';
-  no.textContent = 'ABORT';
+  no.textContent = 'Deny';
 
   const decide = async (approve, enableAuto = false) => {
     ok.disabled = true;
@@ -789,11 +808,11 @@ function makeApprovalCard(ap, container) {
       await setAutoApprove(true);
     }
     actions.textContent = approve
-      ? (enableAuto ? '⚡ AUTHORIZED + AUTO-EXEC ON — continuing…' : '⚡ AUTHORIZED — executing & continuing turn…')
-      : '✗ ABORTED — notifying model…';
+      ? (enableAuto ? '⚡ Approved + Auto mode enabled — continuing…' : '⚡ Approved — executing & continuing…')
+      : '✗ Denied — notifying model…';
     busy = true;
     $('#send').disabled = true;
-    updateMagiState();
+    updateSysState();
     try {
       const r = await fetch(`${API}/api/approvals/${ap.id}/decide-stream`, {
         method: 'POST',
@@ -803,7 +822,7 @@ function makeApprovalCard(ap, container) {
       await consumeSseStream(r, (tool, outcome) => {
         const preview = (outcome.output || outcome.status || '').trim();
         const clipped = preview.length > 260 ? preview.slice(0, 260) + '…' : preview;
-        actions.textContent = (approve ? `✓ AUTHORIZED (${tool}: ${outcome.status})` : `✗ ABORTED (${tool})`)
+        actions.textContent = (approve ? `✓ Approved (${tool}: ${outcome.status})` : `✗ Denied (${tool})`)
           + (clipped ? ` — ${clipped}` : '');
       });
     } catch (err) {
@@ -811,7 +830,7 @@ function makeApprovalCard(ap, container) {
     } finally {
       busy = false;
       $('#send').disabled = false;
-      updateMagiState();
+      updateSysState();
       pollStatus();
     }
   };
@@ -856,7 +875,7 @@ async function send() {
 
   busy = true;
   $('#send').disabled = true;
-  updateMagiState();
+  updateSysState();
 
   addMessage('user', text);
   try {
@@ -871,7 +890,7 @@ async function send() {
   } finally {
     busy = false;
     $('#send').disabled = false;
-    updateMagiState();
+    updateSysState();
     input.focus();
   }
 }

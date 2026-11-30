@@ -3,121 +3,84 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MAGI-01 // MODESTY</title>
+  <title>Modesty</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body data-magi-state="normal" data-theme="magi">
-  <div class="magi-scanlines" aria-hidden="true"></div>
+<body data-sys-state="normal" data-theme="tactical">
+  <div class="crt-scanlines" aria-hidden="true"></div>
   <div class="app">
-    <aside class="sidebar">
+    <aside class="sidebar" id="sidebar">
       <div class="brand">
         <div class="brand-left">
-          <div class="logo-mark" title="MAGI-01 MODESTY">
-            <svg viewBox="0 0 36 36" width="24" height="24" aria-hidden="true">
-              <polygon points="18,2 33,10.5 33,25.5 18,34 3,25.5 3,10.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
-              <polygon points="18,8.5 27,23.5 9,23.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
-              <circle cx="18" cy="18.5" r="2.1" fill="currentColor"/>
+          <div class="logo-mark" title="Modesty">
+            <svg viewBox="0 0 36 36" width="22" height="22" aria-hidden="true">
+              <polygon points="18,2 33,10.5 33,25.5 18,34 3,25.5 3,10.5" fill="none" stroke="currentColor" stroke-width="1.9"/>
+              <polygon points="18,9 26.5,23.5 9.5,23.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+              <circle cx="18" cy="18.5" r="2.2" fill="currentColor"/>
             </svg>
           </div>
           <div class="brand-copy">
-            <div class="brand-name">MAGI-01 <span class="brand-slash">//</span> MODESTY</div>
-            <div class="brand-sub">中央作戦司令部 · TIR v4 KERNEL</div>
+            <div class="brand-name">MODESTY</div>
+            <div class="brand-sub">Inkling-2-Mini · TIR v4</div>
           </div>
         </div>
-        <span class="status-dot" id="conn-dot" title="Basalt Neural Bus"></span>
+        <span class="status-dot" id="conn-dot" title="Basalt connection"></span>
       </div>
 
       <button class="new-chat-btn" id="new-session">
-        <span class="plus-glyph">＋</span>
-        <span>NEW DIRECTIVE</span>
-        <span class="btn-jp">新規指令</span>
+        <span class="plus-glyph">+</span>
+        <span>New Chat</span>
       </button>
 
       <nav class="nav">
         <button class="nav-item active" data-view="chat">
           <span class="nav-icon">01</span>
-          <span class="nav-lbl">TERMINAL</span>
-          <span class="nav-jp">対話</span>
+          <span class="nav-lbl">Chat</span>
         </button>
         <button class="nav-item" data-view="gateways">
           <span class="nav-icon">02</span>
-          <span class="nav-lbl">COMMS</span>
-          <span class="nav-jp">通信</span>
+          <span class="nav-lbl">Gateways</span>
           <span class="nav-badge ok hidden" id="gw-active-count">0</span>
         </button>
         <button class="nav-item" data-view="approvals">
           <span class="nav-icon">03</span>
-          <span class="nav-lbl">DECISION</span>
-          <span class="nav-jp">決議</span>
+          <span class="nav-lbl">Approvals</span>
           <span class="nav-badge warn hidden" id="approval-count">0</span>
         </button>
         <button class="nav-item" data-view="rsi">
           <span class="nav-icon">04</span>
-          <span class="nav-lbl">RSI LOOP</span>
-          <span class="nav-jp">進化</span>
+          <span class="nav-lbl">RSI Loop</span>
         </button>
         <button class="nav-item" data-view="audit">
           <span class="nav-icon">05</span>
-          <span class="nav-lbl">ARCHIVE</span>
-          <span class="nav-jp">記録</span>
+          <span class="nav-lbl">Audit Log</span>
         </button>
         <button class="nav-item" data-view="plugins">
           <span class="nav-icon">06</span>
-          <span class="nav-lbl">VAULT &amp; MCP</span>
-          <span class="nav-jp">接続</span>
+          <span class="nav-lbl">Vault &amp; MCP</span>
         </button>
       </nav>
 
       <div class="section-label">
-        <span>SESSION ARCHIVE</span>
-        <span class="sec-jp">履歴</span>
+        <span>Sessions</span>
       </div>
-      <input type="text" class="session-search" id="session-search" placeholder="Search sessions (FTS5)…" />
+      <input type="text" class="session-search" id="session-search" placeholder="Search sessions…" />
       <div class="sessions" id="sessions"></div>
 
-      <!-- Authentic MAGI 3-Brain Consensus Monolith + Segmented VRAM -->
-      <div class="gpu-card magi-triad-card">
-        <div class="triad-head">
-          <span class="triad-code">MAGI 決議系</span>
-          <span class="triad-mode" id="magi-mode-pill">NORMAL</span>
-        </div>
-        <svg class="magi-triad-svg" viewBox="0 0 230 104" aria-label="MAGI Triad: Melchior, Balthasar, Casper">
-          <!-- Interconnect bus -->
-          <polyline points="115,44 115,53 56,53 56,60" fill="none" stroke="rgba(255,148,38,0.55)" stroke-width="1.2"/>
-          <polyline points="115,44 115,53 174,53 174,60" fill="none" stroke="rgba(255,148,38,0.55)" stroke-width="1.2"/>
-          <line x1="104" y1="80" x2="126" y2="80" stroke="rgba(255,148,38,0.55)" stroke-width="1.2"/>
-          <circle cx="115" cy="53" r="2.2" fill="#ff9426"/>
-
-          <!-- BALTHASAR-2 (top center) -->
-          <g class="magi-node-group" id="node-balthasar">
-            <polygon points="73,4 157,4 166,13 166,44 64,44 64,13" class="triad-node"/>
-            <text x="115" y="20" text-anchor="middle" class="triad-lbl">BALTHASAR·2</text>
-            <text x="115" y="34" text-anchor="middle" class="triad-sub">TIR KERNEL</text>
-          </g>
-
-          <!-- MELCHIOR-1 (bottom left) -->
-          <g class="magi-node-group" id="node-melchior">
-            <polygon points="6,60 104,60 104,99 15,99 6,90" class="triad-node"/>
-            <text x="55" y="76" text-anchor="middle" class="triad-lbl">MELCHIOR·1</text>
-            <text x="55" y="90" text-anchor="middle" class="triad-sub">SURGICAL RSI</text>
-          </g>
-
-          <!-- CASPER-3 (bottom right) -->
-          <g class="magi-node-group" id="node-casper">
-            <polygon points="126,60 224,60 224,90 215,99 126,99" class="triad-node"/>
-            <text x="175" y="76" text-anchor="middle" class="triad-lbl">CASPER·3</text>
-            <text x="175" y="90" text-anchor="middle" class="triad-sub">EFFECT GATE</text>
-          </g>
-        </svg>
-
+      <!-- Compact System Telemetry Card -->
+      <div class="gpu-card">
         <div class="gpu-row">
           <span class="gpu-model" id="model-label">inkling2-mini</span>
           <span class="gpu-temp" id="temp-label">—°C</span>
         </div>
         <div class="vram-bar"><div class="vram-fill" id="vram-fill"></div></div>
         <div class="gpu-meta">
-          <span id="vram-label">LINKING…</span>
+          <span id="vram-label">Connecting…</span>
           <span id="ctx-label">256K</span>
+        </div>
+        <div class="gpu-foot">
+          <span id="tir-chip">TIR: kernel_merge</span>
+          <span id="plugins-chip">0 MCP</span>
         </div>
       </div>
     </aside>
@@ -125,26 +88,21 @@
     <main class="workspace">
       <header class="header">
         <div class="header-left">
-          <span class="nerv-tag">MAGI-01</span>
-          <div class="header-title-wrap">
-            <div class="header-title" id="header-title">TERMINAL // DIRECT ACCESS</div>
-            <div class="header-sub">特務機関 MODESTY · PRIORITY AAA · CODE 000</div>
-          </div>
+          <button class="sidebar-toggle" id="sidebar-toggle" title="Toggle sidebar">☰</button>
+          <div class="header-title" id="header-title">Chat</div>
+          <span class="condition-pill" id="condition-pill">Ready</span>
         </div>
         <div class="header-actions">
           <select class="theme-select" id="theme-select" title="Switch UI theme">
-            <option value="magi">Theme: MAGI</option>
-            <option value="fireside">Theme: Fireside (Cozy Dark)</option>
-            <option value="matcha">Theme: Matcha (Cozy Light)</option>
-            <option value="twilight">Theme: Twilight (Soft Dusk)</option>
+            <option value="tactical">Amber HUD</option>
+            <option value="fireside">Fireside</option>
+            <option value="matcha">Matcha</option>
+            <option value="twilight">Twilight</option>
           </select>
-          <span class="condition-pill" id="condition-pill">状態 NORMAL</span>
-          <button class="auto-exec-btn" id="auto-exec-btn" title="Toggle auto-approval mode (hard-deny safety rules remain active)">AUTO-EXEC: OFF</button>
-          <span class="meta-chip chip-teal" id="tir-chip">TIR: KERNEL_MERGE</span>
-          <span class="meta-chip" id="plugins-chip">0 MCP</span>
+          <button class="auto-exec-btn" id="auto-exec-btn" title="Toggle auto-approval mode (hard-deny safety rules remain active)">Auto: Off</button>
           <label class="switch-label">
             <input type="checkbox" id="show-thinking" />
-            <span>TRACE</span>
+            <span>Trace</span>
           </label>
         </div>
       </header>
@@ -159,26 +117,26 @@
               <div class="empty-frame-corner bl"></div>
               <div class="empty-frame-corner br"></div>
 
-              <div class="empty-kicker">SUPERCOMPUTER SYSTEM · 決議機関 · DIRECT NEURAL BUS</div>
-              <h1 class="eva-serif">MAGI // MODESTY</h1>
+              <div class="empty-kicker">INKLING-2-MINI · BASALT TIR v4 · KERNEL_MERGE</div>
+              <h1 class="display-serif">MODESTY</h1>
               <div class="empty-rule"></div>
-              <p>High-velocity Rust membrane for <strong>Inkling-2-Mini</strong> + <strong>Basalt TIR v4</strong>. Inspection, search, calculation, and shadow verification stay on-GPU; verified mutations, live HTML reports, and images render inline.</p>
+              <p>Fast Rust outer membrane for <strong>Inkling-2-Mini</strong>. Reads, search, calc, and shadow tests stay on-GPU; verified edits, inline HTML reports, and images render natively here.</p>
 
               <div class="starters">
                 <button class="starter" data-prompt="/preview ~/modesty/reports/modesty-vs-hermes-phase2.html">
                   <span class="st-code">RPT-02</span>
-                  <span>Render Phase 2 KV-Cache Report</span>
+                  <span>Phase 2 KV-Cache Report</span>
                 </button>
                 <button class="starter" data-prompt="/preview ~/modesty/reports/modesty-vs-hermes-part1.html">
                   <span class="st-code">RPT-01</span>
-                  <span>Render Phase 1 Benchmark Report</span>
+                  <span>Phase 1 Benchmark Report</span>
                 </button>
                 <button class="starter" data-prompt="Use fs_inspect to summarize the crates inside ~/modesty/crates.">
                   <span class="st-code">TIR-FS</span>
                   <span>Inspect ~/modesty Crates</span>
                 </button>
                 <button class="starter" data-prompt="Use sys_probe to check disk usage and GPU status on this machine.">
-                  <span class="st-code">SYS-00</span>
+                  <span class="st-code">SYS</span>
                   <span>Probe GPU &amp; System Health</span>
                 </button>
               </div>
@@ -188,13 +146,12 @@
 
         <div class="composer-wrap">
           <div class="composer">
-            <span class="composer-prompt">CMD ▸</span>
-            <textarea id="msg" rows="1" placeholder="Enter directive… (or /preview ~/path/to/report.html or image.png)"></textarea>
-            <button class="send-btn" id="send" title="Execute (Enter)">
-              <span>EXEC ▸</span>
+            <textarea id="msg" rows="1" placeholder="Message Modesty… (or /preview ~/path/to/file.html)"></textarea>
+            <button class="send-btn" id="send" title="Send (Enter)">
+              <span>Send</span>
             </button>
           </div>
-          <div class="composer-hint">ENTER EXECUTE · SHIFT+ENTER NEWLINE · /PREVIEW &lt;FILE.HTML|PNG&gt; · INLINE HTML &amp; IMAGE SANDBOX ACTIVE</div>
+          <div class="composer-hint">Enter to send · Shift+Enter newline · /preview &lt;file.html|png&gt; · Inline HTML &amp; images enabled</div>
         </div>
       </section>
 
@@ -203,32 +160,32 @@
         <div class="page-scroll">
           <div class="page-column">
             <div class="page-intro">
-              <h2 class="eva-serif">COMMS // MESSAGING GATEWAYS</h2>
-              <p>Link MAGI-01 Modesty to Telegram, Discord, or SMS (Twilio). All credentials are sealed in <code>~/.modesty/vault.enc</code> (XChaCha20-Poly1305) and scrubbed from model context.</p>
+              <h2 class="display-serif">Messaging Gateways</h2>
+              <p>Connect Modesty to Telegram, Discord, or SMS (Twilio). All tokens are sealed in <code>~/.modesty/vault.enc</code> (XChaCha20-Poly1305) and scrubbed from model context.</p>
             </div>
 
             <div class="gw-grid">
               <div class="panel-card">
                 <div class="card-head">
                   <div>
-                    <h3>TELEGRAM UPLINK</h3>
-                    <div class="card-sub">Long-polling channel with inline AUTHORIZE / ABORT buttons. Use a dedicated BotFather token separate from Hermes.</div>
+                    <h3>Telegram</h3>
+                    <div class="card-sub">Long-polling bot (auto-approval always enabled on Telegram, hard-deny safety rules enforced). Send <code>/id</code> to get your chat ID.</div>
                   </div>
-                  <span class="state-pill" id="tg-state">OFFLINE</span>
+                  <span class="state-pill" id="tg-state">Offline</span>
                 </div>
                 <div class="form-grid">
                   <label>
-                    <span>BOT TOKEN</span>
-                    <input type="password" id="tg-token" placeholder="123456:ABC-DEF… (leave blank to retain sealed token)" />
+                    <span>Bot Token</span>
+                    <input type="password" id="tg-token" placeholder="123456:ABC-DEF… (leave blank to retain saved token)" />
                   </label>
                   <label>
-                    <span>ALLOWED CHAT IDS (COMMA-SEPARATED, OPTIONAL)</span>
+                    <span>Allowed Chat IDs (comma-separated, optional)</span>
                     <input type="text" id="tg-chats" placeholder="e.g. 123456789" />
                   </label>
                 </div>
                 <div class="card-actions">
-                  <button class="btn-primary" id="tg-save">SEAL &amp; CONNECT</button>
-                  <button class="btn-ghost" id="tg-stop">DISCONNECT</button>
+                  <button class="btn-primary" id="tg-save">Save &amp; Connect</button>
+                  <button class="btn-ghost" id="tg-stop">Disconnect</button>
                   <span class="inline-msg" id="tg-msg"></span>
                 </div>
               </div>
@@ -236,28 +193,28 @@
               <div class="panel-card">
                 <div class="card-head">
                   <div>
-                    <h3>DISCORD UPLINK</h3>
+                    <h3>Discord</h3>
                     <div class="card-sub">Supports <code>!approve</code>, <code>!deny</code>, <code>!rsi</code>, <code>!good</code>, <code>!bad</code>, and <code>!new</code>.</div>
                   </div>
-                  <span class="state-pill" id="dc-state">OFFLINE</span>
+                  <span class="state-pill" id="dc-state">Offline</span>
                 </div>
                 <div class="form-grid">
                   <label>
-                    <span>BOT TOKEN</span>
-                    <input type="password" id="dc-token" placeholder="Discord bot token (leave blank to retain sealed token)" />
+                    <span>Bot Token</span>
+                    <input type="password" id="dc-token" placeholder="Discord bot token (leave blank to retain saved token)" />
                   </label>
                   <label>
-                    <span>CHANNEL IDS (COMMA-SEPARATED)</span>
+                    <span>Channel IDs (comma-separated)</span>
                     <input type="text" id="dc-channels" placeholder="e.g. 123456789012345678" />
                   </label>
                   <label>
-                    <span>ALLOWED USER IDS (OPTIONAL)</span>
+                    <span>Allowed User IDs (optional)</span>
                     <input type="text" id="dc-users" placeholder="Leave blank for any non-bot in channel" />
                   </label>
                 </div>
                 <div class="card-actions">
-                  <button class="btn-primary" id="dc-save">SEAL &amp; CONNECT</button>
-                  <button class="btn-ghost" id="dc-stop">DISCONNECT</button>
+                  <button class="btn-primary" id="dc-save">Save &amp; Connect</button>
+                  <button class="btn-ghost" id="dc-stop">Disconnect</button>
                   <span class="inline-msg" id="dc-msg"></span>
                 </div>
               </div>
@@ -265,31 +222,31 @@
               <div class="panel-card">
                 <div class="card-head">
                   <div>
-                    <h3>SMS UPLINK (TWILIO)</h3>
+                    <h3>Text Message (Twilio SMS)</h3>
                     <div class="card-sub">Route Twilio inbound Messaging webhook to <code>/api/sms/twilio</code> via Cloudflare Tunnel or Tailscale Funnel.</div>
                   </div>
-                  <span class="state-pill" id="sms-state">WEBHOOK READY</span>
+                  <span class="state-pill" id="sms-state">Webhook Ready</span>
                 </div>
                 <div class="form-grid two-col">
                   <label>
-                    <span>TWILIO ACCOUNT SID</span>
+                    <span>Twilio Account SID</span>
                     <input type="text" id="sms-sid" placeholder="ACxxxxxxxxxxxxxxxx" />
                   </label>
                   <label>
-                    <span>TWILIO AUTH TOKEN</span>
+                    <span>Twilio Auth Token</span>
                     <input type="password" id="sms-token" placeholder="Auth token" />
                   </label>
                   <label>
-                    <span>TWILIO FROM NUMBER</span>
+                    <span>Twilio From Number</span>
                     <input type="text" id="sms-from" placeholder="+15551234567" />
                   </label>
                   <label>
-                    <span>ALLOWED SENDER NUMBERS (E.164)</span>
+                    <span>Allowed Sender Numbers (E.164)</span>
                     <input type="text" id="sms-allowed" placeholder="+15559876543" />
                   </label>
                 </div>
                 <div class="card-actions">
-                  <button class="btn-primary" id="sms-save">SEAL SMS CONFIG</button>
+                  <button class="btn-primary" id="sms-save">Save SMS Settings</button>
                   <span class="inline-msg" id="sms-msg"></span>
                 </div>
               </div>
@@ -304,10 +261,10 @@
           <div class="page-column">
             <div class="page-intro row-between">
               <div>
-                <h2 class="eva-serif">CASPER-3 // DECISION VOTE QUEUE</h2>
-                <p>Shadow-verified diffs (<code>VERIFIED PASS</code>) auto-commit with backup snapshots; raw writes, mutating commands, and external transmits halt here for operator authorization.</p>
+                <h2 class="display-serif">Pending Approvals</h2>
+                <p>Shadow-verified diffs (<code>VERIFIED PASS</code>) auto-apply with backup snapshots; raw writes, mutating commands, and self-rebuilds wait here unless Auto mode is on.</p>
               </div>
-              <button class="btn-ghost" id="refresh-approvals">REFRESH</button>
+              <button class="btn-ghost" id="refresh-approvals">Refresh</button>
             </div>
             <div id="approvals-list" class="stack"></div>
           </div>
@@ -320,12 +277,12 @@
           <div class="page-column">
             <div class="page-intro row-between">
               <div>
-                <h2 class="eva-serif">MELCHIOR-1 // SURGICAL MoE RSI</h2>
+                <h2 class="display-serif">TIR + Surgical MoE RSI Loop</h2>
                 <p>Zero-PII telemetry logged every turn against pre-TIR baseline (9.9 tools/turn · p90 21).</p>
               </div>
               <div style="display:flex;gap:8px;">
-                <button class="btn-primary" id="rsi-export-btn">EXPORT &amp; DRY-RUN</button>
-                <button class="btn-ghost" id="refresh-rsi">REFRESH</button>
+                <button class="btn-primary" id="rsi-export-btn">Export &amp; Dry-Run</button>
+                <button class="btn-ghost" id="refresh-rsi">Refresh</button>
               </div>
             </div>
             <div id="rsi-export-out" class="panel-card hidden"></div>
@@ -340,10 +297,10 @@
           <div class="page-column">
             <div class="page-intro row-between">
               <div>
-                <h2 class="eva-serif">IMMUTABLE ARCHIVE // AUDIT LOG</h2>
+                <h2 class="display-serif">Audit Log</h2>
                 <p>SQLite trigger-locked against <code>UPDATE</code> and <code>DELETE</code>. All captured outputs are secret-scrubbed.</p>
               </div>
-              <button class="btn-ghost" id="refresh-audit">REFRESH</button>
+              <button class="btn-ghost" id="refresh-audit">Refresh</button>
             </div>
             <div id="audit-list" class="stack"></div>
           </div>
@@ -356,48 +313,48 @@
           <div class="page-column">
             <div class="page-intro row-between">
               <div>
-                <h2 class="eva-serif">CASPER-3 // PLUGINS &amp; SEALED VAULT</h2>
-                <p>Active MCP servers from <code>~/.modesty/plugins</code> and encrypted XChaCha20-Poly1305 secret handles (values are never displayed or sent to the model).</p>
+                <h2 class="display-serif">Vault &amp; MCP Plugins</h2>
+                <p>Active MCP servers from <code>~/.modesty/plugins</code> and encrypted XChaCha20-Poly1305 secret handles (values are never shown or exposed to the model).</p>
               </div>
-              <button class="btn-ghost" id="refresh-plugins">REFRESH</button>
+              <button class="btn-ghost" id="refresh-plugins">Refresh</button>
             </div>
 
             <div class="panel-card">
               <div class="card-head">
                 <div>
-                  <h3>SEAL NEW SECRET HANDLE</h3>
-                  <div class="card-sub">Stored encrypted in <code>~/.modesty/vault.enc</code> as <code>secret://scope/name</code>.</div>
+                  <h3>Store Secret Handle</h3>
+                  <div class="card-sub">Encrypted in <code>~/.modesty/vault.enc</code> as <code>secret://scope/name</code>.</div>
                 </div>
               </div>
               <div class="form-grid two-col">
                 <label>
-                  <span>SCOPE (e.g. telegram, github, stripe)</span>
+                  <span>Scope (e.g. telegram, github, stripe)</span>
                   <input type="text" id="sec-scope" placeholder="scope" />
                 </label>
                 <label>
-                  <span>NAME (e.g. bot_token, api_key)</span>
+                  <span>Name (e.g. bot_token, api_key)</span>
                   <input type="text" id="sec-name" placeholder="name" />
                 </label>
               </div>
               <div class="form-grid">
                 <label>
-                  <span>SECRET VALUE</span>
+                  <span>Secret Value</span>
                   <input type="password" id="sec-value" placeholder="Paste secret value…" />
                 </label>
               </div>
               <div class="card-actions">
-                <button class="btn-primary" id="sec-save">SEAL IN VAULT</button>
+                <button class="btn-primary" id="sec-save">Save Secret</button>
                 <span class="inline-msg" id="sec-msg"></span>
               </div>
             </div>
 
             <div class="panel-card">
-              <div class="card-head"><h3>SEALED SECRET HANDLES</h3></div>
+              <div class="card-head"><h3>Stored Secret Handles</h3></div>
               <div id="secrets-list" class="stack"></div>
             </div>
 
             <div class="panel-card">
-              <div class="card-head"><h3>ACTIVE MCP PLUGINS &amp; TOOLS</h3></div>
+              <div class="card-head"><h3>Active MCP Plugins &amp; Tools</h3></div>
               <div id="plugins-list" class="stack"></div>
             </div>
           </div>

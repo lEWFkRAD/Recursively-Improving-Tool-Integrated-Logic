@@ -58,7 +58,7 @@ function createWindow() {
     height: 860,
     minWidth: 960,
     minHeight: 640,
-    title: 'MAGI-01 // MODESTY — Inkling-2-Mini · Basalt TIR v4',
+    title: 'Modesty — Inkling-2-Mini · Basalt TIR v4',
     icon: path.join(__dirname, 'icon.png'),
     backgroundColor: '#060608',
     autoHideMenuBar: true,
