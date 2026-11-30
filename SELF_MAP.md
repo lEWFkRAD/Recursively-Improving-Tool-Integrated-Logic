@@ -25,7 +25,8 @@ Your complete source code lives in `/home/jeffrey-watts/modesty` (git-tracked on
 ### Runtime & Deployment
 - Persistent service: `~/.config/systemd/user/modesty.service` (`systemctl --user status|restart modesty.service`, binds `127.0.0.1:8790`).
 - Binary path: `/home/jeffrey-watts/modesty/target/release/modesty` (built offline using cached Cargo crates: `--offline`).
-- Data directory: `~/.modesty/` (`sessions.db`, `audit.db`, `rsi.db`, `vault.enc`, `master.key`, `backups/`).
+- Data directory: `~/.modesty/` (`SOUL.md`, `MEMORY.md`, `USER.md`, `config.toml`, `sessions.db`, `audit.db`, `rsi.db`, `vault.enc`, `master.key`, `backups/`, `plugins/kindle-pages.json`).
+- Memory & Devices: Hindsight API (`http://127.0.0.1:9177`, bank `hermes`, GPU `kb_recall` + `hindsight_recall`/`hindsight_retain`/`hindsight_reflect` + async post-turn retain) and Kindle Scribe Pages bridge (`http://127.0.0.1:8792`, stdio MCP `scripts/kindle_pages_mcp.py`, plus OpenAI-compatible `POST /v1/chat/completions` on `:8790`).
 
 ## Safe Self-Modification Workflow
 

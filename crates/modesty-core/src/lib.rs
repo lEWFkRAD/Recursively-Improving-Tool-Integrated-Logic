@@ -35,6 +35,20 @@ const DEFAULT_KERNEL_TOKEN_FILE: &str =
 const DEFAULT_TIR_MODE: &str = "kernel_merge";
 const DEFAULT_DATA_DIR: &str = "~/.modesty";
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8787";
+const DEFAULT_HINDSIGHT_URL: &str = "http://127.0.0.1:9177";
+const DEFAULT_HINDSIGHT_BANK: &str = "hermes";
+
+fn default_hindsight_url() -> String {
+    DEFAULT_HINDSIGHT_URL.to_string()
+}
+
+fn default_hindsight_bank() -> String {
+    DEFAULT_HINDSIGHT_BANK.to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
 
 const SYSTEM_PROMPT: &str = "You are Modesty, a self-modifiable Rust + Electron agent harness running Inkling-2-Mini on Basalt TIR v4 with `kernel_merge`. \
 Use native TIR tools (`fs_inspect`, `kb_recall`, `sys_probe`, `fork_think`, `python_calc`, `tax_lookup`, \
@@ -59,6 +73,12 @@ pub struct ModestyConfig {
     pub policy: EffectPolicy,
     #[serde(default)]
     pub auto_approve: bool,
+    #[serde(default = "default_hindsight_url")]
+    pub hindsight_url: String,
+    #[serde(default = "default_hindsight_bank")]
+    pub hindsight_bank: String,
+    #[serde(default = "default_true")]
+    pub hindsight_auto_retain: bool,
 }
 
 impl Default for ModestyConfig {
@@ -78,6 +98,9 @@ impl Default for ModestyConfig {
             system_prompt: SYSTEM_PROMPT.to_string(),
             policy: EffectPolicy::default(),
             auto_approve: false,
+            hindsight_url: default_hindsight_url(),
+            hindsight_bank: default_hindsight_bank(),
+            hindsight_auto_retain: true,
         }
     }
 }
@@ -835,6 +858,186 @@ impl BasaltClient {
 }
 
 // ---------------------------------------------------------------------------
+// Hindsight Memory Client & SOUL/MEMORY/USER Files
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct HindsightStatus {
+    pub url: String,
+    pub bank: String,
+    pub auto_retain: bool,
+    pub healthy: bool,
+    pub database: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MemorySnapshot {
+    pub soul: String,
+    pub memory: String,
+    pub user: String,
+    pub data_dir: String,
+    pub hindsight: HindsightStatus,
+}
+
+#[derive(Clone)]
+pub struct HindsightClient {
+    http: reqwest::Client,
+    pub base_url: String,
+    pub bank: String,
+    pub auto_retain: bool,
+}
+
+impl HindsightClient {
+    pub fn new(config: &ModestyConfig) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(12))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            http,
+            base_url: config.hindsight_url.trim_end_matches('/').to_string(),
+            bank: config.hindsight_bank.clone(),
+            auto_retain: config.hindsight_auto_retain,
+        }
+    }
+
+    pub async fn status(&self) -> HindsightStatus {
+        let mut st = HindsightStatus {
+            url: self.base_url.clone(),
+            bank: self.bank.clone(),
+            auto_retain: self.auto_retain,
+            healthy: false,
+            database: String::new(),
+        };
+        let url = format!("{}/health", self.base_url);
+        if let Ok(resp) = self
+            .http
+            .get(&url)
+            .timeout(std::time::Duration::from_secs(2))
+            .send()
+            .await
+        {
+            if let Ok(v) = resp.json::<Value>().await {
+                st.healthy = v.get("status").and_then(|x| x.as_str()) == Some("healthy");
+                st.database = v
+                    .get("database")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+            }
+        }
+        st
+    }
+
+    pub async fn recall(&self, query: &str, budget: &str, max_tokens: u32) -> Result<String> {
+        let url = format!(
+            "{}/v1/default/banks/{}/memories/recall",
+            self.base_url, self.bank
+        );
+        let resp = self
+            .http
+            .post(&url)
+            .json(&json!({
+                "query": query,
+                "budget": budget,
+                "max_tokens": max_tokens,
+            }))
+            .send()
+            .await
+            .context("Hindsight recall request failed")?;
+        if !resp.status().is_success() {
+            let code = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            anyhow::bail!("Hindsight recall HTTP {code}: {body}");
+        }
+        let v: Value = resp.json().await?;
+        let mut lines = Vec::new();
+        if let Some(arr) = v.get("results").and_then(|x| x.as_array()) {
+            for (i, item) in arr.iter().take(12).enumerate() {
+                let text = item.get("text").and_then(|x| x.as_str()).unwrap_or("").trim();
+                if text.is_empty() {
+                    continue;
+                }
+                let kind = item.get("type").and_then(|x| x.as_str()).unwrap_or("memory");
+                lines.push(format!("{}. [{}] {}", i + 1, kind, text));
+            }
+        }
+        if lines.is_empty() {
+            Ok("No matching Hindsight memories found.".to_string())
+        } else {
+            Ok(lines.join("\n"))
+        }
+    }
+
+    pub async fn retain(
+        &self,
+        content: &str,
+        context: Option<&str>,
+        document_id: Option<&str>,
+    ) -> Result<String> {
+        let url = format!("{}/v1/default/banks/{}/memories", self.base_url, self.bank);
+        let mut item = json!({
+            "content": content,
+            "timestamp": Utc::now().to_rfc3339(),
+            "tags": ["modesty"],
+        });
+        if let Some(ctx) = context {
+            if !ctx.trim().is_empty() {
+                item["context"] = json!(ctx.trim());
+            }
+        }
+        if let Some(doc_id) = document_id {
+            if !doc_id.trim().is_empty() {
+                item["document_id"] = json!(doc_id.trim());
+            }
+        }
+        let resp = self
+            .http
+            .post(&url)
+            .json(&json!({
+                "items": [item],
+                "async": true,
+            }))
+            .send()
+            .await
+            .context("Hindsight retain request failed")?;
+        if !resp.status().is_success() {
+            let code = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            anyhow::bail!("Hindsight retain HTTP {code}: {body}");
+        }
+        Ok(format!("Retained to Hindsight bank '{}'.", self.bank))
+    }
+
+    pub async fn reflect(&self, query: &str, budget: &str) -> Result<String> {
+        let url = format!("{}/v1/default/banks/{}/reflect", self.base_url, self.bank);
+        let resp = self
+            .http
+            .post(&url)
+            .json(&json!({
+                "query": query,
+                "budget": budget,
+            }))
+            .send()
+            .await
+            .context("Hindsight reflect request failed")?;
+        if !resp.status().is_success() {
+            let code = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            anyhow::bail!("Hindsight reflect HTTP {code}: {body}");
+        }
+        let v: Value = resp.json().await?;
+        let text = v
+            .get("text")
+            .or_else(|| v.get("answer"))
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| v.to_string());
+        Ok(text)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Runtime
 // ---------------------------------------------------------------------------
 
@@ -842,6 +1045,7 @@ pub struct ModestyRuntime {
     pub config: ModestyConfig,
     pub live_system_prompt: RwLock<String>,
     pub basalt: BasaltClient,
+    pub hindsight: HindsightClient,
     pub sessions: Arc<SessionStore>,
     pub effects: Arc<EffectEngine>,
     pub rsi: Arc<RsiStore>,
@@ -868,8 +1072,10 @@ impl ModestyRuntime {
             .unwrap_or_else(|_| RsiStore::in_memory().expect("rsi in-memory"));
         let plugins = PluginRegistry::new();
         let initial_prompt = config.system_prompt.clone();
+        let hindsight = HindsightClient::new(&config);
         let runtime = Arc::new(Self {
             basalt: BasaltClient::new(&config),
+            hindsight,
             live_system_prompt: RwLock::new(initial_prompt),
             config,
             sessions: Arc::new(store),
@@ -879,6 +1085,69 @@ impl ModestyRuntime {
             plugins: Arc::new(Mutex::new(plugins)),
         });
         Ok(runtime)
+    }
+
+    pub fn data_dir_path(&self) -> PathBuf {
+        ModestyConfig::expand_path(&self.config.data_dir)
+    }
+
+    fn read_memory_file(&self, filename: &str) -> String {
+        let path = self.data_dir_path().join(filename);
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    pub fn write_memory_file(&self, filename: &str, content: &str) -> Result<PathBuf> {
+        let allowed = matches!(filename, "SOUL.md" | "MEMORY.md" | "USER.md");
+        if !allowed {
+            anyhow::bail!("unsupported memory file: {filename} (allowed: SOUL.md, MEMORY.md, USER.md)");
+        }
+        if content.len() > 32 * 1024 {
+            anyhow::bail!("memory file exceeds 32KB limit");
+        }
+        let dir = self.data_dir_path();
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(filename);
+        std::fs::write(&path, content)?;
+        Ok(path)
+    }
+
+    pub async fn memory_snapshot(&self) -> MemorySnapshot {
+        MemorySnapshot {
+            soul: self.read_memory_file("SOUL.md"),
+            memory: self.read_memory_file("MEMORY.md"),
+            user: self.read_memory_file("USER.md"),
+            data_dir: self.data_dir_path().to_string_lossy().to_string(),
+            hindsight: self.hindsight.status().await,
+        }
+    }
+
+    /// Build the full system prompt hot-loaded with SOUL.md, USER.md, and MEMORY.md.
+    /// Kept deterministic across turns of a session to preserve Basalt's KV prefix cache.
+    pub async fn compose_system_prompt(&self) -> String {
+        let base = self.live_system_prompt.read().await.clone();
+        let mut sections = vec![base];
+        let soul = self.read_memory_file("SOUL.md");
+        if !soul.trim().is_empty() {
+            sections.push(format!("## Soul & Voice (`~/.modesty/SOUL.md`)\n{}", soul.trim()));
+        }
+        let user = self.read_memory_file("USER.md");
+        if !user.trim().is_empty() {
+            sections.push(format!("## User Profile (`~/.modesty/USER.md`)\n{}", user.trim()));
+        }
+        let memory = self.read_memory_file("MEMORY.md");
+        if !memory.trim().is_empty() {
+            sections.push(format!(
+                "## Persistent Memory (`~/.modesty/MEMORY.md`)\n{}",
+                memory.trim()
+            ));
+        }
+        sections.push(format!(
+            "## Memory & Device Integrations\n\
+             - Hindsight long-term memory is active on `{}` (bank `{}`): use Basalt native `kb_recall` or `hindsight_recall` / `hindsight_reflect` to look up past facts, and `hindsight_retain` or `memory_update` to save durable facts.\n\
+             - If `mcp__kindle-pages__*` tools are available, you can read, patch, and publish rich monochrome e-ink HTML pages and Art Studio images directly to Jeff's Kindle Scribe Live Page.",
+            self.hindsight.base_url, self.hindsight.bank
+        ));
+        sections.join("\n\n")
     }
 
     pub async fn create_session(&self) -> String {
@@ -974,6 +1243,67 @@ impl ModestyRuntime {
                             "ui_only": {"type": "boolean", "description": "Set true when only desktop/renderer/* files changed to skip Rust recompile"}
                         },
                         "required": ["commit_message"]
+                    }
+                }
+            }),
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "memory_update",
+                    "description": "Update Modesty's durable local memory files (~/.modesty/MEMORY.md, USER.md, or SOUL.md). Use append for adding a new fact or replace to rewrite cleanly. Never write raw secrets or API keys.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "file": {"type": "string", "enum": ["MEMORY.md", "USER.md", "SOUL.md"]},
+                            "mode": {"type": "string", "enum": ["append", "replace"]},
+                            "content": {"type": "string", "description": "Text to append or full replacement content"}
+                        },
+                        "required": ["file", "mode", "content"]
+                    }
+                }
+            }),
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "hindsight_recall",
+                    "description": "Search long-term memories in Hindsight (shared across Hermes and Modesty).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string"},
+                            "budget": {"type": "string", "enum": ["low", "mid", "high"]}
+                        },
+                        "required": ["query"]
+                    }
+                }
+            }),
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "hindsight_retain",
+                    "description": "Store an important fact, decision, or preference into Hindsight long-term memory.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "content": {"type": "string"},
+                            "context": {"type": "string"}
+                        },
+                        "required": ["content"]
+                    }
+                }
+            }),
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "hindsight_reflect",
+                    "description": "Synthesize a reasoned answer from Hindsight long-term memories.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string"},
+                            "budget": {"type": "string", "enum": ["low", "mid", "high"]}
+                        },
+                        "required": ["query"]
                     }
                 }
             }),
@@ -1174,7 +1504,7 @@ impl ModestyRuntime {
         let mut verified_diff_applied = false;
 
         for _round in 0..20 {
-            let sys_prompt = self.live_system_prompt.read().await.clone();
+            let sys_prompt = self.compose_system_prompt().await;
             let mut messages = vec![ChatMessage {
                 role: "system".to_string(),
                 content: sys_prompt,
@@ -1219,6 +1549,21 @@ impl ModestyRuntime {
             let mut paused_for_approval = false;
             for tc in &completion.tool_calls {
                 total_client_tools += 1;
+                if let Some(outcome) = self.try_execute_memory_tool(tc).await {
+                    let _ = tx.send(StreamEvent::ToolExecuted {
+                        tool: tc.name.clone(),
+                        outcome: outcome.clone(),
+                    });
+                    let tool_msg = ChatMessage {
+                        role: "tool".to_string(),
+                        content: outcome.output,
+                        tool_call_id: Some(tc.id.clone()),
+                        name: Some(tc.name.clone()),
+                        tool_calls: None,
+                    };
+                    self.sessions.append_message(session_id, &tool_msg).await?;
+                    continue;
+                }
                 let eff = self.tool_call_to_effect(tc);
                 let decision = match self.effects.evaluate(&eff) {
                     EffectDecision::Confirm if force_auto => EffectDecision::Auto,
@@ -1298,8 +1643,120 @@ impl ModestyRuntime {
         };
 
         self.rsi.record_turn(&trace, &redactor)?;
+        // Non-blocking async retain of completed turn to Hindsight (scrubbed of secrets).
+        if self.hindsight.auto_retain
+            && !final_content.trim().is_empty()
+            && prompt_label != "[continued after approval]"
+            && prompt_label.len() >= 8
+        {
+            let scrubbed_user = redactor.scrub(prompt_label);
+            let scrubbed_asst = redactor.scrub(&final_content);
+            let clipped_user: String = scrubbed_user.chars().take(1200).collect();
+            let clipped_asst: String = scrubbed_asst.chars().take(1800).collect();
+            let summary = format!("User: {clipped_user}\nModesty: {clipped_asst}");
+            let hs = self.hindsight.clone();
+            let doc_id = format!("modesty-session-{session_id}");
+            tokio::spawn(async move {
+                let _ = hs
+                    .retain(&summary, Some("Modesty conversation turn"), Some(&doc_id))
+                    .await;
+            });
+        }
         let _ = tx.send(StreamEvent::Done { trace: trace.clone() });
         Ok(trace)
+    }
+
+    async fn try_execute_memory_tool(&self, tc: &ToolCall) -> Option<EffectOutcome> {
+        let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+        let redactor = self.vault.read().await.redactor();
+        match tc.name.as_str() {
+            "memory_update" => {
+                let file = args.get("file").and_then(|v| v.as_str()).unwrap_or("MEMORY.md");
+                let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("append");
+                let raw_content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                let clean = redactor.scrub(raw_content);
+                let next_body = if mode == "replace" {
+                    clean
+                } else {
+                    let cur = self.read_memory_file(file);
+                    if cur.trim().is_empty() {
+                        clean
+                    } else {
+                        format!("{}\n{}\n", cur.trim_end(), clean.trim())
+                    }
+                };
+                match self.write_memory_file(file, &next_body) {
+                    Ok(p) => Some(EffectOutcome {
+                        ok: true,
+                        status: "ok".to_string(),
+                        output: format!("Updated {} ({} bytes).", p.display(), next_body.len()),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                    Err(e) => Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: e.to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                }
+            }
+            "hindsight_recall" => {
+                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                let budget = args.get("budget").and_then(|v| v.as_str()).unwrap_or("mid");
+                match self.hindsight.recall(query, budget, 1200).await {
+                    Ok(out) => Some(EffectOutcome {
+                        ok: true,
+                        status: "ok".to_string(),
+                        output: redactor.scrub(&out),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                    Err(e) => Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: e.to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                }
+            }
+            "hindsight_retain" => {
+                let raw = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                let ctx = args.get("context").and_then(|v| v.as_str());
+                let clean = redactor.scrub(raw);
+                match self.hindsight.retain(&clean, ctx, None).await {
+                    Ok(out) => Some(EffectOutcome {
+                        ok: true,
+                        status: "ok".to_string(),
+                        output: out,
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                    Err(e) => Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: e.to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                }
+            }
+            "hindsight_reflect" => {
+                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                let budget = args.get("budget").and_then(|v| v.as_str()).unwrap_or("mid");
+                match self.hindsight.reflect(query, budget).await {
+                    Ok(out) => Some(EffectOutcome {
+                        ok: true,
+                        status: "ok".to_string(),
+                        output: redactor.scrub(&out),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                    Err(e) => Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: e.to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                }
+            }
+            _ => None,
+        }
     }
 
     pub async fn decide_approval(
@@ -1443,8 +1900,12 @@ mod tests {
     #[test]
     fn builtin_tools_minimal() {
         let tools = ModestyRuntime::builtin_tool_specs();
-        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.len(), 9);
         assert!(tools.iter().any(|t| t["function"]["name"] == "self_rebuild"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "edit_file"));
+        assert!(tools.iter().any(|t| t["function"]["name"] == "memory_update"));
+        assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_recall"));
+        assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_retain"));
+        assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_reflect"));
     }
 }

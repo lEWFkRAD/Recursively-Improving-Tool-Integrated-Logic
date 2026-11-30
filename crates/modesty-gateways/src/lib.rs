@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use axum::{
     extract::{Form, Path, Query, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{
         Html, IntoResponse,
         sse::{Event, Sse},
@@ -14,7 +14,8 @@ use axum::{
     Json, Router,
 };
 use modesty_core::{
-    BasaltStatus, ChatMessage, ModestyConfig, ModestyRuntime, SessionSummary, StreamEvent,
+    BasaltStatus, ChatMessage, MemorySnapshot, ModestyConfig, ModestyRuntime, SessionSummary,
+    StreamEvent,
 };
 use modesty_effects::{AuditRecord, EffectDecision, EffectOutcome, EffectPolicy, PendingApproval};
 use modesty_rsi::{RsiScorecard, RsiTrainConfig};
@@ -444,6 +445,150 @@ async fn api_sessions(
         );
     }
     Json(rt.sessions.list_sessions().await.unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+struct MemoryUpdateReq {
+    soul: Option<String>,
+    memory: Option<String>,
+    user: Option<String>,
+}
+
+async fn api_get_memory(State(rt): State<Arc<ModestyRuntime>>) -> Json<MemorySnapshot> {
+    Json(rt.memory_snapshot().await)
+}
+
+async fn api_save_memory(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(req): Json<MemoryUpdateReq>,
+) -> Result<Json<MemorySnapshot>, (StatusCode, String)> {
+    if let Some(soul) = req.soul {
+        rt.write_memory_file("SOUL.md", &soul)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    }
+    if let Some(memory) = req.memory {
+        rt.write_memory_file("MEMORY.md", &memory)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    }
+    if let Some(user) = req.user {
+        rt.write_memory_file("USER.md", &user)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    }
+    Ok(Json(rt.memory_snapshot().await))
+}
+
+#[derive(Deserialize)]
+struct OpenAiChatMessage {
+    role: String,
+    #[serde(default)]
+    content: Value,
+}
+
+#[derive(Deserialize)]
+struct OpenAiChatReq {
+    model: Option<String>,
+    messages: Vec<OpenAiChatMessage>,
+    user: Option<String>,
+}
+
+fn openai_sessions() -> &'static TokioMutex<HashMap<String, String>> {
+    static MAP: OnceLock<TokioMutex<HashMap<String, String>>> = OnceLock::new();
+    MAP.get_or_init(|| TokioMutex::new(HashMap::new()))
+}
+
+fn extract_openai_text(content: &Value) -> String {
+    if let Some(s) = content.as_str() {
+        return s.to_string();
+    }
+    if let Some(arr) = content.as_array() {
+        let mut parts = Vec::new();
+        for item in arr {
+            if item.get("type").and_then(|v| v.as_str()) == Some("text") {
+                if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
+                    parts.push(t);
+                }
+            }
+        }
+        return parts.join("\n");
+    }
+    String::new()
+}
+
+/// OpenAI-compatible chat completions endpoint (e.g. for Kindle Scribe Pages / Notebook Bridge).
+async fn api_openai_chat_completions(
+    State(rt): State<Arc<ModestyRuntime>>,
+    headers: HeaderMap,
+    Json(req): Json<OpenAiChatReq>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let user_text = req
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| extract_openai_text(&m.content))
+        .unwrap_or_default();
+    let trimmed = user_text.trim();
+    if trimmed.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "no user message provided".into()));
+    }
+
+    let session_key = headers
+        .get("x-hermes-session-key")
+        .or_else(|| headers.get("x-modesty-session-id"))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| req.user.clone().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| "openai-default".to_string());
+
+    let sid = {
+        let mut map = openai_sessions().lock().await;
+        if let Some(existing) = map.get(&session_key) {
+            existing.clone()
+        } else {
+            let created = rt.create_session().await;
+            map.insert(session_key.clone(), created.clone());
+            created
+        }
+    };
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+    let trace = rt
+        .run_turn_auto(&sid, trimmed, tx)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let mut content = String::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let StreamEvent::ContentDelta { text } = ev {
+            content.push_str(&text);
+        }
+    }
+    let reply = if content.trim().is_empty() {
+        trace.response_preview.clone()
+    } else {
+        content
+    };
+    let model = req.model.unwrap_or_else(|| rt.config.model.clone());
+    Ok(Json(json!({
+        "id": format!("chatcmpl-{}", trace.id),
+        "object": "chat.completion",
+        "created": chrono::Utc::now().timestamp(),
+        "model": model,
+        "choices": [{
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": reply,
+            },
+            "finish_reason": "stop",
+        }],
+        "usage": {
+            "prompt_tokens": trace.prompt_tokens,
+            "completion_tokens": trace.completion_tokens,
+            "total_tokens": trace.prompt_tokens + trace.completion_tokens,
+        }
+    })))
 }
 
 async fn api_plugins(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
@@ -1276,7 +1421,9 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/approvals/:id/decide-stream", post(api_decide_stream))
         .route("/api/policy/auto-approve", post(api_set_auto_approve))
         .route("/api/settings", get(api_get_settings).post(api_save_settings))
+        .route("/api/memory", get(api_get_memory).post(api_save_memory))
         .route("/api/plugins", get(api_plugins))
+        .route("/v1/chat/completions", post(api_openai_chat_completions))
         .route("/api/secrets", get(api_secrets_list).post(api_secrets_set))
         .route("/api/secrets/:scope/:name", delete(api_secrets_delete))
         .route("/api/audit", get(api_audit))

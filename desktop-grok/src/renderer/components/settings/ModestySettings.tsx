@@ -51,6 +51,25 @@ type StatusPayload = {
   auto_approve?: boolean;
 };
 
+type MemorySnapshotPayload = {
+  soul: string;
+  memory: string;
+  user: string;
+  data_dir: string;
+  hindsight?: {
+    url: string;
+    bank: string;
+    auto_retain: boolean;
+    healthy: boolean;
+    database: string;
+  };
+};
+
+type PluginsPayload = {
+  manifests?: Array<{ name: string; description?: string; enabled?: boolean }>;
+  tools?: Array<{ plugin: string; name: string; qualified_name: string }>;
+};
+
 async function apiReq<T>(
   path: string,
   opts?: { method?: string; body?: unknown },
@@ -77,6 +96,13 @@ export function ModestySettings() {
   const [gateways, setGateways] = useState<GatewayStatus | null>(null);
   const [rsi, setRsi] = useState<RsiScorecard | null>(null);
   const [secrets, setSecrets] = useState<string[]>([]);
+  const [plugins, setPlugins] = useState<PluginsPayload | null>(null);
+  const [memSnap, setMemSnap] = useState<MemorySnapshotPayload | null>(null);
+  const [soulText, setSoulText] = useState("");
+  const [memoryText, setMemoryText] = useState("");
+  const [userText, setUserText] = useState("");
+  const [memTab, setMemTab] = useState<"soul" | "memory" | "user">("soul");
+  const [savingMem, setSavingMem] = useState(false);
 
   // Editable runtime & policy fields
   const [baseUrl, setBaseUrl] = useState("http://127.0.0.1:8010/v1");
@@ -99,13 +125,16 @@ export function ModestySettings() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [cfgRes, stRes, gwRes, secRes, rsiRes] = await Promise.all([
-        apiReq<ModestySettingsPayload>("/api/settings"),
-        apiReq<StatusPayload>("/api/status"),
-        apiReq<GatewayStatus>("/api/gateways"),
-        apiReq<{ handles?: string[] }>("/api/secrets"),
-        apiReq<RsiScorecard>("/api/rsi"),
-      ]);
+      const [cfgRes, stRes, gwRes, secRes, rsiRes, memRes, plgRes] =
+        await Promise.all([
+          apiReq<ModestySettingsPayload>("/api/settings"),
+          apiReq<StatusPayload>("/api/status"),
+          apiReq<GatewayStatus>("/api/gateways"),
+          apiReq<{ handles?: string[] }>("/api/secrets"),
+          apiReq<RsiScorecard>("/api/rsi"),
+          apiReq<MemorySnapshotPayload>("/api/memory"),
+          apiReq<PluginsPayload>("/api/plugins"),
+        ]);
       if (cfgRes.ok && cfgRes.data) {
         const c = cfgRes.data;
         setBaseUrl(c.base_url || "http://127.0.0.1:8010/v1");
@@ -126,6 +155,13 @@ export function ModestySettings() {
       if (gwRes.ok && gwRes.data) setGateways(gwRes.data);
       if (secRes.ok && secRes.data?.handles) setSecrets(secRes.data.handles);
       if (rsiRes.ok && rsiRes.data) setRsi(rsiRes.data);
+      if (memRes.ok && memRes.data) {
+        setMemSnap(memRes.data);
+        setSoulText(memRes.data.soul || "");
+        setMemoryText(memRes.data.memory || "");
+        setUserText(memRes.data.user || "");
+      }
+      if (plgRes.ok && plgRes.data) setPlugins(plgRes.data);
     } finally {
       setLoading(false);
     }
@@ -239,6 +275,27 @@ export function ModestySettings() {
     }
   }
 
+  async function saveMemoryFiles() {
+    setSavingMem(true);
+    setBanner(null);
+    try {
+      const res = await apiReq<MemorySnapshotPayload>("/api/memory", {
+        method: "POST",
+        body: { soul: soulText, memory: memoryText, user: userText },
+      });
+      if (!res.ok) {
+        setBanner({ text: res.error || "Failed to save memory files", error: true });
+      } else {
+        if (res.data) setMemSnap(res.data);
+        setBanner({
+          text: "Saved SOUL.md, MEMORY.md, and USER.md (hot-loaded on next turn).",
+        });
+      }
+    } finally {
+      setSavingMem(false);
+    }
+  }
+
   async function exportRsi() {
     setBanner(null);
     const res = await apiReq<{
@@ -296,6 +353,107 @@ export function ModestySettings() {
             </button>
           </div>
         </div>
+      </div>
+
+      <div className="modesty-settings-heading">Soul, Memory & Hindsight</div>
+      <div className="settings-card">
+        <div className="settings-row">
+          <div className="settings-row-text">
+            <div className="settings-row-label">
+              Hindsight Memory ({memSnap?.hindsight?.bank || "hermes"})
+            </div>
+            <div className="settings-row-hint">
+              {memSnap?.hindsight?.url || "http://127.0.0.1:9177"} · GPU `kb_recall` + direct recall/retain/reflect
+              {memSnap?.hindsight?.auto_retain ? " · auto-retain ON" : ""}
+            </div>
+          </div>
+          <span
+            className={`modesty-pill${memSnap?.hindsight?.healthy ? " is-ok" : ""}`}
+          >
+            {memSnap?.hindsight?.healthy ? "Connected" : "Offline"}
+          </span>
+        </div>
+
+        <div className="modesty-field-row">
+          <div className="modesty-btn-row">
+            {(
+              [
+                ["soul", "SOUL.md"],
+                ["memory", "MEMORY.md"],
+                ["user", "USER.md"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`modesty-btn${memTab === id ? " modesty-btn-primary" : ""}`}
+                onClick={() => setMemTab(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <textarea
+            className="modesty-textarea"
+            style={{ minHeight: "150px" }}
+            value={
+              memTab === "soul"
+                ? soulText
+                : memTab === "memory"
+                  ? memoryText
+                  : userText
+            }
+            onChange={(e) => {
+              const v = e.target.value;
+              if (memTab === "soul") setSoulText(v);
+              else if (memTab === "memory") setMemoryText(v);
+              else setUserText(v);
+            }}
+          />
+          <div className="settings-row" style={{ padding: 0, border: "none" }}>
+            <div className="settings-row-hint">
+              Stored in {memSnap?.data_dir || "~/.modesty"}/ and hot-loaded on every turn.
+            </div>
+            <button
+              type="button"
+              className="modesty-btn modesty-btn-primary"
+              onClick={() => void saveMemoryFiles()}
+              disabled={savingMem}
+            >
+              {savingMem ? "Saving…" : "Save Memory Files"}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="modesty-settings-heading">Connected MCP Plugins (Kindle Pages, etc.)</div>
+      <div className="settings-card">
+        {!plugins?.manifests?.length ? (
+          <div className="settings-row">
+            <div className="settings-row-hint">
+              No MCP plugins loaded from ~/.modesty/plugins/.
+            </div>
+          </div>
+        ) : (
+          plugins.manifests.map((m) => {
+            const count = (plugins.tools || []).filter(
+              (t) => t.plugin === m.name,
+            ).length;
+            return (
+              <div className="settings-row" key={m.name}>
+                <div className="settings-row-text">
+                  <div className="settings-row-label">{m.name}</div>
+                  <div className="settings-row-hint">
+                    {m.description || `${count} tool(s) active`}
+                  </div>
+                </div>
+                <span className={`modesty-pill${count > 0 ? " is-ok" : ""}`}>
+                  {count} tool{count === 1 ? "" : "s"}
+                </span>
+              </div>
+            );
+          })
+        )}
       </div>
 
       <div className="modesty-settings-heading">Approvals & Safety Policy</div>
