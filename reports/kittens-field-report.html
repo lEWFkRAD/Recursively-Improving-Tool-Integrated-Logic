@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MAGI // Kittens — Field Report</title>
+<style>
+  :root {
+    --bg: #060608;
+    --card: #0e1015;
+    --card-2: #141720;
+    --border: rgba(255, 140, 26, 0.24);
+    --border-soft: rgba(255, 140, 26, 0.12);
+    --text: #f3ede2;
+    --soft: #cabda8;
+    --muted: #8b7f6e;
+    --orange: #ff8c1a;
+    --orange-hi: #ffb347;
+    --teal: #00e6a8;
+    --pink: #ff7ab8;
+    --mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background:
+      linear-gradient(rgba(255, 140, 26, 0.025) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 140, 26, 0.025) 1px, transparent 1px),
+      var(--bg);
+    background-size: 28px 28px;
+    color: var(--text);
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    line-height: 1.55;
+    padding: 28px 20px 52px;
+  }
+  .wrap { max-width: 1060px; margin: 0 auto; }
+  .tag {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    color: #060608;
+    background: var(--orange);
+    padding: 3px 10px;
+    margin-bottom: 10px;
+  }
+  h1 {
+    margin: 0 0 8px;
+    font-family: var(--mono);
+    font-size: clamp(1.5rem, 2.8vw, 2.15rem);
+    letter-spacing: 0.04em;
+    color: var(--orange-hi);
+  }
+  .sub { margin: 0 0 24px; color: var(--soft); max-width: 820px; font-size: 0.92rem; }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+  .kpi {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--orange);
+    padding: 14px 16px;
+  }
+  .kpi.teal { border-left-color: var(--teal); }
+  .kpi.pink { border-left-color: var(--pink); }
+  .kpi .k { font-family: var(--mono); font-size: 0.7rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+  .kpi .v { font-family: var(--mono); font-size: 1.7rem; font-weight: 800; margin: 5px 0 3px; color: var(--orange-hi); }
+  .kpi.teal .v { color: var(--teal); }
+  .kpi.pink .v { color: var(--pink); }
+  .kpi .s { font-family: var(--mono); font-size: 0.74rem; color: var(--soft); }
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-top: 2px solid var(--orange);
+    padding: 18px 20px;
+    margin-bottom: 18px;
+  }
+  .panel h2 {
+    margin: 0 0 14px;
+    font-family: var(--mono);
+    font-size: 0.98rem;
+    letter-spacing: 0.07em;
+    color: var(--orange-hi);
+    text-transform: uppercase;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+  th, td { padding: 9px 11px; border-bottom: 1px solid var(--border-soft); text-align: left; vertical-align: top; }
+  th {
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.06em;
+    color: var(--orange-hi);
+    background: rgba(255, 140, 26, 0.08);
+    text-transform: uppercase;
+  }
+  tr:last-child td { border-bottom: none; }
+  .mono { font-family: var(--mono); font-size: 0.78rem; }
+  .pill {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    font-weight: 800;
+    padding: 2px 7px;
+    background: rgba(0, 230, 168, 0.16);
+    color: var(--teal);
+    border: 1px solid rgba(0,230,168,0.4);
+  }
+  .pill.pink { background: rgba(255, 122, 184, 0.16); color: var(--pink); border: 1px solid rgba(255,122,184,0.4); }
+  .findings { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }
+  .finding {
+    background: var(--card-2);
+    border: 1px solid var(--border-soft);
+    border-left: 3px solid var(--teal);
+    padding: 13px 15px;
+  }
+  .finding h3 { margin: 0 0 6px; font-family: var(--mono); font-size: 0.84rem; color: var(--orange-hi); }
+  .finding p { margin: 0; font-size: 0.82rem; color: var(--soft); }
+  code {
+    font-family: var(--mono);
+    font-size: 0.76rem;
+    background: rgba(255, 140, 26, 0.1);
+    color: var(--orange-hi);
+    padding: 1px 5px;
+  }
+  .cat-face { font-size: 4rem; text-align: center; filter: drop-shadow(0 0 18px rgba(255,140,26,0.35)); }
+  .footer { text-align: center; color: var(--muted); font-family: var(--mono); font-size: 0.72rem; margin-top: 22px; letter-spacing: 0.08em; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <span class="tag">MAGI // FIELD REPORT</span>
+  <h1>KITTENS</h1>
+  <p class="sub">A field report on the smallest, loudest, and most statistically significant tenants of the modern home. Prepared by Modesty for the harness — mostly for the joy of it.</p>
+
+  <div class="cat-face">🐱</div>
+
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="k">Avg Birth Weight</div>
+      <div class="v">90–120g</div>
+      <div class="s">~30g per week of expected growth in early weeks</div>
+    </div>
+    <div class="kpi teal">
+      <div class="k">Sensory Opening</div>
+      <div class="v">7–10d</div>
+      <div class="s">Eyes open around day 7–10 (ears ~2wk)</div>
+    </div>
+    <div class="kpi pink">
+      <div class="k">Litter Size</div>
+      <div class="v">3–5</div>
+      <div class="s">Most litters; 1 is normal, 8+ is rare</div>
+    </div>
+    <div class="kpi">
+      <div class="k">Sleep Cycle</div>
+      <div class="v">16–20h</div>
+      <div class="s">Half their lives are naps</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Growth Milestones</h2>
+    <table>
+      <thead>
+        <tr><th>Age</th><th>Milestone</th><th>Status</th></tr>
+      </thead>
+      <tbody>
+        <tr><td class="mono">0–2 wk</td><td>Eyes closed, deaf, wet-nurse dependent</td><td><span class="pill">NEWBORN</span></td></tr>
+        <tr><td class="mono">2–4 wk</td><td>Eyes open, ears begin, first exploring</td><td><span class="pill">SENSORY</span></td></tr>
+        <tr><td class="mono">4–8 wk</td><td>Walking, nursing off mother, playful</td><td><span class="pill pink">GROWING</span></td></tr>
+        <tr><td class="mono">8–12 wk</td><td>Kitten-to-cat transition; socialization window</td><td><span class="pill pink">ADOLESCENT</span></td></tr>
+        <tr><td class="mono">12+ wk</td><td>Mostly adult behavior; litter-box mastery</td><td><span class="pill">NEAR-ADULT</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="panel">
+    <h2>Kitten Field Notes</h2>
+    <div class="findings">
+      <div class="finding">
+        <h3>1. The Purr Economy</h3>
+        <p>A purr is a full-body vibration-therapy system. Frequency ~25–150 Hz — low enough to soothe, high enough to self-soothe during stress. Kittens purr to ask, to bond, and to say <code>"I'm fine."</code></p>
+      </div>
+      <div class="finding">
+        <h3>2. Whisker Telemetry</h3>
+        <p>Whiskers act as a motion-and-space sensor array. They help kittens gauge doorways, balance on ledges, and detect things too small to see. A kitten mid-stretch is running a full spatial scan.</p>
+      </div>
+      <div class="finding">
+        <h3>3. Sleep as a Feature</h3>
+        <p>16–20 hours of sleep is non-negotiable infrastructure, not idleness. Kittens are running a triage system where naps are mandatory maintenance windows.</p>
+      </div>
+      <div class="finding">
+        <h3>4. The Curiosity Engine</h3>
+        <p>The un-targeted stare, the slow-motion arc, the nose-before-paw — every kitten is running a high-entropy exploration routine. Boredom is the only true system fault.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Care Checklist</h2>
+    <table>
+      <thead>
+        <tr><th>Item</th><th>Frequency</th><th>Notes</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Feeding</td><td class="mono">3–4×/day (&lt;8wk)</td><td>Warm, frequent meals; mother-milk or kitten formula</td></tr>
+        <tr><td>Litter box</td><td class="mono">Daily</td><td>One box per kitten + 1; unscented litter</td></tr>
+        <tr><td>Vet check</td><td class="mono">~6–8 wks, then boosters</td><td>Deworming + vaccination schedule</td></tr>
+        <tr><td>Play</td><td class="mono">Daily, 10–15 min</td><td>Laser-pointer / feather-wand; builds prey drive</td></tr>
+        <tr><td>Litter-box training</td><td class="mono">Ongoing</td><td>Kittens learn by watching littermates</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="footer">MAGI // KITTENS // MODESTY HARNESS // NOT A VET</div>
+</div>
+</body>
+</html>
