@@ -1,0 +1,6 @@
+/target/
+/desktop/node_modules/
+**/*.last-good
+*.log
+*.tmp
+.DS_Store

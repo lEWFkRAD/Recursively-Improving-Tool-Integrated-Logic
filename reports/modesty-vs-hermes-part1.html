@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Modesty vs Hermes — Phase 1 Head-to-Head Benchmark</title>
+<style>
+  :root {
+    --bg: #090b10;
+    --card: #11151f;
+    --card-2: #161c2a;
+    --border: rgba(255, 255, 255, 0.085);
+    --text: #eef2f7;
+    --soft: #b7c2d4;
+    --muted: #7b889c;
+    --modesty: #73daca;
+    --modesty-2: #7aa2f7;
+    --hermes: #bb9af7;
+    --amber: #e0af68;
+    --red: #f7768e;
+    --mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: radial-gradient(circle at 20% 0%, rgba(122, 162, 247, 0.09), transparent 45%),
+                radial-gradient(circle at 85% 10%, rgba(187, 154, 247, 0.08), transparent 40%),
+                var(--bg);
+    color: var(--text);
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.55;
+    padding: 32px 20px 56px;
+  }
+  .wrap { max-width: 1040px; margin: 0 auto; }
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 0.74rem;
+    color: var(--modesty);
+    background: rgba(115, 218, 202, 0.11);
+    border: 1px solid rgba(115, 218, 202, 0.28);
+    padding: 4px 11px;
+    border-radius: 999px;
+    margin-bottom: 12px;
+  }
+  h1 {
+    margin: 0 0 8px;
+    font-size: clamp(1.7rem, 3vw, 2.35rem);
+    letter-spacing: -0.025em;
+    font-weight: 750;
+  }
+  .subtitle {
+    margin: 0 0 28px;
+    color: var(--soft);
+    font-size: 0.96rem;
+    max-width: 780px;
+  }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+    gap: 14px;
+    margin-bottom: 24px;
+  }
+  .kpi {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px 18px;
+  }
+  .kpi .label { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  .kpi .val { font-size: 1.75rem; font-weight: 760; margin: 6px 0 4px; letter-spacing: -0.02em; }
+  .kpi .sub { font-size: 0.78rem; color: var(--soft); font-family: var(--mono); }
+  .accent-m { color: var(--modesty); }
+  .accent-b { color: var(--modesty-2); }
+  .accent-h { color: var(--hermes); }
+  .accent-a { color: var(--amber); }
+
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 20px 22px;
+    margin-bottom: 20px;
+  }
+  .panel-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  .panel h2 { margin: 0; font-size: 1.12rem; font-weight: 680; letter-spacing: -0.01em; }
+  .legend { display: flex; gap: 16px; font-size: 0.8rem; color: var(--soft); align-items: center; }
+  .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-right: 6px; }
+  .dot.m { background: linear-gradient(90deg, var(--modesty), var(--modesty-2)); }
+  .dot.h { background: var(--hermes); }
+
+  .bar-group { display: flex; flex-direction: column; gap: 14px; }
+  .bar-row { display: grid; grid-template-columns: 230px 1fr 86px; align-items: center; gap: 14px; }
+  @media (max-width: 720px) { .bar-row { grid-template-columns: 1fr; gap: 6px; } }
+  .bar-title { font-size: 0.86rem; font-weight: 600; color: var(--text); }
+  .bar-tag { font-size: 0.71rem; color: var(--muted); font-family: var(--mono); display: block; margin-top: 2px; }
+  .bars { display: flex; flex-direction: column; gap: 6px; }
+  .track {
+    height: 22px;
+    background: rgba(255, 255, 255, 0.04);
+    border-radius: 6px;
+    overflow: hidden;
+    position: relative;
+  }
+  .fill {
+    height: 100%;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #090b10;
+    white-space: nowrap;
+  }
+  .fill.m { background: linear-gradient(90deg, var(--modesty), var(--modesty-2)); }
+  .fill.h { background: var(--hermes); }
+  .bar-out-label {
+    position: absolute;
+    left: calc(var(--pct) + 8px);
+    top: 50%;
+    transform: translateY(-50%);
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    color: var(--soft);
+  }
+  .speedup {
+    text-align: right;
+    font-family: var(--mono);
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: var(--modesty);
+  }
+
+  table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+  th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+  th { color: var(--muted); font-size: 0.73rem; text-transform: uppercase; letter-spacing: 0.05em; background: rgba(255,255,255,0.02); }
+  tr:last-child td { border-bottom: none; }
+  .pill {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+  .pill.pass { background: rgba(115, 218, 202, 0.16); color: var(--modesty); }
+  .pill.part1 { background: rgba(122, 162, 247, 0.16); color: var(--modesty-2); }
+  .pill.part2 { background: rgba(187, 154, 247, 0.16); color: var(--hermes); }
+  .mono { font-family: var(--mono); font-size: 0.8rem; }
+
+  .findings {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    gap: 14px;
+  }
+  .finding {
+    background: var(--card-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 15px 16px;
+  }
+  .finding h3 { margin: 0 0 6px; font-size: 0.92rem; color: var(--text); }
+  .finding p { margin: 0; font-size: 0.83rem; color: var(--soft); }
+  code {
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    background: rgba(255,255,255,0.06);
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: var(--text);
+  }
+  footer {
+    margin-top: 24px;
+    color: var(--muted);
+    font-size: 0.76rem;
+    font-family: var(--mono);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="eyebrow">HEAD-TO-HEAD BENCHMARK · INKLING-2-MINI · BASALT TIR V4 · RTX PRO 6000</div>
+  <h1>Modesty vs. Hermes — Phase 1 Benchmark Report</h1>
+  <p class="subtitle">
+    Identical prompts, identical isolated workspaces, sequential execution on the same live Basalt server
+    (<code>127.0.0.1:8010</code>, <code>inkling2-mini</code>). Compares <strong>Modesty</strong>
+    (Rust + <code>X-Basalt-TIR: kernel_merge</code>) against <strong>Hermes</strong>
+    (Python + <code>X-Basalt-TIR: intercept</code>).
+  </p>
+
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="label">Part 1 Speedup (Tasks 1–2)</div>
+      <div class="val accent-m">6.31×</div>
+      <div class="sub">Modesty 5.16s vs Hermes 32.59s</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Full Suite Speedup (Tasks 1–5)</div>
+      <div class="val accent-b">2.60×</div>
+      <div class="sub">Modesty 32.80s vs Hermes 85.29s</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Task Accuracy</div>
+      <div class="val">5/5 <span style="color:var(--muted);font-size:1rem;">tie</span></div>
+      <div class="sub">100% objective pass rate both</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Warm Resume (Task 5 T2)</div>
+      <div class="val accent-a">14.7×</div>
+      <div class="sub">1.09s (351 tok/s) vs 15.99s</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Wall-Clock Latency by Task (Lower is Faster)</h2>
+      <div class="legend">
+        <span><span class="dot m"></span>Modesty (Rust · kernel_merge)</span>
+        <span><span class="dot h"></span>Hermes (Python · intercept)</span>
+      </div>
+    </div>
+    <div class="bar-group">
+      <div class="bar-row">
+        <div>
+          <div class="bar-title">Task 1 · Primes + SHA-256</div>
+          <span class="bar-tag">PART 1 · TIR python_calc</span>
+        </div>
+        <div class="bars">
+          <div class="track"><div class="fill m" style="width:7.8%"></div><span class="bar-out-label" style="--pct:7.8%">1.95s (2 TIR · 351 tok/s)</span></div>
+          <div class="track"><div class="fill h" style="width:32.5%">8.12s</div></div>
+        </div>
+        <div class="speedup">4.16×</div>
+      </div>
+
+      <div class="bar-row">
+        <div>
+          <div class="bar-title">Task 2 · Multi-file Bug Hunt</div>
+          <span class="bar-tag">PART 1 · 5-file Python repo</span>
+        </div>
+        <div class="bars">
+          <div class="track"><div class="fill m" style="width:12.9%"></div><span class="bar-out-label" style="--pct:12.9%">3.21s (2 TIR · 403 tok/s)</span></div>
+          <div class="track"><div class="fill h" style="width:98.1%">24.47s</div></div>
+        </div>
+        <div class="speedup">7.62×</div>
+      </div>
+
+      <div class="bar-row">
+        <div>
+          <div class="bar-title">Task 3 · LRU Edit + Unittest</div>
+          <span class="bar-tag">PART 2 · Write + verify</span>
+        </div>
+        <div class="bars">
+          <div class="track"><div class="fill m" style="width:12.1%"></div><span class="bar-out-label" style="--pct:12.1%">3.01s (2 TIR + 3 effects)</span></div>
+          <div class="track"><div class="fill h" style="width:27.0%">6.74s</div></div>
+        </div>
+        <div class="speedup">2.24×</div>
+      </div>
+
+      <div class="bar-row">
+        <div>
+          <div class="bar-title">Task 4 · 2.5K Log Forensics</div>
+          <span class="bar-tag">PART 2 · JSON + p95 join (/tmp)</span>
+        </div>
+        <div class="bars">
+          <div class="track"><div class="fill m" style="width:52.9%">13.20s</div></div>
+          <div class="track"><div class="fill h" style="width:100%">24.95s</div></div>
+        </div>
+        <div class="speedup">1.89×</div>
+      </div>
+
+      <div class="bar-row">
+        <div>
+          <div class="bar-title">Task 5 · 2-Turn Session Resume</div>
+          <span class="bar-tag">PART 2 · T1 cold + T2 warm</span>
+        </div>
+        <div class="bars">
+          <div class="track"><div class="fill m" style="width:45.8%">11.43s (T1 10.34s + T2 1.09s)</div></div>
+          <div class="track"><div class="fill h" style="width:84.2%">21.01s (T1 5.02s + T2 15.99s)</div></div>
+        </div>
+        <div class="speedup">1.84×</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Detailed Telemetry &amp; Grading Matrix</h2>
+      <span class="mono" style="color:var(--muted)">Basalt :8010 · alternating run order</span>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Task</th>
+          <th>Phase</th>
+          <th>Modesty</th>
+          <th>Hermes</th>
+          <th>Modesty TIR / KV Telemetry</th>
+          <th>Grade</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. Primes + SHA-256</strong><br><span style="color:var(--muted)">77 primes, sum 338633, sha16 <code>51b3ce55a145dfec</code></span></td>
+          <td><span class="pill part1">PART 1</span></td>
+          <td class="mono accent-m">1.95s</td>
+          <td class="mono accent-h">8.12s</td>
+          <td class="mono">2 TIR (<code>python_calc</code> 43.6ms + 1.2ms) · 0 rb · 350.7 tok/s · 3,281p / 678c tok</td>
+          <td><span class="pill pass">BOTH PASS</span></td>
+        </tr>
+        <tr>
+          <td><strong>2. Multi-file Bug Hunt</strong><br><span style="color:var(--muted)"><code>discounts.py:6</code> (<code>&gt;</code> → <code>&gt;=</code>), ORD-42 = <code>487.12</code></span></td>
+          <td><span class="pill part1">PART 1</span></td>
+          <td class="mono accent-m">3.21s</td>
+          <td class="mono accent-h">24.47s</td>
+          <td class="mono">2 TIR + 3 effects · 2 rb (<code>/tmp</code>) · 402.8 tok/s · 16,517p / 1,079c tok</td>
+          <td><span class="pill pass">BOTH PASS</span></td>
+        </tr>
+        <tr>
+          <td><strong>3. Fix LRU Cache + Test</strong><br><span style="color:var(--muted)">2 bugs in <code>cache.py</code>, 4/4 unittests, test untouched</span></td>
+          <td><span class="pill part2">PART 2</span></td>
+          <td class="mono accent-m">3.01s</td>
+          <td class="mono accent-h">6.74s</td>
+          <td class="mono">2 TIR + 3 effects · 2 rb · 323.7 tok/s · 16,674p / 977c tok</td>
+          <td><span class="pill pass">BOTH PASS</span></td>
+        </tr>
+        <tr>
+          <td><strong>4. 2,500-Line Log Forensics</strong><br><span style="color:var(--muted)"><code>10.42.0.37</code> / <code>mira_canary</code> / 45 × 503 / p95 <code>758ms</code></span></td>
+          <td><span class="pill part2">PART 2</span></td>
+          <td class="mono accent-m">13.20s</td>
+          <td class="mono accent-h">24.95s</td>
+          <td class="mono">6 TIR + 7 effects · 4 rb (<code>/tmp</code>) · 389.8 tok/s · 46,447p / 3,755c tok</td>
+          <td><span class="pill pass">BOTH PASS</span></td>
+        </tr>
+        <tr>
+          <td><strong>5. 2-Turn Session Continuity</strong><br><span style="color:var(--muted)">T1 total <code>$800,000</code> · T2 diff <code>$237,500</code> (<code>29.69%</code>)</span></td>
+          <td><span class="pill part2">PART 2</span></td>
+          <td class="mono accent-m">10.34s + 1.09s</td>
+          <td class="mono accent-h">5.02s + 15.99s</td>
+          <td class="mono">T1: 12 TIR · 4 rb · <strong>KV-FOLD (-1,268 tok)</strong> · T2: 1 TIR (33.8ms) · 0 rb · 351.4 tok/s</td>
+          <td><span class="pill pass">BOTH PASS</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Key Engineering Findings</h2>
+    </div>
+    <div class="findings">
+      <div class="finding">
+        <h3>1. Rust Startup + Slim Prompt Advantage</h3>
+        <p>Modesty cold-starts in <strong>~20ms</strong> with a ~3.2K-token merged TIR prompt vs Hermes's ~1.5s Python CLI bootstrap and large multi-toolset system prompt. On pure compute (Task 1) and warm resume (Task 5 T2), Modesty finished in <strong>1.95s</strong> and <strong>1.09s</strong>.</p>
+      </div>
+      <div class="finding">
+        <h3>2. Hidden <code>/tmp</code> Penalty Exposed</h3>
+        <p>Basalt TIR's <code>fs_inspect</code> sandbox restricts reads to <code>/home/jeffrey-watts</code>. Putting Phase 1 fixtures in <code>/tmp</code> triggered 12 TIR rollbacks across Tasks 2–5 as Modesty fell back to <code>exec</code> — yet Modesty still won every task. Phase 2 fixtures will live under <code>~/modesty-bench</code> to measure native zero-rollback TIR speed.</p>
+      </div>
+      <div class="finding">
+        <h3>3. Live KV-Fold Observed</h3>
+        <p>During Task 5 Turn 1's 12-hop retry chain, Basalt automatically triggered <code>KV-FOLD (6 hops, -1,268 tok)</code> inside the KV stream, keeping Turn 2's prompt at just 3,583 tokens and enabling a <strong>1.09s</strong> warm follow-up (14.7× faster than Hermes's 15.99s resumed turn).</p>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    <span>Generated 2026-11-30 · Source: bench_results.json</span>
+    <span>Workspace: /home/jeffrey-watts/modesty · Basalt TIR v4</span>
+  </footer>
+</div>
+</body>
+</html>
