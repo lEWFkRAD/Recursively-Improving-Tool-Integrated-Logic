@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Modesty</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-sys-state="normal" data-theme="tactical">
+  <div class="crt-scanlines" aria-hidden="true"></div>
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-left">
+          <div class="logo-mark" title="Modesty">
+            <svg viewBox="0 0 36 36" width="22" height="22" aria-hidden="true">
+              <polygon points="18,2 33,10.5 33,25.5 18,34 3,25.5 3,10.5" fill="none" stroke="currentColor" stroke-width="1.9"/>
+              <polygon points="18,9 26.5,23.5 9.5,23.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+              <circle cx="18" cy="18.5" r="2.2" fill="currentColor"/>
+            </svg>
+          </div>
+          <div class="brand-copy">
+            <div class="brand-name">MODESTY</div>
+            <div class="brand-sub">Inkling-2-Mini · TIR v4</div>
+          </div>
+        </div>
+        <span class="status-dot" id="conn-dot" title="Basalt connection"></span>
+      </div>
+
+      <button class="new-chat-btn" id="new-session">
+        <span class="plus-glyph">+</span>
+        <span>New Chat</span>
+      </button>
+
+      <nav class="nav">
+        <button class="nav-item active" data-view="chat">
+          <span class="nav-icon">01</span>
+          <span class="nav-lbl">Chat</span>
+        </button>
+        <button class="nav-item" data-view="gateways">
+          <span class="nav-icon">02</span>
+          <span class="nav-lbl">Gateways</span>
+          <span class="nav-badge ok hidden" id="gw-active-count">0</span>
+        </button>
+        <button class="nav-item" data-view="approvals">
+          <span class="nav-icon">03</span>
+          <span class="nav-lbl">Approvals</span>
+          <span class="nav-badge warn hidden" id="approval-count">0</span>
+        </button>
+        <button class="nav-item" data-view="rsi">
+          <span class="nav-icon">04</span>
+          <span class="nav-lbl">RSI Loop</span>
+        </button>
+        <button class="nav-item" data-view="audit">
+          <span class="nav-icon">05</span>
+          <span class="nav-lbl">Audit Log</span>
+        </button>
+        <button class="nav-item" data-view="plugins">
+          <span class="nav-icon">06</span>
+          <span class="nav-lbl">Vault &amp; MCP</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-icon">07</span>
+          <span class="nav-lbl">Settings</span>
+        </button>
+      </nav>
+
+      <div class="section-label">
+        <span>Sessions</span>
+      </div>
+      <input type="text" class="session-search" id="session-search" placeholder="Search sessions…" />
+      <div class="sessions" id="sessions"></div>
+
+      <!-- Compact System Telemetry Card -->
+      <div class="gpu-card">
+        <div class="gpu-row">
+          <span class="gpu-model" id="model-label">inkling2-mini</span>
+          <span class="gpu-temp" id="temp-label">—°C</span>
+        </div>
+        <div class="vram-bar"><div class="vram-fill" id="vram-fill"></div></div>
+        <div class="gpu-meta">
+          <span id="vram-label">Connecting…</span>
+          <span id="ctx-label">256K</span>
+        </div>
+        <div class="gpu-foot">
+          <span id="tir-chip">TIR: kernel_merge</span>
+          <span id="plugins-chip">0 MCP</span>
+        </div>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="header">
+        <div class="header-left">
+          <button class="sidebar-toggle" id="sidebar-toggle" title="Toggle sidebar">☰</button>
+          <div class="header-title" id="header-title">Chat</div>
+          <span class="condition-pill" id="condition-pill">Ready</span>
+        </div>
+        <div class="header-actions">
+          <select class="theme-select" id="theme-select" title="Switch UI theme">
+            <option value="tactical">Amber HUD</option>
+            <option value="fireside">Fireside</option>
+            <option value="matcha">Matcha</option>
+            <option value="twilight">Twilight</option>
+          </select>
+          <button class="auto-exec-btn" id="auto-exec-btn" title="Toggle auto-approval mode (hard-deny safety rules remain active)">Auto: Off</button>
+          <label class="switch-label">
+            <input type="checkbox" id="show-thinking" />
+            <span>Trace</span>
+          </label>
+        </div>
+      </header>
+
+      <!-- CHAT -->
+      <section class="view active" id="view-chat">
+        <div class="chat-scroll" id="chat-scroll">
+          <div class="chat-column" id="chat">
+            <div class="empty-state" id="empty-state">
+              <div class="empty-frame-corner tl"></div>
+              <div class="empty-frame-corner tr"></div>
+              <div class="empty-frame-corner bl"></div>
+              <div class="empty-frame-corner br"></div>
+
+              <div class="empty-kicker">INKLING-2-MINI · BASALT TIR v4 · KERNEL_MERGE</div>
+              <h1 class="display-serif">MODESTY</h1>
+              <div class="empty-rule"></div>
+              <p>Fast Rust outer membrane for <strong>Inkling-2-Mini</strong>. Reads, search, calc, and shadow tests stay on-GPU; verified edits, inline HTML reports, and images render natively here.</p>
+
+              <div class="starters">
+                <button class="starter" data-prompt="/preview ~/modesty/reports/modesty-vs-hermes-phase2.html">
+                  <span class="st-code">RPT-02</span>
+                  <span>Phase 2 KV-Cache Report</span>
+                </button>
+                <button class="starter" data-prompt="/preview ~/modesty/reports/modesty-vs-hermes-part1.html">
+                  <span class="st-code">RPT-01</span>
+                  <span>Phase 1 Benchmark Report</span>
+                </button>
+                <button class="starter" data-prompt="Use fs_inspect to summarize the crates inside ~/modesty/crates.">
+                  <span class="st-code">TIR-FS</span>
+                  <span>Inspect ~/modesty Crates</span>
+                </button>
+                <button class="starter" data-prompt="Use sys_probe to check disk usage and GPU status on this machine.">
+                  <span class="st-code">SYS</span>
+                  <span>Probe GPU &amp; System Health</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="composer-wrap">
+          <div class="composer">
+            <textarea id="msg" rows="1" placeholder="Message Modesty… (or /preview ~/path/to/file.html)"></textarea>
+            <button class="send-btn" id="send" title="Send (Enter)">
+              <span>Send</span>
+            </button>
+          </div>
+          <div class="composer-hint">Enter to send · Shift+Enter newline · /preview &lt;file.html|png&gt; · Inline HTML &amp; images enabled</div>
+        </div>
+      </section>
+
+      <!-- GATEWAYS -->
+      <section class="view" id="view-gateways">
+        <div class="page-scroll">
+          <div class="page-column">
+            <div class="page-intro">
+              <h2 class="display-serif">Messaging Gateways</h2>
+              <p>Connect Modesty to Telegram, Discord, or SMS (Twilio). All tokens are sealed in <code>~/.modesty/vault.enc</code> (XChaCha20-Poly1305) and scrubbed from model context.</p>
+            </div>
+
+            <div class="gw-grid">
+              <div class="panel-card">
+                <div class="card-head">
+                  <div>
+                    <h3>Telegram</h3>
+                    <div class="card-sub">Long-polling bot (auto-approval always enabled on Telegram, hard-deny safety rules enforced). Send <code>/id</code> to get your chat ID.</div>
+                  </div>
+                  <span class="state-pill" id="tg-state">Offline</span>
+                </div>
+                <div class="form-grid">
+                  <label>
+                    <span>Bot Token</span>
+                    <input type="password" id="tg-token" placeholder="123456:ABC-DEF… (leave blank to retain saved token)" />
+                  </label>
+                  <label>
+                    <span>Allowed Chat IDs (comma-separated, optional)</span>
+                    <input type="text" id="tg-chats" placeholder="e.g. 123456789" />
+                  </label>
+                </div>
+                <div class="card-actions">
+                  <button class="btn-primary" id="tg-save">Save &amp; Connect</button>
+                  <button class="btn-ghost" id="tg-stop">Disconnect</button>
+                  <span class="inline-msg" id="tg-msg"></span>
+                </div>
+              </div>
+
+              <div class="panel-card">
+                <div class="card-head">
+                  <div>
+                    <h3>Discord</h3>
+                    <div class="card-sub">Supports <code>!approve</code>, <code>!deny</code>, <code>!rsi</code>, <code>!good</code>, <code>!bad</code>, and <code>!new</code>.</div>
+                  </div>
+                  <span class="state-pill" id="dc-state">Offline</span>
+                </div>
+                <div class="form-grid">
+                  <label>
+                    <span>Bot Token</span>
+                    <input type="password" id="dc-token" placeholder="Discord bot token (leave blank to retain saved token)" />
+                  </label>
+                  <label>
+                    <span>Channel IDs (comma-separated)</span>
+                    <input type="text" id="dc-channels" placeholder="e.g. 123456789012345678" />
+                  </label>
+                  <label>
+                    <span>Allowed User IDs (optional)</span>
+                    <input type="text" id="dc-users" placeholder="Leave blank for any non-bot in channel" />
+                  </label>
+                </div>
+                <div class="card-actions">
+                  <button class="btn-primary" id="dc-save">Save &amp; Connect</button>
+                  <button class="btn-ghost" id="dc-stop">Disconnect</button>
+                  <span class="inline-msg" id="dc-msg"></span>
+                </div>
+              </div>
+
+              <div class="panel-card">
+                <div class="card-head">
+                  <div>
+                    <h3>Text Message (Twilio SMS)</h3>
+                    <div class="card-sub">Route Twilio inbound Messaging webhook to <code>/api/sms/twilio</code> via Cloudflare Tunnel or Tailscale Funnel.</div>
+                  </div>
+                  <span class="state-pill" id="sms-state">Webhook Ready</span>
+                </div>
+                <div class="form-grid two-col">
+                  <label>
+                    <span>Twilio Account SID</span>
+                    <input type="text" id="sms-sid" placeholder="ACxxxxxxxxxxxxxxxx" />
+                  </label>
+                  <label>
+                    <span>Twilio Auth Token</span>
+                    <input type="password" id="sms-token" placeholder="Auth token" />
+                  </label>
+                  <label>
+                    <span>Twilio From Number</span>
+                    <input type="text" id="sms-from" placeholder="+15551234567" />
+                  </label>
+                  <label>
+                    <span>Allowed Sender Numbers (E.164)</span>
+                    <input type="text" id="sms-allowed" placeholder="+15559876543" />
+                  </label>
+                </div>
+                <div class="card-actions">
+                  <button class="btn-primary" id="sms-save">Save SMS Settings</button>
+                  <span class="inline-msg" id="sms-msg"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- APPROVALS -->
+      <section class="view" id="view-approvals">
+        <div class="page-scroll">
+          <div class="page-column">
+            <div class="page-intro row-between">
+              <div>
+                <h2 class="display-serif">Pending Approvals</h2>
+                <p>Shadow-verified diffs (<code>VERIFIED PASS</code>) auto-apply with backup snapshots; raw writes, mutating commands, and self-rebuilds wait here unless Auto mode is on.</p>
+              </div>
+              <button class="btn-ghost" id="refresh-approvals">Refresh</button>
+            </div>
+            <div id="approvals-list" class="stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RSI -->
+      <section class="view" id="view-rsi">
+        <div class="page-scroll">
+          <div class="page-column">
+            <div class="page-intro row-between">
+              <div>
+                <h2 class="display-serif">TIR + Surgical MoE RSI Loop</h2>
+                <p>Zero-PII telemetry logged every turn against pre-TIR baseline (9.9 tools/turn · p90 21).</p>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn-primary" id="rsi-export-btn">Export &amp; Dry-Run</button>
+                <button class="btn-ghost" id="refresh-rsi">Refresh</button>
+              </div>
+            </div>
+            <div id="rsi-export-out" class="panel-card hidden"></div>
+            <div id="rsi-body" class="stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- AUDIT -->
+      <section class="view" id="view-audit">
+        <div class="page-scroll">
+          <div class="page-column">
+            <div class="page-intro row-between">
+              <div>
+                <h2 class="display-serif">Audit Log</h2>
+                <p>SQLite trigger-locked against <code>UPDATE</code> and <code>DELETE</code>. All captured outputs are secret-scrubbed.</p>
+              </div>
+              <button class="btn-ghost" id="refresh-audit">Refresh</button>
+            </div>
+            <div id="audit-list" class="stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PLUGINS & VAULT -->
+      <section class="view" id="view-plugins">
+        <div class="page-scroll">
+          <div class="page-column">
+            <div class="page-intro row-between">
+              <div>
+                <h2 class="display-serif">Vault &amp; MCP Plugins</h2>
+                <p>Active MCP servers from <code>~/.modesty/plugins</code> and encrypted XChaCha20-Poly1305 secret handles (values are never shown or exposed to the model).</p>
+              </div>
+              <button class="btn-ghost" id="refresh-plugins">Refresh</button>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>Store Secret Handle</h3>
+                  <div class="card-sub">Encrypted in <code>~/.modesty/vault.enc</code> as <code>secret://scope/name</code>.</div>
+                </div>
+              </div>
+              <div class="form-grid two-col">
+                <label>
+                  <span>Scope (e.g. telegram, github, stripe)</span>
+                  <input type="text" id="sec-scope" placeholder="scope" />
+                </label>
+                <label>
+                  <span>Name (e.g. bot_token, api_key)</span>
+                  <input type="text" id="sec-name" placeholder="name" />
+                </label>
+              </div>
+              <div class="form-grid">
+                <label>
+                  <span>Secret Value</span>
+                  <input type="password" id="sec-value" placeholder="Paste secret value…" />
+                </label>
+              </div>
+              <div class="card-actions">
+                <button class="btn-primary" id="sec-save">Save Secret</button>
+                <span class="inline-msg" id="sec-msg"></span>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head"><h3>Stored Secret Handles</h3></div>
+              <div id="secrets-list" class="stack"></div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head"><h3>Active MCP Plugins &amp; Tools</h3></div>
+              <div id="plugins-list" class="stack"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section class="view" id="view-settings">
+        <div class="page-scroll">
+          <div class="page-column">
+            <div class="page-intro row-between">
+              <div>
+                <h2 class="display-serif">Settings</h2>
+                <p>Configure appearance, reading ergonomics, Basalt engine parameters, system prompt, and approval policies. Backend changes persist to <code>~/.modesty/config.toml</code>.</p>
+              </div>
+              <button class="btn-ghost" id="refresh-settings">Reload</button>
+            </div>
+
+            <!-- Appearance & Reading -->
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>Appearance &amp; Reading</h3>
+                  <div class="card-sub">Changes apply immediately and are saved locally.</div>
+                </div>
+              </div>
+              <div class="theme-grid" id="settings-theme-grid">
+                <button class="theme-card" data-pick-theme="tactical">
+                  <div class="theme-swatch">
+                    <span style="background:#050507"></span>
+                    <span style="background:#ff9426"></span>
+                    <span style="background:#1fe8b5"></span>
+                  </div>
+                  <div class="theme-card-name">Amber HUD</div>
+                  <div class="theme-card-sub">Crisp dark amber &amp; emerald</div>
+                </button>
+                <button class="theme-card" data-pick-theme="fireside">
+                  <div class="theme-swatch">
+                    <span style="background:#171412"></span>
+                    <span style="background:#e09a6c"></span>
+                    <span style="background:#8cc5a2"></span>
+                  </div>
+                  <div class="theme-card-name">Fireside</div>
+                  <div class="theme-card-sub">Warm cocoa &amp; peach dark</div>
+                </button>
+                <button class="theme-card" data-pick-theme="matcha">
+                  <div class="theme-swatch">
+                    <span style="background:#f6f2ea"></span>
+                    <span style="background:#4f7d60"></span>
+                    <span style="background:#c07852"></span>
+                  </div>
+                  <div class="theme-card-name">Matcha</div>
+                  <div class="theme-card-sub">Oat-milk paper &amp; soft sage</div>
+                </button>
+                <button class="theme-card" data-pick-theme="twilight">
+                  <div class="theme-swatch">
+                    <span style="background:#16151f"></span>
+                    <span style="background:#b89ce8"></span>
+                    <span style="background:#89d4bc"></span>
+                  </div>
+                  <div class="theme-card-name">Twilight</div>
+                  <div class="theme-card-sub">Soft lavender dusk</div>
+                </button>
+              </div>
+
+              <div class="form-grid two-col">
+                <label>
+                  <span>Chat Font Size</span>
+                  <select id="set-font-size">
+                    <option value="13.5px">Compact (13.5px)</option>
+                    <option value="15px">Default (15px)</option>
+                    <option value="16.5px">Comfortable (16.5px)</option>
+                    <option value="18px">Large (18px)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Reading Column Width</span>
+                  <select id="set-col-width">
+                    <option value="740px">Focused (740px)</option>
+                    <option value="920px">Standard (920px)</option>
+                    <option value="1160px">Wide (1160px)</option>
+                    <option value="100%">Full Width</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="toggle-list">
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Live TIR Activity Feed</div>
+                    <div class="toggle-sub">Show pulsing status and rolling TIR hops while a response is generating.</div>
+                  </div>
+                  <input type="checkbox" id="set-live-tir" checked />
+                </label>
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Show Reasoning Trace by Default</div>
+                    <div class="toggle-sub">Display raw model thinking blocks above assistant messages.</div>
+                  </div>
+                  <input type="checkbox" id="set-default-trace" />
+                </label>
+              </div>
+            </div>
+
+            <!-- Model & Basalt Engine -->
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>Model &amp; Basalt Engine</h3>
+                  <div class="card-sub">Live system prompt updates immediately; endpoint/model changes apply after service restart.</div>
+                </div>
+                <span class="state-pill" id="set-git-rev">rev —</span>
+              </div>
+              <div class="form-grid two-col">
+                <label>
+                  <span>Basalt Base URL</span>
+                  <input type="text" id="set-base-url" placeholder="http://127.0.0.1:8010/v1" />
+                </label>
+                <label>
+                  <span>Model ID</span>
+                  <input type="text" id="set-model" placeholder="inkling2-mini" />
+                </label>
+                <label>
+                  <span>TIR Mode</span>
+                  <select id="set-tir-mode">
+                    <option value="kernel_merge">kernel_merge (Native TIR + After-Effects)</option>
+                    <option value="intercept">intercept (Hermes-style Intercept)</option>
+                    <option value="off">off (Plain Chat Completions)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Default Working Directory (cwd)</span>
+                  <input type="text" id="set-cwd" placeholder="/home/jeffrey-watts" />
+                </label>
+              </div>
+              <div class="form-grid">
+                <label>
+                  <span>System Prompt</span>
+                  <textarea id="set-system-prompt" rows="5" class="settings-textarea"></textarea>
+                </label>
+              </div>
+              <div class="card-actions">
+                <button class="btn-primary" id="set-save-model">Save Engine Settings</button>
+                <button class="btn-ghost" id="set-reset-prompt">Reset Default Prompt</button>
+                <span class="inline-msg" id="set-model-msg"></span>
+              </div>
+            </div>
+
+            <!-- Safety & Approval Policy -->
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>Safety &amp; Approval Policy</h3>
+                  <div class="card-sub">Applied live immediately and persisted to <code>~/.modesty/config.toml</code>. Telegram always auto-approves non-denied actions.</div>
+                </div>
+              </div>
+              <div class="toggle-list">
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Auto-Approval Mode (Desktop GUI &amp; TUI)</div>
+                    <div class="toggle-sub">Automatically execute non-denied writes and commands without pausing. Hard-deny patterns always remain blocked.</div>
+                  </div>
+                  <input type="checkbox" id="set-auto-approve" />
+                </label>
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Auto-Apply Verified Shadow Diffs</div>
+                    <div class="toggle-sub">Automatically commit diffs tagged <code>VERIFIED PASS</code> by TIR sandbox tests (with automatic backups).</div>
+                  </div>
+                  <input type="checkbox" id="set-auto-diff" checked />
+                </label>
+              </div>
+
+              <div class="form-grid two-col">
+                <label>
+                  <span>Write File Policy</span>
+                  <select id="set-pol-write">
+                    <option value="confirm">Confirm</option>
+                    <option value="auto">Auto</option>
+                    <option value="deny">Deny</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Exec Command Policy</span>
+                  <select id="set-pol-exec">
+                    <option value="confirm">Confirm</option>
+                    <option value="auto">Auto</option>
+                    <option value="deny">Deny</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Plugin Tool Policy</span>
+                  <select id="set-pol-plugin">
+                    <option value="confirm">Confirm</option>
+                    <option value="auto">Auto</option>
+                    <option value="deny">Deny</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Outbound Message Policy</span>
+                  <select id="set-pol-msg">
+                    <option value="confirm">Confirm</option>
+                    <option value="auto">Auto</option>
+                    <option value="deny">Deny</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="form-grid two-col">
+                <label>
+                  <span>Allowed Workspaces (one per line, blank = any)</span>
+                  <textarea id="set-workspaces" rows="3" class="settings-textarea" placeholder="/home/jeffrey-watts"></textarea>
+                </label>
+                <label>
+                  <span>Hard-Deny Command Patterns (one per line)</span>
+                  <textarea id="set-deny-patterns" rows="3" class="settings-textarea"></textarea>
+                </label>
+              </div>
+
+              <div class="card-actions">
+                <button class="btn-primary" id="set-save-policy">Save Safety Policy</button>
+                <span class="inline-msg" id="set-policy-msg"></span>
+              </div>
+            </div>
+
+            <!-- System & Files -->
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>System &amp; Directories</h3>
+                  <div class="card-sub" id="set-cfg-path">Config file: ~/.modesty/config.toml</div>
+                </div>
+              </div>
+              <div class="card-actions">
+                <button class="btn-ghost" id="set-open-data">Open ~/.modesty</button>
+                <button class="btn-ghost" id="set-open-repo">Open ~/modesty Source</button>
+                <button class="btn-ghost" id="set-open-reports">Open Benchmark Reports</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

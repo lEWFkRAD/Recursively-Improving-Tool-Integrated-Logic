@@ -1,0 +1,16 @@
+[package]
+name = "modesty-rsi"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+modesty-secrets = { path = "../modesty-secrets" }
+
+[dev-dependencies]
+tempfile.workspace = true

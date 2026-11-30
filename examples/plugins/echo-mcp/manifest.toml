@@ -1,0 +1,9 @@
+name = "echo-mcp"
+command = "python3"
+args = ["-u", "examples/plugins/echo-mcp/server.py"]
+description = "Reference Modesty MCP connector demonstrating scoped secret injection"
+secret_scopes = ["demo"]
+enabled = true
+
+[env]
+DEMO_TOKEN = "secret://demo/api_token"

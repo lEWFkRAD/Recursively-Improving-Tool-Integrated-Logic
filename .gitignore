@@ -33,3 +33,14 @@ runs/
 tir-monitor-reports/
 synthetic_tir_ws/
 backup-*/
+
+# Modesty
+/target/
+/desktop/node_modules/
+/desktop-grok/node_modules/
+/desktop-grok/out/
+/desktop-grok/thirdparty/
+**/*.last-good
+*.log
+*.tmp
+.DS_Store

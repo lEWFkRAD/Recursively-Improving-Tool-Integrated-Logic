@@ -150,6 +150,7 @@ Because the same GPU serves local Hermes (`:8010` loopback) and external cloud g
 
 ---
 
+
 ## Quickstart
 
 ```bash
@@ -179,3 +180,4 @@ python3 monitor/tir_monitor.py --days 7 --save --telegram
 ## Privacy & Safety Guarantee
 - **Zero secrets, tokens, keys, `.env` files, model weights, or client PII** are stored in this repository.
 - Automated secret scanning checks every committed file before release.
+

@@ -1,0 +1,15 @@
+[package]
+name = "modesty-tui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tokio.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+modesty-core = { path = "../modesty-core" }
+modesty-effects = { path = "../modesty-effects" }
+modesty-rsi = { path = "../modesty-rsi" }

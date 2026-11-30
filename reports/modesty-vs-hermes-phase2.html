@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MAGI // Modesty vs Hermes — Phase 2 KV-Cache Endurance Report</title>
+<style>
+  :root {
+    --bg: #060608;
+    --card: #0e1015;
+    --card-2: #141720;
+    --border: rgba(255, 140, 26, 0.24);
+    --border-soft: rgba(255, 140, 26, 0.12);
+    --text: #f3ede2;
+    --soft: #cabda8;
+    --muted: #8b7f6e;
+    --orange: #ff8c1a;
+    --orange-hi: #ffb347;
+    --teal: #00e6a8;
+    --hermes: #bb9af7;
+    --red: #ff2a3c;
+    --mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background:
+      linear-gradient(rgba(255, 140, 26, 0.025) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 140, 26, 0.025) 1px, transparent 1px),
+      var(--bg);
+    background-size: 28px 28px;
+    color: var(--text);
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    line-height: 1.55;
+    padding: 28px 20px 52px;
+  }
+  .wrap { max-width: 1060px; margin: 0 auto; }
+  .tag {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    color: #060608;
+    background: var(--orange);
+    padding: 3px 10px;
+    margin-bottom: 10px;
+  }
+  h1 {
+    margin: 0 0 8px;
+    font-family: var(--mono);
+    font-size: clamp(1.5rem, 2.8vw, 2.15rem);
+    letter-spacing: 0.04em;
+    color: var(--orange-hi);
+  }
+  .sub { margin: 0 0 24px; color: var(--soft); max-width: 820px; font-size: 0.92rem; }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+  .kpi {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--orange);
+    padding: 14px 16px;
+  }
+  .kpi.teal { border-left-color: var(--teal); }
+  .kpi .k { font-family: var(--mono); font-size: 0.7rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+  .kpi .v { font-family: var(--mono); font-size: 1.7rem; font-weight: 800; margin: 5px 0 3px; color: var(--orange-hi); }
+  .kpi.teal .v { color: var(--teal); }
+  .kpi .s { font-family: var(--mono); font-size: 0.74rem; color: var(--soft); }
+
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-top: 2px solid var(--orange);
+    padding: 18px 20px;
+    margin-bottom: 18px;
+  }
+  .panel-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .panel h2 {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 0.98rem;
+    letter-spacing: 0.07em;
+    color: var(--orange-hi);
+    text-transform: uppercase;
+  }
+  .legend { display: flex; gap: 16px; font-family: var(--mono); font-size: 0.74rem; color: var(--soft); }
+  .sw { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: middle; }
+  .sw.m { background: var(--teal); }
+  .sw.h { background: var(--hermes); }
+  .sw.c { background: var(--orange); }
+
+  .charts-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+    gap: 16px;
+  }
+  .chart-box {
+    background: #08090c;
+    border: 1px solid var(--border-soft);
+    padding: 14px;
+  }
+  .chart-title {
+    font-family: var(--mono);
+    font-size: 0.76rem;
+    color: var(--teal);
+    letter-spacing: 0.06em;
+    margin-bottom: 10px;
+    text-transform: uppercase;
+  }
+
+  table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+  th, td { padding: 9px 11px; border-bottom: 1px solid var(--border-soft); text-align: left; vertical-align: top; }
+  th {
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.06em;
+    color: var(--orange-hi);
+    background: rgba(255, 140, 26, 0.08);
+    text-transform: uppercase;
+  }
+  tr:last-child td { border-bottom: none; }
+  .mono { font-family: var(--mono); font-size: 0.78rem; }
+  .m-col { color: var(--teal); font-weight: 700; }
+  .h-col { color: var(--hermes); font-weight: 700; }
+  .pill {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    font-weight: 800;
+    padding: 2px 7px;
+  }
+  .pill.ok { background: rgba(0, 230, 168, 0.16); color: var(--teal); border: 1px solid rgba(0,230,168,0.4); }
+  .pill.note { background: rgba(255, 140, 26, 0.16); color: var(--orange-hi); border: 1px solid rgba(255,140,26,0.4); }
+
+  .findings { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }
+  .finding {
+    background: var(--card-2);
+    border: 1px solid var(--border-soft);
+    border-left: 3px solid var(--teal);
+    padding: 13px 15px;
+  }
+  .finding h3 { margin: 0 0 6px; font-family: var(--mono); font-size: 0.84rem; color: var(--orange-hi); }
+  .finding p { margin: 0; font-size: 0.82rem; color: var(--soft); }
+  code {
+    font-family: var(--mono);
+    font-size: 0.76rem;
+    background: rgba(255, 140, 26, 0.1);
+    color: var(--orange-hi);
+    padding: 1px 4px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="tag">MAGI-01 // PHASE 2 KV-CACHE ENDURANCE BENCHMARK</div>
+  <h1>MODESTY vs. HERMES — KV CACHE, MEMORY &amp; MULTI-TURN TELEMETRY</h1>
+  <p class="sub">
+    Executed inside home-allowlisted <code>~/modesty-bench</code> against live <code>inkling2-mini</code> on Basalt
+    (<code>127.0.0.1:8010</code>, 262K KV cache, RTX PRO 6000) with 400ms live Basalt &amp; <code>/proc/pid/status</code>
+    peak RSS telemetry sampling.
+  </p>
+
+  <div class="kpi-grid">
+    <div class="kpi teal">
+      <div class="k">6-Turn KV Endurance Speedup</div>
+      <div class="v">9.49×</div>
+      <div class="s">Modesty 8.36s vs Hermes 79.30s</div>
+    </div>
+    <div class="kpi">
+      <div class="k">Cumulative Prompt Tokens (All Suites)</div>
+      <div class="v">25.8× less</div>
+      <div class="s">Modesty 77.6K vs Hermes 2.00M tok</div>
+    </div>
+    <div class="kpi teal">
+      <div class="k">Peak Process Memory (RSS)</div>
+      <div class="v">7.8× lighter</div>
+      <div class="s">Modesty 14.1 MiB vs Hermes 109.9 MiB</div>
+    </div>
+    <div class="kpi">
+      <div class="k">Total Phase 2 Wall-Clock</div>
+      <div class="v">2.74×</div>
+      <div class="s">Modesty 38.55s vs Hermes 105.79s</div>
+    </div>
+  </div>
+
+  <!-- Charts -->
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Suite A — 6-Turn Growing Context Curves (Latency &amp; KV Token Growth)</h2>
+      <div class="legend">
+        <span><span class="sw m"></span>Modesty (Rust · kernel_merge)</span>
+        <span><span class="sw h"></span>Hermes (Python · intercept)</span>
+        <span><span class="sw c"></span>Hermes KV Cache Read</span>
+      </div>
+    </div>
+    <div class="charts-2">
+      <!-- Chart 1: Per-turn Latency -->
+      <div class="chart-box">
+        <div class="chart-title">Turn-by-Turn Latency (seconds · lower is faster)</div>
+        <svg viewBox="0 0 440 210" width="100%" height="auto">
+          <!-- gridlines -->
+          <line x1="42" y1="20" x2="425" y2="20" stroke="rgba(255,140,26,0.12)"/>
+          <line x1="42" y1="60" x2="425" y2="60" stroke="rgba(255,140,26,0.12)"/>
+          <line x1="42" y1="100" x2="425" y2="100" stroke="rgba(255,140,26,0.12)"/>
+          <line x1="42" y1="140" x2="425" y2="140" stroke="rgba(255,140,26,0.12)"/>
+          <line x1="42" y1="180" x2="425" y2="180" stroke="rgba(255,140,26,0.35)"/>
+          <text x="36" y="24" text-anchor="end" fill="#8b7f6e" font-family="monospace" font-size="9">24s</text>
+          <text x="36" y="64" text-anchor="end" fill="#8b7f6e" font-family="monospace" font-size="9">18s</text>
+          <text x="36" y="104" text-anchor="end" fill="#8b7f6e" font-family="monospace" font-size="9">12s</text>
+          <text x="36" y="144" text-anchor="end" fill="#8b7f6e" font-family="monospace" font-size="9">6s</text>
+          <text x="36" y="183" text-anchor="end" fill="#8b7f6e" font-family="monospace" font-size="9">0s</text>
+
+          <!-- X labels: T1..T6 at x = 68, 134, 200, 266, 332, 398 -->
+          <text x="68" y="198" text-anchor="middle" fill="#cabda8" font-family="monospace" font-size="10">T1</text>
+          <text x="134" y="198" text-anchor="middle" fill="#cabda8" font-family="monospace" font-size="10">T2</text>
+          <text x="200" y="198" text-anchor="middle" fill="#cabda8" font-family="monospace" font-size="10">T3</text>
+          <text x="266" y="198" text-anchor="middle" fill="#cabda8" font-family="monospace" font-size="10">T4</text>
+          <text x="332" y="198" text-anchor="middle" fill="#cabda8" font-family="monospace" font-size="10">T5</text>
+          <text x="398" y="198" text-anchor="middle" fill="#cabda8" font-family="monospace" font-size="10">T6</text>
+
+          <!-- Hermes line: y = 180 - (s/24)*160 -->
+          <!-- 6.89->134.1, 22.46->30.3, 5.18->145.5, 21.99->33.4, 4.77->148.2, 18.01->59.9 -->
+          <polyline fill="none" stroke="#bb9af7" stroke-width="2.5"
+            points="68,134.1 134,30.3 200,145.5 266,33.4 332,148.2 398,59.9"/>
+          <circle cx="68" cy="134.1" r="4" fill="#bb9af7"/><text x="68" y="126" text-anchor="middle" fill="#bb9af7" font-family="monospace" font-size="8.5">6.9s</text>
+          <circle cx="134" cy="30.3" r="4" fill="#bb9af7"/><text x="134" y="23" text-anchor="middle" fill="#bb9af7" font-family="monospace" font-size="8.5">22.5s</text>
+          <circle cx="200" cy="145.5" r="4" fill="#bb9af7"/><text x="200" y="138" text-anchor="middle" fill="#bb9af7" font-family="monospace" font-size="8.5">5.2s</text>
+          <circle cx="266" cy="33.4" r="4" fill="#bb9af7"/><text x="266" y="25" text-anchor="middle" fill="#bb9af7" font-family="monospace" font-size="8.5">22.0s</text>
+          <circle cx="332" cy="148.2" r="4" fill="#bb9af7"/><text x="332" y="140" text-anchor="middle" fill="#bb9af7" font-family="monospace" font-size="8.5">4.8s</text>
+          <circle cx="398" cy="59.9" r="4" fill="#bb9af7"/><text x="398" y="52" text-anchor="middle" fill="#bb9af7" font-family="monospace" font-size="8.5">18.0s</text>
+
+          <!-- Modesty line: 2.47->163.5, 1.85->167.7, 1.22->171.9, 0.64->175.7, 0.96->173.6, 1.22->171.9 -->
+          <polyline fill="none" stroke="#00e6a8" stroke-width="2.8"
+            points="68,163.5 134,167.7 200,171.9 266,175.7 332,173.6 398,171.9"/>
+          <circle cx="68" cy="163.5" r="4" fill="#00e6a8"/><text x="68" y="157" text-anchor="middle" fill="#00e6a8" font-family="monospace" font-size="8.5">2.5s</text>
+          <circle cx="134" cy="167.7" r="4" fill="#00e6a8"/><text x="134" y="161" text-anchor="middle" fill="#00e6a8" font-family="monospace" font-size="8.5">1.9s</text>
+          <circle cx="200" cy="171.9" r="4" fill="#00e6a8"/><text x="200" y="165" text-anchor="middle" fill="#00e6a8" font-family="monospace" font-size="8.5">1.2s</text>
+          <circle cx="266" cy="175.7" r="4" fill="#00e6a8"/><text x="266" y="169" text-anchor="middle" fill="#00e6a8" font-family="monospace" font-size="8.5">0.6s</text>
+          <circle cx="332" cy="173.6" r="4" fill="#00e6a8"/><text x="332" y="167" text-anchor="middle" fill="#00e6a8" font-family="monospace" font-size="8.5">1.0s</text>
+          <circle cx="398" cy="171.9" r="4" fill="#00e6a8"/><text x="398" y="165" text-anchor="middle" fill="#00e6a8" font-family="monospace" font-size="8.5">1.2s</text>
+        </svg>
+      </div>
+
+      <!-- Chart 2: Prompt & KV Cache Tokens per Turn -->
+      <div class="chart-box">
+        <div class="chart-title">Prompt Tokens Submitted per Turn (K tokens · lower = less KV pressure)</div>
+        <svg viewBox="0 0 440 210" width="100%" height="auto">
+          <line x1="48" y1="20" x2="425" y2="20" stroke="rgba(255,140,26,0.12)"/>
+          <line x1="48" y1="60" x2="425" y2="60" stroke="rgba(255,140,26,0.12)"/>
+          <line x1="48" y1="100" x2="425" y2="100" stroke="rgba(255,140,26,0.12)"/>
+          <line x1="48" y1="140" x2="425" y2="140" stroke="rgba(255,140,26,0.12)"/>
+          <line x1="48" y1="180" x2="425" y2="180" stroke="rgba(255,140,26,0.35)"/>
+          <text x="42" y="24" text-anchor="end" fill="#8b7f6e" font-family="monospace" font-size="9">500K</text>
+          <text x="42" y="64" text-anchor="end" fill="#8b7f6e" font-family="monospace" font-size="9">375K</text>
+          <text x="42" y="104" text-anchor="end" fill="#8b7f6e" font-family="monospace" font-size="9">250K</text>
+          <text x="42" y="144" text-anchor="end" fill="#8b7f6e" font-family="monospace" font-size="9">125K</text>
+          <text x="42" y="183" text-anchor="end" fill="#8b7f6e" font-family="monospace" font-size="9">0</text>
+
+          <text x="72" y="198" text-anchor="middle" fill="#cabda8" font-family="monospace" font-size="10">T1</text>
+          <text x="136" y="198" text-anchor="middle" fill="#cabda8" font-family="monospace" font-size="10">T2</text>
+          <text x="200" y="198" text-anchor="middle" fill="#cabda8" font-family="monospace" font-size="10">T3</text>
+          <text x="264" y="198" text-anchor="middle" fill="#cabda8" font-family="monospace" font-size="10">T4</text>
+          <text x="328" y="198" text-anchor="middle" fill="#cabda8" font-family="monospace" font-size="10">T5</text>
+          <text x="392" y="198" text-anchor="middle" fill="#cabda8" font-family="monospace" font-size="10">T6</text>
+
+          <!-- Hermes prompt tokens (scale 500K = 160px): 105K->146.3, 177K->123.2, 262K->96.1, 361K->64.6, 410K->48.8, 466K->30.9 -->
+          <polyline fill="none" stroke="#bb9af7" stroke-width="2.5"
+            points="72,146.3 136,123.2 200,96.1 264,64.6 328,48.8 392,30.9"/>
+          <!-- Hermes cache_read: 70K->157.7, 142K->134.6, 220K->109.5, 312K->80.2, 361K->64.3, 411K->48.5 -->
+          <polyline fill="none" stroke="#ff8c1a" stroke-width="1.8" stroke-dasharray="4 3"
+            points="72,157.7 136,134.6 200,109.5 264,80.2 328,64.3 392,48.5"/>
+          <circle cx="392" cy="30.9" r="4" fill="#bb9af7"/>
+          <text x="392" y="23" text-anchor="end" fill="#bb9af7" font-family="monospace" font-size="8.5">466K (411K cached)</text>
+
+          <!-- Modesty prompt tokens: 3.3K->179.0, 3.6K->178.9, 8.2K->177.4, 4.5K->178.6, 4.6K->178.5, 4.8K->178.5 -->
+          <polyline fill="none" stroke="#00e6a8" stroke-width="2.8"
+            points="72,179.0 136,178.9 200,177.4 264,178.6 328,178.5 392,178.5"/>
+          <circle cx="392" cy="178.5" r="4" fill="#00e6a8"/>
+          <text x="392" y="170" text-anchor="end" fill="#00e6a8" font-family="monospace" font-size="8.5">4.8K tok (flat!)</text>
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <!-- Full Comparison Table -->
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Suite-by-Suite Telemetry Matrix</h2>
+      <span class="mono" style="color:var(--muted)">~/modesty-bench · native TIR allowlisted</span>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Suite</th>
+          <th>Modesty (Rust)</th>
+          <th>Hermes (Python)</th>
+          <th>KV / Prompt Token Comparison</th>
+          <th>Peak RSS</th>
+          <th>Outcome</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Suite A · 6-Turn KV Endurance</strong><br><span style="color:var(--muted)">8 service modules, progressive reasoning + JSON recall at T6</span></td>
+          <td class="mono m-col">8.36s<br><span style="color:var(--soft);font-weight:400">20 TIR · 0 rb · 496 tok/s peak</span></td>
+          <td class="mono h-col">79.30s<br><span style="color:var(--soft);font-weight:400">5 tools · 83% cache hit</span></td>
+          <td class="mono">Modesty: <span class="m-col">28,934</span> tok<br>Hermes: <span class="h-col">1,781,784</span> tok (1.52M cache_r)</td>
+          <td class="mono"><span class="m-col">13.5 MiB</span> vs <span class="h-col">109.9 MiB</span></td>
+          <td><span class="pill ok">BOTH EXACT</span></td>
+        </tr>
+        <tr>
+          <td><strong>Suite B · Multi-File Refactor</strong><br><span style="color:var(--muted)">Fix 3 bugs across <code>rules.py</code> + <code>checkout.py</code>; 5/5 unittests</span></td>
+          <td class="mono m-col">17.43s<br><span style="color:var(--soft);font-weight:400">7 TIR · 0 rb · 3 eff · 375 tok/s</span></td>
+          <td class="mono h-col">18.47s<br><span style="color:var(--soft);font-weight:400">2 tools</span></td>
+          <td class="mono">Modesty: <span class="m-col">12,252</span> tok<br>Hermes: <span class="h-col">110,387</span> tok (63.4K cache_r)</td>
+          <td class="mono"><span class="m-col">13.6 MiB</span> vs <span class="h-col">109.7 MiB</span></td>
+          <td><span class="pill ok">BOTH PASS</span></td>
+        </tr>
+        <tr>
+          <td><strong>Suite C · 25K-Line Forensics</strong><br><span style="color:var(--muted)">25,000 log lines + JSON join (<code>gpu-03</code>, <code>team-rsi</code>, 47 OOM)</span></td>
+          <td class="mono m-col">12.76s<br><span style="color:var(--soft);font-weight:400">8 TIR · 1 rb · 6 eff · 369 tok/s</span></td>
+          <td class="mono h-col">8.02s<br><span style="color:var(--soft);font-weight:400">2 tools (1-shot py)</span></td>
+          <td class="mono">Modesty: <span class="m-col">36,443</span> tok<br>Hermes: <span class="h-col">107,329</span> tok (71.4K cache_r)</td>
+          <td class="mono"><span class="m-col">14.1 MiB</span> vs <span class="h-col">109.5 MiB</span></td>
+          <td><span class="pill note">BOTH AGREED</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Key Findings -->
+  <div class="panel">
+    <div class="panel-head"><h2>Engineering Takeaways</h2></div>
+    <div class="findings">
+      <div class="finding">
+        <h3>1. Zero-Rollback Native TIR Inside Home</h3>
+        <p>Moving fixtures from <code>/tmp</code> to <code>~/modesty-bench</code> dropped Modesty's rollbacks to <strong>0 across all 6 turns of Suite A (20 TIR hops) and Suite B (7 TIR hops)</strong>, hitting <strong>495.7 tok/s</strong> decode and <strong>0.64s</strong> on Turn 4.</p>
+      </div>
+      <div class="finding">
+        <h3>2. KV Cache Footprint: 61× Smaller Prompt Stream</h3>
+        <p>Hermes's rich multi-toolset system prompt + conversation history accumulated <strong>1.78M prompt tokens</strong> across Suite A's 6 turns (even with 80–88% prefix cache hits, uncached prefill spikes hit 22s on T2/T4). Modesty stayed flat at <strong>3.3K–4.8K prompt tokens/turn</strong> (28.9K total) — <strong>9.49× faster</strong>.</p>
+      </div>
+      <div class="finding">
+        <h3>3. Where Hermes Won (Suite C: 8.02s vs 12.76s)</h3>
+        <p>On the 25,000-line log file, Hermes ran a single Python one-liner via <code>terminal</code> in 8.02s, while Modesty first probed with <code>fs_inspect</code> + <code>python_calc</code> (1 rollback) before running <code>exec</code>. Teaching Modesty's system prompt to jump straight to <code>python_calc</code>/<code>exec</code> for &gt;1,000-line logs will close that gap.</p>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
