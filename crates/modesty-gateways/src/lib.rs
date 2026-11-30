@@ -294,6 +294,10 @@ struct SecretSetReq {
     value: String,
 }
 
+async fn api_health() -> Json<Value> {
+    Json(json!({"ok": true}))
+}
+
 async fn api_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     let basalt: BasaltStatus = rt.basalt.fetch_status().await;
     let pending = rt.effects.list_pending().len();
@@ -1155,6 +1159,7 @@ pub async fn autostart_configured_gateways(runtime: Arc<ModestyRuntime>) {
 pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
     Router::new()
         .route("/", get(root))
+        .route("/api/health", get(api_health))
         .route("/api/status", get(api_status))
         .route("/api/sessions", get(api_sessions).post(api_create_session))
         .route("/api/sessions/:id/messages", get(api_messages))
@@ -1430,7 +1435,8 @@ async fn handle_telegram_update(
         }
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    match runtime.run_turn(&sid, &text, tx).await {
+    // Telegram always runs in auto-approval mode (hard-deny safety rules remain enforced)
+    match runtime.run_turn_auto(&sid, &text, tx).await {
         Ok(trace) => {
             let mut reply = String::new();
             while let Ok(ev) = rx.try_recv() {

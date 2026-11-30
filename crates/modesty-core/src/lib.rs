@@ -1044,7 +1044,26 @@ impl ModestyRuntime {
             tool_calls: None,
         };
         self.sessions.append_message(session_id, &user_msg).await?;
-        self.run_rounds(session_id, user_text, tx).await
+        self.run_rounds(session_id, user_text, false, tx).await
+    }
+
+    /// Run a turn with per-turn auto-approval enabled (e.g. for Telegram).
+    /// Hard-deny safety patterns (`EffectDecision::Deny`) are STILL always enforced.
+    pub async fn run_turn_auto(
+        &self,
+        session_id: &str,
+        user_text: &str,
+        tx: UnboundedSender<StreamEvent>,
+    ) -> Result<TurnTrace> {
+        let user_msg = ChatMessage {
+            role: "user".to_string(),
+            content: user_text.to_string(),
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+        };
+        self.sessions.append_message(session_id, &user_msg).await?;
+        self.run_rounds(session_id, user_text, true, tx).await
     }
 
     pub async fn continue_turn(
@@ -1052,7 +1071,7 @@ impl ModestyRuntime {
         session_id: &str,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
-        self.run_rounds(session_id, "[continued after approval]", tx)
+        self.run_rounds(session_id, "[continued after approval]", false, tx)
             .await
     }
 
@@ -1060,6 +1079,7 @@ impl ModestyRuntime {
         &self,
         session_id: &str,
         prompt_label: &str,
+        force_auto: bool,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
         let tools = self.all_tool_specs().await;
@@ -1121,7 +1141,11 @@ impl ModestyRuntime {
             for tc in &completion.tool_calls {
                 total_client_tools += 1;
                 let eff = self.tool_call_to_effect(tc);
-                match self.effects.evaluate(&eff) {
+                let decision = match self.effects.evaluate(&eff) {
+                    EffectDecision::Confirm if force_auto => EffectDecision::Auto,
+                    other => other,
+                };
+                match decision {
                     EffectDecision::Auto => {
                         let outcome = self.execute_effect_with_plugins(session_id, &eff, "auto").await;
                         if matches!(eff, EffectRequest::ApplyVerifiedDiff { verified_badge: true, .. }) && outcome.ok {

@@ -588,118 +588,176 @@ function updateTraySummary(tray) {
 }
 
 async function consumeSseStream(res, onToolExecuted) {
-  let row = null;
+  let row = addMessage('assistant', '');
   let thinkingEl = null;
   let rawMarkdown = '';
+  let hopCount = 0;
+  let hopMs = 0;
   const ensureRow = () => {
     if (!row) row = addMessage('assistant', '');
     return row;
   };
 
+  // Live in-flight activity / TIR background status bar (prevents "frozen" look)
+  const liveBox = document.createElement('div');
+  liveBox.className = 'live-activity';
+  liveBox.innerHTML = `<div class="live-head"><span class="live-pulse"></span><span class="live-status">MAGI-01 // Connecting to Basalt TIR…</span><span class="live-elapsed">0.0s</span></div><div class="live-feed"></div>`;
+  row.insertBefore(liveBox, row.querySelector('.bubble'));
+  const liveStatus = liveBox.querySelector('.live-status');
+  const liveElapsed = liveBox.querySelector('.live-elapsed');
+  const liveFeed = liveBox.querySelector('.live-feed');
+  const startedAt = performance.now();
+  const elapsedTimer = setInterval(() => {
+    liveElapsed.textContent = ((performance.now() - startedAt) / 1000).toFixed(1) + 's';
+  }, 100);
+  const pushLiveLine = (text, cls = '') => {
+    const line = document.createElement('div');
+    line.className = 'live-line' + (cls ? ' ' + cls : '');
+    line.textContent = text;
+    liveFeed.appendChild(line);
+    while (liveFeed.children.length > 5) liveFeed.removeChild(liveFeed.firstChild);
+    liveFeed.scrollTop = liveFeed.scrollHeight;
+    scrollChat();
+  };
+  let lastReasonPreview = '';
+
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    const frames = buf.split('\n\n');
-    buf = frames.pop();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const frames = buf.split('\n\n');
+      buf = frames.pop();
 
-    for (const frame of frames) {
-      const line = frame.split('\n').find((l) => l.startsWith('data:'));
-      if (!line) continue;
-      let ev;
-      try { ev = JSON.parse(line.slice(5).trim()); } catch { continue; }
-      const kind = ev.event || ev.type;
+      for (const frame of frames) {
+        const line = frame.split('\n').find((l) => l.startsWith('data:'));
+        if (!line) continue;
+        let ev;
+        try { ev = JSON.parse(line.slice(5).trim()); } catch { continue; }
+        const kind = ev.event || ev.type;
 
-      if (kind === 'reasoning_delta' && $('#show-thinking').checked) {
-        const r = ensureRow();
-        if (!thinkingEl) {
-          thinkingEl = document.createElement('div');
-          thinkingEl.className = 'thinking-box';
-          r.insertBefore(thinkingEl, r.querySelector('.bubble'));
-        }
-        thinkingEl.textContent += ev.text || '';
-        thinkingEl.scrollTop = thinkingEl.scrollHeight;
-      } else if (kind === 'content_delta') {
-        rawMarkdown += ev.text || '';
-        ensureRow().querySelector('.bubble').innerHTML = renderMarkdown(rawMarkdown, true);
-        scrollChat();
-      } else if (kind === 'tir_hop') {
-        const tray = ensureTirTray(ensureRow());
-        tray._hops += 1;
-        tray._ms += Number(ev.latency_ms || 0);
-        updateTraySummary(tray);
-        const item = document.createElement('div');
-        item.className = 'tir-line';
-        item.innerHTML = `<span class="tir-ms">${Number(ev.latency_ms || 0).toFixed(1)}ms</span><span><strong>${escHtml(ev.tool || 'tir')}</strong> — ${escHtml(ev.summary || '')}</span>`;
-        tray.querySelector('.tir-details').appendChild(item);
-      } else if (kind === 'kv_rollback') {
-        const tray = ensureTirTray(ensureRow());
-        tray._rb += 1;
-        updateTraySummary(tray);
-        const item = document.createElement('div');
-        item.className = 'tir-line tir-rb';
-        item.textContent = `↩ KV rollback: reclaimed ${ev.tokens_reclaimed || 0} tok after ${ev.tool || 'error'}`;
-        tray.querySelector('.tir-details').appendChild(item);
-      } else if (kind === 'kv_fold') {
-        const tray = ensureTirTray(ensureRow());
-        const item = document.createElement('div');
-        item.className = 'tir-line';
-        item.textContent = `⤓ KV fold: compressed ${ev.hops_compressed || 0} hops (-${ev.tokens_saved || 0} tok)`;
-        tray.querySelector('.tir-details').appendChild(item);
-      } else if (kind === 'tool_executed' && ev.outcome) {
-        if (onToolExecuted) {
-          onToolExecuted(ev.tool, ev.outcome);
-        } else {
+        if (kind === 'reasoning_delta') {
+          const chunk = ev.text || '';
+          if (chunk) {
+            lastReasonPreview = (lastReasonPreview + chunk).slice(-140);
+            const clean = lastReasonPreview.replace(/\s+/g, ' ').trim();
+            if (clean) {
+              liveStatus.textContent = hopCount > 0
+                ? `⚡ Reasoning (${hopCount} TIR · ${hopMs.toFixed(1)}ms) — ${clean.slice(-72)}`
+                : `◈ Reasoning — ${clean.slice(-80)}`;
+            }
+          }
+          if ($('#show-thinking').checked) {
+            const r = ensureRow();
+            if (!thinkingEl) {
+              thinkingEl = document.createElement('div');
+              thinkingEl.className = 'thinking-box';
+              r.insertBefore(thinkingEl, r.querySelector('.bubble'));
+            }
+            thinkingEl.textContent += chunk;
+            thinkingEl.scrollTop = thinkingEl.scrollHeight;
+          }
+        } else if (kind === 'content_delta') {
+          rawMarkdown += ev.text || '';
+          liveStatus.textContent = hopCount > 0
+            ? `✦ Streaming response (${hopCount} TIR · ${hopMs.toFixed(1)}ms)`
+            : '✦ Streaming response…';
+          ensureRow().querySelector('.bubble').innerHTML = renderMarkdown(rawMarkdown, true);
+          scrollChat();
+        } else if (kind === 'tir_hop') {
+          hopCount += 1;
+          hopMs += Number(ev.latency_ms || 0);
+          const tray = ensureTirTray(ensureRow());
+          tray._hops += 1;
+          tray._ms += Number(ev.latency_ms || 0);
+          updateTraySummary(tray);
+          const item = document.createElement('div');
+          item.className = 'tir-line';
+          item.innerHTML = `<span class="tir-ms">${Number(ev.latency_ms || 0).toFixed(1)}ms</span><span><strong>${escHtml(ev.tool || 'tir')}</strong> — ${escHtml(ev.summary || '')}</span>`;
+          tray.querySelector('.tir-details').appendChild(item);
+
+          const sumShort = String(ev.summary || '').replace(/\s+/g, ' ').slice(0, 96);
+          liveStatus.textContent = `⚡ TIR ${ev.tool || 'kernel'} (${Number(ev.latency_ms || 0).toFixed(1)}ms) · ${hopCount} hop${hopCount === 1 ? '' : 's'}`;
+          pushLiveLine(`⚡ [${Number(ev.latency_ms || 0).toFixed(1)}ms] ${ev.tool || 'tir'}: ${sumShort}`);
+        } else if (kind === 'kv_rollback') {
+          const tray = ensureTirTray(ensureRow());
+          tray._rb += 1;
+          updateTraySummary(tray);
+          const item = document.createElement('div');
+          item.className = 'tir-line tir-rb';
+          item.textContent = `↩ KV rollback: reclaimed ${ev.tokens_reclaimed || 0} tok after ${ev.tool || 'error'}`;
+          tray.querySelector('.tir-details').appendChild(item);
+          pushLiveLine(`↩ KV rollback (-${ev.tokens_reclaimed || 0} tok after ${ev.tool || 'error'})`, 'warn');
+        } else if (kind === 'kv_fold') {
           const tray = ensureTirTray(ensureRow());
           const item = document.createElement('div');
           item.className = 'tir-line';
-          item.textContent = `🔧 ${ev.tool}: [${ev.outcome.status}] ${(ev.outcome.output || '').slice(0, 160)}`;
+          item.textContent = `⤓ KV fold: compressed ${ev.hops_compressed || 0} hops (-${ev.tokens_saved || 0} tok)`;
           tray.querySelector('.tir-details').appendChild(item);
-        }
-      } else if (kind === 'tool_call_pending' && ev.approval) {
-        makeApprovalCard(ev.approval, $('#chat'));
-        pollStatus();
-      } else if (kind === 'error') {
-        rawMarkdown += `\n\n> **Error:** ${ev.message || 'unknown'}`;
-        ensureRow().querySelector('.bubble').innerHTML = renderMarkdown(rawMarkdown, false);
-      } else if (kind === 'done' && ev.trace) {
-        if (ev.trace.session_id) currentSession = ev.trace.session_id;
-        if (row || rawMarkdown) {
-          const r = ensureRow();
-          if (rawMarkdown) {
-            r.querySelector('.bubble').innerHTML = renderMarkdown(rawMarkdown, false);
+          pushLiveLine(`⤓ KV fold (${ev.hops_compressed || 0} hops, -${ev.tokens_saved || 0} tok)`);
+        } else if (kind === 'tool_executed' && ev.outcome) {
+          pushLiveLine(`🔧 ${ev.tool} → ${ev.outcome.status}: ${String(ev.outcome.output || '').replace(/\s+/g, ' ').slice(0, 88)}`);
+          if (onToolExecuted) {
+            onToolExecuted(ev.tool, ev.outcome);
+          } else {
+            const tray = ensureTirTray(ensureRow());
+            const item = document.createElement('div');
+            item.className = 'tir-line';
+            item.textContent = `🔧 ${ev.tool}: [${ev.outcome.status}] ${(ev.outcome.output || '').slice(0, 160)}`;
+            tray.querySelector('.tir-details').appendChild(item);
           }
-          const foot = document.createElement('div');
-          foot.className = 'msg-footer';
-          foot.innerHTML = `<span>${ev.trace.tir_hops?.length || 0} TIR · ${(ev.trace.decode_tok_s || 0).toFixed(0)} tok/s</span>`;
-          const up = document.createElement('button');
-          up.className = 'fb-btn';
-          up.textContent = '👍';
-          const down = document.createElement('button');
-          down.className = 'fb-btn';
-          down.textContent = '👎';
-          const sendFb = async (fb, btn) => {
-            await fetch(`${API}/api/rsi/feedback`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ session_id: currentSession, feedback: fb }),
-            });
-            btn.style.borderColor = fb === 'good' ? 'var(--green)' : 'var(--red)';
-            loadRsi();
-          };
-          up.onclick = () => sendFb('good', up);
-          down.onclick = () => sendFb('bad', down);
-          foot.appendChild(up);
-          foot.appendChild(down);
-          r.appendChild(foot);
+        } else if (kind === 'tool_call_pending' && ev.approval) {
+          liveStatus.textContent = `⚠ Halted for CASPER-3 authorization (${ev.approval.request?.kind || 'effect'})`;
+          makeApprovalCard(ev.approval, $('#chat'));
+          pollStatus();
+        } else if (kind === 'error') {
+          rawMarkdown += `\n\n> **Error:** ${ev.message || 'unknown'}`;
+          ensureRow().querySelector('.bubble').innerHTML = renderMarkdown(rawMarkdown, false);
+        } else if (kind === 'done' && ev.trace) {
+          if (ev.trace.session_id) currentSession = ev.trace.session_id;
+          liveBox.remove();
+          if (row || rawMarkdown) {
+            const r = ensureRow();
+            if (rawMarkdown) {
+              r.querySelector('.bubble').innerHTML = renderMarkdown(rawMarkdown, false);
+            } else {
+              r.querySelector('.bubble').classList.add('hidden');
+            }
+            const foot = document.createElement('div');
+            foot.className = 'msg-footer';
+            foot.innerHTML = `<span>${ev.trace.tir_hops?.length || 0} TIR · ${(ev.trace.decode_tok_s || 0).toFixed(0)} tok/s · ${((performance.now() - startedAt) / 1000).toFixed(1)}s</span>`;
+            const up = document.createElement('button');
+            up.className = 'fb-btn';
+            up.textContent = '👍';
+            const down = document.createElement('button');
+            down.className = 'fb-btn';
+            down.textContent = '👎';
+            const sendFb = async (fb, btn) => {
+              await fetch(`${API}/api/rsi/feedback`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ session_id: currentSession, feedback: fb }),
+              });
+              btn.style.borderColor = fb === 'good' ? 'var(--green)' : 'var(--red)';
+              loadRsi();
+            };
+            up.onclick = () => sendFb('good', up);
+            down.onclick = () => sendFb('bad', down);
+            foot.appendChild(up);
+            foot.appendChild(down);
+            r.appendChild(foot);
+          }
+          await Promise.all([refreshSessions(), loadRsi(), pollStatus()]);
         }
-        await Promise.all([refreshSessions(), loadRsi(), pollStatus()]);
       }
     }
+  } finally {
+    clearInterval(elapsedTimer);
+    if (liveBox.parentNode) liveBox.remove();
   }
 }
 

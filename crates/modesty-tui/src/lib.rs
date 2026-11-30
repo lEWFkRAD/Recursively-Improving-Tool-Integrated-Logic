@@ -65,6 +65,7 @@ struct AppState {
     last_tok_s: f64,
     session_id: Option<String>,
     auto_approve: bool,
+    live_status: Option<String>,
     should_quit: bool,
 }
 
@@ -102,15 +103,18 @@ impl AppState {
     fn apply_event(&mut self, ev: &StreamEvent) {
         match ev {
             StreamEvent::ContentDelta { text } => {
+                self.live_status = Some("✦ streaming…".to_string());
                 let m = self.ensure_assistant();
                 m.text.push_str(text);
             }
             StreamEvent::ReasoningDelta { text } => {
+                self.live_status = Some("◈ thinking / probing…".to_string());
                 let m = self.ensure_assistant();
                 let t = m.thinking.get_or_insert_with(String::new);
                 t.push_str(text);
             }
             StreamEvent::TirHop { tool, latency_ms, .. } => {
+                self.live_status = Some(format!("⚡ TIR {} ({:.1}ms)", tool, latency_ms));
                 let line = format!("⚡ {} ({:.1}ms)", tool, latency_ms);
                 let m = self.ensure_assistant();
                 m.tir.push(line.clone());
@@ -143,12 +147,14 @@ impl AppState {
                 m.effect = Some(format!("[{}:{}] {}", tool, outcome.status, outcome.output));
             }
             StreamEvent::Done { trace } => {
+                self.live_status = None;
                 self.last_tok_s = trace.decode_tok_s;
                 if trace.prompt_tokens + trace.completion_tokens > 0 {
                     self.kv_used = trace.prompt_tokens + trace.completion_tokens;
                 }
             }
             StreamEvent::Error { message } => {
+                self.live_status = None;
                 self.push_system(format!("⚠ Error: {}", message));
             }
         }
@@ -325,6 +331,7 @@ async fn handle_key(
                 handle_command(state, &input, runtime).await;
             } else {
                 state.push_user(&input);
+                state.live_status = Some("⚡ connecting to Basalt TIR…".to_string());
                 let sid = match state.session_id.clone() {
                     Some(id) => id,
                     None => {
@@ -675,10 +682,11 @@ fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppState) {
     }
     let scroll_y = max_scroll.saturating_sub(state.scroll).min(u16::MAX as usize) as u16;
 
-    let title = if state.scroll > 0 {
-        format!(" Conversation [↑{} · End=bottom] ", state.scroll)
-    } else {
-        " Conversation ".to_string()
+    let title = match (&state.live_status, state.scroll > 0) {
+        (Some(st), true) => format!(" Conversation · {} [↑{}] ", st, state.scroll),
+        (Some(st), false) => format!(" Conversation · {} ", st),
+        (None, true) => format!(" Conversation [↑{} · End=bottom] ", state.scroll),
+        (None, false) => " Conversation ".to_string(),
     };
     let block = Block::default()
         .title(title)
