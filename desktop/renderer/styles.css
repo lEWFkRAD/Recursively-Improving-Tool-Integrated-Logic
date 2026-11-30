@@ -1214,3 +1214,332 @@ body[data-magi-state="alert"] .condition-pill {
   cursor: pointer;
 }
 .inline-preview-btn:hover { background: var(--green); color: #050507; }
+
+/* ================= THEME SELECTOR ================= */
+.theme-select {
+  background: var(--surface);
+  color: var(--text-soft);
+  border: 1px solid var(--border);
+  padding: 3px 8px;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  cursor: pointer;
+  outline: none;
+}
+.theme-select:hover, .theme-select:focus {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+/* ================= COZY SOFT THEMES ================= */
+body[data-theme="fireside"],
+body[data-theme="matcha"],
+body[data-theme="twilight"] {
+  --eva-serif: Georgia, "Liberation Serif", "Palatino Linotype", serif;
+}
+
+body[data-theme="fireside"] .magi-scanlines,
+body[data-theme="matcha"] .magi-scanlines,
+body[data-theme="twilight"] .magi-scanlines {
+  display: none;
+}
+
+/* Shared cozy soft geometry */
+body[data-theme="fireside"] .new-chat-btn,
+body[data-theme="matcha"] .new-chat-btn,
+body[data-theme="twilight"] .new-chat-btn,
+body[data-theme="fireside"] .nerv-tag,
+body[data-theme="matcha"] .nerv-tag,
+body[data-theme="twilight"] .nerv-tag,
+body[data-theme="fireside"] .send-btn,
+body[data-theme="matcha"] .send-btn,
+body[data-theme="twilight"] .send-btn {
+  clip-path: none;
+  border-radius: 10px;
+}
+
+body[data-theme="fireside"] .logo-mark,
+body[data-theme="matcha"] .logo-mark,
+body[data-theme="twilight"] .logo-mark,
+body[data-theme="fireside"] .nav-item,
+body[data-theme="matcha"] .nav-item,
+body[data-theme="twilight"] .nav-item,
+body[data-theme="fireside"] .session-item,
+body[data-theme="matcha"] .session-item,
+body[data-theme="twilight"] .session-item,
+body[data-theme="fireside"] .session-search,
+body[data-theme="matcha"] .session-search,
+body[data-theme="twilight"] .session-search,
+body[data-theme="fireside"] .gpu-card,
+body[data-theme="matcha"] .gpu-card,
+body[data-theme="twilight"] .gpu-card,
+body[data-theme="fireside"] .starter,
+body[data-theme="matcha"] .starter,
+body[data-theme="twilight"] .starter,
+body[data-theme="fireside"] .panel-card,
+body[data-theme="matcha"] .panel-card,
+body[data-theme="twilight"] .panel-card,
+body[data-theme="fireside"] .stat-card,
+body[data-theme="matcha"] .stat-card,
+body[data-theme="twilight"] .stat-card,
+body[data-theme="fireside"] .audit-row,
+body[data-theme="matcha"] .audit-row,
+body[data-theme="twilight"] .audit-row,
+body[data-theme="fireside"] .secret-row,
+body[data-theme="matcha"] .secret-row,
+body[data-theme="twilight"] .secret-row,
+body[data-theme="fireside"] .code-wrap,
+body[data-theme="matcha"] .code-wrap,
+body[data-theme="twilight"] .code-wrap,
+body[data-theme="fireside"] .html-card,
+body[data-theme="matcha"] .html-card,
+body[data-theme="twilight"] .html-card,
+body[data-theme="fireside"] .inline-img-card,
+body[data-theme="matcha"] .inline-img-card,
+body[data-theme="twilight"] .inline-img-card,
+body[data-theme="fireside"] .form-grid input,
+body[data-theme="matcha"] .form-grid input,
+body[data-theme="twilight"] .form-grid input {
+  border-radius: 12px;
+}
+
+body[data-theme="fireside"] .empty-state,
+body[data-theme="matcha"] .empty-state,
+body[data-theme="twilight"] .empty-state,
+body[data-theme="fireside"] .composer,
+body[data-theme="matcha"] .composer,
+body[data-theme="twilight"] .composer,
+body[data-theme="fireside"] .msg-row.assistant .bubble,
+body[data-theme="matcha"] .msg-row.assistant .bubble,
+body[data-theme="twilight"] .msg-row.assistant .bubble {
+  border-radius: 16px;
+}
+
+body[data-theme="fireside"] .msg-row.user .bubble,
+body[data-theme="matcha"] .msg-row.user .bubble,
+body[data-theme="twilight"] .msg-row.user .bubble {
+  border-radius: 16px 16px 6px 16px;
+}
+
+body[data-theme="fireside"] .theme-select,
+body[data-theme="matcha"] .theme-select,
+body[data-theme="twilight"] .theme-select,
+body[data-theme="fireside"] .condition-pill,
+body[data-theme="matcha"] .condition-pill,
+body[data-theme="twilight"] .condition-pill,
+body[data-theme="fireside"] .auto-exec-btn,
+body[data-theme="matcha"] .auto-exec-btn,
+body[data-theme="twilight"] .auto-exec-btn,
+body[data-theme="fireside"] .meta-chip,
+body[data-theme="matcha"] .meta-chip,
+body[data-theme="twilight"] .meta-chip,
+body[data-theme="fireside"] .switch-label,
+body[data-theme="matcha"] .switch-label,
+body[data-theme="twilight"] .switch-label,
+body[data-theme="fireside"] .tir-summary-btn,
+body[data-theme="matcha"] .tir-summary-btn,
+body[data-theme="twilight"] .tir-summary-btn,
+body[data-theme="fireside"] .btn-primary,
+body[data-theme="matcha"] .btn-primary,
+body[data-theme="twilight"] .btn-primary,
+body[data-theme="fireside"] .btn-ghost,
+body[data-theme="matcha"] .btn-ghost,
+body[data-theme="twilight"] .btn-ghost,
+body[data-theme="fireside"] .state-pill,
+body[data-theme="matcha"] .state-pill,
+body[data-theme="twilight"] .state-pill {
+  border-radius: 999px;
+}
+
+body[data-theme="fireside"] .vram-bar,
+body[data-theme="matcha"] .vram-bar,
+body[data-theme="twilight"] .vram-bar {
+  border-radius: 999px;
+}
+body[data-theme="fireside"] .vram-fill,
+body[data-theme="matcha"] .vram-fill,
+body[data-theme="twilight"] .vram-fill {
+  background: linear-gradient(90deg, var(--green), var(--accent));
+  border-radius: 999px;
+}
+body[data-theme="fireside"] .empty-frame-corner,
+body[data-theme="matcha"] .empty-frame-corner,
+body[data-theme="twilight"] .empty-frame-corner {
+  display: none;
+}
+
+/* 1) FIRESIDE — Cozy warm dark cocoa, honey amber & soft sage */
+body[data-theme="fireside"] {
+  --bg: #171412;
+  --sidebar: #1d1916;
+  --surface: #25201c;
+  --surface-2: #2e2823;
+  --border: rgba(232, 179, 132, 0.16);
+  --border-strong: rgba(232, 179, 132, 0.34);
+  --border-dim: rgba(232, 179, 132, 0.09);
+  --text: #f4ece2;
+  --text-soft: #d1c3b4;
+  --muted: #98897b;
+  --accent: #e09a6c;
+  --accent-bright: #f2be96;
+  --accent-soft: rgba(224, 154, 108, 0.15);
+  --green: #8cc5a2;
+  --green-soft: rgba(140, 197, 162, 0.14);
+  --amber: #ecc07e;
+  --red: #e07a7a;
+  --red-soft: rgba(224, 122, 122, 0.14);
+}
+body[data-theme="fireside"] .workspace {
+  background: radial-gradient(ellipse at 50% -10%, rgba(224, 154, 108, 0.11), transparent 60%), var(--bg);
+}
+body[data-theme="fireside"] .header {
+  background: rgba(29, 25, 22, 0.88);
+  backdrop-filter: blur(12px);
+}
+body[data-theme="fireside"] .empty-state {
+  background: rgba(37, 32, 28, 0.9);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.32);
+}
+body[data-theme="fireside"] .msg-row.assistant .bubble {
+  background: rgba(37, 32, 28, 0.88);
+  border-left: 3px solid var(--accent);
+}
+body[data-theme="fireside"] .code-wrap,
+body[data-theme="fireside"] .form-grid input,
+body[data-theme="fireside"] .session-search,
+body[data-theme="fireside"] .secret-row {
+  background: #14110f;
+}
+
+/* 2) MATCHA — Cozy warm oat-milk paper & muted sage (Soft Light Mode) */
+body[data-theme="matcha"] {
+  --bg: #f6f2ea;
+  --sidebar: #ede7db;
+  --surface: #fbf9f4;
+  --surface-2: #efe9dd;
+  --border: rgba(88, 102, 84, 0.18);
+  --border-strong: rgba(88, 102, 84, 0.34);
+  --border-dim: rgba(88, 102, 84, 0.1);
+  --text: #2e2a25;
+  --text-soft: #564f46;
+  --muted: #82796c;
+  --accent: #c07852;
+  --accent-bright: #9e5936;
+  --accent-soft: rgba(192, 120, 82, 0.12);
+  --green: #4f7d60;
+  --green-soft: rgba(79, 125, 96, 0.12);
+  --amber: #b8843b;
+  --red: #c45454;
+  --red-soft: rgba(196, 84, 84, 0.12);
+}
+body[data-theme="matcha"] .sidebar {
+  background: linear-gradient(180deg, rgba(79, 125, 96, 0.05), transparent 180px), var(--sidebar);
+}
+body[data-theme="matcha"] .workspace {
+  background: radial-gradient(ellipse at 50% -10%, rgba(192, 120, 82, 0.08), transparent 60%), var(--bg);
+}
+body[data-theme="matcha"] .header {
+  background: rgba(251, 249, 244, 0.9);
+  backdrop-filter: blur(12px);
+}
+body[data-theme="matcha"] .nerv-tag,
+body[data-theme="matcha"] .send-btn,
+body[data-theme="matcha"] .btn-primary,
+body[data-theme="matcha"] .auto-exec-btn.on {
+  color: #fffdf9;
+}
+body[data-theme="matcha"] .empty-state {
+  background: var(--surface);
+  box-shadow: 0 12px 36px rgba(64, 54, 42, 0.08);
+}
+body[data-theme="matcha"] .empty-state h1 { text-shadow: none; }
+body[data-theme="matcha"] .msg-row.assistant .bubble {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--green);
+  box-shadow: 0 4px 16px rgba(64, 54, 42, 0.06);
+}
+body[data-theme="matcha"] .msg-row.user .bubble {
+  background: #ece3d5;
+  color: var(--text);
+}
+body[data-theme="matcha"] .md strong { color: #1c1916; }
+body[data-theme="matcha"] .code-wrap,
+body[data-theme="matcha"] .html-card,
+body[data-theme="matcha"] .tir-details {
+  background: #f1ece1;
+}
+body[data-theme="matcha"] .code-wrap pre { color: #2e2a25; }
+body[data-theme="matcha"] .form-grid input,
+body[data-theme="matcha"] .session-search,
+body[data-theme="matcha"] .secret-row {
+  background: #ffffff;
+  color: var(--text);
+}
+body[data-theme="matcha"] .composer-wrap {
+  background: linear-gradient(180deg, transparent, rgba(246, 242, 234, 0.97) 26%);
+}
+body[data-theme="matcha"] .composer {
+  box-shadow: 0 6px 22px rgba(64, 54, 42, 0.08);
+}
+body[data-theme="matcha"] .triad-node {
+  fill: rgba(79, 125, 96, 0.12);
+  stroke: var(--green);
+}
+body[data-theme="matcha"] .triad-mode { color: #fffdf9; }
+body[data-theme="matcha"] .nav-item.active .nav-icon { color: #fffdf9; }
+body[data-theme="matcha"] .st-code { color: #fffdf9; }
+body[data-theme="matcha"] .starter:hover { color: #2e2a25; }
+body[data-theme="matcha"] .approval-card {
+  background: #fdf2f2;
+}
+body[data-theme="matcha"] .approval-card pre {
+  background: #fff;
+  color: var(--text);
+}
+
+/* 3) TWILIGHT — Cozy soft lavender dusk & warm cloud cream */
+body[data-theme="twilight"] {
+  --bg: #16151f;
+  --sidebar: #1c1a27;
+  --surface: #232030;
+  --surface-2: #2c283d;
+  --border: rgba(186, 166, 230, 0.17);
+  --border-strong: rgba(186, 166, 230, 0.36);
+  --border-dim: rgba(186, 166, 230, 0.09);
+  --text: #efebf7;
+  --text-soft: #c5bdd6;
+  --muted: #8a829e;
+  --accent: #b89ce8;
+  --accent-bright: #d5c2f7;
+  --accent-soft: rgba(184, 156, 232, 0.15);
+  --green: #89d4bc;
+  --green-soft: rgba(137, 212, 188, 0.13);
+  --amber: #ebc38c;
+  --red: #eb8699;
+  --red-soft: rgba(235, 134, 153, 0.14);
+}
+body[data-theme="twilight"] .workspace {
+  background:
+    radial-gradient(ellipse at 25% -10%, rgba(184, 156, 232, 0.12), transparent 55%),
+    radial-gradient(ellipse at 85% 0%, rgba(137, 212, 188, 0.08), transparent 45%),
+    var(--bg);
+}
+body[data-theme="twilight"] .header {
+  background: rgba(28, 26, 39, 0.88);
+  backdrop-filter: blur(12px);
+}
+body[data-theme="twilight"] .empty-state {
+  background: rgba(35, 32, 48, 0.9);
+  box-shadow: 0 14px 40px rgba(7, 6, 14, 0.42);
+}
+body[data-theme="twilight"] .msg-row.assistant .bubble {
+  background: rgba(35, 32, 48, 0.88);
+  border-left: 3px solid var(--accent);
+}
+body[data-theme="twilight"] .code-wrap,
+body[data-theme="twilight"] .form-grid input,
+body[data-theme="twilight"] .session-search,
+body[data-theme="twilight"] .secret-row {
+  background: #14121c;
+}

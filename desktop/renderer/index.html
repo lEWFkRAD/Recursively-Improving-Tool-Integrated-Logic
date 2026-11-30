@@ -6,7 +6,7 @@
   <title>MAGI-01 // MODESTY</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body data-magi-state="normal">
+<body data-magi-state="normal" data-theme="magi">
   <div class="magi-scanlines" aria-hidden="true"></div>
   <div class="app">
     <aside class="sidebar">
@@ -132,6 +132,12 @@
           </div>
         </div>
         <div class="header-actions">
+          <select class="theme-select" id="theme-select" title="Switch UI theme">
+            <option value="magi">Theme: MAGI</option>
+            <option value="fireside">Theme: Fireside (Cozy Dark)</option>
+            <option value="matcha">Theme: Matcha (Cozy Light)</option>
+            <option value="twilight">Theme: Twilight (Soft Dusk)</option>
+          </select>
           <span class="condition-pill" id="condition-pill">状態 NORMAL</span>
           <button class="auto-exec-btn" id="auto-exec-btn" title="Toggle auto-approval mode (hard-deny safety rules remain active)">AUTO-EXEC: OFF</button>
           <span class="meta-chip chip-teal" id="tir-chip">TIR: KERNEL_MERGE</span>

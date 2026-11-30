@@ -366,6 +366,17 @@ async function init() {
     await setAutoApprove(next);
   };
 
+  const themeSel = $('#theme-select');
+  if (themeSel) {
+    const savedTheme = localStorage.getItem('modesty_theme') || 'magi';
+    applyTheme(savedTheme);
+    themeSel.value = savedTheme;
+    themeSel.onchange = () => {
+      applyTheme(themeSel.value);
+      localStorage.setItem('modesty_theme', themeSel.value);
+    };
+  }
+
   let searchTimer = null;
   $('#session-search').addEventListener('input', () => {
     clearTimeout(searchTimer);
@@ -405,6 +416,12 @@ function switchView(name) {
 
 let pendingCount = 0;
 let autoApproveEnabled = false;
+
+function applyTheme(name) {
+  const valid = ['magi', 'fireside', 'matcha', 'twilight'];
+  const t = valid.includes(name) ? name : 'magi';
+  document.body.dataset.theme = t;
+}
 
 function renderAutoExecBtn() {
   const btn = $('#auto-exec-btn');
