@@ -40,7 +40,7 @@ const SYSTEM_PROMPT: &str = "You are Modesty, a self-modifiable Rust + Electron 
 Use native TIR tools (`fs_inspect`, `kb_recall`, `sys_probe`, `fork_think`, `python_calc`, `tax_lookup`, \
 `sandbox_patch`, `sandbox_test`, `sandbox_diff`) for reading, recall, and verification of files under 500 lines. \
 For large logs or datasets (>500 lines) or multi-file aggregations, jump straight to `python_calc` or `exec` with a single Python script instead of probing iteratively. \
-Emit Modesty's outer after-effect tools (`apply_verified_diff`, `write_file`, `exec`, `self_rebuild`) for real-world mutations or shell execution. \
+Emit Modesty's outer after-effect tools (`edit_file`, `apply_verified_diff`, `write_file`, `exec`, `self_rebuild`) for real-world mutations or shell execution. Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifying existing files to stay fast and token-efficient. \
 SELF-MODIFICATION: Your own harness source code is in `/home/jeffrey-watts/modesty` (read `/home/jeffrey-watts/modesty/SELF_MAP.md` first). \
 When asked to modify your own UI, TUI, tools, gateways, or behavior, inspect the relevant files, apply your edits cleanly, and call `self_rebuild` — it runs `node --check`, `cargo test --offline`, `cargo build --release --offline`, creates a git checkpoint commit, and performs a health-checked service restart with automatic binary rollback if anything fails. Never weaken hard-deny safety patterns, secret redaction, or append-only audit triggers.";
 
@@ -179,6 +179,7 @@ pub enum StreamEvent {
     },
     KvRollback { tokens_reclaimed: u64, tool: String },
     KvFold { hops_compressed: u32, tokens_saved: u64 },
+    ToolCallProgress { tool: String, bytes: usize },
     ToolCallPending { approval: PendingApproval },
     ToolExecuted { tool: String, outcome: EffectOutcome },
     Done { trace: TurnTrace },
@@ -672,6 +673,7 @@ impl BasaltClient {
         let mut prompt_tokens = 0u64;
         let mut completion_tokens = 0u64;
         let mut tc_acc: std::collections::BTreeMap<usize, ToolCall> = std::collections::BTreeMap::new();
+        let mut tc_last_progress: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
         let mut line_buf = String::new();
 
         while let Some(chunk) = stream.next().await {
@@ -729,10 +731,26 @@ impl BasaltClient {
                                     }
                                 }
                                 if let Some(name) = item.pointer("/function/name").and_then(|x| x.as_str()) {
+                                    let was_empty = entry.name.is_empty();
                                     entry.name.push_str(name);
+                                    if was_empty && !entry.name.is_empty() {
+                                        tc_last_progress.insert(idx, 0);
+                                        let _ = tx.send(StreamEvent::ToolCallProgress {
+                                            tool: entry.name.clone(),
+                                            bytes: 0,
+                                        });
+                                    }
                                 }
                                 if let Some(args) = item.pointer("/function/arguments").and_then(|x| x.as_str()) {
                                     entry.arguments.push_str(args);
+                                    let last = *tc_last_progress.get(&idx).unwrap_or(&0);
+                                    if !entry.name.is_empty() && entry.arguments.len().saturating_sub(last) >= 256 {
+                                        tc_last_progress.insert(idx, entry.arguments.len());
+                                        let _ = tx.send(StreamEvent::ToolCallProgress {
+                                            tool: entry.name.clone(),
+                                            bytes: entry.arguments.len(),
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -900,7 +918,7 @@ impl ModestyRuntime {
                 "type": "function",
                 "function": {
                     "name": "write_file",
-                    "description": "Write a file in the real workspace.",
+                    "description": "Create or overwrite an entire file in the real workspace. For modifying existing files, prefer `edit_file`.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -908,6 +926,22 @@ impl ModestyRuntime {
                             "content": {"type": "string"}
                         },
                         "required": ["path", "content"]
+                    }
+                }
+            }),
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "edit_file",
+                    "description": "Surgical search-and-replace inside an existing file (replaces first exact occurrence of old_str with new_str). Much faster and more token-efficient than write_file.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "old_str": {"type": "string", "description": "Exact existing snippet to replace"},
+                            "new_str": {"type": "string", "description": "Replacement text"}
+                        },
+                        "required": ["path", "old_str", "new_str"]
                     }
                 }
             }),
@@ -986,6 +1020,23 @@ impl ModestyRuntime {
                     .to_string(),
                 content: args
                     .get("content")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            },
+            "edit_file" => EffectRequest::EditFile {
+                path: args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                old_str: args
+                    .get("old_str")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                new_str: args
+                    .get("new_str")
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string(),
@@ -1122,7 +1173,7 @@ impl ModestyRuntime {
         let mut final_content = String::new();
         let mut verified_diff_applied = false;
 
-        for _round in 0..8 {
+        for _round in 0..20 {
             let sys_prompt = self.live_system_prompt.read().await.clone();
             let mut messages = vec![ChatMessage {
                 role: "system".to_string(),
@@ -1392,7 +1443,8 @@ mod tests {
     #[test]
     fn builtin_tools_minimal() {
         let tools = ModestyRuntime::builtin_tool_specs();
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 5);
         assert!(tools.iter().any(|t| t["function"]["name"] == "self_rebuild"));
+        assert!(tools.iter().any(|t| t["function"]["name"] == "edit_file"));
     }
 }

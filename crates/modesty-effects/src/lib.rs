@@ -49,6 +49,11 @@ pub enum EffectRequest {
         path: String,
         content: String,
     },
+    EditFile {
+        path: String,
+        old_str: String,
+        new_str: String,
+    },
     ExecCommand {
         command: String,
         cwd: Option<String>,
@@ -76,6 +81,7 @@ impl EffectRequest {
         match self {
             EffectRequest::ApplyVerifiedDiff { .. } => "apply_verified_diff",
             EffectRequest::WriteFile { .. } => "write_file",
+            EffectRequest::EditFile { .. } => "edit_file",
             EffectRequest::ExecCommand { .. } => "exec_command",
             EffectRequest::PluginTool { .. } => "plugin_tool",
             EffectRequest::SendMessage { .. } => "send_message",
@@ -87,6 +93,7 @@ impl EffectRequest {
         match self {
             EffectRequest::ApplyVerifiedDiff { .. } => RiskTier::Medium,
             EffectRequest::WriteFile { .. } => RiskTier::Low,
+            EffectRequest::EditFile { .. } => RiskTier::Low,
             EffectRequest::ExecCommand { .. } => RiskTier::Medium,
             EffectRequest::PluginTool { .. } => RiskTier::Medium,
             EffectRequest::SendMessage { .. } => RiskTier::High,
@@ -100,6 +107,7 @@ impl EffectRequest {
                 format!("Apply verified diff in {} (badge={})", repo_dir, verified_badge)
             }
             EffectRequest::WriteFile { path, .. } => format!("Write file {}", path),
+            EffectRequest::EditFile { path, .. } => format!("Edit file {}", path),
             EffectRequest::ExecCommand { command, .. } => format!("Exec: {}", command),
             EffectRequest::PluginTool { plugin, tool, .. } => format!("Plugin {}.{}", plugin, tool),
             EffectRequest::SendMessage { gateway, target, .. } => {
@@ -188,7 +196,7 @@ impl EffectPolicy {
                     EffectDecision::Confirm
                 }
             }
-            EffectRequest::WriteFile { .. } => self.write_file,
+            EffectRequest::WriteFile { .. } | EffectRequest::EditFile { .. } => self.write_file,
             EffectRequest::ExecCommand { command, .. } => {
                 let lower = command.to_lowercase();
                 for pat in &self.deny_command_patterns {
@@ -778,6 +786,24 @@ impl EffectEngine {
                 }
                 fs::write(path, content)?;
                 Ok(format!("wrote {}", path))
+            }
+            EffectRequest::EditFile {
+                path,
+                old_str,
+                new_str,
+            } => {
+                let text = fs::read_to_string(path)
+                    .with_context(|| format!("failed to read {}", path))?;
+                if old_str.is_empty() {
+                    return Err(anyhow!("old_str must not be empty"));
+                }
+                let matches = text.matches(old_str).count();
+                if matches == 0 {
+                    return Err(anyhow!("old_str not found in {}", path));
+                }
+                let updated = text.replacen(old_str, new_str, 1);
+                fs::write(path, updated)?;
+                Ok(format!("edited {} (replaced 1 of {} match(es))", path, matches))
             }
             EffectRequest::ExecCommand {
                 command,

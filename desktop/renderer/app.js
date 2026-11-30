@@ -750,6 +750,7 @@ async function selectSession(id) {
   chat.innerHTML = '';
   for (const m of msgs) {
     if (m.role === 'system' || m.role === 'tool') continue;
+    if (m.role === 'assistant' && !(m.content || '').trim()) continue;
     addMessage(m.role === 'user' ? 'user' : 'assistant', m.content || '');
   }
 }
@@ -845,6 +846,31 @@ async function consumeSseStream(res, onToolExecuted) {
     scrollChat();
   };
   let lastReasonPreview = '';
+  // Batch streaming Markdown + DOM updates to <=25fps (~40ms) to prevent O(N^2) DOM churn at 350+ tok/s
+  let renderDirty = false;
+  let lastRenderTs = 0;
+  let renderTimer = null;
+  const flushMarkdown = (streaming) => {
+    renderDirty = false;
+    if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
+    if (!rawMarkdown) return;
+    const bub = ensureRow().querySelector('.bubble');
+    bub.classList.remove('hidden');
+    bub.innerHTML = renderMarkdown(rawMarkdown, streaming);
+    lastRenderTs = performance.now();
+    scrollChat();
+  };
+  const scheduleMarkdownRender = () => {
+    renderDirty = true;
+    const since = performance.now() - lastRenderTs;
+    if (since >= 40) {
+      flushMarkdown(true);
+    } else if (!renderTimer) {
+      renderTimer = setTimeout(() => {
+        if (renderDirty) flushMarkdown(true);
+      }, 40 - since);
+    }
+  };
 
   const reader = res.body.getReader();
   const dec = new TextDecoder();
@@ -891,10 +917,10 @@ async function consumeSseStream(res, onToolExecuted) {
           liveStatus.textContent = hopCount > 0
             ? `✦ Streaming response (${hopCount} TIR · ${hopMs.toFixed(1)}ms)`
             : '✦ Streaming response…';
-          const bub = ensureRow().querySelector('.bubble');
-          bub.classList.remove('hidden');
-          bub.innerHTML = renderMarkdown(rawMarkdown, true);
-          scrollChat();
+          scheduleMarkdownRender();
+        } else if (kind === 'tool_call_progress') {
+          const kb = (Number(ev.bytes || 0) / 1024).toFixed(1);
+          liveStatus.textContent = `✎ Drafting ${ev.tool || 'tool'} (${kb} KB)…`;
         } else if (kind === 'tir_hop') {
           hopCount += 1;
           hopMs += Number(ev.latency_ms || 0);
@@ -952,7 +978,7 @@ async function consumeSseStream(res, onToolExecuted) {
           if (row || rawMarkdown) {
             const r = ensureRow();
             if (rawMarkdown) {
-              r.querySelector('.bubble').innerHTML = renderMarkdown(rawMarkdown, false);
+              flushMarkdown(false);
             } else {
               r.querySelector('.bubble').classList.add('hidden');
             }
@@ -986,6 +1012,8 @@ async function consumeSseStream(res, onToolExecuted) {
     }
   } finally {
     clearInterval(elapsedTimer);
+    if (renderTimer) clearTimeout(renderTimer);
+    if (renderDirty && rawMarkdown) flushMarkdown(false);
     if (liveBox.parentNode) liveBox.remove();
   }
 }

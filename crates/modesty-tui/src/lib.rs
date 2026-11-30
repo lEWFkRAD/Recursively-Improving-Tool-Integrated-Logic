@@ -137,6 +137,13 @@ impl AppState {
                 self.folds += 1;
                 self.kv_used = self.kv_used.saturating_sub(*tokens_saved);
             }
+            StreamEvent::ToolCallProgress { tool, bytes } => {
+                self.live_status = Some(format!(
+                    "✎ drafting {} ({:.1} KB)…",
+                    tool,
+                    *bytes as f64 / 1024.0
+                ));
+            }
             StreamEvent::ToolCallPending { approval } => {
                 let m = self.ensure_assistant();
                 m.tir.push(format!("🔧 pending: {} ({})", approval.request.kind_name(), approval.summary));

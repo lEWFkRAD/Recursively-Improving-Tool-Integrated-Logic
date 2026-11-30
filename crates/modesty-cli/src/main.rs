@@ -216,6 +216,7 @@ async fn cmd_ask(
             } => {
                 eprintln!("\n[KV-FOLD {hops_compressed} hops, -{tokens_saved} tok]");
             }
+            StreamEvent::ToolCallProgress { .. } => {}
             StreamEvent::ToolCallPending { approval } => {
                 eprintln!(
                     "\n[APPROVAL REQUIRED {:?}] {} — {}",
@@ -279,7 +280,8 @@ async fn cmd_ask(
                         stdout.write_all(text.as_bytes())?;
                         stdout.flush()?;
                     }
-                    StreamEvent::ToolCallPending { approval } => {
+                    StreamEvent::ToolCallProgress { .. } => {}
+            StreamEvent::ToolCallPending { approval } => {
                         eprintln!(
                             "\n[APPROVAL REQUIRED {:?}] {} — {}",
                             approval.risk,
