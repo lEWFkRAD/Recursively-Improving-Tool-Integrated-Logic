@@ -514,6 +514,18 @@ fn extract_openai_text(content: &Value) -> String {
     String::new()
 }
 
+/// OpenAI-compatible models list (used by fleet probes like Kindle Scribe bridge).
+async fn api_openai_models(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    Json(json!({
+        "object": "list",
+        "data": [{
+            "id": rt.config.model,
+            "object": "model",
+            "owned_by": "modesty",
+        }]
+    }))
+}
+
 /// OpenAI-compatible chat completions endpoint (e.g. for Kindle Scribe Pages / Notebook Bridge).
 async fn api_openai_chat_completions(
     State(rt): State<Arc<ModestyRuntime>>,
@@ -1423,6 +1435,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/settings", get(api_get_settings).post(api_save_settings))
         .route("/api/memory", get(api_get_memory).post(api_save_memory))
         .route("/api/plugins", get(api_plugins))
+        .route("/v1/models", get(api_openai_models))
         .route("/v1/chat/completions", post(api_openai_chat_completions))
         .route("/api/secrets", get(api_secrets_list).post(api_secrets_set))
         .route("/api/secrets/:scope/:name", delete(api_secrets_delete))

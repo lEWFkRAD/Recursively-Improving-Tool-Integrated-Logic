@@ -37,6 +37,7 @@ const DEFAULT_DATA_DIR: &str = "~/.modesty";
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8787";
 const DEFAULT_HINDSIGHT_URL: &str = "http://127.0.0.1:9177";
 const DEFAULT_HINDSIGHT_BANK: &str = "hermes";
+const DEFAULT_MAX_TOOL_ROUNDS: usize = 80;
 
 fn default_hindsight_url() -> String {
     DEFAULT_HINDSIGHT_URL.to_string()
@@ -46,17 +47,21 @@ fn default_hindsight_bank() -> String {
     DEFAULT_HINDSIGHT_BANK.to_string()
 }
 
+fn default_max_tool_rounds() -> usize {
+    DEFAULT_MAX_TOOL_ROUNDS
+}
+
 fn default_true() -> bool {
     true
 }
 
 const SYSTEM_PROMPT: &str = "You are Modesty, a self-modifiable Rust + Electron agent harness running Inkling-2-Mini on Basalt TIR v4 with `kernel_merge`. \
 Use native TIR tools (`fs_inspect`, `kb_recall`, `sys_probe`, `fork_think`, `python_calc`, `tax_lookup`, \
-`sandbox_patch`, `sandbox_test`, `sandbox_diff`) for reading, recall, and verification of files under 500 lines. \
-For large logs or datasets (>500 lines) or multi-file aggregations, jump straight to `python_calc` or `exec` with a single Python script instead of probing iteratively. \
+`sandbox_patch`, `sandbox_test`, `sandbox_diff`) for reading, recall, and verification of files under 500 lines — native TIR hops run inside a single GPU turn and cost zero outer tool rounds. \
+For large logs or datasets (>500 lines), multi-file inspections, or shell checks, batch related commands into ONE `exec` or `python_calc` call instead of firing many separate tiny `grep`/`sed`/`cat` tool rounds. \
 Emit Modesty's outer after-effect tools (`edit_file`, `apply_verified_diff`, `write_file`, `exec`, `self_rebuild`) for real-world mutations or shell execution. Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifying existing files to stay fast and token-efficient. \
 SELF-MODIFICATION: Your own harness source code is in `/home/jeffrey-watts/modesty` (read `/home/jeffrey-watts/modesty/SELF_MAP.md` first). \
-When asked to modify your own UI, TUI, tools, gateways, or behavior, inspect the relevant files, apply your edits cleanly, and call `self_rebuild` — it runs `node --check`, `cargo test --offline`, `cargo build --release --offline`, creates a git checkpoint commit, and performs a health-checked service restart with automatic binary rollback if anything fails. Never weaken hard-deny safety patterns, secret redaction, or append-only audit triggers.";
+When asked to modify your own UI, TUI, tools, gateways, or behavior, inspect the relevant files, apply your edits cleanly, and call `self_rebuild` — it runs syntax/type checks, `cargo test --offline`, `cargo build --release --offline`, creates a git checkpoint commit, and performs a health-checked service restart with automatic binary rollback if anything fails. Never weaken hard-deny safety patterns, secret redaction, or append-only audit triggers.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModestyConfig {
@@ -79,6 +84,8 @@ pub struct ModestyConfig {
     pub hindsight_bank: String,
     #[serde(default = "default_true")]
     pub hindsight_auto_retain: bool,
+    #[serde(default = "default_max_tool_rounds")]
+    pub max_tool_rounds: usize,
 }
 
 impl Default for ModestyConfig {
@@ -101,6 +108,7 @@ impl Default for ModestyConfig {
             hindsight_url: default_hindsight_url(),
             hindsight_bank: default_hindsight_bank(),
             hindsight_auto_retain: true,
+            max_tool_rounds: default_max_tool_rounds(),
         }
     }
 }
@@ -596,7 +604,9 @@ impl BasaltClient {
                 headers.insert("X-Basalt-Kernel-Token", v);
             }
         }
-        let mut builder = reqwest::Client::builder().default_headers(headers);
+        let mut builder = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .default_headers(headers);
         if let Some(key) = &config.api_key {
             let mut h = reqwest::header::HeaderMap::new();
             if let Ok(v) = reqwest::header::HeaderValue::from_str(&format!("Bearer {}", key)) {
@@ -1503,7 +1513,10 @@ impl ModestyRuntime {
         let mut final_content = String::new();
         let mut verified_diff_applied = false;
 
-        for _round in 0..20 {
+        let max_rounds = self.config.max_tool_rounds.clamp(10, 200);
+        let mut hit_round_cap = false;
+
+        for round in 0..max_rounds {
             let sys_prompt = self.compose_system_prompt().await;
             let mut messages = vec![ChatMessage {
                 role: "system".to_string(),
@@ -1513,6 +1526,15 @@ impl ModestyRuntime {
                 tool_calls: None,
             }];
             messages.extend(self.sessions.get_messages(session_id).await?);
+            if round + 3 == max_rounds {
+                messages.push(ChatMessage {
+                    role: "user".to_string(),
+                    content: "[Harness note: 3 tool rounds remain in this turn. Finish your active edits or give a concise status report.]".to_string(),
+                    tool_call_id: None,
+                    name: None,
+                    tool_calls: None,
+                });
+            }
 
             let completion = self.basalt.stream_chat(&messages, &tools, tx.clone()).await?;
             total_prompt_tokens += completion.prompt_tokens;
@@ -1618,6 +1640,50 @@ impl ModestyRuntime {
 
             if paused_for_approval {
                 break;
+            }
+            if round + 1 == max_rounds {
+                hit_round_cap = true;
+            }
+        }
+
+        // Guaranteed final summary turn if we reached max_tool_rounds right after a tool call
+        // so the user never sees a silent mid-task stop.
+        if hit_round_cap {
+            let sys_prompt = self.compose_system_prompt().await;
+            let mut messages = vec![ChatMessage {
+                role: "system".to_string(),
+                content: sys_prompt,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+            }];
+            messages.extend(self.sessions.get_messages(session_id).await?);
+            messages.push(ChatMessage {
+                role: "user".to_string(),
+                content: format!(
+                    "[Harness note: reached {max_rounds}-round tool cap for this turn. Do not call more tools; concisely report what you completed, what you found, and what remains so the user can tell you to continue.]"
+                ),
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+            });
+            if let Ok(wrap) = self.basalt.stream_chat(&messages, &[], tx.clone()).await {
+                total_prompt_tokens += wrap.prompt_tokens;
+                total_completion_tokens += wrap.completion_tokens;
+                if wrap.decode_tok_s > 0.0 {
+                    last_decode_tok_s = wrap.decode_tok_s;
+                }
+                if !wrap.content.is_empty() {
+                    final_content = wrap.content.clone();
+                }
+                let assistant = ChatMessage {
+                    role: "assistant".to_string(),
+                    content: wrap.content,
+                    tool_call_id: None,
+                    name: None,
+                    tool_calls: None,
+                };
+                let _ = self.sessions.append_message(session_id, &assistant).await;
             }
         }
 
