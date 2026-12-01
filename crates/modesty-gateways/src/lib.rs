@@ -68,9 +68,46 @@ pub const WEB_UI_HTML: &str = r#"<!DOCTYPE html>
   #inputbar input { flex:1; background:#0d1117; border:1px solid var(--border); border-radius:8px; padding:10px 12px; color:var(--text); }
   #badge { background:var(--red); color:#fff; border-radius:999px; padding:1px 7px; font-size:.7rem; margin-left:6px; }
   #rsi { font-size:.75rem; color:var(--muted); }
+  #menu-btn { display:none; background:#21262d; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:6px 10px; font-size:1rem; line-height:1; flex-shrink:0; }
+  #scrim { display:none; }
+  @media (max-width: 768px) {
+    body { height:100dvh; }
+    #sidebar { position:fixed; top:0; left:0; bottom:0; width:min(280px, 85vw); z-index:30; transform:translateX(-105%); transition:transform .22s ease; box-shadow:0 0 40px rgba(0,0,0,.5); }
+    #sidebar.open { transform:translateX(0); }
+    #scrim.show { display:block; position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:25; }
+    #main { width:100%; min-width:0; }
+    #statusbar { flex-wrap:wrap; gap:6px; padding:8px 10px; }
+    #statusbar .pill { font-size:.68rem; padding:3px 9px; }
+    #menu-btn { display:inline-block; }
+    #chat { padding:12px; gap:10px; }
+    .msg, .approval { max-width:92%; font-size:.85rem; }
+    #inputbar { padding:10px; gap:8px; padding-bottom:max(10px, env(safe-area-inset-bottom)); }
+    #inputbar input { padding:12px 12px; font-size:1rem; }
+    #send { padding:12px 16px; }
+  }
+  @media (max-width: 720px) {
+    body { flex-direction:column; height:100dvh; -webkit-tap-highlight-color:transparent; }
+    #sidebar { width:100%; flex-direction:row; align-items:center; border-right:none; border-bottom:1px solid var(--border); flex-shrink:0; }
+    #sidebar h1 { padding:10px 12px; border-bottom:none; border-right:1px solid var(--border); white-space:nowrap; font-size:.95rem; margin:0; }
+    #new-session { margin:8px 8px 8px 0; padding:10px 12px; font-size:.8rem; white-space:nowrap; flex-shrink:0; }
+    #sessions { display:flex; flex-direction:row; overflow-x:auto; overflow-y:hidden; flex:1; min-width:0; -webkit-overflow-scrolling:touch; }
+    .session { border-bottom:none; border-right:1px solid var(--border); padding:12px; white-space:nowrap; font-size:.8rem; }
+    #sidebar .footer { display:none; }
+    #main { flex:1; min-height:0; }
+    #statusbar { padding:6px 10px; gap:6px; flex-wrap:wrap; }
+    .pill { font-size:.62rem; padding:3px 8px; }
+    #chat { padding:12px 10px; gap:10px; }
+    .msg { max-width:94%; font-size:.88rem; }
+    .approval { max-width:94%; }
+    #inputbar { padding:8px; gap:6px; padding-bottom:calc(8px + env(safe-area-inset-bottom)); }
+    #msg { font-size:16px; padding:12px; }
+    #send { padding:12px 18px; font-size:.95rem; }
+    #chat, #sessions { overscroll-behavior:contain; }
+  }
 </style>
 </head>
 <body>
+<div id="scrim"></div>
 <div id="sidebar">
   <h1>Modesty <span id="badge" style="display:none">0</span></h1>
   <button id="new-session" style="margin:12px;">+ New Session</button>
@@ -79,6 +116,7 @@ pub const WEB_UI_HTML: &str = r#"<!DOCTYPE html>
 </div>
 <div id="main">
   <div id="statusbar">
+    <button id="menu-btn" title="Sessions">☰</button>
     <span class="pill ok" id="basalt-pill">Basalt: …</span>
     <span class="pill" id="vram-pill">VRAM: …</span>
     <span class="pill" id="temp-pill">Temp: …</span>
@@ -92,6 +130,15 @@ pub const WEB_UI_HTML: &str = r#"<!DOCTYPE html>
 <script>
 const $ = s => document.querySelector(s);
 let currentSession = null;
+
+function toggleSidebar(force) {
+  const sb = $('#sidebar'), scrim = $('#scrim');
+  const open = force !== undefined ? force : !sb.classList.contains('open');
+  sb.classList.toggle('open', open);
+  scrim.classList.toggle('show', open);
+}
+$('#menu-btn').onclick = () => toggleSidebar();
+$('#scrim').onclick = () => toggleSidebar(false);
 
 async function pollStatus() {
   try {
@@ -127,10 +174,10 @@ async function loadRsi() {
 async function refresh() { await loadSessions(); await loadRsi(); }
 $('#new-session').onclick = async () => {
   const r = await fetch('/api/sessions', {method:'POST'}); const d = await r.json();
-  currentSession = d.id; $('#chat').innerHTML = ''; await refresh();
+  currentSession = d.id; $('#chat').innerHTML = ''; toggleSidebar(false); await refresh();
 };
 async function selectSession(id) {
-  currentSession = id; await refresh();
+  currentSession = id; toggleSidebar(false); await refresh();
   const r = await fetch('/api/sessions/' + id + '/messages'); const msgs = await r.json();
   const chat = $('#chat'); chat.innerHTML = '';
   for (const m of msgs) {

@@ -172,6 +172,10 @@ enum Command {
         /// Also stamp a .desktop icon launcher for file-manager double-click
         #[arg(long)]
         desktop: bool,
+        /// Copy a specific binary onto the drive instead of the running one
+        /// (e.g. a Windows .exe built on another machine)
+        #[arg(long)]
+        binary: Option<PathBuf>,
     },
 }
 
@@ -337,7 +341,7 @@ fn cmd_personas() -> Result<()> {
 ///   <dir>/run.bat        (Windows launcher)
 ///   <dir>/modesty.desktop (optional icon launcher)
 /// Best-effort chmod +x, Unix only. Windows ignores file modes so this is a no-op there.
-fn chmod_755(path: &std::path::Path) {
+fn chmod_755(#[allow(unused_variables)] path: &std::path::Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -345,15 +349,19 @@ fn chmod_755(path: &std::path::Path) {
     }
 }
 
-fn cmd_portable(dir: PathBuf, base_url: Option<&str>, desktop: bool) -> Result<()> {
+fn cmd_portable(dir: PathBuf, base_url: Option<&str>, desktop: bool, binary: Option<&std::path::Path>) -> Result<()> {
     std::fs::create_dir_all(&dir).context("failed to create portable target dir")?;
     let dir = dir.canonicalize().context("failed to resolve portable target dir")?;
 
     let data_dir = dir.join("data");
     std::fs::create_dir_all(&data_dir).context("failed to create portable data dir")?;
 
-    // Copy the running binary so the drive is self-contained.
-    let exe = std::env::current_exe().context("failed to locate current modesty binary")?;
+    // Copy the target binary so the drive is self-contained. Defaults to the
+    // running binary; --binary lets you stamp a build made elsewhere.
+    let exe = match binary {
+        Some(p) => p.to_path_buf(),
+        None => std::env::current_exe().context("failed to locate current modesty binary")?,
+    };
     let bin_name = exe
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -771,8 +779,8 @@ fn main() -> Result<()> {
         Some(Command::Secret { action }) => return cmd_secret(&cli, action),
         Some(Command::Rsi { action }) => return cmd_rsi(&cli, action),
         Some(Command::Audit { limit }) => return cmd_audit(&cli, limit),
-        Some(Command::Portable { dir, base_url, desktop }) => {
-            return cmd_portable(dir, base_url.as_deref(), desktop);
+        Some(Command::Portable { dir, base_url, desktop, binary }) => {
+            return cmd_portable(dir, base_url.as_deref(), desktop, binary.as_deref());
         }
         _ => {}
     }
