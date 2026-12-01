@@ -569,7 +569,7 @@ impl TirEventParser {
 // Messages / sessions
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
@@ -581,6 +581,42 @@ pub struct ChatMessage {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Value>,
+    /// Optional image data URLs (e.g. `data:image/jpeg;base64,...`) attached to this message.
+    /// Serialized as OpenAI-style content parts when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<String>>,
+}
+
+impl Serialize for ChatMessage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("role", &self.role)?;
+        match &self.images {
+            Some(imgs) if !imgs.is_empty() => {
+                let mut parts = Vec::with_capacity(imgs.len() + 1);
+                parts.push(json!({"type": "text", "text": self.content}));
+                for url in imgs {
+                    parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
+                }
+                map.serialize_entry("content", &parts)?;
+            }
+            _ => map.serialize_entry("content", &self.content)?,
+        }
+        if let Some(r) = &self.reasoning_content {
+            map.serialize_entry("reasoning_content", r)?;
+        }
+        if let Some(t) = &self.tool_call_id {
+            map.serialize_entry("tool_call_id", t)?;
+        }
+        if let Some(n) = &self.name {
+            map.serialize_entry("name", n)?;
+        }
+        if let Some(tc) = &self.tool_calls {
+            map.serialize_entry("tool_calls", tc)?;
+        }
+        map.end()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -658,6 +694,7 @@ impl SessionStore {
             END;",
         )?;
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN reasoning_content TEXT", []);
+        let _ = conn.execute("ALTER TABLE messages ADD COLUMN images TEXT", []);
         Ok(())
     }
 
@@ -675,12 +712,13 @@ impl SessionStore {
     pub async fn append_message(&self, session_id: &str, msg: &ChatMessage) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let tool_calls_str = msg.tool_calls.as_ref().map(|v| v.to_string());
+        let images_str = msg.images.as_ref().map(|imgs| serde_json::to_string(imgs).unwrap_or_default());
         let mut conn = self.conn.lock().await;
         let tx = conn.transaction()?;
         {
             let mut ins = tx.prepare_cached(
-                "INSERT INTO messages(session_id, role, content, reasoning_content, tool_call_id, name, tool_calls, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO messages(session_id, role, content, reasoning_content, tool_call_id, name, tool_calls, images, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             ins.execute(params![
                 session_id,
@@ -690,6 +728,7 @@ impl SessionStore {
                 msg.tool_call_id,
                 msg.name,
                 tool_calls_str,
+                images_str,
                 now,
             ])?;
         }
@@ -732,11 +771,15 @@ impl SessionStore {
     pub async fn get_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>> {
         let conn = self.conn.lock().await;
         let mut stmt = conn.prepare_cached(
-            "SELECT role, content, reasoning_content, tool_call_id, name, tool_calls FROM messages
+            "SELECT role, content, reasoning_content, tool_call_id, name, tool_calls, images FROM messages
              WHERE session_id = ?1 ORDER BY id ASC",
         )?;
         let rows = stmt.query_map(params![session_id], |r| {
             let tool_calls_raw: Option<String> = r.get(5)?;
+            let images_raw: Option<String> = r.get(6)?;
+            let images = images_raw
+                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+                .filter(|v| !v.is_empty());
             Ok(ChatMessage {
                 role: r.get(0)?,
                 content: r.get(1)?,
@@ -744,6 +787,7 @@ impl SessionStore {
                 tool_call_id: r.get(3)?,
                 name: r.get(4)?,
                 tool_calls: tool_calls_raw.and_then(|s| serde_json::from_str(&s).ok()),
+                images,
             })
         })?;
         let mut out = Vec::new();
@@ -2132,10 +2176,10 @@ impl ModestyRuntime {
             reasoning_content: None,
             tool_call_id: None,
             name: None,
-            tool_calls: None,
+            tool_calls: None, images: None,
         };
         self.sessions.append_message(session_id, &user_msg).await?;
-        self.run_rounds(session_id, user_text, false, tx).await
+        self.run_rounds(session_id, user_text, false, tx, None).await
     }
 
     /// Run a turn with per-turn auto-approval enabled (e.g. for Telegram).
@@ -2146,6 +2190,19 @@ impl ModestyRuntime {
         user_text: &str,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
+        self.run_turn_auto_with_images(session_id, user_text, None, tx).await
+    }
+
+    /// Run a turn with per-turn auto-approval enabled and optional image attachments
+    /// (OpenAI-style data URLs). Hard-deny safety patterns STILL always enforced.
+    pub async fn run_turn_auto_with_images(
+        &self,
+        session_id: &str,
+        user_text: &str,
+        images: Option<Vec<String>>,
+        tx: UnboundedSender<StreamEvent>,
+    ) -> Result<TurnTrace> {
+        let images_filtered = images.filter(|v| !v.is_empty());
         let user_msg = ChatMessage {
             role: "user".to_string(),
             content: user_text.to_string(),
@@ -2153,9 +2210,10 @@ impl ModestyRuntime {
             tool_call_id: None,
             name: None,
             tool_calls: None,
+            images: images_filtered.clone(),
         };
         self.sessions.append_message(session_id, &user_msg).await?;
-        self.run_rounds(session_id, user_text, true, tx).await
+        self.run_rounds(session_id, user_text, true, tx, images_filtered).await
     }
 
     pub async fn continue_turn(
@@ -2163,7 +2221,7 @@ impl ModestyRuntime {
         session_id: &str,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
-        self.run_rounds(session_id, "[continued after approval]", false, tx)
+        self.run_rounds(session_id, "[continued after approval]", false, tx, None)
             .await
     }
 
@@ -2173,6 +2231,7 @@ impl ModestyRuntime {
         prompt_label: &str,
         force_auto: bool,
         tx: UnboundedSender<StreamEvent>,
+        images: Option<Vec<String>>,
     ) -> Result<TurnTrace> {
         let tools = self.all_tool_specs_cow().await;
         let active_model = self.active_model().await;
@@ -2189,9 +2248,17 @@ impl ModestyRuntime {
             reasoning_content: None,
             tool_call_id: None,
             name: None,
-            tool_calls: None,
+            tool_calls: None, images: None,
         });
         messages.extend(history);
+        // Attach this turn's image attachments to the last user message. The image
+        // is not persisted in the messages table, so it must be re-attached here
+        // before the API call or it would be silently dropped.
+        if let Some(imgs) = images.filter(|v| !v.is_empty()) {
+            if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == "user") {
+                last_user.images = Some(imgs);
+            }
+        }
 
         let mut all_tir_hops: Vec<TirHopRecord> = Vec::new();
         let mut total_prompt_tokens = 0u64;
@@ -2221,7 +2288,7 @@ impl ModestyRuntime {
                     reasoning_content: None,
                     tool_call_id: None,
                     name: None,
-                    tool_calls: None,
+                    tool_calls: None, images: None,
                 });
             }
             if round + 3 == max_rounds {
@@ -2231,7 +2298,7 @@ impl ModestyRuntime {
                     reasoning_content: None,
                     tool_call_id: None,
                     name: None,
-                    tool_calls: None,
+                    tool_calls: None, images: None,
                 });
             }
 
@@ -2273,6 +2340,7 @@ impl ModestyRuntime {
                 } else {
                     Some(json!(completion.tool_calls))
                 },
+                images: None,
             };
             self.sessions.append_message(session_id, &assistant).await?;
             messages.push(assistant);
@@ -2386,7 +2454,7 @@ impl ModestyRuntime {
                             reasoning_content: None,
                             tool_call_id: Some(tc.id),
                             name: Some(tc.name),
-                            tool_calls: None,
+                            tool_calls: None, images: None,
                         };
                         self.sessions.append_message(session_id, &tool_msg).await?;
                         messages.push(tool_msg);
@@ -2402,7 +2470,7 @@ impl ModestyRuntime {
                             reasoning_content: None,
                             tool_call_id: Some(tc.id),
                             name: Some(tc.name),
-                            tool_calls: None,
+                            tool_calls: None, images: None,
                         };
                         self.sessions.append_message(session_id, &tool_msg).await?;
                         messages.push(tool_msg);
@@ -2433,7 +2501,7 @@ impl ModestyRuntime {
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
-                tool_calls: None,
+                tool_calls: None, images: None,
             });
             if let Ok(wrap) = self
                 .basalt
@@ -2460,7 +2528,7 @@ impl ModestyRuntime {
                     },
                     tool_call_id: None,
                     name: None,
-                    tool_calls: None,
+                    tool_calls: None, images: None,
                 };
                 let _ = self.sessions.append_message(session_id, &assistant).await;
             }
@@ -2767,7 +2835,7 @@ impl ModestyRuntime {
             reasoning_content: None,
             tool_call_id: Some(pending.tool_call_id.unwrap_or_else(|| pending.id.clone())),
             name: Some(tool.clone()),
-            tool_calls: None,
+            tool_calls: None, images: None,
         };
         let _ = self
             .sessions
@@ -2847,7 +2915,7 @@ mod tests {
                     reasoning_content: None,
                     tool_call_id: None,
                     name: None,
-                    tool_calls: None,
+                    tool_calls: None, images: None,
                 },
             )
             .await
@@ -2872,7 +2940,7 @@ mod tests {
                     reasoning_content: Some("Step 1: inspect files via fs_inspect".into()),
                     tool_call_id: None,
                     name: None,
-                    tool_calls: None,
+                    tool_calls: None, images: None,
                 },
             )
             .await
@@ -2906,7 +2974,7 @@ mod tests {
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
-                tool_calls: None,
+                tool_calls: None, images: None,
             },
             ChatMessage {
                 role: "assistant".into(),
@@ -2914,7 +2982,7 @@ mod tests {
                 reasoning_content: Some("old reasoning".into()),
                 tool_call_id: None,
                 name: None,
-                tool_calls: None,
+                tool_calls: None, images: None,
             },
             ChatMessage {
                 role: "tool".into(),
@@ -2922,7 +2990,7 @@ mod tests {
                 reasoning_content: None,
                 tool_call_id: Some("c1".into()),
                 name: Some("terminal".into()),
-                tool_calls: None,
+                tool_calls: None, images: None,
             },
             ChatMessage {
                 role: "user".into(),
@@ -2930,7 +2998,7 @@ mod tests {
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
-                tool_calls: None,
+                tool_calls: None, images: None,
             },
             ChatMessage {
                 role: "assistant".into(),
@@ -2938,7 +3006,7 @@ mod tests {
                 reasoning_content: Some("active reasoning".into()),
                 tool_call_id: None,
                 name: None,
-                tool_calls: None,
+                tool_calls: None, images: None,
             },
             ChatMessage {
                 role: "tool".into(),
@@ -2946,7 +3014,7 @@ mod tests {
                 reasoning_content: None,
                 tool_call_id: Some("c2".into()),
                 name: Some("terminal".into()),
-                tool_calls: None,
+                tool_calls: None, images: None,
             },
         ];
         fold_completed_turns_history(&mut history);

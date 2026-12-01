@@ -149,7 +149,7 @@ async fn tir_parser_and_session_fts() {
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
-                tool_calls: None,
+                tool_calls: None, images: None,
             },
         )
         .await

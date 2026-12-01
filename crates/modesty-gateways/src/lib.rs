@@ -2118,6 +2118,39 @@ fn approval_keyboard(ap: &PendingApproval) -> Value {
     ]]})
 }
 
+/// Fetch a Telegram file (photo or image document) and return it as an
+/// OpenAI-style data URL. Returns None if the download fails or is too large.
+async fn fetch_telegram_image(
+    client: &reqwest::Client,
+    base: &str,
+    file_id: &str,
+    mime_hint: Option<&str>,
+) -> Option<String> {
+    use base64::Engine;
+    let resp = client
+        .get(format!("{base}/getFile?file_id={file_id}"))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: Value = resp.json().await.ok()?;
+    let file_path = body["result"]["file_path"].as_str()?;
+    let url = format!("{base}/file/{file_path}");
+    let resp = client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
+    if bytes.is_empty() || bytes.len() > 12 * 1024 * 1024 {
+        return None;
+    }
+    let mime = mime_hint.unwrap_or("image/jpeg");
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Some(format!("data:{mime};base64,{b64}"))
+}
+
 async fn handle_telegram_update(
     client: &reqwest::Client,
     base: &str,
@@ -2182,8 +2215,46 @@ async fn handle_telegram_update(
     let chat_id = msg["chat"]["id"].as_i64().unwrap_or(0);
     let thread_id = msg["message_thread_id"].as_i64();
     if chat_id == 0 { return; }
-    let text = msg["text"].as_str().unwrap_or("").trim().to_string();
-    if text.is_empty() { return; }
+    let text = msg["text"]
+        .as_str()
+        .map(|t| t.trim().to_string())
+        .or_else(|| msg["caption"].as_str().map(|t| t.trim().to_string()))
+        .unwrap_or_default();
+
+    // Collect image attachments (photo, or image document)
+    let mut file_id: Option<String> = None;
+    let mut mime_hint: Option<String> = None;
+    if let Some(photos) = msg["photo"].as_array() {
+        if let Some(last) = photos.last() {
+            if let Some(fid) = last["file_id"].as_str() {
+                file_id = Some(fid.to_string());
+            }
+        }
+    }
+    if file_id.is_none() {
+        if let Some(doc) = msg["document"].as_object() {
+            let mime = doc.get("mime_type").and_then(|v| v.as_str()).unwrap_or("");
+            if mime.starts_with("image/") {
+                if let Some(fid) = doc.get("file_id").and_then(|v| v.as_str()) {
+                    file_id = Some(fid.to_string());
+                    mime_hint = Some(mime.to_string());
+                }
+            }
+        }
+    }
+    let mut images: Vec<String> = Vec::new();
+    if let Some(fid) = file_id {
+        if let Some(data_url) = fetch_telegram_image(client, base, &fid, mime_hint.as_deref()).await {
+            images.push(data_url);
+        }
+    }
+
+    if text.is_empty() && images.is_empty() { return; }
+    let text = if text.is_empty() {
+        "What's in this photo?".to_string()
+    } else {
+        text
+    };
     let key = (chat_id, thread_id.unwrap_or(0));
     let mode = resolve_mode(chat_modes, key).await;
 
@@ -2260,7 +2331,7 @@ async fn handle_telegram_update(
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     // Telegram always runs in auto-approval mode (hard-deny safety rules remain enforced)
-    match runtime.run_turn_auto(&sid, &text, tx).await {
+    match runtime.run_turn_auto_with_images(&sid, &text, if images.is_empty() { None } else { Some(images) }, tx).await {
         Ok(trace) => {
             let mut reply = String::new();
             while let Ok(ev) = rx.try_recv() {
