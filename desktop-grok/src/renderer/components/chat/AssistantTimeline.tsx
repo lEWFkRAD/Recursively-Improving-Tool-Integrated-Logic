@@ -5,9 +5,8 @@ import type { AssistantBlock } from "../../types/chat";
 import { collectFileChanges, withTurnArtifacts } from "../../lib/fileChanges";
 import type { OpenFileViewRequest } from "./FileChangeBar";
 import { FileChangeBar } from "./FileChangeBar";
-import { HighlightText } from "./HighlightText";
 import { MessageMarkdown } from "./markdown/MessageMarkdown";
-import { ProcessFold } from "./ProcessFold";
+import { ReasoningPanel } from "./ReasoningPanel";
 import {
   ToolActivityGroup,
   type ActivityGroupItem,
@@ -151,82 +150,49 @@ function renderProcessTrail(
   while (i < processBlocks.length) {
     const { block, index } = processBlocks[i]!;
 
-    if (block.type === "tool" || block.type === "thought") {
+    // First-class Reasoning panel (live auto-expanding, never buried inside tool folds).
+    if (block.type === "thought") {
+      if (block.text) {
+        const q = opts.highlightQuery?.trim() ?? "";
+        const thoughtHit =
+          q.length > 0 &&
+          block.text.toLowerCase().includes(q.toLowerCase());
+        out.push(
+          <ReasoningPanel
+            key={block.id}
+            text={block.text}
+            live={index === opts.liveThoughtTip}
+            searchHit={thoughtHit}
+            highlightQuery={opts.highlightQuery}
+          />,
+        );
+      }
+      i += 1;
+      continue;
+    }
+
+    if (block.type === "tool") {
       const items: ActivityGroupItem[] = [];
       let keyId = "";
-      let hasTool = false;
 
       while (i < processBlocks.length) {
         const cur = processBlocks[i]!;
-        if (cur.block.type !== "tool" && cur.block.type !== "thought") break;
-
-        if (cur.block.type === "tool") {
-          if (!keyId) keyId = cur.block.tool.id;
-          hasTool = true;
-          items.push({ type: "tool", tool: cur.block.tool });
-        } else {
-          if (!cur.block.text) {
-            i += 1;
-            continue;
-          }
-          if (!keyId) keyId = cur.block.id;
-          const q = opts.highlightQuery?.trim() ?? "";
-          const thoughtHit =
-            q.length > 0 &&
-            cur.block.text.toLowerCase().includes(q.toLowerCase());
-          items.push({
-            type: "thought",
-            id: cur.block.id,
-            text: cur.block.text,
-            live: cur.index === opts.liveThoughtTip,
-            searchHit: thoughtHit,
-          });
-        }
+        if (cur.block.type !== "tool") break;
+        if (!keyId) keyId = cur.block.tool.id;
+        items.push({ type: "tool", tool: cur.block.tool });
         i += 1;
       }
 
       if (items.length === 0) continue;
 
-      // Tool-bearing runs share one summary fold. Thought-only runs stay as
-      // standalone L2 folds (avoids double-nesting a single thought).
-      if (hasTool) {
-        out.push(
-          <ToolActivityGroup
-            key={`tg-${keyId}`}
-            items={items}
-            onOpenFile={opts.onOpenFile}
-            highlightQuery={opts.highlightQuery}
-          />,
-        );
-      } else {
-        for (const item of items) {
-          if (item.type !== "thought") continue;
-          // Standalone thoughts stay collapsed; search may open them.
-          out.push(
-            <ProcessFold
-              key={item.id}
-              label={
-                item.live
-                  ? opts.t("tools.thinking")
-                  : opts.t("tools.thought")
-              }
-              live={item.live}
-              className="process-fold-l2"
-              defaultOpen={false}
-              openWhen={Boolean(item.searchHit)}
-            >
-              <div className="process-done-body">
-                <div className="thoughts">
-                  <HighlightText
-                    text={item.text}
-                    query={opts.highlightQuery}
-                  />
-                </div>
-              </div>
-            </ProcessFold>,
-          );
-        }
-      }
+      out.push(
+        <ToolActivityGroup
+          key={`tg-${keyId}`}
+          items={items}
+          onOpenFile={opts.onOpenFile}
+          highlightQuery={opts.highlightQuery}
+        />,
+      );
       continue;
     }
 

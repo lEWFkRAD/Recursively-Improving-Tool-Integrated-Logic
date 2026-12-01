@@ -31,6 +31,9 @@ struct Cli {
     /// Auto-approve non-denied writes and commands (YOLO / AUTO-EXEC mode)
     #[arg(long, alias = "yolo", global = true)]
     auto_approve: bool,
+    /// Built-in persona to use (e.g. coder, researcher, security-reviewer, accountant)
+    #[arg(long, global = true)]
+    persona: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -77,6 +80,8 @@ enum Command {
     },
     /// List discovered plugin manifests and active MCP tools
     Plugins,
+    /// List built-in personas (mirroring Hermes profiles)
+    Personas,
 }
 
 #[derive(Clone, Subcommand)]
@@ -120,6 +125,9 @@ fn load_config(cli: &Cli) -> ModestyConfig {
     if cli.auto_approve {
         cfg.auto_approve = true;
     }
+    if let Some(p) = &cli.persona {
+        cfg.persona = Some(p.clone());
+    }
     cfg
 }
 
@@ -153,6 +161,16 @@ async fn build_runtime(cli: &Cli) -> Result<(Arc<ModestyRuntime>, PathBuf)> {
     }
 
     Ok((runtime, data_dir))
+}
+
+fn cmd_personas() -> Result<()> {
+    println!("Built-in personas (mirroring Hermes profiles):");
+    for p in modesty_core::personas::BUILTIN_PERSONAS {
+        println!("  {:<20} {}", p.name, p.description);
+    }
+    println!();
+    println!("Select with: modesty --persona <name> ...");
+    Ok(())
 }
 
 async fn cmd_ask(
@@ -518,6 +536,9 @@ async fn main() -> Result<()> {
         Some(Command::Plugins) => {
             let (runtime, _dir) = build_runtime(&cli).await?;
             cmd_plugins(&runtime).await?;
+        }
+        Some(Command::Personas) => {
+            cmd_personas()?;
         }
     }
 

@@ -10,7 +10,7 @@ use axum::{
         Html, IntoResponse,
         sse::{Event, Sse},
     },
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use modesty_core::{
@@ -299,6 +299,14 @@ async fn api_health() -> Json<Value> {
     Json(json!({"ok": true}))
 }
 
+async fn api_personas() -> Json<Value> {
+    let personas: Vec<Value> = modesty_core::personas::BUILTIN_PERSONAS
+        .iter()
+        .map(|p| json!({"name": p.name, "description": p.description}))
+        .collect();
+    Json(json!({"personas": personas}))
+}
+
 async fn api_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     let basalt: BasaltStatus = rt.basalt.fetch_status().await;
     let pending = rt.effects.list_pending().len();
@@ -309,6 +317,7 @@ async fn api_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
         "pending_approvals": pending,
         "plugins": plugins,
         "auto_approve": auto_approve,
+        "persona": rt.config.persona,
     }))
 }
 
@@ -491,8 +500,11 @@ struct OpenAiChatReq {
     user: Option<String>,
 }
 
-fn openai_sessions() -> &'static TokioMutex<HashMap<String, String>> {
-    static MAP: OnceLock<TokioMutex<HashMap<String, String>>> = OnceLock::new();
+const OPENAI_SESSION_MAX_ENTRIES: usize = 256;
+const OPENAI_SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+
+fn openai_sessions() -> &'static TokioMutex<HashMap<String, (String, std::time::Instant)>> {
+    static MAP: OnceLock<TokioMutex<HashMap<String, (String, std::time::Instant)>>> = OnceLock::new();
     MAP.get_or_init(|| TokioMutex::new(HashMap::new()))
 }
 
@@ -554,12 +566,24 @@ async fn api_openai_chat_completions(
         .unwrap_or_else(|| "openai-default".to_string());
 
     let sid = {
+        let now = std::time::Instant::now();
         let mut map = openai_sessions().lock().await;
-        if let Some(existing) = map.get(&session_key) {
+        map.retain(|_, (_, last_used)| now.duration_since(*last_used) < OPENAI_SESSION_TTL);
+        if let Some((existing, last_used)) = map.get_mut(&session_key) {
+            *last_used = now;
             existing.clone()
         } else {
+            if map.len() >= OPENAI_SESSION_MAX_ENTRIES {
+                if let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, (_, ts))| *ts)
+                    .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest_key);
+                }
+            }
             let created = rt.create_session().await;
-            map.insert(session_key.clone(), created.clone());
+            map.insert(session_key.clone(), (created.clone(), now));
             created
         }
     };
@@ -571,9 +595,12 @@ async fn api_openai_chat_completions(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let mut content = String::new();
+    let mut reasoning = String::new();
     while let Ok(ev) = rx.try_recv() {
-        if let StreamEvent::ContentDelta { text } = ev {
-            content.push_str(&text);
+        match ev {
+            StreamEvent::ContentDelta { text } => content.push_str(&text),
+            StreamEvent::ReasoningDelta { text } => reasoning.push_str(&text),
+            _ => {}
         }
     }
     let reply = if content.trim().is_empty() {
@@ -582,6 +609,13 @@ async fn api_openai_chat_completions(
         content
     };
     let model = req.model.unwrap_or_else(|| rt.config.model.clone());
+    let mut message = json!({
+        "role": "assistant",
+        "content": reply,
+    });
+    if !reasoning.trim().is_empty() {
+        message["reasoning_content"] = json!(reasoning);
+    }
     Ok(Json(json!({
         "id": format!("chatcmpl-{}", trace.id),
         "object": "chat.completion",
@@ -589,16 +623,19 @@ async fn api_openai_chat_completions(
         "model": model,
         "choices": [{
             "index": 0,
-            "message": {
-                "role": "assistant",
-                "content": reply,
-            },
+            "message": message,
             "finish_reason": "stop",
         }],
         "usage": {
             "prompt_tokens": trace.prompt_tokens,
             "completion_tokens": trace.completion_tokens,
             "total_tokens": trace.prompt_tokens + trace.completion_tokens,
+            "prompt_tokens_details": {
+                "cached_tokens": trace.cached_prompt_tokens,
+            },
+            "completion_tokens_details": {
+                "reasoning_tokens": trace.reasoning_tokens,
+            },
         }
     })))
 }
@@ -675,6 +712,39 @@ async fn api_rsi_export(State(rt): State<Arc<ModestyRuntime>>) -> Result<Json<Va
 async fn api_create_session(State(rt): State<Arc<ModestyRuntime>>) -> Json<SessionCreated> {
     let id = rt.create_session().await;
     Json(SessionCreated { id })
+}
+
+#[derive(Deserialize)]
+struct RenameSessionReq {
+    title: String,
+}
+
+async fn api_rename_session(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(req): Json<RenameSessionReq>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let ok = rt
+        .sessions
+        .rename_session(&id, &req.title)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !ok {
+        return Err((StatusCode::NOT_FOUND, "session not found or empty title".into()));
+    }
+    Ok(Json(json!({ "ok": true, "id": id, "title": req.title.trim() })))
+}
+
+async fn api_delete_session(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let deleted = rt
+        .sessions
+        .delete_session(&id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "deleted": deleted })))
 }
 
 async fn api_messages(
@@ -1424,8 +1494,10 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
     Router::new()
         .route("/", get(root))
         .route("/api/health", get(api_health))
+        .route("/api/personas", get(api_personas))
         .route("/api/status", get(api_status))
         .route("/api/sessions", get(api_sessions).post(api_create_session))
+        .route("/api/sessions/:id", patch(api_rename_session).delete(api_delete_session))
         .route("/api/sessions/:id/messages", get(api_messages))
         .route("/api/chat", post(api_chat))
         .route("/api/approvals", get(api_approvals))
@@ -1671,11 +1743,11 @@ async fn handle_telegram_update(
         send_telegram(client, base, chat_id, &modesty_rsi::format_scorecard(&card), None).await;
         return;
     }
-    if text.starts_with("/threads") {
+    if text.starts_with("/threads") || text.starts_with("/sessions") {
         let mut sessions = runtime.sessions.list_sessions().await.unwrap_or_default();
         sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         sessions.truncate(10);
-        let mut msg = String::from("🧵 Recent threads:\n");
+        let mut msg = String::from("🧵 Recent sessions:\n");
         if sessions.is_empty() {
             msg.push_str("(none)");
         } else {

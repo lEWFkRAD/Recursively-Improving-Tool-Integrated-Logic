@@ -1,0 +1,1341 @@
+{
+  "config": {
+    "benchmarks": "humaneval",
+    "download_only": false,
+    "url": "http://127.0.0.1:8010",
+    "api_key_file": "/home/jeffrey-watts/model-tests/basalt-inkling-20261121/.api_key",
+    "model": null,
+    "max_tokens": 8192,
+    "reasoning_budget_tokens": 0,
+    "effort": null,
+    "concurrency": 8,
+    "limit": 0,
+    "out_json": "/home/jeffrey-watts/modesty/reports/bench_20261130_humaneval.json"
+  },
+  "results": {
+    "humaneval": {
+      "correct": 161,
+      "total": 164,
+      "acc_pct": 98.17,
+      "rep_pct": 0.0,
+      "n_length": 0,
+      "mean_tokens": 567.9,
+      "elapsed_sec": 137.3,
+      "agg_tok_s": 678.5,
+      "records": [
+        {
+          "id": "HumanEval/0",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 610,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/1",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 467,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/10",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1254,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/100",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 812,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/101",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 249,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/102",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 744,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/103",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 513,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/104",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 422,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/105",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 594,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/106",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 514,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/107",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 386,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/108",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 653,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/109",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 560,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/11",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 654,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/110",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 915,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/111",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 402,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/112",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 524,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/113",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 824,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/114",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 301,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/115",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 822,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/116",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1664,
+          "error": "al_9_4kvfms/sol.py\", line 33, in check\n    assert candidate([-2,-3,-4,-5,-6]) == [-4, -2, -6, -5, -3]\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError\n"
+        },
+        {
+          "id": "HumanEval/117",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 576,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/118",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 891,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/119",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 656,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/12",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 403,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/120",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 279,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/121",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 332,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/122",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 336,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/123",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 629,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/124",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 735,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/125",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 734,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/126",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 532,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/127",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 491,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/128",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 502,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/129",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1135,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/13",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 251,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/130",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1302,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/131",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 535,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/132",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1707,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/133",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 381,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/134",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1157,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/135",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 459,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/136",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 395,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/137",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 722,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/138",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 373,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/139",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 379,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/14",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 206,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/140",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 491,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/141",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 681,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/142",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 574,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/143",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 637,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/144",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 489,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/145",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1601,
+          "error": "sol.py\", line 26, in check\n    assert candidate([1, 11, -1, -11, -12]) == [-1, -11, 1, -12, 11]\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError\n"
+        },
+        {
+          "id": "HumanEval/146",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 790,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/147",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1345,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/148",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 798,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/149",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 278,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/15",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 244,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/150",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 510,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/151",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 728,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/152",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 290,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/153",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 519,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/154",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 931,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/155",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 317,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/156",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 604,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/157",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 547,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/158",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 461,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/159",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 482,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/16",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 181,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/160",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1501,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/161",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 506,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/162",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 393,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/163",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 777,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/17",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 571,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/18",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 399,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/19",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 462,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/2",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 398,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/20",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 796,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/21",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 483,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/22",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 366,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/23",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 203,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/24",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 467,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/25",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 511,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/26",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 421,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/27",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 207,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/28",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 175,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/29",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 219,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/3",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 298,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/30",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 286,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/31",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 526,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/32",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1948,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/33",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 632,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/34",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 200,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/35",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 212,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/36",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1142,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/37",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 563,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/38",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 676,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/39",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 742,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/4",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 359,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/40",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 615,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/41",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 599,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/42",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 246,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/43",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 468,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/44",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 558,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/45",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 177,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/46",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 710,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/47",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 969,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/48",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 191,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/49",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 371,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/5",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 319,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/50",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 387,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/51",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 355,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/52",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 200,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/53",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 140,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/54",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 541,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/55",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 371,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/56",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 406,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/57",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 399,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/58",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 288,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/59",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 551,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/6",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 590,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/60",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 290,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/61",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 311,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/62",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 422,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/63",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 854,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/64",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 443,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/65",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 599,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/66",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 392,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/67",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 272,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/68",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 337,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/69",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 686,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/7",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 237,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/70",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 593,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/71",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 693,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/72",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 254,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/73",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 710,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/74",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 507,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/75",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 701,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/76",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1132,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/77",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 607,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/78",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 338,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/79",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 445,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/8",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 374,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/80",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 323,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/81",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1142,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/82",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 447,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/83",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 973,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/84",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 760,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/85",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 324,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/86",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 716,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/87",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 608,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/88",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 519,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/89",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 738,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/9",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 283,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/90",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 335,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/91",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 561,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/92",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 360,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/93",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1276,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/94",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 904,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/95",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 529,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/96",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 488,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/97",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 452,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/98",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 425,
+          "error": ""
+        },
+        {
+          "id": "HumanEval/99",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 411,
+          "error": " in <module>\n    from decimal import Decimal, ROUND_HALF_AWAY_FROM_ZERO\nImportError: cannot import name 'ROUND_HALF_AWAY_FROM_ZERO' from 'decimal' (/usr/lib/python3.12/decimal.py)\n"
+        }
+      ]
+    }
+  }
+}

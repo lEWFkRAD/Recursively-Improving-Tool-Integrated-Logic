@@ -1,0 +1,4824 @@
+{
+  "config": {
+    "benchmarks": "bfcl",
+    "download_only": false,
+    "url": "http://127.0.0.1:8010",
+    "api_key_file": "/home/jeffrey-watts/model-tests/basalt-inkling-20261121/.api_key",
+    "concurrency": 8,
+    "out_json": "/home/jeffrey-watts/modesty/reports/bench_20261130_bfcl.json"
+  },
+  "results": {
+    "bfcl": {
+      "correct": 354,
+      "total": 600,
+      "acc_pct": 59.0,
+      "rep_pct": 0.0,
+      "n_length": 0,
+      "mean_tokens": 186.1,
+      "elapsed_sec": 199.2,
+      "agg_tok_s": 560.6,
+      "records": [
+        {
+          "id": "bfcl_multiple_0",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 174,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_1",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 109,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_10",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 243,
+          "error": "mismatch:database.modify_columns"
+        },
+        {
+          "id": "bfcl_multiple_100",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 93,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_101",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 112,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_102",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 365,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_103",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 107,
+          "error": "mismatch:calculate_final_speed"
+        },
+        {
+          "id": "bfcl_multiple_104",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 111,
+          "error": "mismatch:get_shortest_driving_distance"
+        },
+        {
+          "id": "bfcl_multiple_105",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 77,
+          "error": "mismatch:calculate_magnetic_field"
+        },
+        {
+          "id": "bfcl_multiple_106",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 90,
+          "error": "mismatch:calculate_electric_field_strength"
+        },
+        {
+          "id": "bfcl_multiple_107",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 110,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_108",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 101,
+          "error": "mismatch:calc_heat_capacity"
+        },
+        {
+          "id": "bfcl_multiple_109",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 97,
+          "error": "mismatch:cellbio.get_proteins"
+        },
+        {
+          "id": "bfcl_multiple_11",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 188,
+          "error": "mismatch:math_roots.quadratic"
+        },
+        {
+          "id": "bfcl_multiple_110",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 96,
+          "error": "mismatch:mutation_type.find"
+        },
+        {
+          "id": "bfcl_multiple_111",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 144,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_112",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 294,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_113",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 99,
+          "error": "mismatch:calculate_fitness"
+        },
+        {
+          "id": "bfcl_multiple_114",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 103,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_115",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 115,
+          "error": "mismatch:find_restaurants"
+        },
+        {
+          "id": "bfcl_multiple_116",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 175,
+          "error": "mismatch:calculate_bmi"
+        },
+        {
+          "id": "bfcl_multiple_117",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 193,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_118",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 93,
+          "error": "mismatch:imdb.find_movies_by_actor"
+        },
+        {
+          "id": "bfcl_multiple_119",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 148,
+          "error": "mismatch:database.query"
+        },
+        {
+          "id": "bfcl_multiple_12",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 176,
+          "error": "mismatch:corporate_finance.calculate_YOY_growth_rate"
+        },
+        {
+          "id": "bfcl_multiple_120",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 105,
+          "error": "mismatch:light_travel_time"
+        },
+        {
+          "id": "bfcl_multiple_121",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 96,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_122",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 103,
+          "error": "mismatch:run_linear_regression"
+        },
+        {
+          "id": "bfcl_multiple_123",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 125,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_124",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 127,
+          "error": "mismatch:probabilities.calculate_single"
+        },
+        {
+          "id": "bfcl_multiple_125",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 109,
+          "error": "mismatch:run_two_sample_ttest"
+        },
+        {
+          "id": "bfcl_multiple_126",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 90,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_127",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 169,
+          "error": "mismatch:finance.calculate_quarterly_dividend_per_share"
+        },
+        {
+          "id": "bfcl_multiple_128",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 106,
+          "error": "mismatch:calculate_return_on_equity"
+        },
+        {
+          "id": "bfcl_multiple_129",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 102,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_13",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 114,
+          "error": "mismatch:corporate_finance.revenue_forecast"
+        },
+        {
+          "id": "bfcl_multiple_130",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 94,
+          "error": "mismatch:calculate_cagr"
+        },
+        {
+          "id": "bfcl_multiple_131",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 173,
+          "error": "mismatch:market_performance.get_data"
+        },
+        {
+          "id": "bfcl_multiple_132",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 151,
+          "error": "mismatch:finance.calculate_future_value"
+        },
+        {
+          "id": "bfcl_multiple_133",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 189,
+          "error": "mismatch:calculate_mutual_fund_balance"
+        },
+        {
+          "id": "bfcl_multiple_134",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 115,
+          "error": "mismatch:crime_record.get_record"
+        },
+        {
+          "id": "bfcl_multiple_135",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 148,
+          "error": "mismatch:get_case_info"
+        },
+        {
+          "id": "bfcl_multiple_136",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 160,
+          "error": "mismatch:get_crime_rate"
+        },
+        {
+          "id": "bfcl_multiple_137",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 121,
+          "error": "mismatch:lawsuit_search"
+        },
+        {
+          "id": "bfcl_multiple_138",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 165,
+          "error": "mismatch:legal_case.fetch"
+        },
+        {
+          "id": "bfcl_multiple_139",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 99,
+          "error": "mismatch:lawsuit_details.find"
+        },
+        {
+          "id": "bfcl_multiple_14",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 287,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_140",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 340,
+          "error": "mismatch:lawsuits_search"
+        },
+        {
+          "id": "bfcl_multiple_141",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 165,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_142",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 142,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_143",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 97,
+          "error": "mismatch:calculate_slope_gradient"
+        },
+        {
+          "id": "bfcl_multiple_144",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 121,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_145",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 110,
+          "error": "mismatch:calculate_emissions"
+        },
+        {
+          "id": "bfcl_multiple_146",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 103,
+          "error": "mismatch:restaurant.find_nearby"
+        },
+        {
+          "id": "bfcl_multiple_147",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 149,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_148",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 179,
+          "error": "mismatch:get_stock_info"
+        },
+        {
+          "id": "bfcl_multiple_149",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 100,
+          "error": "mismatch:sentiment_analysis"
+        },
+        {
+          "id": "bfcl_multiple_15",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 88,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_150",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 98,
+          "error": "mismatch:calculate_neuronal_activity"
+        },
+        {
+          "id": "bfcl_multiple_151",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 97,
+          "error": "mismatch:social_media_analytics.most_followed"
+        },
+        {
+          "id": "bfcl_multiple_152",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 153,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_153",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 163,
+          "error": "mismatch:get_event_date"
+        },
+        {
+          "id": "bfcl_multiple_154",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 91,
+          "error": "mismatch:US_president.in_year"
+        },
+        {
+          "id": "bfcl_multiple_155",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 76,
+          "error": "mismatch:get_discoverer"
+        },
+        {
+          "id": "bfcl_multiple_156",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 134,
+          "error": "mismatch:historical_contrib.get_contrib"
+        },
+        {
+          "id": "bfcl_multiple_157",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 109,
+          "error": "mismatch:get_earliest_reference"
+        },
+        {
+          "id": "bfcl_multiple_158",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 97,
+          "error": "mismatch:religious_history.get_papal_biography"
+        },
+        {
+          "id": "bfcl_multiple_159",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 79,
+          "error": "mismatch:calculate_paint_needed"
+        },
+        {
+          "id": "bfcl_multiple_16",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 119,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_160",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 82,
+          "error": "mismatch:get_sculpture_info"
+        },
+        {
+          "id": "bfcl_multiple_161",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 153,
+          "error": "mismatch:find_exhibition"
+        },
+        {
+          "id": "bfcl_multiple_162",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 115,
+          "error": "mismatch:analyze_structure"
+        },
+        {
+          "id": "bfcl_multiple_163",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 87,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_164",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 161,
+          "error": "mismatch:instrument_price.get"
+        },
+        {
+          "id": "bfcl_multiple_165",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 119,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_166",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 103,
+          "error": "mismatch:concert.search"
+        },
+        {
+          "id": "bfcl_multiple_167",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 103,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_168",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 106,
+          "error": "mismatch:get_song_lyrics"
+        },
+        {
+          "id": "bfcl_multiple_169",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 187,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_17",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 113,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_170",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 130,
+          "error": "mismatch:soccer_stat.get_player_stats"
+        },
+        {
+          "id": "bfcl_multiple_171",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 186,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_172",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 144,
+          "error": "mismatch:sports_db.find_athlete"
+        },
+        {
+          "id": "bfcl_multiple_173",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 95,
+          "error": "mismatch:get_defense_ranking"
+        },
+        {
+          "id": "bfcl_multiple_174",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 176,
+          "error": "mismatch:sports_ranking"
+        },
+        {
+          "id": "bfcl_multiple_175",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 123,
+          "error": "mismatch:sports_ranking.get_top_player"
+        },
+        {
+          "id": "bfcl_multiple_176",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 115,
+          "error": "mismatch:sports_team.get_schedule"
+        },
+        {
+          "id": "bfcl_multiple_177",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 161,
+          "error": "mismatch:board_game.chess.get_top_players"
+        },
+        {
+          "id": "bfcl_multiple_178",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 99,
+          "error": "mismatch:find_card_in_deck"
+        },
+        {
+          "id": "bfcl_multiple_179",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 123,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_18",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 96,
+          "error": "mismatch:european_history.battle_details"
+        },
+        {
+          "id": "bfcl_multiple_180",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 116,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_181",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 101,
+          "error": "mismatch:soccer.get_last_match"
+        },
+        {
+          "id": "bfcl_multiple_182",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 134,
+          "error": "mismatch:multiplayer_game_finder"
+        },
+        {
+          "id": "bfcl_multiple_183",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 119,
+          "error": "mismatch:recipe_info.get_calories"
+        },
+        {
+          "id": "bfcl_multiple_184",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 169,
+          "error": "mismatch:recipe_search"
+        },
+        {
+          "id": "bfcl_multiple_185",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 93,
+          "error": "mismatch:restaurant_search.find_closest"
+        },
+        {
+          "id": "bfcl_multiple_186",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 233,
+          "error": "mismatch:find_recipe"
+        },
+        {
+          "id": "bfcl_multiple_187",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 127,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_188",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 107,
+          "error": "mismatch:grocery_store.find_best"
+        },
+        {
+          "id": "bfcl_multiple_189",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 135,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_19",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 110,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_190",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 174,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_191",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 178,
+          "error": "mismatch:book_hotel"
+        },
+        {
+          "id": "bfcl_multiple_192",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 154,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_193",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 88,
+          "error": "mismatch:maps.get_distance_duration"
+        },
+        {
+          "id": "bfcl_multiple_194",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 90,
+          "error": "mismatch:get_museum_hours"
+        },
+        {
+          "id": "bfcl_multiple_195",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 82,
+          "error": "mismatch:calc_heat_capacity"
+        },
+        {
+          "id": "bfcl_multiple_196",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 96,
+          "error": "mismatch:cellbio.get_proteins"
+        },
+        {
+          "id": "bfcl_multiple_197",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 86,
+          "error": "mismatch:mutation_type.find"
+        },
+        {
+          "id": "bfcl_multiple_198",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 136,
+          "error": "mismatch:calculate_genotype_frequency"
+        },
+        {
+          "id": "bfcl_multiple_199",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 150,
+          "error": "mismatch:forest_growth_forecast"
+        },
+        {
+          "id": "bfcl_multiple_2",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 67,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_20",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 88,
+          "error": "mismatch:sculpture_price.calculate"
+        },
+        {
+          "id": "bfcl_multiple_21",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 150,
+          "error": "mismatch:generate_sound_wave"
+        },
+        {
+          "id": "bfcl_multiple_22",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 185,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_23",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 220,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_24",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 183,
+          "error": "mismatch:route_planner.calculate_route"
+        },
+        {
+          "id": "bfcl_multiple_25",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 128,
+          "error": "mismatch:video_games.store_price"
+        },
+        {
+          "id": "bfcl_multiple_26",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 142,
+          "error": "mismatch:game_rewards.get"
+        },
+        {
+          "id": "bfcl_multiple_27",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 139,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_28",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 128,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_29",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 130,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_3",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 217,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_30",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 70,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_31",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 100,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_32",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 113,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_33",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 151,
+          "error": "mismatch:calculate_integral"
+        },
+        {
+          "id": "bfcl_multiple_34",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 77,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_35",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 159,
+          "error": "mismatch:calculate_gcd"
+        },
+        {
+          "id": "bfcl_multiple_36",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 92,
+          "error": "mismatch:kinematics.calculate_speed_from_rest"
+        },
+        {
+          "id": "bfcl_multiple_37",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 99,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_38",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 97,
+          "error": "mismatch:library.search_book"
+        },
+        {
+          "id": "bfcl_multiple_39",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 82,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_4",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 107,
+          "error": "mismatch:kinematics.calculate_displacement"
+        },
+        {
+          "id": "bfcl_multiple_40",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 137,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_41",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 75,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_42",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 129,
+          "error": "mismatch:calculate_final_temperature"
+        },
+        {
+          "id": "bfcl_multiple_43",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 145,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_44",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 111,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_45",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 115,
+          "error": "mismatch:geology.get_era"
+        },
+        {
+          "id": "bfcl_multiple_46",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 190,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_47",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 135,
+          "error": "mismatch:cosine_similarity.calculate"
+        },
+        {
+          "id": "bfcl_multiple_48",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 88,
+          "error": "mismatch:library.find_nearby"
+        },
+        {
+          "id": "bfcl_multiple_49",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 142,
+          "error": "mismatch:calc_Compound_Interest"
+        },
+        {
+          "id": "bfcl_multiple_5",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 114,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_50",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 75,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_51",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 179,
+          "error": "mismatch:dice_roll_probability"
+        },
+        {
+          "id": "bfcl_multiple_52",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 120,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_53",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 274,
+          "error": "mismatch:linear_regression"
+        },
+        {
+          "id": "bfcl_multiple_54",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 161,
+          "error": "mismatch:corporate_finance.dividend_data"
+        },
+        {
+          "id": "bfcl_multiple_55",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 203,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_56",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 106,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_57",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 345,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_58",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 220,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_59",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 111,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_6",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 86,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_60",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 88,
+          "error": "mismatch:humidity_temperature_forecast"
+        },
+        {
+          "id": "bfcl_multiple_61",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 178,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_62",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 110,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_63",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 127,
+          "error": "mismatch:air_quality_forecast"
+        },
+        {
+          "id": "bfcl_multiple_64",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 106,
+          "error": "mismatch:uv_index.get_future"
+        },
+        {
+          "id": "bfcl_multiple_65",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 85,
+          "error": "mismatch:geodistance.find"
+        },
+        {
+          "id": "bfcl_multiple_66",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 93,
+          "error": "mismatch:traffic_estimate"
+        },
+        {
+          "id": "bfcl_multiple_67",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 105,
+          "error": "mismatch:translate"
+        },
+        {
+          "id": "bfcl_multiple_68",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 126,
+          "error": "mismatch:library.search_books"
+        },
+        {
+          "id": "bfcl_multiple_69",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 124,
+          "error": "mismatch:five_factor_model.analyse"
+        },
+        {
+          "id": "bfcl_multiple_7",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 177,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_70",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 105,
+          "error": "mismatch:european_history.get_monarchs"
+        },
+        {
+          "id": "bfcl_multiple_71",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 71,
+          "error": "mismatch:get_population"
+        },
+        {
+          "id": "bfcl_multiple_72",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 116,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_73",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 106,
+          "error": "mismatch:religion.get_origin"
+        },
+        {
+          "id": "bfcl_multiple_74",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 178,
+          "error": "mismatch:art_auction.fetch_artwork_price"
+        },
+        {
+          "id": "bfcl_multiple_75",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 107,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_76",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 295,
+          "error": "mismatch:sculpture.create_custom"
+        },
+        {
+          "id": "bfcl_multiple_77",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 116,
+          "error": "mismatch:artwork_search.find"
+        },
+        {
+          "id": "bfcl_multiple_78",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 159,
+          "error": "mismatch:museum_info"
+        },
+        {
+          "id": "bfcl_multiple_79",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 123,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_8",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 139,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_80",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 120,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_81",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 122,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_82",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 109,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_83",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 131,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_84",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 90,
+          "error": "mismatch:getTopGoalScorers"
+        },
+        {
+          "id": "bfcl_multiple_85",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 95,
+          "error": "mismatch:soccer_scores.get_scores"
+        },
+        {
+          "id": "bfcl_multiple_86",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 86,
+          "error": "mismatch:BoardGameGeek.recommend"
+        },
+        {
+          "id": "bfcl_multiple_87",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 78,
+          "error": "mismatch:games.update.find"
+        },
+        {
+          "id": "bfcl_multiple_88",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 117,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_89",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 112,
+          "error": "mismatch:recipe_search"
+        },
+        {
+          "id": "bfcl_multiple_9",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 80,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_90",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 92,
+          "error": "mismatch:restaurant.find_group"
+        },
+        {
+          "id": "bfcl_multiple_91",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 141,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_92",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 178,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_93",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 93,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_94",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 159,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_95",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 231,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_96",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 92,
+          "error": "mismatch:solve_quadratic_equation"
+        },
+        {
+          "id": "bfcl_multiple_97",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 150,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_98",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 95,
+          "error": ""
+        },
+        {
+          "id": "bfcl_multiple_99",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 111,
+          "error": "mismatch:calculus.derivative"
+        },
+        {
+          "id": "bfcl_simple_0",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 403,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_1",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 82,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_10",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 197,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_100",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 255,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_101",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 133,
+          "error": "mismatch:calculate_speed"
+        },
+        {
+          "id": "bfcl_simple_102",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 112,
+          "error": "mismatch:calculate_distance"
+        },
+        {
+          "id": "bfcl_simple_103",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 247,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_104",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 130,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_105",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 97,
+          "error": "mismatch:math.power"
+        },
+        {
+          "id": "bfcl_simple_106",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 111,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_107",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 88,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_108",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 181,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_109",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 243,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_11",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 85,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_110",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 135,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_111",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 137,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_112",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 283,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_113",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 366,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_114",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 196,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_115",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 403,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_116",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 174,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_117",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 347,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_118",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 135,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_119",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 354,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_12",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 79,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_120",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 234,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_121",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 239,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_122",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 126,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_123",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 331,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_124",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 139,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_125",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 133,
+          "error": "mismatch:predict_house_price"
+        },
+        {
+          "id": "bfcl_simple_126",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 190,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_127",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 370,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_128",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 202,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_129",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 177,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_13",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 132,
+          "error": "mismatch:calculate_area_under_curve"
+        },
+        {
+          "id": "bfcl_simple_130",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 226,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_131",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 253,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_132",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 194,
+          "error": "mismatch:calculate_return_on_equity"
+        },
+        {
+          "id": "bfcl_simple_133",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 247,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_134",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 339,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_135",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 102,
+          "error": "mismatch:calculate_return_on_investment"
+        },
+        {
+          "id": "bfcl_simple_136",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 147,
+          "error": "mismatch:compound_interest"
+        },
+        {
+          "id": "bfcl_simple_137",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 337,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_138",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 165,
+          "error": "mismatch:portfolio_future_value"
+        },
+        {
+          "id": "bfcl_simple_139",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 156,
+          "error": "mismatch:estimate_mutual_fund_return"
+        },
+        {
+          "id": "bfcl_simple_14",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 276,
+          "error": "mismatch:calculate_derivative"
+        },
+        {
+          "id": "bfcl_simple_140",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 249,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_141",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 391,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_142",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 142,
+          "error": "mismatch:get_stock_price"
+        },
+        {
+          "id": "bfcl_simple_143",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 139,
+          "error": "mismatch:get_stock_price"
+        },
+        {
+          "id": "bfcl_simple_144",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 156,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_145",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 110,
+          "error": "mismatch:calculate_compounded_interest"
+        },
+        {
+          "id": "bfcl_simple_146",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 538,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_147",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 307,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_148",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 404,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_149",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 297,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_15",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 269,
+          "error": "mismatch:integrate"
+        },
+        {
+          "id": "bfcl_simple_150",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 224,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_151",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 183,
+          "error": "mismatch:highest_grossing_banks"
+        },
+        {
+          "id": "bfcl_simple_152",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 256,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_153",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 136,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_154",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 284,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_155",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 329,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_156",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 161,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_157",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1136,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_158",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 182,
+          "error": "mismatch:get_criminal_records"
+        },
+        {
+          "id": "bfcl_simple_159",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 339,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_16",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 112,
+          "error": "mismatch:calculus.derivative"
+        },
+        {
+          "id": "bfcl_simple_160",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 159,
+          "error": "mismatch:get_case_info"
+        },
+        {
+          "id": "bfcl_simple_161",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 97,
+          "error": "mismatch:crime_statute_lookup"
+        },
+        {
+          "id": "bfcl_simple_162",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 160,
+          "error": "mismatch:generate_law_contract"
+        },
+        {
+          "id": "bfcl_simple_163",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 115,
+          "error": "mismatch:property_records.get"
+        },
+        {
+          "id": "bfcl_simple_164",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 175,
+          "error": "mismatch:get_crime_rate"
+        },
+        {
+          "id": "bfcl_simple_165",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 121,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_166",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 193,
+          "error": "mismatch:lawyer.find_nearby"
+        },
+        {
+          "id": "bfcl_simple_167",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 149,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_168",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 264,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_169",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 361,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_17",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 102,
+          "error": "mismatch:get_prime_factors"
+        },
+        {
+          "id": "bfcl_simple_170",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 464,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_171",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 127,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_172",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 153,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_173",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 181,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_174",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 513,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_175",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 131,
+          "error": "mismatch:lawyer.get_experience"
+        },
+        {
+          "id": "bfcl_simple_176",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 206,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_177",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 139,
+          "error": "mismatch:get_lawsuit_cases"
+        },
+        {
+          "id": "bfcl_simple_178",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 482,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_179",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 131,
+          "error": "mismatch:find_latest_court_case"
+        },
+        {
+          "id": "bfcl_simple_18",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 315,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_180",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 497,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_181",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 153,
+          "error": "mismatch:get_lawsuit_details"
+        },
+        {
+          "id": "bfcl_simple_182",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 597,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_183",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 749,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_184",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 199,
+          "error": "mismatch:lawsuit.check_case"
+        },
+        {
+          "id": "bfcl_simple_185",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 126,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_186",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 136,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_187",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 106,
+          "error": "mismatch:get_current_weather"
+        },
+        {
+          "id": "bfcl_simple_188",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 92,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_189",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 110,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_19",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 84,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_190",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 272,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_191",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 151,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_192",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 168,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_193",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 117,
+          "error": "mismatch:local_nursery.find"
+        },
+        {
+          "id": "bfcl_simple_194",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 167,
+          "error": "mismatch:get_plants_for_slope"
+        },
+        {
+          "id": "bfcl_simple_195",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 368,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_196",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 131,
+          "error": "mismatch:air_quality"
+        },
+        {
+          "id": "bfcl_simple_197",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 288,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_198",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 262,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_199",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 193,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_2",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 321,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_20",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 362,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_200",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 188,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_201",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 197,
+          "error": "mismatch:estimate_population"
+        },
+        {
+          "id": "bfcl_simple_202",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 271,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_203",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 117,
+          "error": "mismatch:get_air_quality"
+        },
+        {
+          "id": "bfcl_simple_204",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 153,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_205",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 406,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_206",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 156,
+          "error": "mismatch:parks.find_nearby"
+        },
+        {
+          "id": "bfcl_simple_207",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 150,
+          "error": "mismatch:calculate_shortest_distance"
+        },
+        {
+          "id": "bfcl_simple_208",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 154,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_209",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 141,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_21",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 78,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_210",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 252,
+          "error": "mismatch:get_news"
+        },
+        {
+          "id": "bfcl_simple_211",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 107,
+          "error": "mismatch:send_email"
+        },
+        {
+          "id": "bfcl_simple_212",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 139,
+          "error": "mismatch:get_stock_info"
+        },
+        {
+          "id": "bfcl_simple_213",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 141,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_214",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 144,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_215",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 136,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_216",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 192,
+          "error": "mismatch:sentiment_analysis"
+        },
+        {
+          "id": "bfcl_simple_217",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 127,
+          "error": "mismatch:fMRI.analyze"
+        },
+        {
+          "id": "bfcl_simple_218",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 115,
+          "error": "mismatch:patient.get_mri_report"
+        },
+        {
+          "id": "bfcl_simple_219",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 151,
+          "error": "mismatch:get_neuron_coordinates"
+        },
+        {
+          "id": "bfcl_simple_22",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 151,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_220",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 468,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_221",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 146,
+          "error": "mismatch:population_growth_estimate"
+        },
+        {
+          "id": "bfcl_simple_222",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 89,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_223",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 125,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_224",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 134,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_225",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 120,
+          "error": "mismatch:psych_research.get_preference"
+        },
+        {
+          "id": "bfcl_simple_226",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 182,
+          "error": "mismatch:get_zodiac_compatibility"
+        },
+        {
+          "id": "bfcl_simple_227",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 117,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_228",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 92,
+          "error": "mismatch:get_personality_traits"
+        },
+        {
+          "id": "bfcl_simple_229",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 94,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_23",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 319,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_230",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 126,
+          "error": "mismatch:historic_leader_search"
+        },
+        {
+          "id": "bfcl_simple_231",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 126,
+          "error": "mismatch:history.get_key_events"
+        },
+        {
+          "id": "bfcl_simple_232",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 451,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_233",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 182,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_234",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 434,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_235",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 121,
+          "error": "mismatch:get_event_date"
+        },
+        {
+          "id": "bfcl_simple_236",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 143,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_237",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 275,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_238",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 189,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_239",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 243,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_24",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 212,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_240",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 221,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_241",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 107,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_242",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 469,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_243",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 111,
+          "error": "mismatch:get_discoverer"
+        },
+        {
+          "id": "bfcl_simple_244",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 381,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_245",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 257,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_246",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 230,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_247",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 185,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_248",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 153,
+          "error": "mismatch:science_history.get_invention"
+        },
+        {
+          "id": "bfcl_simple_249",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 133,
+          "error": "mismatch:religion.history_info"
+        },
+        {
+          "id": "bfcl_simple_25",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 101,
+          "error": "mismatch:calculate_final_velocity"
+        },
+        {
+          "id": "bfcl_simple_250",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 88,
+          "error": "mismatch:get_time_difference"
+        },
+        {
+          "id": "bfcl_simple_251",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 103,
+          "error": "mismatch:get_earliest_reference"
+        },
+        {
+          "id": "bfcl_simple_252",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 142,
+          "error": "mismatch:get_religion_history"
+        },
+        {
+          "id": "bfcl_simple_253",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 127,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_254",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 113,
+          "error": "mismatch:get_religion_history"
+        },
+        {
+          "id": "bfcl_simple_255",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 1177,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_256",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 93,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_257",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 110,
+          "error": "mismatch:identify_color_rgb"
+        },
+        {
+          "id": "bfcl_simple_258",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 100,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_259",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 111,
+          "error": "mismatch:calculate_paint_needed"
+        },
+        {
+          "id": "bfcl_simple_26",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 238,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_260",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 118,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_261",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 95,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_262",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 102,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_263",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 92,
+          "error": "mismatch:get_sculpture_info"
+        },
+        {
+          "id": "bfcl_simple_264",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 96,
+          "error": "mismatch:sculpture.get_details"
+        },
+        {
+          "id": "bfcl_simple_265",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 339,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_266",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 145,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_267",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 141,
+          "error": "mismatch:find_exhibition"
+        },
+        {
+          "id": "bfcl_simple_268",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 151,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_269",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 140,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_27",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 120,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_270",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 704,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_271",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 301,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_272",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 117,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_273",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 148,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_274",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 249,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_275",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 90,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_276",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 146,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_277",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 381,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_278",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 177,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_279",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 339,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_28",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 202,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_280",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 112,
+          "error": "mismatch:find_instrument"
+        },
+        {
+          "id": "bfcl_simple_281",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 293,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_282",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 149,
+          "error": "mismatch:find_flute"
+        },
+        {
+          "id": "bfcl_simple_283",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 135,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_284",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 112,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_285",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 128,
+          "error": "mismatch:find_concert"
+        },
+        {
+          "id": "bfcl_simple_286",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 145,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_287",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 190,
+          "error": "mismatch:concert.search"
+        },
+        {
+          "id": "bfcl_simple_288",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 156,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_289",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 136,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_29",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 125,
+          "error": "mismatch:calculate_final_speed"
+        },
+        {
+          "id": "bfcl_simple_290",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 134,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_291",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 145,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_292",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 139,
+          "error": "mismatch:compose_melody"
+        },
+        {
+          "id": "bfcl_simple_293",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 176,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_294",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 121,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_295",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 108,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_296",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 129,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_297",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 148,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_298",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 199,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_299",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 411,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_3",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 132,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_30",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 103,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_300",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 123,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_301",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 253,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_302",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 149,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_303",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 983,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_304",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 482,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_305",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 703,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_306",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 116,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_307",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 196,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_308",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 127,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_309",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 146,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_31",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 289,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_310",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 164,
+          "error": "mismatch:get_career_stats"
+        },
+        {
+          "id": "bfcl_simple_311",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 462,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_312",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 259,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_313",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 110,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_314",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 134,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_315",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 138,
+          "error": "mismatch:get_defense_ranking"
+        },
+        {
+          "id": "bfcl_simple_316",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 324,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_317",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 155,
+          "error": "mismatch:get_team_rank"
+        },
+        {
+          "id": "bfcl_simple_318",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 187,
+          "error": "mismatch:get_team_ranking"
+        },
+        {
+          "id": "bfcl_simple_319",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 255,
+          "error": "mismatch:sports_ranking"
+        },
+        {
+          "id": "bfcl_simple_32",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 137,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_320",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 147,
+          "error": "mismatch:sports_ranking.get_team_position"
+        },
+        {
+          "id": "bfcl_simple_321",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 519,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_322",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 250,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_323",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 143,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_324",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 118,
+          "error": "mismatch:team_score.get_latest"
+        },
+        {
+          "id": "bfcl_simple_325",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 140,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_326",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 218,
+          "error": "mismatch:get_team_score"
+        },
+        {
+          "id": "bfcl_simple_327",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 137,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_328",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 392,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_329",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 306,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_33",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 135,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_330",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 146,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_331",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 137,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_332",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 133,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_333",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 162,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_334",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 149,
+          "error": "mismatch:blackjack.check_winner"
+        },
+        {
+          "id": "bfcl_simple_335",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 124,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_336",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 242,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_337",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 435,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_338",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 284,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_339",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 117,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_34",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 108,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_340",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 414,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_341",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 137,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_342",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 134,
+          "error": "mismatch:game_list.get_games"
+        },
+        {
+          "id": "bfcl_simple_343",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 117,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_344",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 195,
+          "error": "mismatch:get_game_item_stats"
+        },
+        {
+          "id": "bfcl_simple_345",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 163,
+          "error": "mismatch:game_valuation"
+        },
+        {
+          "id": "bfcl_simple_346",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 117,
+          "error": "mismatch:get_collectables_in_season"
+        },
+        {
+          "id": "bfcl_simple_347",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 123,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_348",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 137,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_349",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 87,
+          "error": "mismatch:game_score.highest"
+        },
+        {
+          "id": "bfcl_simple_35",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 128,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_350",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 179,
+          "error": "mismatch:get_highest_scoring_player"
+        },
+        {
+          "id": "bfcl_simple_351",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 153,
+          "error": "mismatch:multiplayer_game_finder"
+        },
+        {
+          "id": "bfcl_simple_352",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 213,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_353",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 129,
+          "error": "mismatch:find_recipes"
+        },
+        {
+          "id": "bfcl_simple_354",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 313,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_355",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 118,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_356",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 283,
+          "error": "mismatch:recipe_finder.find"
+        },
+        {
+          "id": "bfcl_simple_357",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 154,
+          "error": "mismatch:get_recipe"
+        },
+        {
+          "id": "bfcl_simple_358",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 145,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_359",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 375,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_36",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 140,
+          "error": "mismatch:get_shortest_driving_distance"
+        },
+        {
+          "id": "bfcl_simple_360",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 196,
+          "error": "mismatch:find_recipe"
+        },
+        {
+          "id": "bfcl_simple_361",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 138,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_362",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 183,
+          "error": "mismatch:get_best_sushi_places"
+        },
+        {
+          "id": "bfcl_simple_363",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 125,
+          "error": "mismatch:find_closest"
+        },
+        {
+          "id": "bfcl_simple_364",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 96,
+          "error": "mismatch:find_restaurant"
+        },
+        {
+          "id": "bfcl_simple_365",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 262,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_366",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 203,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_367",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 242,
+          "error": "mismatch:find_recipe"
+        },
+        {
+          "id": "bfcl_simple_368",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 271,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_369",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 248,
+          "error": "mismatch:grocery_store.find_nearby"
+        },
+        {
+          "id": "bfcl_simple_37",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 395,
+          "error": "mismatch:route.estimate_time"
+        },
+        {
+          "id": "bfcl_simple_370",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 180,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_371",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 273,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_372",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 191,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_373",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 452,
+          "error": "mismatch:walmart.purchase"
+        },
+        {
+          "id": "bfcl_simple_374",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 164,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_375",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 329,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_376",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 160,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_377",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 311,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_378",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 156,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_379",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 312,
+          "error": "mismatch:get_current_time"
+        },
+        {
+          "id": "bfcl_simple_38",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 448,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_380",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 227,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_381",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 200,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_382",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 162,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_383",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 264,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_384",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 157,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_385",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 161,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_386",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 156,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_387",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 275,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_388",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 116,
+          "error": "mismatch:currency_exchange.convert"
+        },
+        {
+          "id": "bfcl_simple_389",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 135,
+          "error": "mismatch:currency_converter"
+        },
+        {
+          "id": "bfcl_simple_39",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 489,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_390",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 118,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_391",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 153,
+          "error": "mismatch:get_exchange_rate_with_fee"
+        },
+        {
+          "id": "bfcl_simple_392",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 167,
+          "error": "mismatch:latest_exchange_rate"
+        },
+        {
+          "id": "bfcl_simple_393",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 143,
+          "error": "mismatch:convert_currency"
+        },
+        {
+          "id": "bfcl_simple_394",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 152,
+          "error": "mismatch:maps.get_distance_duration"
+        },
+        {
+          "id": "bfcl_simple_395",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 175,
+          "error": "mismatch:parking_lot.find_nearest"
+        },
+        {
+          "id": "bfcl_simple_396",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 164,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_397",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 174,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_398",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 82,
+          "error": "mismatch:get_museum_hours"
+        },
+        {
+          "id": "bfcl_simple_399",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 394,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_4",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 97,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_40",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 102,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_41",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 264,
+          "error": "mismatch:electromagnetic_force"
+        },
+        {
+          "id": "bfcl_simple_42",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 257,
+          "error": "mismatch:calculate_resonant_frequency"
+        },
+        {
+          "id": "bfcl_simple_43",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 359,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_44",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 225,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_45",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 114,
+          "error": "mismatch:thermo.calculate_energy"
+        },
+        {
+          "id": "bfcl_simple_46",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 127,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_47",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 304,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_48",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 338,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_49",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 246,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_5",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 127,
+          "error": "mismatch:solve_quadratic"
+        },
+        {
+          "id": "bfcl_simple_50",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 145,
+          "error": "mismatch:entropy_change.calculate"
+        },
+        {
+          "id": "bfcl_simple_51",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 140,
+          "error": "mismatch:calculate_entropy_change"
+        },
+        {
+          "id": "bfcl_simple_52",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 103,
+          "error": "mismatch:calc_heat_capacity"
+        },
+        {
+          "id": "bfcl_simple_53",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 190,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_54",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 114,
+          "error": "mismatch:get_protein_sequence"
+        },
+        {
+          "id": "bfcl_simple_55",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 280,
+          "error": "mismatch:biology.get_cell_info"
+        },
+        {
+          "id": "bfcl_simple_56",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 118,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_57",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 166,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_58",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 152,
+          "error": "mismatch:cell_biology.function_lookup"
+        },
+        {
+          "id": "bfcl_simple_59",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 148,
+          "error": "mismatch:calculate_molecular_weight"
+        },
+        {
+          "id": "bfcl_simple_6",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 399,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_60",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 84,
+          "error": "mismatch:mutation_type.find"
+        },
+        {
+          "id": "bfcl_simple_61",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 812,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_62",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 230,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_63",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 154,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_64",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 171,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_65",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 251,
+          "error": "mismatch:calculate_density"
+        },
+        {
+          "id": "bfcl_simple_66",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 124,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_67",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 375,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_68",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 238,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_69",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 337,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_7",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 163,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_70",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 114,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_71",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 458,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_72",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 260,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_73",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 313,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_74",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 316,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_75",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 195,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_76",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 557,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_77",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 122,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_78",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 127,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_79",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 127,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_8",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 196,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_80",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 206,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_81",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 140,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_82",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 480,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_83",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 286,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_84",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 91,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_85",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 193,
+          "error": "mismatch:geo_distance.calculate"
+        },
+        {
+          "id": "bfcl_simple_86",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 124,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_87",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 109,
+          "error": "mismatch:array_sort"
+        },
+        {
+          "id": "bfcl_simple_88",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 224,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_89",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 212,
+          "error": "mismatch:db_fetch_records"
+        },
+        {
+          "id": "bfcl_simple_9",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 249,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_90",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 104,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_91",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 98,
+          "error": "mismatch:get_restaurant"
+        },
+        {
+          "id": "bfcl_simple_92",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 283,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_93",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 106,
+          "error": "mismatch:get_theater_movie_releases"
+        },
+        {
+          "id": "bfcl_simple_94",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 123,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_95",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 130,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_96",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 419,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_97",
+          "correct": true,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 146,
+          "error": ""
+        },
+        {
+          "id": "bfcl_simple_98",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 145,
+          "error": "mismatch:calculate_clock_angle"
+        },
+        {
+          "id": "bfcl_simple_99",
+          "correct": false,
+          "repetition": false,
+          "finish_reason": "stop",
+          "completion_tokens": 183,
+          "error": "mismatch:plot_sine_wave"
+        }
+      ]
+    }
+  }
+}

@@ -34,8 +34,13 @@ type RsiScorecard = {
   total_tir_hops?: number;
   median_decode_tok_s?: number;
   avg_ttft_ms?: number;
-  kv_rollbacks?: number;
-  kv_folds?: number;
+  total_kv_rollbacks?: number;
+  total_kv_folds?: number;
+  total_kv_tokens_saved?: number;
+  tir_efficiency_pct?: number;
+  kv_cache_hit_pct?: number;
+  anomalous_turns?: number;
+  anomaly_counts?: Array<[string, number]>;
 };
 
 type StatusPayload = {
@@ -651,7 +656,7 @@ export function ModestySettings() {
         </div>
       </div>
 
-      <div className="modesty-settings-heading">RSI Telemetry & Dataset Export</div>
+      <div className="modesty-settings-heading">Active Closed-Loop RSI & Telemetry</div>
       <div className="settings-card">
         <div className="modesty-kpi-grid">
           <div className="modesty-kpi">
@@ -670,17 +675,49 @@ export function ModestySettings() {
                 : "—"}
             </div>
           </div>
+          <div className="modesty-kpi">
+            <div className="modesty-kpi-label">TIR Efficiency</div>
+            <div className="modesty-kpi-val">
+              {typeof rsi?.tir_efficiency_pct === "number"
+                ? `${rsi.tir_efficiency_pct.toFixed(1)}%`
+                : "—"}
+            </div>
+          </div>
+          <div className="modesty-kpi">
+            <div className="modesty-kpi-label">KV Cache Hit</div>
+            <div className="modesty-kpi-val">
+              {typeof rsi?.kv_cache_hit_pct === "number"
+                ? `${rsi.kv_cache_hit_pct.toFixed(1)}%`
+                : "—"}
+            </div>
+          </div>
+          <div className="modesty-kpi">
+            <div className="modesty-kpi-label">Anomalous Turns</div>
+            <div className="modesty-kpi-val">{rsi?.anomalous_turns ?? 0}</div>
+          </div>
         </div>
+        {rsi?.anomaly_counts && rsi.anomaly_counts.length > 0 ? (
+          <div className="settings-row">
+            <div className="settings-row-text">
+              <div className="settings-row-label">Auto-Tagged Diagnostic Signals</div>
+              <div className="settings-row-hint">
+                {rsi.anomaly_counts
+                  .map(([tag, count]) => `${tag}: ${count}`)
+                  .join(" · ")}
+              </div>
+            </div>
+          </div>
+        ) : null}
         <div className="settings-row">
           <div className="settings-row-hint">
-            Export recorded interaction traces for offline RSI fine-tuning.
+            Export prioritizes anomalous and negative-feedback turns first for offline RSI training.
           </div>
           <button
             type="button"
             className="modesty-btn"
             onClick={() => void exportRsi()}
           >
-            Export JSONL
+            Export Prioritized JSONL
           </button>
         </div>
       </div>

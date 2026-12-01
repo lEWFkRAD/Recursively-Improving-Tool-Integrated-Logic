@@ -9,6 +9,7 @@ import {
   screen,
   session,
   shell,
+  type MenuItemConstructorOptions,
 } from "electron";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -406,6 +407,33 @@ function createWindow() {
   // so UI does not look "stuck disconnected" while the agent leader still runs.
   mainWindow.webContents.on("did-finish-load", () => {
     void sessionManager.reemitSnapshot();
+  });
+
+  // Global right-click menu: Copy/Paste/Select All (+ Open Link) everywhere
+  // that doesn't have its own custom menu (those call preventDefault()).
+  mainWindow.webContents.on("context-menu", (_event, params) => {
+    const template: MenuItemConstructorOptions[] = [];
+    const hasSelection = !!(params.selectionText && params.selectionText.trim());
+    if (params.isEditable) {
+      template.push({ label: "Cut", role: "cut" });
+      template.push({ label: "Copy", role: "copy" });
+      template.push({ label: "Paste", role: "paste" });
+      template.push({ type: "separator" });
+      template.push({ label: "Select All", role: "selectAll" });
+    } else if (hasSelection) {
+      template.push({ label: "Copy", role: "copy" });
+    }
+    if (params.linkURL) {
+      if (template.length) template.push({ type: "separator" });
+      template.push({
+        label: "Open Link",
+        click: () => {
+          void shell.openExternal(params.linkURL);
+        },
+      });
+    }
+    if (!template.length) return;
+    Menu.buildFromTemplate(template).popup();
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {

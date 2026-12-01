@@ -172,6 +172,7 @@ async function consumeModestySse(sessionId, response, signal, state) {
 
     if (kind === "reasoning_delta") {
       if (typeof ev.text === "string" && ev.text.length > 0) {
+        state.reasoningChars = (state.reasoningChars || 0) + ev.text.length;
         emitSessionUpdate(sessionId, {
           sessionUpdate: "agent_thought_chunk",
           content: { type: "text", text: ev.text },
@@ -453,7 +454,14 @@ async function handleRequest(msg) {
     ) {
       const sid = String(params.sessionId || "");
       const title = String(params.title || "").trim();
-      if (sid && title) renamedTitles.set(sid, title);
+      if (sid && title) {
+        renamedTitles.set(sid, title);
+        await fetch(`${MODESTY_API}/api/sessions/${encodeURIComponent(sid)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title }),
+        }).catch(() => {});
+      }
       sendResult(id, { ok: true, title });
       return;
     }
@@ -464,7 +472,12 @@ async function handleRequest(msg) {
       method === "session/delete"
     ) {
       const sid = String(params.sessionId || "");
-      if (sid) deletedSessions.add(sid);
+      if (sid) {
+        deletedSessions.add(sid);
+        await fetch(`${MODESTY_API}/api/sessions/${encodeURIComponent(sid)}`, {
+          method: "DELETE",
+        }).catch(() => {});
+      }
       sendResult(id, { ok: true });
       return;
     }
@@ -584,6 +597,7 @@ async function handleRequest(msg) {
         draftToolId: null,
         draftToolName: null,
         lastTrace: null,
+        reasoningChars: 0,
       };
 
       try {
@@ -607,7 +621,8 @@ async function handleRequest(msg) {
             inputTokens,
             outputTokens,
             totalTokens: totalTokens > 0 ? totalTokens : undefined,
-            reasoningTokens: tr?.reasoning_tokens ?? 0,
+            reasoningTokens:
+              tr?.reasoning_tokens ?? Math.round((state.reasoningChars || 0) / 4),
             cachedReadTokens: tr?.cached_prompt_tokens ?? 0,
           },
         });

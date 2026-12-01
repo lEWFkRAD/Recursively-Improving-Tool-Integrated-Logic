@@ -31,6 +31,10 @@ pub struct TurnTrace {
     pub response_preview: String,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
+    #[serde(default)]
+    pub cached_prompt_tokens: u64,
+    #[serde(default)]
+    pub reasoning_tokens: u64,
     pub decode_tok_s: f64,
     pub tir_hops: Vec<TirHopRecord>,
     pub kv_rollbacks: u32,
@@ -40,6 +44,27 @@ pub struct TurnTrace {
     pub client_tool_calls: u32,
     pub verified_diff_applied: bool,
     pub user_feedback: Option<String>,
+    #[serde(default)]
+    pub anomaly_tags: Vec<String>,
+}
+
+/// Automatically tag high-value diagnostic / regression turns for active closed-loop RSI.
+pub fn classify_anomalies(trace: &TurnTrace) -> Vec<String> {
+    let mut tags = Vec::new();
+    if trace.tir_hops.is_empty() && trace.client_tool_calls >= 8 {
+        tags.push("tir_bypass_burst".to_string());
+    }
+    let tir_errors = trace.tir_hops.iter().filter(|h| !h.ok).count();
+    if tir_errors >= 2 {
+        tags.push("tir_error_retry".to_string());
+    }
+    if trace.decode_tok_s > 0.0 && trace.decode_tok_s < 120.0 {
+        tags.push("low_decode_tps".to_string());
+    }
+    if trace.kv_rollbacks >= 2 {
+        tags.push("kv_rollback_spike".to_string());
+    }
+    tags
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -60,6 +85,11 @@ pub struct RsiScorecard {
     pub feedback_good: usize,
     pub feedback_bad: usize,
     pub top_tir_tools: Vec<(String, usize)>,
+    pub tir_efficiency_pct: f64,
+    pub total_cached_prompt_tokens: u64,
+    pub kv_cache_hit_pct: f64,
+    pub anomalous_turns: usize,
+    pub anomaly_counts: Vec<(String, usize)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +159,9 @@ impl RsiStore {
                 response_preview TEXT NOT NULL,
                 prompt_tokens INTEGER NOT NULL,
                 completion_tokens INTEGER NOT NULL,
+                cached_prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_tracked INTEGER NOT NULL DEFAULT 1,
+                reasoning_tokens INTEGER NOT NULL DEFAULT 0,
                 decode_tok_s REAL NOT NULL,
                 tir_hops TEXT NOT NULL,
                 kv_rollbacks INTEGER NOT NULL,
@@ -137,10 +170,21 @@ impl RsiStore {
                 kv_tokens_saved INTEGER NOT NULL,
                 client_tool_calls INTEGER NOT NULL,
                 verified_diff_applied INTEGER NOT NULL,
-                feedback TEXT
+                feedback TEXT,
+                anomaly_tags TEXT NOT NULL DEFAULT '[]'
             );
             CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id, ts);",
         )?;
+        let _ = conn.execute("ALTER TABLE turns ADD COLUMN cached_prompt_tokens INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE turns ADD COLUMN cache_tracked INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute(
+            "UPDATE turns SET cache_tracked = 1 \
+             WHERE cache_tracked = 0 \
+               AND rowid >= (SELECT MIN(rowid) FROM turns WHERE cached_prompt_tokens > 0)",
+            [],
+        );
+        let _ = conn.execute("ALTER TABLE turns ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE turns ADD COLUMN anomaly_tags TEXT NOT NULL DEFAULT '[]'", []);
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -151,20 +195,27 @@ impl RsiStore {
         trace: &TurnTrace,
         redactor: &modesty_secrets::SecretRedactor,
     ) -> Result<()> {
-        let t = scrub_trace(trace, redactor);
+        let mut t = scrub_trace(trace, redactor);
+        if t.anomaly_tags.is_empty() {
+            t.anomaly_tags = classify_anomalies(&t);
+        }
         let hops_json = serde_json::to_string(&t.tir_hops)?;
+        let tags_json = serde_json::to_string(&t.anomaly_tags)?;
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT OR REPLACE INTO turns (id, ts, session_id, model, prompt_preview, response_preview,
-                prompt_tokens, completion_tokens, decode_tok_s, tir_hops, kv_rollbacks, kv_tokens_reclaimed,
-                kv_folds, kv_tokens_saved, client_tool_calls, verified_diff_applied, feedback)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                prompt_tokens, completion_tokens, cached_prompt_tokens, cache_tracked, reasoning_tokens, decode_tok_s,
+                tir_hops, kv_rollbacks, kv_tokens_reclaimed, kv_folds, kv_tokens_saved,
+                client_tool_calls, verified_diff_applied, feedback, anomaly_tags)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,1,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
             params![
                 t.id, t.ts, t.session_id, t.model, t.prompt_preview, t.response_preview,
-                t.prompt_tokens as i64, t.completion_tokens as i64, t.decode_tok_s, hops_json,
+                t.prompt_tokens as i64, t.completion_tokens as i64,
+                t.cached_prompt_tokens as i64, t.reasoning_tokens as i64,
+                t.decode_tok_s, hops_json,
                 t.kv_rollbacks as i64, t.kv_tokens_reclaimed as i64, t.kv_folds as i64,
                 t.kv_tokens_saved as i64, t.client_tool_calls as i64,
-                t.verified_diff_applied as i64, t.user_feedback
+                t.verified_diff_applied as i64, t.user_feedback, tags_json
             ],
         )?;
         Ok(())
@@ -200,19 +251,23 @@ impl RsiStore {
         }
     }
 
-    fn load_traces(&self, limit: usize) -> Result<Vec<TurnTrace>> {
+    fn load_traces_with_cache_flag(&self, limit: usize) -> Result<Vec<(TurnTrace, bool)>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, ts, session_id, model, prompt_preview, response_preview, prompt_tokens,
-                    completion_tokens, decode_tok_s, tir_hops, kv_rollbacks, kv_tokens_reclaimed,
-                    kv_folds, kv_tokens_saved, client_tool_calls, verified_diff_applied, feedback
+                    completion_tokens, cached_prompt_tokens, reasoning_tokens, decode_tok_s,
+                    tir_hops, kv_rollbacks, kv_tokens_reclaimed, kv_folds, kv_tokens_saved,
+                    client_tool_calls, verified_diff_applied, feedback, anomaly_tags, cache_tracked
              FROM turns ORDER BY ts DESC, rowid DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |r| {
-            let hops_raw: String = r.get(9)?;
+            let hops_raw: String = r.get(11)?;
             let hops: Vec<TirHopRecord> = serde_json::from_str(&hops_raw).unwrap_or_default();
-            let verified: i64 = r.get(15)?;
-            Ok(TurnTrace {
+            let verified: i64 = r.get(17)?;
+            let tags_raw: String = r.get::<_, Option<String>>(19)?.unwrap_or_else(|| "[]".to_string());
+            let cache_tracked: bool = r.get::<_, i64>(20).unwrap_or(0) != 0;
+            let mut anomaly_tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
+            let mut trace = TurnTrace {
                 id: r.get(0)?,
                 ts: r.get(1)?,
                 session_id: r.get(2)?,
@@ -221,16 +276,24 @@ impl RsiStore {
                 response_preview: r.get(5)?,
                 prompt_tokens: r.get::<_, i64>(6)? as u64,
                 completion_tokens: r.get::<_, i64>(7)? as u64,
-                decode_tok_s: r.get(8)?,
+                cached_prompt_tokens: r.get::<_, i64>(8)? as u64,
+                reasoning_tokens: r.get::<_, i64>(9)? as u64,
+                decode_tok_s: r.get(10)?,
                 tir_hops: hops,
-                kv_rollbacks: r.get::<_, i64>(10)? as u32,
-                kv_tokens_reclaimed: r.get::<_, i64>(11)? as u64,
-                kv_folds: r.get::<_, i64>(12)? as u32,
-                kv_tokens_saved: r.get::<_, i64>(13)? as u64,
-                client_tool_calls: r.get::<_, i64>(14)? as u32,
+                kv_rollbacks: r.get::<_, i64>(12)? as u32,
+                kv_tokens_reclaimed: r.get::<_, i64>(13)? as u64,
+                kv_folds: r.get::<_, i64>(14)? as u32,
+                kv_tokens_saved: r.get::<_, i64>(15)? as u64,
+                client_tool_calls: r.get::<_, i64>(16)? as u32,
                 verified_diff_applied: verified != 0,
-                user_feedback: r.get(16)?,
-            })
+                user_feedback: r.get(18)?,
+                anomaly_tags: Vec::new(),
+            };
+            if anomaly_tags.is_empty() {
+                anomaly_tags = classify_anomalies(&trace);
+            }
+            trace.anomaly_tags = anomaly_tags;
+            Ok((trace, cache_tracked))
         })?;
         let mut out = Vec::new();
         for r in rows {
@@ -239,20 +302,30 @@ impl RsiStore {
         Ok(out)
     }
 
+    fn load_traces(&self, limit: usize) -> Result<Vec<TurnTrace>> {
+        Ok(self
+            .load_traces_with_cache_flag(limit)?
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect())
+    }
+
     pub fn recent(&self, limit: usize) -> Result<Vec<TurnTrace>> {
         self.load_traces(limit)
     }
 
     pub fn scorecard(&self, last_n: usize) -> Result<RsiScorecard> {
-        let traces = self.load_traces(last_n)?;
+        let traces = self.load_traces_with_cache_flag(last_n)?;
         let mut sc = RsiScorecard {
             total_turns: traces.len(),
             ..Default::default()
         };
         let mut tools: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut anomaly_map: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         let mut tools_per_turn: Vec<usize> = Vec::new();
         let mut decodes: Vec<f64> = Vec::new();
-        for t in &traces {
+        let mut tracked_prompt_tokens = 0u64;
+        for (t, cache_tracked) in &traces {
             sc.total_tir_hops += t.tir_hops.len();
             for h in &t.tir_hops {
                 if h.ok {
@@ -267,6 +340,16 @@ impl RsiStore {
             sc.total_kv_folds += t.kv_folds as u64;
             sc.total_kv_tokens_saved += t.kv_tokens_saved;
             sc.verified_diffs_applied += t.verified_diff_applied as usize;
+            if *cache_tracked {
+                tracked_prompt_tokens += t.prompt_tokens;
+                sc.total_cached_prompt_tokens += t.cached_prompt_tokens;
+            }
+            if !t.anomaly_tags.is_empty() {
+                sc.anomalous_turns += 1;
+                for tag in &t.anomaly_tags {
+                    *anomaly_map.entry(tag.clone()).or_insert(0) += 1;
+                }
+            }
             match t.user_feedback.as_deref() {
                 Some("good") => sc.feedback_good += 1,
                 Some("bad") => sc.feedback_bad += 1,
@@ -276,8 +359,19 @@ impl RsiStore {
             decodes.push(t.decode_tok_s);
         }
         if !traces.is_empty() {
-            sc.mean_client_tools_per_turn =
-                tools_per_turn.iter().sum::<usize>() as f64 / traces.len() as f64;
+            let total_client_tools: usize = tools_per_turn.iter().sum();
+            sc.mean_client_tools_per_turn = total_client_tools as f64 / traces.len() as f64;
+            let total_ops = sc.total_tir_hops + total_client_tools;
+            sc.tir_efficiency_pct = if total_ops == 0 {
+                100.0
+            } else {
+                sc.total_tir_hops as f64 / total_ops as f64 * 100.0
+            };
+            sc.kv_cache_hit_pct = if tracked_prompt_tokens == 0 {
+                0.0
+            } else {
+                (sc.total_cached_prompt_tokens as f64 / tracked_prompt_tokens as f64 * 100.0).min(100.0)
+            };
             let mut sorted = tools_per_turn.clone();
             sorted.sort_unstable();
             let idx = ((0.9 * sorted.len() as f64).ceil() as usize).saturating_sub(1);
@@ -290,11 +384,32 @@ impl RsiStore {
         let mut top: Vec<(String, usize)> = tools.into_iter().collect();
         top.sort_by(|a, b| b.1.cmp(&a.1));
         sc.top_tir_tools = top.into_iter().take(5).collect();
+        let mut anom: Vec<(String, usize)> = anomaly_map.into_iter().collect();
+        anom.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        sc.anomaly_counts = anom;
         Ok(sc)
     }
 
+    /// Export traces to JSONL, prioritizing anomalous and negative-feedback turns first
+    /// so offline RSI training targets real TIR bypasses, retries, and regressions first.
     pub fn export_jsonl(&self, out_path: impl AsRef<Path>, limit: usize) -> Result<usize> {
-        let traces = self.load_traces(limit)?;
+        let mut traces = self.load_traces(limit)?;
+        traces.sort_by(|a, b| {
+            let score = |t: &TurnTrace| -> u8 {
+                let mut s = 0u8;
+                if t.user_feedback.as_deref() == Some("bad") {
+                    s += 4;
+                }
+                if !t.anomaly_tags.is_empty() {
+                    s += 2;
+                }
+                if t.user_feedback.as_deref() == Some("good") {
+                    s += 1;
+                }
+                s
+            };
+            score(b).cmp(&score(a)).then_with(|| b.ts.cmp(&a.ts))
+        });
         let mut s = String::new();
         for t in &traces {
             s.push_str(&serde_json::to_string(t)?);
@@ -316,13 +431,14 @@ impl RsiStore {
 pub fn format_scorecard(sc: &RsiScorecard) -> String {
     let mut out = String::new();
     out.push_str(&format!("RSI Scorecard (last {} turns)\n", sc.total_turns));
-    out.push_str(&format!("  TIR hops: {} (ok {} / err {})\n", sc.total_tir_hops, sc.tir_ok_hops, sc.tir_err_hops));
-    out.push_str(&format!("  KV: {} rollbacks, {} tokens reclaimed, {} folds, {} tokens saved\n",
-        sc.total_kv_rollbacks, sc.total_kv_tokens_reclaimed, sc.total_kv_folds, sc.total_kv_tokens_saved));
+    out.push_str(&format!("  TIR hops: {} (ok {} / err {}) | TIR efficiency: {:.1}%\n",
+        sc.total_tir_hops, sc.tir_ok_hops, sc.tir_err_hops, sc.tir_efficiency_pct));
+    out.push_str(&format!("  KV: {} rollbacks, {} tokens reclaimed, {} folds, {} tokens saved | Cache hit: {:.1}%\n",
+        sc.total_kv_rollbacks, sc.total_kv_tokens_reclaimed, sc.total_kv_folds, sc.total_kv_tokens_saved, sc.kv_cache_hit_pct));
     out.push_str(&format!("  Client tools/turn: mean {:.2} (pre-TIR {:.1}), p90 {} (pre-TIR {}), bursts>=5: {:.1}% (pre-TIR {:.1}%)\n",
         sc.mean_client_tools_per_turn, PRE_TIR_MEAN_TOOLS, sc.p90_client_tools_per_turn,
         PRE_TIR_P90_TOOLS, sc.pct_bursts_5plus, PRE_TIR_PCT_BURSTS_5PLUS));
-    out.push_str(&format!("  Median decode: {:.1} tok/s\n", sc.median_decode_tok_s));
+    out.push_str(&format!("  Median decode: {:.1} tok/s | Anomalous turns: {}\n", sc.median_decode_tok_s, sc.anomalous_turns));
     out.push_str(&format!("  Verified diffs: {} | feedback good {} / bad {}\n",
         sc.verified_diffs_applied, sc.feedback_good, sc.feedback_bad));
     if !sc.top_tir_tools.is_empty() {
@@ -406,6 +522,8 @@ mod tests {
             response_preview: "world".to_string(),
             prompt_tokens: 10,
             completion_tokens: 20,
+            cached_prompt_tokens: 5,
+            reasoning_tokens: 8,
             decode_tok_s: 42.0,
             tir_hops: vec![TirHopRecord {
                 tool: "grep".to_string(),
@@ -420,7 +538,37 @@ mod tests {
             client_tool_calls: tools,
             verified_diff_applied: true,
             user_feedback: None,
+            anomaly_tags: Vec::new(),
         }
+    }
+
+    #[test]
+    fn active_rsi_tags_anomalies_and_prioritizes_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RsiStore::in_memory().unwrap();
+        let r = redactor();
+        let mut clean = sample_trace("clean", "s", 1);
+        clean.decode_tok_s = 320.0;
+        clean.ts = "2026-11-30T20:01:00Z".to_string();
+
+        let mut bypass = sample_trace("bypass", "s", 12);
+        bypass.tir_hops.clear();
+        bypass.decode_tok_s = 95.0;
+        bypass.ts = "2026-11-30T20:00:00Z".to_string();
+
+        store.record_turn(&clean, &r).unwrap();
+        store.record_turn(&bypass, &r).unwrap();
+        let sc = store.scorecard(10).unwrap();
+        assert_eq!(sc.anomalous_turns, 1);
+        assert!(sc.anomaly_counts.iter().any(|(k, v)| k == "tir_bypass_burst" && *v == 1));
+        assert!(sc.anomaly_counts.iter().any(|(k, v)| k == "low_decode_tps" && *v == 1));
+        assert!((sc.kv_cache_hit_pct - 50.0).abs() < 1e-6);
+
+        let out = dir.path().join("prio.jsonl");
+        store.export_jsonl(&out, 10).unwrap();
+        let first_line = std::fs::read_to_string(&out).unwrap().lines().next().unwrap().to_string();
+        let first: TurnTrace = serde_json::from_str(&first_line).unwrap();
+        assert_eq!(first.id, "bypass");
     }
 
     #[test]
@@ -476,6 +624,64 @@ mod tests {
         assert_eq!(n, 1);
         let content = std::fs::read_to_string(&out).unwrap();
         assert_eq!(content.lines().count(), 1);
+    }
+
+    #[test]
+    fn scorecard_excludes_pre_migration_untracked_cache_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy_rsi.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE turns (
+                    id TEXT PRIMARY KEY,
+                    ts TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    prompt_preview TEXT NOT NULL,
+                    response_preview TEXT NOT NULL,
+                    prompt_tokens INTEGER NOT NULL,
+                    completion_tokens INTEGER NOT NULL,
+                    cached_prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                    decode_tok_s REAL NOT NULL,
+                    tir_hops TEXT NOT NULL,
+                    kv_rollbacks INTEGER NOT NULL,
+                    kv_tokens_reclaimed INTEGER NOT NULL,
+                    kv_folds INTEGER NOT NULL,
+                    kv_tokens_saved INTEGER NOT NULL,
+                    client_tool_calls INTEGER NOT NULL,
+                    verified_diff_applied INTEGER NOT NULL,
+                    feedback TEXT,
+                    anomaly_tags TEXT NOT NULL DEFAULT '[]'
+                );",
+            )
+            .unwrap();
+            // Pre-migration legacy row with 0 cached tokens across 10,000 prompt tokens.
+            conn.execute(
+                "INSERT INTO turns VALUES ('legacy','2026-11-30T00:00:00Z','s0','m','p','r',10000,50,0,0,200.0,'[]',0,0,0,0,1,0,NULL,'[]')",
+                [],
+            )
+            .unwrap();
+            // Post-instrumentation hit row (900 / 1000).
+            conn.execute(
+                "INSERT INTO turns VALUES ('hit','2026-11-30T01:00:00Z','s1','m','p','r',1000,50,900,0,250.0,'[]',0,0,0,0,1,0,NULL,'[]')",
+                [],
+            )
+            .unwrap();
+            // Post-instrumentation legitimate cold-start miss (0 / 1000).
+            conn.execute(
+                "INSERT INTO turns VALUES ('cold','2026-11-30T02:00:00Z','s2','m','p','r',1000,50,0,0,250.0,'[]',0,0,0,0,1,0,NULL,'[]')",
+                [],
+            )
+            .unwrap();
+        }
+        let store = RsiStore::open(&db_path).unwrap();
+        let sc = store.scorecard(10).unwrap();
+        assert_eq!(sc.total_turns, 3);
+        assert_eq!(sc.total_cached_prompt_tokens, 900);
+        // 900 / (1000 + 1000) = 45.0%, excluding the 10,000-token pre-migration row.
+        assert!((sc.kv_cache_hit_pct - 45.0).abs() < 1e-6);
     }
 
     #[test]
