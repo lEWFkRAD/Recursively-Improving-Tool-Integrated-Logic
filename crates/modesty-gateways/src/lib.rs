@@ -55,6 +55,7 @@ pub const WEB_UI_HTML: &str = r#"<!DOCTYPE html>
   .pill { background:#21262d; border:1px solid var(--border); border-radius:999px; padding:4px 12px; font-size:.75rem; }
   .pill.ok { border-color:var(--green); color:var(--green); }
   #chat { flex:1; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:12px; }
+  .empty-hint { color:var(--muted); font-size:.85rem; text-align:center; padding:40px 20px; font-style:italic; }
   .msg { max-width:75%; padding:10px 14px; border-radius:12px; line-height:1.45; font-size:.9rem; white-space:pre-wrap; }
   .msg.user { align-self:flex-end; background:#1f3a5f; }
   .msg.assistant { align-self:flex-start; background:var(--panel); border:1px solid var(--border); }
@@ -190,8 +191,17 @@ async function selectSession(id) {
   const r = await fetch(API_PREFIX + '/api/sessions/' + id + '/messages'); const msgs = await r.json();
   const chat = $('#chat'); chat.innerHTML = '';
   for (const m of msgs) {
-    if (m.role === 'system') continue;
-    addMessage(m.role, m.content, m.role === 'user');
+    if (m.role === 'system' || m.role === 'tool') continue;
+    const body = (m.content || '').trim();
+    const reasoning = (m.reasoning_content || '').trim();
+    if (m.role === 'assistant' && !body && !reasoning) continue;
+    addMessage(m.role, m.content || '', m.role === 'user');
+  }
+  if (!chat.querySelector('.msg')) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-hint';
+    empty.textContent = 'No messages yet. Type below to start.';
+    chat.appendChild(empty);
   }
 }
 function addMessage(role, content, isUser) {
@@ -256,6 +266,7 @@ async function sendFeedback(sessionId, fb) {
 async function send() {
   const input = $('#msg'); const text = input.value.trim(); if (!text) return;
   input.value = '';
+  document.querySelector('#chat .empty-hint')?.remove();
   addMessage('user', text, true);
   const chat = $('#chat');
   const assistantDiv = addMessage('assistant', '', false);
