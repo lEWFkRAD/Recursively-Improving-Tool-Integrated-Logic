@@ -60,7 +60,7 @@ function createWindow() {
     minHeight: 620,
     title: 'Modesty',
     icon: path.join(__dirname, 'icon.png'),
-    backgroundColor: '#161311',
+    backgroundColor: '#080612',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

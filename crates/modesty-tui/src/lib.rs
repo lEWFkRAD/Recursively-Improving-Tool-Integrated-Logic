@@ -19,7 +19,9 @@ use crossterm::{
         KeyModifiers, MouseEventKind,
     },
     execute,
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{
+        disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
+    },
 };
 use ratatui::{
     backend::CrosstermBackend,
@@ -45,6 +47,7 @@ use modesty_rsi::RsiStore;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum TuiTheme {
     #[default]
+    Synthwave,
     Fireside,
     Obsidian,
     Matcha,
@@ -54,13 +57,12 @@ enum TuiTheme {
 #[derive(Debug, Clone, Copy)]
 struct Palette {
     accent: Color,
+    secondary: Color,
     accent_fg: Color,
     text: Color,
     muted: Color,
     dim: Color,
     border: Color,
-    border_focus: Color,
-    bar_bg: Color,
     user_tag: Color,
     asst_tag: Color,
     code_fg: Color,
@@ -69,12 +71,12 @@ struct Palette {
     warn: Color,
     err: Color,
     tir: Color,
-    banner: [Color; 6],
 }
 
 impl TuiTheme {
     fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "synthwave" | "synth" | "neon" | "outrun" | "cyber" => Some(Self::Synthwave),
             "fireside" | "warm" => Some(Self::Fireside),
             "obsidian" | "grok" | "mono" | "dark" => Some(Self::Obsidian),
             "matcha" | "sage" | "green" => Some(Self::Matcha),
@@ -85,6 +87,7 @@ impl TuiTheme {
 
     fn as_str(self) -> &'static str {
         match self {
+            Self::Synthwave => "synthwave",
             Self::Fireside => "fireside",
             Self::Obsidian => "obsidian",
             Self::Matcha => "matcha",
@@ -94,24 +97,41 @@ impl TuiTheme {
 
     fn next(self) -> Self {
         match self {
-            Self::Fireside => Self::Obsidian,
-            Self::Obsidian => Self::Matcha,
-            Self::Matcha => Self::Twilight,
+            Self::Synthwave => Self::Twilight,
             Self::Twilight => Self::Fireside,
+            Self::Fireside => Self::Matcha,
+            Self::Matcha => Self::Obsidian,
+            Self::Obsidian => Self::Synthwave,
         }
     }
 
     fn palette(self) -> Palette {
         match self {
+            Self::Synthwave => Palette {
+                accent: Color::Rgb(56, 242, 255),     // electric neon cyan
+                secondary: Color::Rgb(255, 62, 165),  // hot laser magenta
+                accent_fg: Color::Rgb(14, 10, 26),
+                text: Color::Rgb(238, 240, 252),      // starlight pearl
+                muted: Color::Rgb(164, 158, 206),     // twilight lilac
+                dim: Color::Rgb(104, 94, 150),        // deep violet mist
+                border: Color::Rgb(56, 44, 96),       // midnight synth grid
+                user_tag: Color::Rgb(56, 242, 255),
+                asst_tag: Color::Rgb(255, 62, 165),
+                code_fg: Color::Rgb(126, 249, 255),
+                code_bg: Color::Rgb(22, 16, 44),
+                ok: Color::Rgb(66, 245, 185),         // hyper mint
+                warn: Color::Rgb(255, 198, 92),       // sunset gold
+                err: Color::Rgb(255, 76, 124),        // laser crimson
+                tir: Color::Rgb(178, 120, 255),       // ultraviolet glow
+            },
             Self::Fireside => Palette {
                 accent: Color::Rgb(224, 155, 82),
+                secondary: Color::Rgb(235, 118, 92),
                 accent_fg: Color::Rgb(25, 20, 17),
                 text: Color::Rgb(239, 230, 221),
                 muted: Color::Rgb(176, 165, 155),
                 dim: Color::Rgb(118, 108, 100),
                 border: Color::Rgb(68, 59, 53),
-                border_focus: Color::Rgb(224, 155, 82),
-                bar_bg: Color::Rgb(30, 25, 22),
                 user_tag: Color::Rgb(124, 196, 150),
                 asst_tag: Color::Rgb(224, 155, 82),
                 code_fg: Color::Rgb(226, 184, 107),
@@ -120,24 +140,15 @@ impl TuiTheme {
                 warn: Color::Rgb(234, 179, 103),
                 err: Color::Rgb(232, 107, 102),
                 tir: Color::Rgb(138, 188, 230),
-                banner: [
-                    Color::Rgb(248, 211, 138),
-                    Color::Rgb(238, 184, 106),
-                    Color::Rgb(224, 155, 82),
-                    Color::Rgb(204, 126, 70),
-                    Color::Rgb(172, 100, 62),
-                    Color::Rgb(122, 82, 64),
-                ],
             },
             Self::Obsidian => Palette {
                 accent: Color::Rgb(244, 244, 245),
+                secondary: Color::Rgb(147, 197, 253),
                 accent_fg: Color::Rgb(10, 11, 13),
                 text: Color::Rgb(242, 242, 245),
                 muted: Color::Rgb(161, 161, 170),
                 dim: Color::Rgb(113, 113, 122),
                 border: Color::Rgb(54, 56, 64),
-                border_focus: Color::Rgb(228, 228, 231),
-                bar_bg: Color::Rgb(22, 23, 27),
                 user_tag: Color::Rgb(74, 222, 128),
                 asst_tag: Color::Rgb(244, 244, 245),
                 code_fg: Color::Rgb(147, 197, 253),
@@ -146,24 +157,15 @@ impl TuiTheme {
                 warn: Color::Rgb(251, 191, 36),
                 err: Color::Rgb(248, 113, 113),
                 tir: Color::Rgb(147, 197, 253),
-                banner: [
-                    Color::Rgb(250, 250, 252),
-                    Color::Rgb(224, 224, 230),
-                    Color::Rgb(192, 194, 204),
-                    Color::Rgb(156, 158, 170),
-                    Color::Rgb(118, 120, 132),
-                    Color::Rgb(84, 86, 98),
-                ],
             },
             Self::Matcha => Palette {
                 accent: Color::Rgb(140, 194, 155),
+                secondary: Color::Rgb(223, 192, 116),
                 accent_fg: Color::Rgb(18, 23, 20),
                 text: Color::Rgb(230, 239, 233),
                 muted: Color::Rgb(164, 182, 171),
                 dim: Color::Rgb(108, 124, 115),
                 border: Color::Rgb(53, 66, 59),
-                border_focus: Color::Rgb(140, 194, 155),
-                bar_bg: Color::Rgb(24, 31, 27),
                 user_tag: Color::Rgb(140, 194, 155),
                 asst_tag: Color::Rgb(223, 192, 116),
                 code_fg: Color::Rgb(180, 222, 191),
@@ -172,24 +174,15 @@ impl TuiTheme {
                 warn: Color::Rgb(223, 192, 116),
                 err: Color::Rgb(230, 116, 116),
                 tir: Color::Rgb(138, 201, 198),
-                banner: [
-                    Color::Rgb(198, 236, 206),
-                    Color::Rgb(166, 214, 179),
-                    Color::Rgb(140, 194, 155),
-                    Color::Rgb(112, 166, 132),
-                    Color::Rgb(86, 134, 108),
-                    Color::Rgb(66, 102, 84),
-                ],
             },
             Self::Twilight => Palette {
                 accent: Color::Rgb(166, 153, 237),
+                secondary: Color::Rgb(236, 130, 196),
                 accent_fg: Color::Rgb(19, 18, 28),
                 text: Color::Rgb(236, 234, 246),
                 muted: Color::Rgb(171, 168, 192),
                 dim: Color::Rgb(116, 113, 138),
                 border: Color::Rgb(58, 56, 78),
-                border_focus: Color::Rgb(166, 153, 237),
-                bar_bg: Color::Rgb(26, 25, 38),
                 user_tag: Color::Rgb(137, 212, 188),
                 asst_tag: Color::Rgb(166, 153, 237),
                 code_fg: Color::Rgb(196, 181, 253),
@@ -198,27 +191,186 @@ impl TuiTheme {
                 warn: Color::Rgb(230, 190, 120),
                 err: Color::Rgb(235, 114, 126),
                 tir: Color::Rgb(147, 197, 253),
-                banner: [
-                    Color::Rgb(218, 208, 255),
-                    Color::Rgb(192, 180, 248),
-                    Color::Rgb(166, 153, 237),
-                    Color::Rgb(138, 126, 212),
-                    Color::Rgb(110, 100, 178),
-                    Color::Rgb(82, 76, 138),
-                ],
             },
         }
     }
 }
 
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const ORB_FRAMES: &[&str] = &["◇", "◈", "◆", "✦", "◆", "◈"];
+const INK_CURSORS: &[&str] = &["▍", "▎", "▏", "▎"];
 
+fn rgb_of(c: Color) -> Option<(u8, u8, u8)> {
+    match c {
+        Color::Rgb(r, g, b) => Some((r, g, b)),
+        _ => None,
+    }
+}
+
+fn lerp_rgb(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    match (rgb_of(a), rgb_of(b)) {
+        (Some((r1, g1, b1)), Some((r2, g2, b2))) => {
+            let r = (r1 as f32 + (r2 as f32 - r1 as f32) * t).round() as u8;
+            let g = (g1 as f32 + (g2 as f32 - g1 as f32) * t).round() as u8;
+            let bl = (b1 as f32 + (b2 as f32 - b1 as f32) * t).round() as u8;
+            Color::Rgb(r, g, bl)
+        }
+        _ => {
+            if t < 0.5 { a } else { b }
+        }
+    }
+}
+
+fn brighten_rgb(c: Color, amount: f32) -> Color {
+    lerp_rgb(c, Color::Rgb(255, 252, 245), amount)
+}
+
+#[allow(dead_code)]
 const EMBLEM_ART: &[&str] = &[
-    "   ╭─╮   ",
-    " ╭─┤◆├─╮ ",
-    "   ╰─╯   ",
+    "              ·  · ✦ ·  ·              ",
+    "          ╱═─  |\\  ▲  /|  ─═╲          ",
+    "  ╭═╦═╮  ╭───╮ ╰═══════╯ ╭───╮  ╭═╦═╮  ",
+    "   ║░║  ╭╯   ╰───────────╯   ╰╮  ║░║   ",
+    "   ║░║  ╰──╮  ◉         ◉  ╭──╯  ║░║   ",
+    "   ║░║     │       ▾       │     ║░║   ",
+    "   ║░║   « ╰───────────────╯ »   ║░║   ",
+    "  ╔╩═╩╗   ╰──══  · ✦ ·  ══──╯   ╔╩═╩╗  ",
+    "══╩═══╩═══╗╔═══════════════╗╔═══╩═══╩══",
 ];
 
+/// Render the artistic Greco-neon mouse + crown sanctuary emblem with true RGB glow.
+fn render_mouse_emblem_lines(pulse: f32) -> Vec<Line<'static>> {
+    let gold = brighten_rgb(Color::Rgb(255, 210, 90), pulse * 0.24);
+    let gold_dim = brighten_rgb(Color::Rgb(204, 168, 92), pulse * 0.14);
+    let marble = Color::Rgb(176, 170, 188);
+    let marble_dim = Color::Rgb(118, 114, 132);
+    let laurel = brighten_rgb(Color::Rgb(152, 206, 150), pulse * 0.14);
+    let cyan = brighten_rgb(Color::Rgb(58, 243, 255), pulse * 0.22);
+    let eye = brighten_rgb(Color::Rgb(215, 253, 255), pulse * 0.18);
+    let nose = brighten_rgb(Color::Rgb(255, 58, 158), pulse * 0.25);
+
+    let s_gold = Style::default().fg(gold).add_modifier(Modifier::BOLD);
+    let s_gold_dim = Style::default().fg(gold_dim);
+    let s_marble = Style::default().fg(marble);
+    let s_marble_dim = Style::default().fg(marble_dim);
+    let s_laurel = Style::default().fg(laurel).add_modifier(Modifier::BOLD);
+    let s_cyan = Style::default().fg(cyan).add_modifier(Modifier::BOLD);
+    let s_eye = Style::default().fg(eye).add_modifier(Modifier::BOLD);
+    let s_nose = Style::default().fg(nose).add_modifier(Modifier::BOLD);
+
+    vec![
+        Line::from(vec![
+            Span::raw("              "),
+            Span::styled("·  · ", s_gold_dim),
+            Span::styled("✦", s_gold),
+            Span::styled(" ·  ·", s_gold_dim),
+            Span::raw("              "),
+        ]),
+        Line::from(vec![
+            Span::raw("          "),
+            Span::styled("╱═─", s_marble),
+            Span::raw("  "),
+            Span::styled("|\\  ▲  /|", s_gold),
+            Span::raw("  "),
+            Span::styled("─═╲", s_marble),
+            Span::raw("          "),
+        ]),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled("╭═╦═╮", s_gold_dim),
+            Span::raw("  "),
+            Span::styled("╭───╮ ", s_cyan),
+            Span::styled("╰═══════╯", s_gold),
+            Span::styled(" ╭───╮", s_cyan),
+            Span::raw("  "),
+            Span::styled("╭═╦═╮", s_gold_dim),
+            Span::raw("  "),
+        ]),
+        Line::from(vec![
+            Span::raw("   "),
+            Span::styled("║", s_marble),
+            Span::styled("░", s_marble_dim),
+            Span::styled("║", s_marble),
+            Span::raw("  "),
+            Span::styled("╭╯   ╰───────────╯   ╰╮", s_cyan),
+            Span::raw("  "),
+            Span::styled("║", s_marble),
+            Span::styled("░", s_marble_dim),
+            Span::styled("║", s_marble),
+            Span::raw("   "),
+        ]),
+        Line::from(vec![
+            Span::raw("   "),
+            Span::styled("║", s_marble),
+            Span::styled("░", s_marble_dim),
+            Span::styled("║", s_marble),
+            Span::raw("  "),
+            Span::styled("╰──╮  ", s_cyan),
+            Span::styled("◉", s_eye),
+            Span::raw("         "),
+            Span::styled("◉", s_eye),
+            Span::styled("  ╭──╯", s_cyan),
+            Span::raw("  "),
+            Span::styled("║", s_marble),
+            Span::styled("░", s_marble_dim),
+            Span::styled("║", s_marble),
+            Span::raw("   "),
+        ]),
+        Line::from(vec![
+            Span::raw("   "),
+            Span::styled("║", s_marble),
+            Span::styled("░", s_marble_dim),
+            Span::styled("║", s_marble),
+            Span::raw("  "),
+            Span::styled("   │       ", s_cyan),
+            Span::styled("▾", s_nose),
+            Span::styled("       │   ", s_cyan),
+            Span::raw("  "),
+            Span::styled("║", s_marble),
+            Span::styled("░", s_marble_dim),
+            Span::styled("║", s_marble),
+            Span::raw("   "),
+        ]),
+        Line::from(vec![
+            Span::raw("   "),
+            Span::styled("║", s_marble),
+            Span::styled("░", s_marble_dim),
+            Span::styled("║", s_marble),
+            Span::raw("   "),
+            Span::styled("« ", s_laurel),
+            Span::styled("╰───────────────╯", s_cyan),
+            Span::styled(" »", s_laurel),
+            Span::raw("   "),
+            Span::styled("║", s_marble),
+            Span::styled("░", s_marble_dim),
+            Span::styled("║", s_marble),
+            Span::raw("   "),
+        ]),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled("╔╩═╩╗", s_marble),
+            Span::raw("   "),
+            Span::styled("╰──══  ", s_laurel),
+            Span::styled("· ", s_gold_dim),
+            Span::styled("✦", s_gold),
+            Span::styled(" ·", s_gold_dim),
+            Span::styled("  ══──╯", s_laurel),
+            Span::raw("   "),
+            Span::styled("╔╩═╩╗", s_marble),
+            Span::raw("  "),
+        ]),
+        Line::from(vec![
+            Span::styled("══╩═══╩═══", s_marble),
+            Span::styled("╗╔", s_gold_dim),
+            Span::styled("═══════════════", s_marble),
+            Span::styled("╗╔", s_gold_dim),
+            Span::styled("═══╩═══╩══", s_marble),
+        ]),
+    ]
+}
+
+#[allow(dead_code)]
 const BANNER_ART: [&str; 6] = [
     "███╗  ███╗ █████╗ ██████╗ ███████╗ ███████╗ ████████╗ ██╗  ██╗",
     "████╗████║██╔══██╗██╔══██╗██╔════╝ ██╔════╝ ╚══██╔══╝ ╚██╗██╔╝",
@@ -232,10 +384,11 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/model", "Open model picker or switch (/model <id>)"),
     ("/think", "Set thinking level (off|low|medium|high|max)"),
     ("/sessions", "Open session switcher modal"),
-    ("/theme", "Switch theme (fireside|obsidian|matcha|twilight)"),
+    ("/theme", "Switch theme (synthwave|twilight|fireside|matcha|obsidian)"),
+    ("/motion", "Toggle liquid-ink & reactive hairline motion"),
     ("/auto", "Toggle auto-approval mode (hard-deny always active)"),
     ("/new", "Start a new conversation session"),
-    ("/thinking", "Toggle expanded reasoning trace display"),
+    ("/thinking", "Toggle expanded reasoning & effect trace"),
     ("/rsi", "Show Active RSI telemetry scorecard"),
     ("/good", "Mark last turn as good for RSI"),
     ("/bad", "Mark last turn as needs improvement for RSI"),
@@ -257,14 +410,26 @@ enum Role {
     System,
 }
 
+struct EffectEntry {
+    tool: String,
+    status: String,
+    ok: bool,
+    output: String,
+}
+
 #[derive(Default)]
 struct Message {
     role: Option<Role>,
     text: String,
     thinking: Option<String>,
     tir: Vec<String>,
-    effect: Option<String>,
+    effects: Vec<EffectEntry>,
     footer: Option<String>,
+    created_at: Option<Instant>,
+    revealed_chars: usize,
+    revealed_pos: f32,
+    reveal_vel: f32,
+    last_delta_at: Option<Instant>,
 }
 
 enum ActiveModal {
@@ -289,6 +454,8 @@ struct AppState {
     max_scroll: usize,
     thinking_visible: bool,
     sidebar_visible: bool,
+    motion_enabled: bool,
+    smooth_reveal: bool,
     theme: TuiTheme,
     active_model: String,
     thinking_level: ThinkingLevel,
@@ -306,12 +473,20 @@ struct AppState {
     live_status: Option<String>,
     turn_started: Option<Instant>,
     spinner_tick: usize,
+    frame_tick: u64,
+    started_at: Instant,
+    last_frame_at: Instant,
+    last_key_at: Option<Instant>,
+    last_key_col: usize,
+    send_pulse_at: Option<Instant>,
+    done_flash_at: Option<Instant>,
     active_turn: Option<JoinHandle<()>>,
     should_quit: bool,
 }
 
 impl Default for AppState {
     fn default() -> Self {
+        let now = Instant::now();
         Self {
             messages: Vec::new(),
             input: String::new(),
@@ -321,8 +496,10 @@ impl Default for AppState {
             scroll: 0,
             max_scroll: 0,
             thinking_visible: false,
-            sidebar_visible: true,
-            theme: TuiTheme::Fireside,
+            sidebar_visible: false,
+            motion_enabled: true,
+            smooth_reveal: false,
+            theme: TuiTheme::Synthwave,
             active_model: "inkling2-mini".to_string(),
             thinking_level: ThinkingLevel::High,
             pending: None,
@@ -339,6 +516,13 @@ impl Default for AppState {
             live_status: None,
             turn_started: None,
             spinner_tick: 0,
+            frame_tick: 0,
+            started_at: now,
+            last_frame_at: now,
+            last_key_at: None,
+            last_key_col: 0,
+            send_pulse_at: None,
+            done_flash_at: None,
             active_turn: None,
             should_quit: false,
         }
@@ -348,6 +532,105 @@ impl Default for AppState {
 impl AppState {
     fn is_streaming(&self) -> bool {
         self.live_status.is_some()
+    }
+
+    fn anim_secs(&self) -> f32 {
+        self.started_at.elapsed().as_secs_f32()
+    }
+
+    fn note_keystroke(&mut self) {
+        let byte_idx = self.cursor_byte_idx();
+        let col = self.input[..byte_idx]
+            .rsplit('\n')
+            .next()
+            .map(|line| line.chars().count())
+            .unwrap_or(0);
+        self.last_key_at = Some(Instant::now());
+        self.last_key_col = col;
+    }
+
+    fn needs_fast_tick(&self) -> bool {
+        if !self.motion_enabled {
+            return self.is_streaming();
+        }
+        if self.is_streaming() {
+            return true;
+        }
+        let now = Instant::now();
+        if let Some(t) = self.last_key_at {
+            if now.duration_since(t) < Duration::from_millis(440) {
+                return true;
+            }
+        }
+        if let Some(t) = self.send_pulse_at {
+            if now.duration_since(t) < Duration::from_millis(520) {
+                return true;
+            }
+        }
+        if let Some(t) = self.done_flash_at {
+            if now.duration_since(t) < Duration::from_millis(680) {
+                return true;
+            }
+        }
+        if let Some(last) = self.messages.last() {
+            if last.role == Some(Role::Assistant) {
+                if last.revealed_chars < last.text.chars().count() {
+                    return true;
+                }
+                if let Some(t) = last.last_delta_at {
+                    if now.duration_since(t) < Duration::from_millis(980) {
+                        return true;
+                    }
+                }
+            }
+            if last.role == Some(Role::User) {
+                if let Some(t) = last.created_at {
+                    if now.duration_since(t) < Duration::from_millis(520) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn advance_animation(&mut self) {
+        let now = Instant::now();
+        let dt = now
+            .duration_since(self.last_frame_at)
+            .as_secs_f32()
+            .clamp(0.014, 0.05);
+        self.last_frame_at = now;
+        self.frame_tick = self.frame_tick.wrapping_add(1);
+        if self.frame_tick % 4 == 0 {
+            self.spinner_tick = (self.spinner_tick + 1) % SPINNER_FRAMES.len();
+        }
+        if let Some(last) = self.messages.last_mut() {
+            if last.role == Some(Role::Assistant) {
+                let total = last.text.chars().count();
+                if last.revealed_chars < total {
+                    if !self.motion_enabled || !self.smooth_reveal {
+                        last.revealed_chars = total;
+                        last.revealed_pos = total as f32;
+                        last.reveal_vel = 0.0;
+                    } else {
+                        let backlog = (total as f32 - last.revealed_pos).max(0.0);
+                        let target_vel = (backlog * 11.5).max(54.0);
+                        let blend = 1.0 - (-dt * 14.0).exp();
+                        last.reveal_vel += (target_vel - last.reveal_vel) * blend;
+                        last.revealed_pos = (last.revealed_pos + last.reveal_vel * dt).min(total as f32);
+                        let next_chars = (last.revealed_pos.floor() as usize)
+                            .max(last.revealed_chars + 1)
+                            .min(total);
+                        last.revealed_chars = next_chars;
+                        last.revealed_pos = last.revealed_pos.max(next_chars as f32);
+                        last.last_delta_at = Some(now);
+                    }
+                } else {
+                    last.reveal_vel *= 0.7;
+                }
+            }
+        }
     }
 
     fn cursor_byte_idx(&self) -> usize {
@@ -363,6 +646,7 @@ impl AppState {
         self.input.insert(idx, ch);
         self.cursor += 1;
         self.history_idx = None;
+        self.note_keystroke();
     }
 
     fn backspace(&mut self) {
@@ -374,6 +658,7 @@ impl AppState {
         let start = self.cursor_byte_idx();
         self.input.replace_range(start..end, "");
         self.history_idx = None;
+        self.note_keystroke();
     }
 
     fn delete_char(&mut self) {
@@ -386,6 +671,7 @@ impl AppState {
             self.input.replace_range(start..start + ch.len_utf8(), "");
         }
         self.history_idx = None;
+        self.note_keystroke();
     }
 
     fn delete_word_back(&mut self) {
@@ -430,6 +716,7 @@ impl AppState {
         self.messages.push(Message {
             role: Some(Role::User),
             text: text.into(),
+            created_at: Some(Instant::now()),
             ..Default::default()
         });
     }
@@ -452,8 +739,13 @@ impl AppState {
         match ev {
             StreamEvent::ContentDelta { text } => {
                 self.live_status = Some("streaming".to_string());
+                let instant_reveal = !self.smooth_reveal || !self.motion_enabled;
                 let m = self.ensure_assistant();
                 m.text.push_str(text);
+                if instant_reveal {
+                    m.revealed_chars = m.text.chars().count();
+                }
+                m.last_delta_at = Some(Instant::now());
             }
             StreamEvent::ReasoningDelta { text } => {
                 self.live_status = Some("thinking".to_string());
@@ -510,9 +802,16 @@ impl AppState {
                 self.pending = Some(approval.clone());
             }
             StreamEvent::ToolExecuted { tool, outcome } => {
+                let mark = if outcome.ok { "✓" } else { "⚠" };
+                self.live_status = Some(format!("{mark} {tool} ({})", outcome.status));
                 let m = self.ensure_assistant();
-                let preview: String = outcome.output.chars().take(180).collect();
-                m.effect = Some(format!("[{}:{}] {}", tool, outcome.status, preview));
+                let capped: String = outcome.output.chars().take(4000).collect();
+                m.effects.push(EffectEntry {
+                    tool: tool.clone(),
+                    status: outcome.status.clone(),
+                    ok: outcome.ok,
+                    output: capped,
+                });
             }
             StreamEvent::Done { trace } => {
                 let elapsed = self
@@ -522,15 +821,20 @@ impl AppState {
                     .unwrap_or_default();
                 self.live_status = None;
                 self.active_turn = None;
+                self.done_flash_at = Some(Instant::now());
                 self.last_tok_s = trace.decode_tok_s;
                 if trace.prompt_tokens + trace.completion_tokens > 0 {
                     self.kv_used = trace.prompt_tokens + trace.completion_tokens;
                 }
+                let instant_reveal = !self.smooth_reveal || !self.motion_enabled;
                 if let Some(last) = self
                     .messages
                     .last_mut()
                     .filter(|m| m.role == Some(Role::Assistant))
                 {
+                    if instant_reveal {
+                        last.revealed_chars = last.text.chars().count();
+                    }
                     let mut parts = Vec::new();
                     parts.push(format!("{} TIR", trace.tir_hops.len()));
                     if trace.decode_tok_s > 0.0 {
@@ -590,17 +894,26 @@ async fn load_session_into_state(
     if let Ok(msgs) = runtime.sessions.get_messages(session_id).await {
         for m in msgs {
             match m.role.as_str() {
-                "user" => state.push_user(m.content),
+                "user" => {
+                    state.messages.push(Message {
+                        role: Some(Role::User),
+                        text: m.content,
+                        created_at: None,
+                        ..Default::default()
+                    });
+                }
                 "assistant" => {
                     if m.content.trim().is_empty()
                         && m.reasoning_content.as_deref().unwrap_or("").trim().is_empty()
                     {
                         continue;
                     }
+                    let revealed_chars = m.content.chars().count();
                     state.messages.push(Message {
                         role: Some(Role::Assistant),
                         text: m.content,
                         thinking: m.reasoning_content,
+                        revealed_chars,
                         ..Default::default()
                     });
                 }
@@ -630,9 +943,29 @@ pub async fn run_tui(
         _ => (runtime.create_session().await, false),
     };
 
+    struct TerminalRestoreGuard;
+    impl Drop for TerminalRestoreGuard {
+        fn drop(&mut self) {
+            let _ = disable_raw_mode();
+            let mut out = std::io::stdout();
+            let _ = execute!(
+                out,
+                SetTitle("Terminal"),
+                DisableMouseCapture,
+                LeaveAlternateScreen
+            );
+        }
+    }
+
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        SetTitle(format!("Modesty · #{}", short_id(&sid)))
+    )?;
+    let _restore_guard = TerminalRestoreGuard;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -642,6 +975,7 @@ pub async fn run_tui(
         auto_approve: runtime.effects.is_auto_approve(),
         active_model: runtime.active_model().await,
         thinking_level: runtime.active_thinking_level().await,
+        smooth_reveal: true,
         ..Default::default()
     };
     if is_existing {
@@ -665,13 +999,29 @@ pub async fn run_tui(
     let mut basalt_tick = tokio::time::interval(Duration::from_secs(4));
     basalt_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    let mut anim_tick = tokio::time::interval(Duration::from_millis(120));
-    anim_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut fast_tick = tokio::time::interval(Duration::from_millis(16));
+    fast_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    let mut idle_tick = tokio::time::interval(Duration::from_millis(45));
+    idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    let mut last_title_sid: Option<String> = state.session_id.clone();
 
     let result = loop {
+        if state.session_id != last_title_sid {
+            let title = match state.session_id.as_deref() {
+                Some(id) => format!("Modesty · #{}", short_id(id)),
+                None => "Modesty".to_string(),
+            };
+            let _ = execute!(terminal.backend_mut(), SetTitle(title));
+            last_title_sid = state.session_id.clone();
+        }
         if let Err(e) = terminal.draw(|f| render(f, &mut state)) {
             break Err(anyhow::anyhow!(e));
         }
+
+        let fast_active = state.needs_fast_tick();
+        let welcome_breathe = state.motion_enabled && state.messages.is_empty() && !fast_active;
 
         tokio::select! {
             Some(ct_ev) = ui_rx.recv() => {
@@ -699,9 +1049,19 @@ pub async fn run_tui(
             }
             Some(ev) = ev_rx.recv() => {
                 state.apply_event(&ev);
+                // Batch-drain bursty 350+ tok/s stream events before redrawing
+                for _ in 0..64 {
+                    match ev_rx.try_recv() {
+                        Ok(more) => state.apply_event(&more),
+                        Err(_) => break,
+                    }
+                }
             }
-            _ = anim_tick.tick(), if state.is_streaming() => {
-                state.spinner_tick = (state.spinner_tick + 1) % SPINNER_FRAMES.len();
+            _ = fast_tick.tick(), if fast_active => {
+                state.advance_animation();
+            }
+            _ = idle_tick.tick(), if welcome_breathe => {
+                state.frame_tick = state.frame_tick.wrapping_add(1);
             }
             _ = basalt_tick.tick() => {
                 state.basalt = Some(runtime.basalt.fetch_status().await);
@@ -969,7 +1329,14 @@ async fn handle_key(
             if input.starts_with('/') {
                 handle_command(state, &input, runtime).await;
             } else {
+                if state.is_streaming() {
+                    state.live_status = Some("busy — press Esc to cancel active turn".to_string());
+                    state.input = input;
+                    state.cursor = state.input.chars().count();
+                    return;
+                }
                 state.push_user(&input);
+                state.send_pulse_at = Some(Instant::now());
                 state.live_status = Some("connecting".to_string());
                 state.turn_started = Some(Instant::now());
                 let sid = match state.session_id.clone() {
@@ -1212,10 +1579,24 @@ async fn handle_command(state: &mut AppState, cmd: &str, runtime: &Arc<ModestyRu
                 state.push_system(text);
             }
         }
+        "/motion" | "/fx" => {
+            state.motion_enabled = !state.motion_enabled;
+            if !state.motion_enabled {
+                for m in &mut state.messages {
+                    if m.role == Some(Role::Assistant) {
+                        m.revealed_chars = m.text.chars().count();
+                    }
+                }
+            }
+            state.push_system(format!(
+                "Motion & liquid-ink flow {}",
+                if state.motion_enabled { "ON" } else { "OFF" }
+            ));
+        }
         "/thinking" => {
             state.thinking_visible = !state.thinking_visible;
             state.push_system(format!(
-                "Thinking trace {}",
+                "Trace (thinking & effects) {}",
                 if state.thinking_visible { "expanded" } else { "collapsed" }
             ));
         }
@@ -1237,7 +1618,7 @@ async fn handle_command(state: &mut AppState, cmd: &str, runtime: &Arc<ModestyRu
                 "── Shortcuts ──\n\
                  • Ctrl+M model picker · Ctrl+T cycle thinking · Ctrl+S sessions\n\
                  • Ctrl+B toggle sidebar · Ctrl+A auto-approve · Ctrl+N new chat\n\
-                 • Tab expand/collapse thinking (or autocomplete /) · Esc cancel\n\
+                 • Tab expand/collapse trace & effects (or autocomplete /) · Esc cancel\n\
                  • Shift+Enter / Ctrl+J newline · Alt+↑/↓ input history · PgUp/PgDn scroll\n\
                  \n── Commands ──",
             );
@@ -1382,21 +1763,23 @@ fn push_markdown_lines(
             Span::raw(cont_indent)
         };
 
-        // Headings
+        // Headings (sleek accent → secondary neon gradient)
         if let Some(h) = trimmed
             .strip_prefix("### ")
             .or_else(|| trimmed.strip_prefix("## "))
             .or_else(|| trimmed.strip_prefix("# "))
         {
-            lines.push(Line::from(vec![
-                prefix,
-                Span::styled(
-                    h.to_string(),
-                    Style::default()
-                        .fg(pal.accent)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ]));
+            let mut spans = vec![prefix];
+            let chars: Vec<char> = h.chars().collect();
+            let denom = chars.len().saturating_sub(1).max(1) as f32;
+            for (i, ch) in chars.into_iter().enumerate() {
+                let fg = lerp_rgb(pal.accent, pal.secondary, (i as f32) / denom);
+                spans.push(Span::styled(
+                    ch.to_string(),
+                    Style::default().fg(fg).add_modifier(Modifier::BOLD),
+                ));
+            }
+            lines.push(Line::from(spans));
             continue;
         }
 
@@ -1458,29 +1841,386 @@ fn push_multiline<'a>(
     }
 }
 
+const MAX_EFFECT_PREVIEW_LINES: usize = 8;
+const MAX_EFFECT_LINE_CHARS: usize = 160;
+
+fn summarize_effect_tools(effects: &[EffectEntry]) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for e in effects {
+        if let Some((_, n)) = counts.iter_mut().find(|(name, _)| *name == e.tool.as_str()) {
+            *n += 1;
+        } else {
+            counts.push((e.tool.as_str(), 1));
+        }
+    }
+    counts
+        .into_iter()
+        .map(|(name, n)| {
+            if n > 1 {
+                format!("{name} ×{n}")
+            } else {
+                name.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn sanitize_effect_line(raw: &str) -> String {
+    let cleaned = raw.replace('\r', "").replace('\t', "  ");
+    let mut chars = cleaned.chars();
+    let preview: String = chars.by_ref().take(MAX_EFFECT_LINE_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{preview}…")
+    } else {
+        preview
+    }
+}
+
+fn push_effect_lines(
+    lines: &mut Vec<Line<'static>>,
+    effects: &[EffectEntry],
+    expanded: bool,
+    pal: Palette,
+) {
+    if effects.is_empty() {
+        return;
+    }
+
+    if !expanded {
+        let failed = effects.iter().filter(|e| !e.ok).count();
+        let style = if failed > 0 {
+            Style::default().fg(pal.err)
+        } else {
+            Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
+        };
+        let label = if effects.len() == 1 {
+            let e = &effects[0];
+            let line_count = e.output.lines().count();
+            let size = match line_count {
+                0 => "empty".to_string(),
+                1 => "1 line".to_string(),
+                n => format!("{n} lines"),
+            };
+            format!(
+                "  ▸ Effect: {} [{}] ({size} · Tab to expand)",
+                e.tool, e.status
+            )
+        } else {
+            let summary = summarize_effect_tools(effects);
+            if failed > 0 {
+                format!(
+                    "  ▸ Effects ({}, {failed} failed): {summary} · Tab to expand",
+                    effects.len()
+                )
+            } else {
+                format!(
+                    "  ▸ Effects ({}): {summary} · Tab to expand",
+                    effects.len()
+                )
+            }
+        };
+        lines.push(Line::from(vec![Span::styled(label, style)]));
+        return;
+    }
+
+    for e in effects {
+        let header_style = if e.ok {
+            Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
+        } else {
+            Style::default().fg(pal.err)
+        };
+        let body_style = if e.ok {
+            Style::default().fg(pal.muted)
+        } else {
+            Style::default().fg(pal.err)
+        };
+        let raw_lines: Vec<&str> = e.output.lines().collect();
+        let size = match raw_lines.len() {
+            0 => "empty".to_string(),
+            1 => "1 line".to_string(),
+            n => format!("{n} lines"),
+        };
+        lines.push(Line::from(vec![Span::styled(
+            format!(
+                "  ▾ Effect: {} [{}] ({size} · Tab to collapse)",
+                e.tool, e.status
+            ),
+            header_style,
+        )]));
+        for raw in raw_lines.iter().take(MAX_EFFECT_PREVIEW_LINES) {
+            lines.push(Line::from(vec![
+                Span::styled("  │ ", Style::default().fg(pal.border)),
+                Span::styled(sanitize_effect_line(raw), body_style),
+            ]));
+        }
+        if raw_lines.len() > MAX_EFFECT_PREVIEW_LINES {
+            let more = raw_lines.len() - MAX_EFFECT_PREVIEW_LINES;
+            lines.push(Line::from(vec![
+                Span::styled("  │ ", Style::default().fg(pal.border)),
+                Span::styled(
+                    format!("… (+{more} more lines)"),
+                    Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
+                ),
+            ]));
+        }
+    }
+}
+
+fn slice_prefix_chars(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => &s[..byte_idx],
+        None => s,
+    }
+}
+
+fn gradient_spans(text: &str, a: Color, b: Color, c: Color, style: Style) -> Vec<Span<'static>> {
+    let chars: Vec<char> = text.chars().collect();
+    let denom = chars.len().saturating_sub(1).max(1) as f32;
+    chars
+        .into_iter()
+        .enumerate()
+        .map(|(i, ch)| {
+            let t = (i as f32) / denom;
+            let fg = if t < 0.5 {
+                lerp_rgb(a, b, t * 2.0)
+            } else {
+                lerp_rgb(b, c, (t - 0.5) * 2.0)
+            };
+            Span::styled(ch.to_string(), style.fg(fg))
+        })
+        .collect()
+}
+
+fn push_user_laser_lines(
+    lines: &mut Vec<Line<'static>>,
+    text: &str,
+    pal: Palette,
+    sweep_progress: Option<f32>,
+) {
+    let normalized = text.replace("\r\n", "\n");
+    let Some(p) = sweep_progress else {
+        push_multiline(
+            lines,
+            Span::styled("▎ ", Style::default().fg(pal.user_tag)),
+            "  ",
+            &normalized,
+            Style::default().fg(pal.text),
+        );
+        return;
+    };
+
+    let spark = brighten_rgb(pal.accent, 0.65);
+    let fade = (1.0 - p).powf(0.85);
+    for (row_idx, raw_line) in normalized.split('\n').enumerate() {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        if row_idx == 0 {
+            let bar_fg = lerp_rgb(pal.user_tag, pal.secondary, fade * 0.6);
+            spans.push(Span::styled("▎ ", Style::default().fg(bar_fg)));
+        } else {
+            spans.push(Span::raw("  "));
+        }
+        let chars: Vec<char> = raw_line.chars().collect();
+        let line_len = chars.len().max(1) as f32;
+        let head = p * (line_len + 10.0) - 2.0;
+        for (i, ch) in chars.into_iter().enumerate() {
+            let behind = head - (i as f32);
+            let fg = if (-2.0..=12.0).contains(&behind) {
+                let g = if behind < 0.0 {
+                    (1.0 + behind / 2.0).max(0.0)
+                } else {
+                    (1.0 - behind / 12.0).powf(1.4)
+                } * fade;
+                let prism = if behind < 3.0 {
+                    spark
+                } else if behind < 7.5 {
+                    pal.accent
+                } else {
+                    pal.secondary
+                };
+                lerp_rgb(pal.text, prism, g)
+            } else {
+                pal.text
+            };
+            spans.push(Span::styled(ch.to_string(), Style::default().fg(fg)));
+        }
+        lines.push(Line::from(spans));
+    }
+}
+
+fn thought_whisper_line(thinking: &str, pal: Palette, anim_secs: f32) -> Line<'static> {
+    let orb_idx = ((anim_secs * 5.0) as usize) % ORB_FRAMES.len();
+    let orb = ORB_FRAMES[orb_idx];
+    let phase = ((anim_secs * 3.2).sin() + 1.0) * 0.5;
+    let orb_color = lerp_rgb(pal.tir, pal.accent, phase);
+
+    let snippet_raw = thinking
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or(thinking)
+        .trim()
+        .replace('\t', " ");
+    let chars: Vec<char> = snippet_raw.chars().collect();
+    let max_len = 64usize;
+    let slice: &[char] = if chars.len() > max_len {
+        &chars[chars.len() - max_len..]
+    } else {
+        &chars[..]
+    };
+
+    let mut spans = vec![
+        Span::styled(format!("  {orb} "), Style::default().fg(orb_color)),
+    ];
+    if chars.len() > max_len {
+        spans.push(Span::styled(
+            "…",
+            Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
+        ));
+    }
+    let n = slice.len().max(1);
+    let fade_in = n.min(14);
+    for (i, ch) in slice.iter().enumerate() {
+        let t = (i as f32) / (n.saturating_sub(1).max(1) as f32);
+        let grad = lerp_rgb(pal.tir, pal.accent, t * 0.55);
+        let base = lerp_rgb(pal.muted, grad, 0.35);
+        let fg = if i < fade_in {
+            lerp_rgb(pal.border, base, (i + 1) as f32 / (fade_in as f32))
+        } else {
+            base
+        };
+        spans.push(Span::styled(
+            ch.to_string(),
+            Style::default().fg(fg).add_modifier(Modifier::ITALIC),
+        ));
+    }
+    Line::from(spans)
+}
+
+fn apply_ink_trail(
+    msg_lines: &mut [Line<'static>],
+    glow_strength: f32,
+    pal: Palette,
+    show_cursor: bool,
+    anim_secs: f32,
+) {
+    const TRAIL_LEN: usize = 34;
+    let spark = brighten_rgb(pal.accent, 0.72);
+    let glow = glow_strength.clamp(0.0, 1.0);
+
+    if glow > 0.015 {
+        let mut remaining = TRAIL_LEN;
+        let mut dist_from_tip = 0usize;
+
+        for line in msg_lines.iter_mut().rev() {
+            if remaining == 0 {
+                break;
+            }
+            let line_chars: usize = line.spans.iter().map(|s| s.content.chars().count()).sum();
+            if line_chars == 0 {
+                continue;
+            }
+            let take_on_line = remaining.min(line_chars);
+            let skip_prefix = line_chars - take_on_line;
+
+            let mut new_spans: Vec<Span<'static>> =
+                Vec::with_capacity(line.spans.len() + take_on_line);
+            let mut pos = 0usize;
+            for span in line.spans.drain(..) {
+                let sc = span.content.chars().count();
+                if pos + sc <= skip_prefix {
+                    new_spans.push(span);
+                    pos += sc;
+                    continue;
+                }
+                let base_style = span.style;
+                let base_fg = base_style.fg.unwrap_or(pal.text);
+                let mut untouched = String::new();
+                for ch in span.content.chars() {
+                    if pos < skip_prefix {
+                        untouched.push(ch);
+                    } else {
+                        if !untouched.is_empty() {
+                            new_spans.push(Span::styled(std::mem::take(&mut untouched), base_style));
+                        }
+                        let d = dist_from_tip + (line_chars - 1 - pos);
+                        let p = (d as f32) / (TRAIL_LEN as f32);
+                        let heat = (1.0 - p).clamp(0.0, 1.0).powf(1.42) * glow;
+                        // 3-stop Synthwave prism: white-hot → cyan → hot magenta → ultraviolet
+                        let prism = if p < 0.16 {
+                            lerp_rgb(spark, pal.accent, p / 0.16)
+                        } else if p < 0.52 {
+                            lerp_rgb(pal.accent, pal.secondary, (p - 0.16) / 0.36)
+                        } else {
+                            lerp_rgb(pal.secondary, pal.tir, (p - 0.52) / 0.48)
+                        };
+                        let fg = lerp_rgb(base_fg, prism, heat);
+                        new_spans.push(Span::styled(ch.to_string(), base_style.fg(fg)));
+                    }
+                    pos += 1;
+                }
+                if !untouched.is_empty() {
+                    new_spans.push(Span::styled(untouched, base_style));
+                }
+            }
+            line.spans = new_spans;
+            dist_from_tip += take_on_line;
+            remaining = remaining.saturating_sub(take_on_line);
+        }
+    }
+
+    if show_cursor {
+        if let Some(last_line) = msg_lines.last_mut() {
+            let idx = ((anim_secs * 7.5) as usize) % INK_CURSORS.len();
+            let glyph = INK_CURSORS[idx];
+            let pulse = ((anim_secs * 5.5).sin() + 1.0) * 0.5;
+            let cursor_fg = lerp_rgb(pal.accent, pal.secondary, pulse * 0.65);
+            let cursor_fg = lerp_rgb(cursor_fg, spark, 0.35);
+            last_line.spans.push(Span::styled(
+                glyph,
+                Style::default().fg(cursor_fg),
+            ));
+        }
+    }
+}
+
 fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
     let pal = state.theme.palette();
     let mut lines: Vec<Line<'static>> = Vec::new();
+    let msg_count = state.messages.len();
+    let now = Instant::now();
+    let anim_secs = state.anim_secs();
+
     for (idx, m) in state.messages.iter().enumerate() {
+        let is_last = idx + 1 == msg_count;
         if idx > 0 {
             lines.push(Line::from(""));
         }
         match m.role {
             Some(Role::User) => {
-                push_multiline(
-                    &mut lines,
-                    Span::styled(
-                        "You ▸ ",
-                        Style::default()
-                            .fg(pal.user_tag)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    "      ",
-                    &m.text,
-                    Style::default().fg(pal.text),
-                );
+                let sweep = if state.motion_enabled {
+                    m.created_at.and_then(|t| {
+                        let ms = now.duration_since(t).as_secs_f32() * 1000.0;
+                        if ms < 460.0 {
+                            Some(ms / 460.0)
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    None
+                };
+                push_user_laser_lines(&mut lines, &m.text, pal, sweep);
             }
             Some(Role::Assistant) => {
+                let total_chars = m.text.chars().count();
+                let visible_chars = if is_last && state.motion_enabled && state.smooth_reveal {
+                    m.revealed_chars.min(total_chars)
+                } else {
+                    total_chars
+                };
+                let visible_text = slice_prefix_chars(&m.text, visible_chars);
+
                 if let Some(t) = &m.thinking {
                     if !t.is_empty() {
                         if state.thinking_visible {
@@ -1499,6 +2239,12 @@ fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
                                     .fg(pal.muted)
                                     .add_modifier(Modifier::ITALIC),
                             );
+                        } else if is_last
+                            && state.is_streaming()
+                            && visible_text.is_empty()
+                            && state.motion_enabled
+                        {
+                            lines.push(thought_whisper_line(t, pal, anim_secs));
                         } else {
                             lines.push(Line::from(vec![Span::styled(
                                 format!("  ▸ Thought ({} chars · Tab to expand)", t.len()),
@@ -1518,41 +2264,66 @@ fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
                         Style::default().fg(pal.tir),
                     );
                 }
-                if !m.text.is_empty() {
+                push_effect_lines(&mut lines, &m.effects, state.thinking_visible, pal);
+                if !visible_text.is_empty() {
+                    let start_idx = lines.len();
+                    let mark_pulse = ((anim_secs * 4.5).sin() + 1.0) * 0.5;
+                    let (mark, mark_fg) = if is_last && state.is_streaming() && state.motion_enabled {
+                        (
+                            if mark_pulse > 0.5 { "✦ " } else { "✧ " },
+                            lerp_rgb(pal.secondary, pal.accent, mark_pulse),
+                        )
+                    } else {
+                        ("✦ ", pal.asst_tag)
+                    };
                     push_markdown_lines(
                         &mut lines,
                         Span::styled(
-                            "Assistant ▸ ",
+                            mark,
                             Style::default()
-                                .fg(pal.asst_tag)
+                                .fg(mark_fg)
                                 .add_modifier(Modifier::BOLD),
                         ),
                         "  ",
-                        &m.text,
+                        visible_text,
                         pal,
                     );
-                }
-                if let Some(eff) = &m.effect {
-                    push_multiline(
-                        &mut lines,
-                        Span::styled("  ┌─ Effect: ", Style::default().fg(pal.warn)),
-                        "  │ ",
-                        eff,
-                        Style::default().fg(pal.warn),
-                    );
+                    if is_last && state.motion_enabled {
+                        let still_revealing = visible_chars < total_chars;
+                        let streaming_here = state.is_streaming() || still_revealing;
+                        let glow = if streaming_here {
+                            1.0
+                        } else if let Some(t) = m.last_delta_at {
+                            let ms = now.duration_since(t).as_secs_f32() * 1000.0;
+                            (1.0 - ms / 900.0).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        if glow > 0.015 || streaming_here {
+                            apply_ink_trail(
+                                &mut lines[start_idx..],
+                                glow,
+                                pal,
+                                streaming_here,
+                                anim_secs,
+                            );
+                        }
+                    }
                 }
                 if let Some(foot) = &m.footer {
-                    lines.push(Line::from(vec![Span::styled(
-                        format!("  · {foot}"),
-                        Style::default().fg(pal.dim),
-                    )]));
+                    if visible_chars >= total_chars {
+                        lines.push(Line::from(vec![Span::styled(
+                            format!("  · {foot}"),
+                            Style::default().fg(pal.dim),
+                        )]));
+                    }
                 }
             }
             Some(Role::System) => {
                 push_multiline(
                     &mut lines,
-                    Span::styled("  ", Style::default().fg(pal.dim)),
-                    "  ",
+                    Span::styled("  · ", Style::default().fg(pal.dim)),
+                    "    ",
                     &m.text,
                     Style::default().fg(pal.muted),
                 );
@@ -1581,11 +2352,11 @@ fn render(f: &mut Frame, state: &mut AppState) {
 
     render_top_bar(f, rows[0], state);
 
-    let show_sidebar = state.sidebar_visible && area.width >= 96;
+    let show_sidebar = state.sidebar_visible && area.width >= 88;
     if show_sidebar {
         let cols = Layout::horizontal([
-            Constraint::Min(58),
-            Constraint::Length(32),
+            Constraint::Min(56),
+            Constraint::Length(27),
         ])
         .split(rows[1]);
         render_conversation(f, cols[0], state);
@@ -1596,7 +2367,7 @@ fn render(f: &mut Frame, state: &mut AppState) {
 
     render_input(f, rows[2], state);
 
-    // Slash command completion popover right above the input box
+    // Slash command completion popover right above the reactive hairline
     if state.input.starts_with('/') && !state.input.contains(' ') && state.modal.is_none() {
         render_slash_hints(f, rows[1], state);
     }
@@ -1611,11 +2382,11 @@ fn render(f: &mut Frame, state: &mut AppState) {
 
 fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
     let pal = state.theme.palette();
+    let anim = state.anim_secs();
     let gpu_txt = match &state.basalt {
         Some(b) if b.reachable => format!(
-            "{:.1}/{:.1}G {:.0}°C",
+            "{:.1}G · {:.0}°C",
             b.vram_used_mib / 1024.0,
-            b.vram_total_mib / 1024.0,
             b.temp_c
         ),
         _ => "offline".to_string(),
@@ -1625,166 +2396,275 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
         .as_deref()
         .map(short_id)
         .unwrap_or_else(|| "—".to_string());
-    let auto_span = if state.auto_approve {
-        Span::styled(
-            " AUTO ",
-            Style::default()
-                .fg(pal.accent_fg)
-                .bg(pal.warn)
-                .add_modifier(Modifier::BOLD),
-        )
-    } else {
-        Span::styled(" CONFIRM ", Style::default().fg(pal.dim))
-    };
 
     let think_color = match state.thinking_level {
         ThinkingLevel::Off => pal.dim,
         ThinkingLevel::Low => pal.ok,
         ThinkingLevel::Medium => pal.tir,
         ThinkingLevel::High => pal.accent,
-        ThinkingLevel::Max => pal.warn,
+        ThinkingLevel::Max => pal.secondary,
     };
 
-    let mut spans = vec![
-        Span::styled(
-            " ◆ MODESTY ",
-            Style::default()
-                .fg(pal.accent_fg)
-                .bg(pal.accent)
-                .add_modifier(Modifier::BOLD),
-        ),
+    let glyph = if state.is_streaming() && state.motion_enabled {
+        ORB_FRAMES[((anim * 5.0) as usize) % ORB_FRAMES.len()]
+    } else {
+        "✧"
+    };
+    let glyph_color = if state.is_streaming() && state.motion_enabled {
+        let phase = ((anim * 3.6).sin() + 1.0) * 0.5;
+        lerp_rgb(pal.accent, pal.secondary, phase)
+    } else {
+        pal.accent
+    };
+
+    let mut left_spans = vec![
+        Span::raw("  "),
+        Span::styled(glyph, Style::default().fg(glyph_color)),
         Span::raw(" "),
-        auto_span,
-        Span::styled("  ✦ ", Style::default().fg(pal.accent)),
-        Span::styled(
-            state.active_model.clone(),
-            Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("  ◈ ", Style::default().fg(think_color)),
+    ];
+    left_spans.extend(gradient_spans(
+        "modesty",
+        pal.accent,
+        pal.tir,
+        pal.secondary,
+        Style::default().add_modifier(Modifier::BOLD),
+    ));
+    left_spans.extend([
+        Span::styled("  ·  ", Style::default().fg(pal.border)),
+        Span::styled(state.active_model.clone(), Style::default().fg(pal.muted)),
+        Span::styled("  ·  ", Style::default().fg(pal.border)),
         Span::styled(
             format!("think:{}", state.thinking_level),
             Style::default().fg(think_color),
         ),
-        Span::styled("  │  GPU ", Style::default().fg(pal.dim)),
-        Span::styled(gpu_txt, Style::default().fg(pal.muted)),
-        Span::styled("  │  #", Style::default().fg(pal.dim)),
-        Span::styled(sid, Style::default().fg(pal.muted)),
-    ];
+    ]);
+    if state.auto_approve {
+        left_spans.push(Span::styled("  ·  ", Style::default().fg(pal.border)));
+        left_spans.push(Span::styled("auto", Style::default().fg(pal.warn)));
+    }
     if state.pending.is_some() {
-        spans.push(Span::styled(
-            "  ⚠ APPROVAL ",
-            Style::default()
-                .fg(Color::White)
-                .bg(pal.err)
-                .add_modifier(Modifier::BOLD),
+        left_spans.push(Span::styled("  ·  ", Style::default().fg(pal.border)));
+        left_spans.push(Span::styled(
+            "approval required",
+            Style::default().fg(pal.err).add_modifier(Modifier::BOLD),
         ));
     }
-    let p = Paragraph::new(Line::from(spans)).style(Style::default().bg(pal.bar_bg));
-    f.render_widget(p, area);
+
+    let right_text = format!("{gpu_txt}  ·  #{sid}  ");
+    let left_width: usize = left_spans.iter().map(|s| s.width()).sum();
+    let right_width = Span::raw(&right_text).width();
+    let total_w = area.width as usize;
+
+    if left_width + right_width + 2 <= total_w {
+        let gap = total_w - left_width - right_width;
+        left_spans.push(Span::raw(" ".repeat(gap)));
+        left_spans.push(Span::styled(right_text, Style::default().fg(pal.dim)));
+    }
+
+    f.render_widget(Paragraph::new(Line::from(left_spans)), area);
+}
+
+fn wrapped_line_rows(line: &Line<'_>, width: usize) -> usize {
+    if width == 0 {
+        return 1;
+    }
+    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    if text.is_empty() {
+        return 1;
+    }
+    let mut rows = 1usize;
+    let mut col = 0usize;
+    let mut chars = text.char_indices().peekable();
+    while let Some(&(start, first)) = chars.peek() {
+        let is_ws = first.is_whitespace();
+        let mut end = start + first.len_utf8();
+        chars.next();
+        while let Some(&(idx, ch)) = chars.peek() {
+            if ch.is_whitespace() != is_ws {
+                break;
+            }
+            end = idx + ch.len_utf8();
+            chars.next();
+        }
+        let chunk = &text[start..end];
+        let w = Span::raw(chunk).width();
+        if w == 0 {
+            continue;
+        }
+        if is_ws {
+            if col + w <= width {
+                col += w;
+            } else {
+                col = width;
+            }
+            continue;
+        }
+        if col > 0 && col + w > width {
+            rows += 1;
+            col = 0;
+        }
+        if w <= width {
+            col += w;
+        } else {
+            rows += (w - 1) / width;
+            col = ((w - 1) % width) + 1;
+        }
+    }
+    rows
 }
 
 fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppState) {
     let pal = state.theme.palette();
-
-    let status_title = match (&state.live_status, state.scroll > 0) {
-        (Some(st), _) => {
-            let spin = SPINNER_FRAMES[state.spinner_tick % SPINNER_FRAMES.len()];
-            let elapsed = state
-                .turn_started
-                .map(|t| format!(" {:.1}s", t.elapsed().as_secs_f64()))
-                .unwrap_or_default();
-            format!(" {spin} {st}{elapsed} · Esc cancel ")
-        }
-        (None, true) => format!(" Chat [↑{} · End=bottom] ", state.scroll),
-        (None, false) => " Chat ".to_string(),
-    };
-
-    let block = Block::default()
-        .title(status_title)
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(if state.is_streaming() {
-            pal.accent
-        } else {
-            pal.border
-        }));
+    let pad_x: u16 = if area.width >= 20 { 2 } else { 1 };
+    let pad_top: u16 = if area.height >= 8 { 1 } else { 0 };
+    let inner = Rect::new(
+        area.x.saturating_add(pad_x),
+        area.y.saturating_add(pad_top),
+        area.width.saturating_sub(pad_x * 2).max(1),
+        area.height.saturating_sub(pad_top).max(1),
+    );
 
     if state.messages.is_empty() {
-        let inner = block.inner(area);
-        f.render_widget(block, area);
+        let anim = state.anim_secs();
+        let spark = brighten_rgb(pal.accent, 0.65);
+        let breathe = if state.motion_enabled {
+            ((anim * 1.9).sin() + 1.0) * 0.5
+        } else {
+            0.5
+        };
 
-        let show_big_banner = inner.width >= 62 && inner.height >= 15;
-        let show_emblem = show_big_banner && inner.height >= 19;
-
+        let show_emblem = inner.width >= 40 && inner.height >= 18;
         let mut content: Vec<Line<'static>> = Vec::new();
         if show_emblem {
-            for (i, row) in EMBLEM_ART.iter().enumerate() {
-                let color = if i == 1 { pal.banner[0] } else { pal.dim };
-                content.push(Line::from(Span::styled(
-                    (*row).to_string(),
-                    Style::default().fg(color).add_modifier(Modifier::BOLD),
-                )));
-            }
-        }
-        if show_big_banner {
-            for (i, row) in BANNER_ART.iter().enumerate() {
-                content.push(Line::from(Span::styled(
-                    (*row).to_string(),
-                    Style::default()
-                        .fg(pal.banner[i])
-                        .add_modifier(Modifier::BOLD),
-                )));
-            }
+            content.extend(render_mouse_emblem_lines(breathe));
+            content.push(Line::from(""));
         } else {
             content.push(Line::from(vec![
-                Span::styled("╭─┤ ", Style::default().fg(pal.dim)),
+                Span::styled("═╗ ", Style::default().fg(Color::Rgb(204, 168, 92))),
                 Span::styled(
-                    "◆ M O D E S T Y",
+                    "♛ ",
                     Style::default()
-                        .fg(pal.accent)
+                        .fg(brighten_rgb(Color::Rgb(255, 210, 90), breathe * 0.24))
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(" ├─╮", Style::default().fg(pal.dim)),
+                Span::styled(
+                    "(",
+                    Style::default()
+                        .fg(brighten_rgb(Color::Rgb(58, 243, 255), breathe * 0.22))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "◉",
+                    Style::default()
+                        .fg(Color::Rgb(215, 253, 255))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "▾",
+                    Style::default()
+                        .fg(Color::Rgb(255, 58, 158))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "◉",
+                    Style::default()
+                        .fg(Color::Rgb(215, 253, 255))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    ")",
+                    Style::default()
+                        .fg(brighten_rgb(Color::Rgb(58, 243, 255), breathe * 0.22))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" ╔═", Style::default().fg(Color::Rgb(204, 168, 92))),
             ]));
+            content.push(Line::from(""));
         }
 
+        // Silky 60fps prismatic cyan → violet → magenta travelling shimmer across wordmark
+        let word = "m o d e s t y";
+        let chars: Vec<char> = word.chars().collect();
+        let n_chars = chars.len().saturating_sub(1).max(1) as f32;
+        let wave_pos = if state.motion_enabled {
+            (anim * 5.2) % (chars.len() as f32 + 12.0) - 6.0
+        } else {
+            6.0
+        };
+        let word_spans: Vec<Span<'static>> = chars
+            .into_iter()
+            .enumerate()
+            .map(|(i, ch)| {
+                let u = (i as f32) / n_chars;
+                let base_grad = if u < 0.5 {
+                    lerp_rgb(pal.accent, pal.tir, u * 2.0)
+                } else {
+                    lerp_rgb(pal.tir, pal.secondary, (u - 0.5) * 2.0)
+                };
+                let dist = ((i as f32) - wave_pos).abs();
+                let glow = (-((dist * dist) / 7.5)).exp();
+                let fg = lerp_rgb(base_grad, spark, glow * 0.8);
+                Span::styled(
+                    ch.to_string(),
+                    Style::default().fg(fg).add_modifier(Modifier::BOLD),
+                )
+            })
+            .collect();
+
+        // Razor-minimalist single-line Synthwave horizon
+        let horizon_raw = "───── · ─── ◈ ─── · ─────";
+        let h_chars: Vec<char> = horizon_raw.chars().collect();
+        let h_mid = (h_chars.len() as f32) * 0.5;
+        let h_spans: Vec<Span<'static>> = h_chars
+            .into_iter()
+            .enumerate()
+            .map(|(i, ch)| {
+                let norm = ((i as f32 - h_mid).abs() / h_mid).clamp(0.0, 1.0);
+                let shimmer = if state.motion_enabled {
+                    (((anim * 2.4 - norm * 3.5).sin() + 1.0) * 0.5) * 0.45
+                } else {
+                    0.2
+                };
+                let edge_to_center = if norm < 0.35 {
+                    lerp_rgb(pal.accent, pal.secondary, norm / 0.35)
+                } else {
+                    lerp_rgb(pal.secondary, pal.border, (norm - 0.35) / 0.65)
+                };
+                let fg = lerp_rgb(edge_to_center, spark, shimmer * (1.0 - norm * 0.8));
+                Span::styled(ch.to_string(), Style::default().fg(fg))
+            })
+            .collect();
+
         content.extend([
+            Line::from(word_spans),
+            Line::from(h_spans),
             Line::from(""),
             Line::from(Span::styled(
                 format!(
-                    "✦ {}  ·  ◈ think:{}  ·  Basalt TIR v4",
-                    state.active_model, state.thinking_level
+                    "{}  ·  think:{}  ·  {}",
+                    state.active_model,
+                    state.thinking_level,
+                    state.theme.as_str()
                 ),
-                Style::default().fg(pal.muted),
+                Style::default().fg(pal.dim),
             )),
             Line::from(""),
             Line::from(Span::styled(
-                "What shall we build?",
-                Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+                "say anything, or type /",
+                Style::default()
+                    .fg(pal.muted)
+                    .add_modifier(Modifier::ITALIC),
             )),
             Line::from(""),
             Line::from(vec![
-                Span::styled("Ctrl+M", Style::default().fg(pal.accent)),
-                Span::styled(" model   ", Style::default().fg(pal.dim)),
-                Span::styled("Ctrl+T", Style::default().fg(pal.accent)),
-                Span::styled(" thinking   ", Style::default().fg(pal.dim)),
-                Span::styled("Ctrl+S", Style::default().fg(pal.accent)),
-                Span::styled(" sessions   ", Style::default().fg(pal.dim)),
-                Span::styled("Ctrl+B", Style::default().fg(pal.accent)),
-                Span::styled(" sidebar", Style::default().fg(pal.dim)),
-            ]),
-            Line::from(vec![
-                Span::styled("Tab", Style::default().fg(pal.accent)),
-                Span::styled(" trace   ", Style::default().fg(pal.dim)),
-                Span::styled("Ctrl+A", Style::default().fg(pal.accent)),
-                Span::styled(" auto   ", Style::default().fg(pal.dim)),
-                Span::styled("/help", Style::default().fg(pal.accent)),
-                Span::styled(" commands   ", Style::default().fg(pal.dim)),
-                Span::styled("/theme", Style::default().fg(pal.accent)),
-                Span::styled(
-                    format!(" ({})", state.theme.as_str()),
-                    Style::default().fg(pal.dim),
-                ),
+                Span::styled("ctrl+m", Style::default().fg(pal.muted)),
+                Span::styled(" model  ·  ", Style::default().fg(pal.dim)),
+                Span::styled("ctrl+t", Style::default().fg(pal.muted)),
+                Span::styled(" think  ·  ", Style::default().fg(pal.dim)),
+                Span::styled("ctrl+b", Style::default().fg(pal.muted)),
+                Span::styled(" rail  ·  ", Style::default().fg(pal.dim)),
+                Span::styled("tab", Style::default().fg(pal.muted)),
+                Span::styled(" trace", Style::default().fg(pal.dim)),
             ]),
         ]);
 
@@ -1800,14 +2680,11 @@ fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppState) {
     }
 
     let lines = build_conversation_lines(state);
-    let inner_width = area.width.saturating_sub(2).max(1) as usize;
-    let inner_height = area.height.saturating_sub(2).max(1) as usize;
+    let inner_width = inner.width.max(1) as usize;
+    let inner_height = inner.height.max(1) as usize;
     let visual_rows: usize = lines
         .iter()
-        .map(|l| {
-            let w = l.width();
-            if w == 0 { 1 } else { w.div_ceil(inner_width) }
-        })
+        .map(|l| wrapped_line_rows(l, inner_width))
         .sum();
     let max_scroll = visual_rows.saturating_sub(inner_height);
     state.max_scroll = max_scroll;
@@ -1817,35 +2694,38 @@ fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppState) {
     let scroll_y = max_scroll.saturating_sub(state.scroll).min(u16::MAX as usize) as u16;
 
     let para = Paragraph::new(lines)
-        .block(block)
         .wrap(Wrap { trim: false })
         .scroll((scroll_y, 0));
-    f.render_widget(para, area);
+    f.render_widget(para, inner);
 }
 
 fn bar_meter(pct: u32, width: usize) -> String {
     let clamped = pct.min(100) as usize;
     let filled = (clamped * width + 50) / 100;
     let empty = width.saturating_sub(filled);
-    format!("{}{}", "█".repeat(filled), "░".repeat(empty))
+    format!("{}{}", "━".repeat(filled), "─".repeat(empty))
 }
 
 fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
     let pal = state.theme.palette();
     let block = Block::default()
-        .title(" Telemetry ")
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .borders(Borders::LEFT)
         .border_style(Style::default().fg(pal.border));
-    let inner = block.inner(area);
+    let raw_inner = block.inner(area);
     f.render_widget(block, area);
+    let inner = Rect::new(
+        raw_inner.x.saturating_add(1),
+        raw_inner.y.saturating_add(1),
+        raw_inner.width.saturating_sub(2).max(1),
+        raw_inner.height.saturating_sub(1).max(1),
+    );
 
     let (vram_pct, vram_label) = match &state.basalt {
         Some(b) if b.reachable && b.vram_total_mib > 0.0 => {
             let pct = ((b.vram_used_mib / b.vram_total_mib) * 100.0).clamp(0.0, 100.0) as u32;
             (
                 pct,
-                format!("{:.1}/{:.1} GiB", b.vram_used_mib / 1024.0, b.vram_total_mib / 1024.0),
+                format!("{:.1}/{:.0}G", b.vram_used_mib / 1024.0, b.vram_total_mib / 1024.0),
             )
         }
         _ => (0, "offline".to_string()),
@@ -1857,28 +2737,33 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
         state.basalt.as_ref().map(|b| b.ctx).unwrap_or(0)
     };
     let kv_pct = (state.kv_used * 100).checked_div(kv_total).unwrap_or(0) as u32;
-    let bar_w = inner.width.saturating_sub(2).clamp(8, 22) as usize;
+    let bar_w = inner.width.clamp(8, 22) as usize;
 
     let mut items: Vec<ListItem> = vec![
+        ListItem::from(Line::from(Span::styled(
+            "telemetry",
+            Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
+        ))),
+        ListItem::from(Line::from("")),
         ListItem::from(Line::from(vec![
-            Span::styled("VRAM ", Style::default().fg(pal.dim)),
-            Span::styled(vram_label, Style::default().fg(pal.text)),
+            Span::styled("vram  ", Style::default().fg(pal.dim)),
+            Span::styled(vram_label, Style::default().fg(pal.muted)),
         ])),
         ListItem::from(Line::from(Span::styled(
             bar_meter(vram_pct, bar_w),
             Style::default().fg(pal.accent),
         ))),
         ListItem::from(Line::from(vec![
-            Span::styled("KV   ", Style::default().fg(pal.dim)),
-            Span::styled(format!("{}% ({} tok)", kv_pct, state.kv_used), Style::default().fg(pal.text)),
+            Span::styled("kv    ", Style::default().fg(pal.dim)),
+            Span::styled(format!("{}% · {}", kv_pct, state.kv_used), Style::default().fg(pal.muted)),
         ])),
         ListItem::from(Line::from(Span::styled(
             bar_meter(kv_pct, bar_w),
             Style::default().fg(pal.tir),
         ))),
         ListItem::from(Line::from(vec![
-            Span::styled("Speed ", Style::default().fg(pal.dim)),
-            Span::styled(format!("{:.0} tok/s", state.last_tok_s), Style::default().fg(pal.ok)),
+            Span::styled("flow  ", Style::default().fg(pal.dim)),
+            Span::styled(format!("{:.0} t/s", state.last_tok_s), Style::default().fg(pal.ok)),
             Span::styled(
                 format!(" · {}rb {}f", state.rollbacks, state.folds),
                 Style::default().fg(pal.dim),
@@ -1886,15 +2771,15 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
         ])),
         ListItem::from(Line::from("")),
         ListItem::from(Line::from(Span::styled(
-            "Recent TIR",
-            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+            "tir hops",
+            Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
         ))),
     ];
 
     if state.tir_hops.is_empty() {
         items.push(ListItem::from(Line::from(Span::styled(
-            "  (waiting for hops)",
-            Style::default().fg(pal.dim),
+            "  —",
+            Style::default().fg(pal.border),
         ))));
     } else {
         for h in state.tir_hops.iter().rev().take(6) {
@@ -1907,58 +2792,258 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
 
     items.push(ListItem::from(Line::from("")));
     items.push(ListItem::from(Line::from(Span::styled(
-        "Keys",
-        Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+        "keys",
+        Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
     ))));
     for (k, d) in [
-        ("Ctrl+M", "model picker"),
-        ("Ctrl+T", "thinking level"),
-        ("Ctrl+S", "sessions"),
-        ("Ctrl+B", "toggle sidebar"),
-        ("Ctrl+A", "auto-approve"),
-        ("Tab", "trace / complete"),
-        ("Esc", "cancel / clear"),
+        ("^m", "model"),
+        ("^t", "thinking"),
+        ("^s", "sessions"),
+        ("^b", "hide rail"),
+        ("^a", "auto"),
+        ("tab", "trace"),
+        ("esc", "stop / clear"),
     ] {
         items.push(ListItem::from(Line::from(vec![
-            Span::styled(format!("  {k:<7} "), Style::default().fg(pal.warn)),
-            Span::styled(d, Style::default().fg(pal.muted)),
+            Span::styled(format!("  {k:<5} "), Style::default().fg(pal.muted)),
+            Span::styled(d, Style::default().fg(pal.dim)),
         ])));
     }
 
     f.render_widget(List::new(items), inner);
 }
 
-fn render_input(f: &mut Frame, area: Rect, state: &AppState) {
+fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppState) {
     let pal = state.theme.palette();
-    let title = format!(" ✦ {} · think:{} ", state.active_model, state.thinking_level);
-    let bottom_hint = if state.is_streaming() {
-        " Esc cancel · Tab trace "
+    let spark = brighten_rgb(pal.accent, 0.68);
+    let now = Instant::now();
+    let anim = state.anim_secs();
+
+    let pad_x: usize = if area.width >= 20 { 2 } else { 1 };
+    let usable = (area.width as usize).saturating_sub(pad_x * 2);
+    if usable == 0 {
+        return;
+    }
+
+    let hint = if let Some(st) = &state.live_status {
+        let orb = ORB_FRAMES[((anim * 5.0) as usize) % ORB_FRAMES.len()];
+        let elapsed = state
+            .turn_started
+            .map(|t| format!(" {:.1}s", t.elapsed().as_secs_f64()))
+            .unwrap_or_default();
+        format!("  {orb} {st}{elapsed} · esc")
+    } else if state.scroll > 0 {
+        format!("  ↑{} · end", state.scroll)
     } else {
-        " Enter send · Shift+Enter newline · /help "
+        "  ↵ send · /help".to_string()
+    };
+    let hint_w = Span::raw(&hint).width();
+    let show_hint = usable > hint_w + 10;
+    let line_w = if show_hint { usable - hint_w } else { usable };
+
+    let key_ripple = if state.motion_enabled {
+        state.last_key_at.and_then(|t| {
+            let ms = now.duration_since(t).as_secs_f32() * 1000.0;
+            if ms < 420.0 {
+                let p = ms / 420.0;
+                let fade = (1.0 - p).powf(1.35);
+                let center = (state.last_key_col + 2) as f32;
+                let radius = 3.0 + p * 10.5;
+                Some((center, radius, fade))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
     };
 
-    let block = Block::default()
-        .title(title)
-        .title_bottom(Line::from(bottom_hint).alignment(Alignment::Right))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(pal.border_focus));
+    let send_comet = if state.motion_enabled {
+        state.send_pulse_at.and_then(|t| {
+            let ms = now.duration_since(t).as_secs_f32() * 1000.0;
+            if ms < 480.0 {
+                let p = ms / 480.0;
+                let head = p * (line_w as f32 + 16.0) - 4.0;
+                let fade = (1.0 - p).powf(0.75);
+                Some((head, fade))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
 
-    let inner = block.inner(area);
+    let done_breath = if state.motion_enabled {
+        state.done_flash_at.and_then(|t| {
+            let ms = now.duration_since(t).as_secs_f32() * 1000.0;
+            if ms < 640.0 {
+                Some((1.0 - ms / 640.0).powf(1.4))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
+    let streaming_wave = state.is_streaming() && state.motion_enabled;
+    let is_thinking_phase = state
+        .live_status
+        .as_deref()
+        .is_some_and(|s| s.contains("think") || s.contains("⚡") || s.contains("connect"));
+    let (wave_a, wave_b) = if is_thinking_phase {
+        (pal.tir, pal.accent)
+    } else {
+        (pal.accent, pal.secondary)
+    };
+
+    let mut spans: Vec<Span<'static>> = Vec::with_capacity(line_w + 4);
+    spans.push(Span::raw(" ".repeat(pad_x)));
+
+    let denom = line_w.saturating_sub(1).max(1) as f32;
+    let c1 = ((anim * 1.85).sin() * 0.5 + 0.5) * (line_w as f32);
+    let c2 = ((anim * 1.25 + 2.4).cos() * 0.5 + 0.5) * (line_w as f32);
+    let sigma = (line_w as f32 * 0.20).max(6.0);
+
+    for x in 0..line_w {
+        let xf = x as f32;
+        let u = xf / denom;
+        // Whisper-quiet idle Synthwave horizon tint along the dark hairline
+        let ambient = lerp_rgb(pal.accent, pal.secondary, u);
+        let mut fg = lerp_rgb(pal.border, ambient, 0.14);
+
+        if streaming_wave {
+            let d1 = xf - c1;
+            let d2 = xf - c2;
+            let w1 = (-((d1 * d1) / (2.0 * sigma * sigma))).exp();
+            let w2 = (-((d2 * d2) / (2.0 * sigma * sigma))).exp();
+            fg = lerp_rgb(fg, wave_a, w1 * 0.82);
+            fg = lerp_rgb(fg, wave_b, w2 * 0.78);
+            if w1 * w2 > 0.35 {
+                fg = lerp_rgb(fg, spark, (w1 * w2 - 0.35) * 0.9);
+            }
+        }
+        if let Some((center, radius, fade)) = key_ripple {
+            let dist = (xf - center).abs();
+            if dist < radius * 2.4 {
+                let g = (-((dist * dist) / (2.0 * radius * radius))).exp() * fade;
+                // Dual-chromatic cyan core + magenta halo ripple
+                let target = if dist < 2.2 {
+                    spark
+                } else if dist < radius * 0.85 {
+                    pal.accent
+                } else {
+                    pal.secondary
+                };
+                fg = lerp_rgb(fg, target, g * 0.95);
+            }
+        }
+        if let Some((head, fade)) = send_comet {
+            let behind = head - xf;
+            if (-2.5..=20.0).contains(&behind) {
+                let g = if behind < 0.0 {
+                    (1.0 + behind / 2.5).max(0.0)
+                } else {
+                    (1.0 - behind / 20.0).powf(1.45)
+                } * fade;
+                // Twin-stage neon shockwave: white-hot → cyan → magenta → ultraviolet
+                let target = if behind < 2.5 {
+                    spark
+                } else if behind < 7.5 {
+                    pal.accent
+                } else if behind < 14.0 {
+                    pal.secondary
+                } else {
+                    pal.tir
+                };
+                fg = lerp_rgb(fg, target, g);
+            }
+        }
+        if let Some(fade) = done_breath {
+            let harmonic = lerp_rgb(pal.ok, pal.accent, u);
+            fg = lerp_rgb(fg, harmonic, fade * 0.7);
+        }
+
+        spans.push(Span::styled("─", Style::default().fg(fg)));
+    }
+
+    if show_hint {
+        let hint_fg = if state.is_streaming() {
+            lerp_rgb(pal.muted, pal.accent, 0.25)
+        } else {
+            pal.dim
+        };
+        spans.push(Span::styled(hint, Style::default().fg(hint_fg)));
+    }
+
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn render_input(f: &mut Frame, area: Rect, state: &AppState) {
+    if area.height == 0 || area.width < 4 {
+        return;
+    }
+    let pal = state.theme.palette();
+    let spark = brighten_rgb(pal.accent, 0.55);
+
+    let hairline_area = Rect::new(area.x, area.y, area.width, 1);
+    render_reactive_hairline(f, hairline_area, state);
+
+    if area.height < 2 {
+        return;
+    }
+
+    let pad_x: u16 = if area.width >= 20 { 2 } else { 1 };
+    let prompt_w: u16 = 2; // "› "
+    let text_area = Rect::new(
+        area.x + pad_x + prompt_w,
+        area.y + 1,
+        area.width.saturating_sub(pad_x * 2 + prompt_w).max(1),
+        area.height.saturating_sub(1).max(1),
+    );
+    let glyph_area = Rect::new(area.x + pad_x, area.y + 1, prompt_w, 1);
+
+    let key_heat = if state.motion_enabled {
+        state
+            .last_key_at
+            .map(|t| (1.0 - (t.elapsed().as_secs_f32() * 1000.0) / 320.0).clamp(0.0, 1.0))
+            .unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let prompt_fg = if state.is_streaming() {
+        pal.dim
+    } else if key_heat > 0.05 {
+        lerp_rgb(pal.secondary, spark, key_heat)
+    } else {
+        pal.accent
+    };
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "› ",
+            Style::default().fg(prompt_fg).add_modifier(Modifier::BOLD),
+        )),
+        glyph_area,
+    );
+
     let display = if state.input.is_empty() {
-        Paragraph::new("Ask Modesty anything… (or type / for commands)")
-            .block(block)
-            .style(Style::default().fg(pal.dim))
+        Paragraph::new(Span::styled(
+            "ask anything…",
+            Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
+        ))
     } else {
         Paragraph::new(state.input.as_str())
-            .block(block)
             .style(Style::default().fg(pal.text))
             .wrap(Wrap { trim: false })
     };
-    f.render_widget(display, area);
+    f.render_widget(display, text_area);
 
-    // Accurate multiline cursor placement
-    if state.modal.is_none() && state.pending.is_none() && inner.width > 0 && inner.height > 0 {
+    if state.modal.is_none()
+        && state.pending.is_none()
+        && text_area.width > 0
+        && text_area.height > 0
+    {
         let byte_idx = state.cursor_byte_idx();
         let before = &state.input[..byte_idx];
         let mut row: u16 = 0;
@@ -1969,14 +3054,14 @@ fn render_input(f: &mut Frame, area: Rect, state: &AppState) {
                 col = 0;
             } else {
                 col += 1;
-                if col >= inner.width {
+                if col >= text_area.width {
                     row += 1;
                     col = 0;
                 }
             }
         }
-        let cx = inner.x + col.min(inner.width.saturating_sub(1));
-        let cy = inner.y + row.min(inner.height.saturating_sub(1));
+        let cx = text_area.x + col.min(text_area.width.saturating_sub(1));
+        let cy = text_area.y + row.min(text_area.height.saturating_sub(1));
         f.set_cursor_position((cx, cy));
     }
 }
@@ -2228,7 +3313,7 @@ mod tests {
         });
         let lines = build_conversation_lines(&s);
         assert_eq!(lines.len(), 6);
-        assert!(lines[2].to_string().contains("Assistant ▸ Line one"));
+        assert!(lines[2].to_string().contains("✦ Line one"));
         assert_eq!(lines[3].to_string(), "");
         assert!(lines[4].to_string().contains("- Bullet A"));
         assert!(lines[5].to_string().contains("- Bullet B"));
@@ -2271,6 +3356,115 @@ mod tests {
     }
 
     #[test]
+    fn effects_are_collapsed_by_default_and_rendered_above_reply() {
+        let mut s = AppState::default();
+        s.apply_event(&StreamEvent::ToolExecuted {
+            tool: "terminal".into(),
+            outcome: modesty_effects::EffectOutcome {
+                ok: true,
+                status: "ok".into(),
+                output: "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10".into(),
+                audit_id: "aud-1".into(),
+            },
+        });
+        s.apply_event(&StreamEvent::ContentDelta {
+            text: "Final answer.".into(),
+        });
+
+        // Default (collapsed): single summary line, no raw stdout dump, placed before reply
+        let collapsed = build_conversation_lines(&s);
+        let texts: Vec<String> = collapsed.iter().map(|l| l.to_string()).collect();
+        let eff_idx = texts
+            .iter()
+            .position(|l| l.contains("▸ Effect: terminal [ok] (10 lines · Tab to expand)"))
+            .expect("collapsed single-line effect summary missing");
+        let reply_idx = texts
+            .iter()
+            .position(|l| l.contains("✦ Final answer."))
+            .expect("assistant reply missing");
+        assert!(eff_idx < reply_idx, "effect summary should appear above reply");
+        assert!(!texts.iter().any(|l| l.contains("line 1")));
+
+        // Expanded (Tab): clean header + capped preview + overflow indicator
+        s.thinking_visible = true;
+        let expanded = build_conversation_lines(&s);
+        let exp_texts: Vec<String> = expanded.iter().map(|l| l.to_string()).collect();
+        assert!(exp_texts
+            .iter()
+            .any(|l| l.contains("▾ Effect: terminal [ok] (10 lines · Tab to collapse)")));
+        assert!(exp_texts.iter().any(|l| l.contains("│ line 1")));
+        assert!(exp_texts.iter().any(|l| l.contains("│ line 8")));
+        assert!(!exp_texts.iter().any(|l| l.contains("│ line 9")));
+        assert!(exp_texts.iter().any(|l| l.contains("… (+2 more lines)")));
+    }
+
+    #[test]
+    fn multiple_effects_summarize_compactly_when_collapsed() {
+        let mut s = AppState::default();
+        for (tool, ok, status) in [
+            ("terminal", true, "ok"),
+            ("terminal", true, "ok"),
+            ("write_file", false, "denied"),
+        ] {
+            s.apply_event(&StreamEvent::ToolExecuted {
+                tool: tool.into(),
+                outcome: modesty_effects::EffectOutcome {
+                    ok,
+                    status: status.into(),
+                    output: "some output".into(),
+                    audit_id: "aud".into(),
+                },
+            });
+        }
+        let lines = build_conversation_lines(&s);
+        assert_eq!(lines.len(), 1);
+        let line = lines[0].to_string();
+        assert!(line.contains("▸ Effects (3, 1 failed): terminal ×2, write_file · Tab to expand"));
+    }
+
+    #[test]
+    fn smooth_ink_reveal_and_ambient_thought_whisper() {
+        let mut s = AppState {
+            smooth_reveal: true,
+            motion_enabled: true,
+            ..Default::default()
+        };
+        s.apply_event(&StreamEvent::ReasoningDelta {
+            text: "inspecting gnome workspaces via xdotool".into(),
+        });
+        // While thinking with no reply text yet, show the live thought whisper
+        let thinking_lines = build_conversation_lines(&s);
+        assert_eq!(thinking_lines.len(), 1);
+        assert!(thinking_lines[0]
+            .to_string()
+            .contains("inspecting gnome workspaces via xdotool"));
+
+        // Stream text: starts unrevealed and unspools progressively with advance_animation()
+        s.apply_event(&StreamEvent::ContentDelta {
+            text: "Liquid ink flows softly into settled typography.".into(),
+        });
+        assert_eq!(s.messages.last().unwrap().revealed_chars, 0);
+        s.advance_animation();
+        let after_one = s.messages.last().unwrap().revealed_chars;
+        assert!(after_one > 0 && after_one < 48);
+
+        // Render partial frame: should include live ink cursor at the writing tip
+        let partial = build_conversation_lines(&s);
+        assert!(partial
+            .iter()
+            .any(|l| INK_CURSORS.iter().any(|c| l.to_string().contains(c))));
+
+        // Finish unspooling
+        for _ in 0..40 {
+            s.advance_animation();
+        }
+        assert_eq!(
+            s.messages.last().unwrap().revealed_chars,
+            "Liquid ink flows softly into settled typography.".chars().count()
+        );
+    }
+
+    #[test]
     fn render_smoke_wide_narrow_and_modals() {
         use ratatui::backend::TestBackend;
 
@@ -2281,12 +3475,23 @@ mod tests {
             ..Default::default()
         };
 
-        // 1. Wide welcome screen with full gradient ASCII banner + sidebar
+        // 1. Wide welcome screen with Greco-neon mouse ASCII emblem + full gradient banner + sidebar
+        for row in EMBLEM_ART {
+            assert_eq!(row.chars().count(), 39);
+        }
+        let emblem_lines = render_mouse_emblem_lines(0.5);
+        assert_eq!(emblem_lines.len(), EMBLEM_ART.len());
+        for (rendered, expected) in emblem_lines.iter().zip(EMBLEM_ART.iter()) {
+            assert_eq!(rendered.to_string(), *expected);
+        }
         for row in BANNER_ART {
             assert_eq!(row.chars().count(), 62);
         }
         let mut wide = Terminal::new(TestBackend::new(120, 36)).unwrap();
         wide.draw(|f| render(f, &mut state)).unwrap();
+        state.sidebar_visible = true;
+        wide.draw(|f| render(f, &mut state)).unwrap();
+        state.sidebar_visible = false;
 
         // Compact terminal welcome screen fallback
         let mut tiny = Terminal::new(TestBackend::new(50, 14)).unwrap();
@@ -2330,6 +3535,7 @@ mod tests {
                 title: format!("Thread {i}"),
                 updated_at: "2026-12-01T00:00:00Z".into(),
                 message_count: i as usize,
+                scope: None,
             })
             .collect();
         state.modal = Some(ActiveModal::SessionPicker {

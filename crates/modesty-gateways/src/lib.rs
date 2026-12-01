@@ -14,10 +14,12 @@ use axum::{
     Json, Router,
 };
 use modesty_core::{
-    BasaltStatus, ChatMessage, MemorySnapshot, ModestyConfig, ModestyRuntime, SessionSummary,
-    StreamEvent, ThinkingLevel,
+    BasaltStatus, ChatMessage, MemorySnapshot, ModestyConfig, ModestyRuntime, MorningDeskSnapshot,
+    NewSentinelCase, SentinelCase, SessionSummary, SpeculateEvent, StreamEvent, ThinkingLevel,
 };
-use modesty_effects::{AuditRecord, EffectDecision, EffectOutcome, EffectPolicy, PendingApproval};
+use modesty_effects::{
+    AuditRecord, AuditVerifyReport, EffectDecision, EffectOutcome, EffectPolicy, PendingApproval,
+};
 use modesty_rsi::{RsiScorecard, RsiTrainConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -27,219 +29,544 @@ use tokio::sync::Mutex as TokioMutex;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
-/// Self-contained dark-mode single-page Web UI (zero CDN/build step).
-pub const WEB_UI_HTML: &str = r#"<!DOCTYPE html>
+/// Self-contained Synthwave mobile-first single-page Web UI (zero CDN/build step).
+pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
-<meta name='theme-color' content='#0d1117'/>
+<meta name="theme-color" content="#080612"/>
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Modesty"/>
 <title>Modesty</title>
 <style>
   :root {
-    --bg:#0a0e14; --panel:#11161f; --panel-2:#161d28; --border:#232c3a; --border-soft:#1b2330;
-    --text:#e8eef6; --muted:#7d8a9c; --muted-2:#5a6678;
-    --accent:#5bc0ff; --accent-2:#a78bfa; --accent-glow:rgba(91,192,255,.35);
-    --green:#3fd08a; --red:#ff6b6b; --amber:#e0a44a;
-    --user-bg:linear-gradient(135deg,#1e3a5c,#16283f);
-    --shadow:0 8px 28px rgba(0,0,0,.45);
-    --radius:14px;
+    --bg:#0c0a18; --bg-deep:#080612; --panel:rgba(18,13,35,.86); --panel-2:rgba(26,20,50,.88);
+    --border:rgba(164,158,206,.13); --border-strong:rgba(164,158,206,.24);
+    --text:#eef0fc; --muted:rgba(210,206,242,.72); --dim:rgba(164,158,206,.48);
+    --accent:#38f2ff; --secondary:#ff3ea5; --tir:#b278ff;
+    --green:#42f5b9; --red:#ff4c7c; --amber:#ffc65c;
+    --user-bg:linear-gradient(135deg, rgba(30,22,62,.92), rgba(20,16,44,.92));
+    --code-bg:#070512;
+    --shadow:0 14px 40px rgba(4,2,14,.62);
+    --font:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Roboto,sans-serif;
+    --mono:'JetBrains Mono','Fira Code',ui-monospace,SFMono-Regular,Menlo,monospace;
   }
-  * { box-sizing:border-box; }
-  html, body { height:100%; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { height:100%; margin:0; padding:0; }
   body {
-    margin:0; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
-    background:radial-gradient(1200px 600px at 70% -10%, #14202e 0%, var(--bg) 55%);
-    color:var(--text); display:flex; height:100vh; overflow:hidden;
+    font-family:var(--font);
+    background:
+      radial-gradient(75% 42% at 50% -6%, rgba(56,242,255,.09), transparent 65%),
+      radial-gradient(58% 36% at 92% 106%, rgba(255,62,165,.085), transparent 62%),
+      radial-gradient(50% 34% at 8% 100%, rgba(178,120,255,.07), transparent 62%),
+      var(--bg);
+    color:var(--text); display:flex; height:100dvh; overflow:hidden;
     -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
   }
-  ::-webkit-scrollbar { width:8px; height:8px; }
-  ::-webkit-scrollbar-thumb { background:#2a3344; border-radius:8px; }
+  ::-webkit-scrollbar { width:6px; height:6px; }
+  ::-webkit-scrollbar-thumb { background:rgba(124,102,186,.38); border-radius:99px; }
   ::-webkit-scrollbar-track { background:transparent; }
 
-  /* Sidebar */
+  /* Sidebar Drawer */
   #sidebar {
-    width:288px; background:linear-gradient(180deg, var(--panel) 0%, #0e131c 100%);
-    border-right:1px solid var(--border-soft); display:flex; flex-direction:column; flex-shrink:0;
+    width:276px; background:linear-gradient(180deg, rgba(12,9,26,.96) 0%, rgba(8,6,18,.98) 100%);
+    border-right:1px solid var(--border); display:flex; flex-direction:column; flex-shrink:0;
+    backdrop-filter:blur(22px); -webkit-backdrop-filter:blur(22px);
+    padding-top:env(safe-area-inset-top);
   }
   #sidebar h1 {
-    font-size:1.15rem; font-weight:700; letter-spacing:-.02em; padding:18px 18px 14px; margin:0;
-    display:flex; align-items:center; gap:8px;
+    font-size:1.08rem; font-weight:700; letter-spacing:.01em; padding:16px 16px 12px; margin:0;
+    display:flex; align-items:center; gap:9px;
   }
-  #sidebar h1 .dot { width:9px; height:9px; border-radius:50%; background:var(--green); box-shadow:0 0 8px var(--green); animation:pulse-dot 2.4s ease-in-out infinite; }
-  @keyframes pulse-dot { 0%,100% { opacity:1; } 50% { opacity:.35; } }
+  .brand-emblem {
+    width:28px; height:28px; border-radius:9px; display:grid; place-items:center; flex-shrink:0;
+    background:radial-gradient(circle, rgba(56,242,255,.16), rgba(255,62,165,.08));
+    border:1px solid rgba(56,242,255,.32);
+    box-shadow:0 0 14px rgba(56,242,255,.2);
+  }
+  .brand-word {
+    background:linear-gradient(90deg, var(--accent), var(--tir), var(--secondary));
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+  }
+  #sidebar h1 .dot {
+    width:7px; height:7px; border-radius:50%; background:var(--green);
+    box-shadow:0 0 10px var(--green); animation:pulse-dot 2.6s ease-in-out infinite;
+  }
+  @keyframes pulse-dot { 0%,100% { opacity:1; transform:scale(1); } 50% { opacity:.35; transform:scale(.85); } }
+
   #new-session {
-    margin:0 14px 12px; padding:11px 14px; font-size:.85rem; font-weight:600;
-    background:linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
-    color:#0a0e14; border:none; border-radius:10px; cursor:pointer;
-    box-shadow:0 4px 14px var(--accent-glow); transition:transform .15s ease, box-shadow .15s ease;
+    margin:2px 14px 12px; padding:11px 14px; font-size:.84rem; font-weight:650;
+    background:linear-gradient(135deg, var(--accent) 0%, var(--secondary) 100%);
+    color:#0b0718; border:none; border-radius:12px; cursor:pointer;
+    box-shadow:0 4px 18px rgba(56,242,255,.26);
+    transition:transform .18s cubic-bezier(.22,1,.36,1), box-shadow .18s ease, filter .18s ease;
   }
-  #new-session:hover { transform:translateY(-1px); box-shadow:0 6px 20px var(--accent-glow); }
-  #new-session:active { transform:translateY(0); }
-  #sessions { flex:1; overflow-y:auto; padding:0 8px; }
+  #new-session:hover { transform:translateY(-1px); filter:brightness(1.07); box-shadow:0 6px 24px rgba(255,62,165,.32); }
+  #new-session:active { transform:scale(.98); }
+
+  #sessions { flex:1; overflow-y:auto; padding:0 10px 10px; overscroll-behavior:contain; }
   .session {
-    padding:11px 12px; cursor:pointer; border-radius:10px; margin-bottom:4px;
-    font-size:.85rem; color:var(--muted); border:1px solid transparent;
-    transition:background .15s ease, color .15s ease, border-color .15s ease;
+    padding:11px 12px; cursor:pointer; border-radius:11px; margin-bottom:4px;
+    font-size:.84rem; color:var(--muted); border:1px solid transparent;
+    transition:background .16s ease, color .16s ease, border-color .16s ease;
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
   }
-  .session:hover { background:var(--panel-2); color:var(--text); }
-  .session.active { background:var(--panel-2); color:var(--text); border-color:var(--border); box-shadow:inset 3px 0 0 var(--accent); }
-  #sidebar .footer { padding:14px 16px; border-top:1px solid var(--border-soft); }
-  #rsi { font-size:.72rem; color:var(--muted-2); line-height:1.5; font-variant-numeric:tabular-nums; }
+  .session:hover { background:rgba(164,158,206,.09); color:var(--text); }
+  .session.active {
+    background:rgba(56,242,255,.1); color:var(--text);
+    border-color:rgba(56,242,255,.28);
+    box-shadow:inset 2.5px 0 0 var(--accent);
+  }
+  #sidebar .footer {
+    padding:12px 16px calc(12px + env(safe-area-inset-bottom));
+    border-top:1px solid var(--border);
+  }
+  #rsi { font-size:.7rem; color:var(--dim); line-height:1.5; font-family:var(--mono); }
 
-  /* Main */
-  #main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  /* Main Workspace */
+  #main { flex:1; display:flex; flex-direction:column; min-width:0; position:relative; }
   #statusbar {
-    display:flex; gap:8px; align-items:center; padding:12px 18px; flex-wrap:wrap;
-    border-bottom:1px solid var(--border-soft); background:rgba(17,22,31,.6); backdrop-filter:blur(12px);
+    display:flex; gap:7px; align-items:center;
+    padding:calc(10px + env(safe-area-inset-top)) 16px 10px;
+    border-bottom:1px solid var(--border);
+    background:rgba(12,10,24,.72); backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px);
+    overflow-x:auto; scrollbar-width:none; flex-shrink:0;
   }
+  #statusbar::-webkit-scrollbar { display:none; }
   .pill {
-    background:var(--panel-2); border:1px solid var(--border); border-radius:999px;
-    padding:5px 12px; font-size:.72rem; color:var(--muted); font-variant-numeric:tabular-nums;
-    display:inline-flex; align-items:center; gap:6px; white-space:nowrap;
+    background:rgba(20,15,38,.78); border:1px solid var(--border); border-radius:999px;
+    padding:4px 11px; font-size:.7rem; color:var(--muted); font-family:var(--mono);
+    display:inline-flex; align-items:center; gap:6px; white-space:nowrap; flex-shrink:0;
   }
-  .pill.ok { border-color:rgba(63,208,138,.4); color:var(--green); }
-  .pill .dot { width:6px; height:6px; border-radius:50%; background:currentColor; }
+  .pill.ok { border-color:rgba(56,242,255,.32); color:var(--accent); }
+  .pill .dot { width:6px; height:6px; border-radius:50%; background:var(--green); box-shadow:0 0 8px var(--green); }
 
-  /* Chat */
-  #chat { flex:1; overflow-y:auto; padding:24px 20px; display:flex; flex-direction:column; gap:14px; scroll-behavior:smooth; }
-  .empty-hint { color:var(--muted-2); font-size:.9rem; text-align:center; padding:60px 20px; font-style:italic; animation:fade-in .5s ease; }
+  /* Chat Canvas */
+  #chat {
+    flex:1; overflow-y:auto; padding:22px 18px 18px;
+    display:flex; flex-direction:column; gap:16px;
+    overscroll-behavior:contain;
+  }
+  .chat-inner {
+    width:100%; max-width:780px; margin:0 auto;
+    display:flex; flex-direction:column; gap:16px;
+  }
+
+  /* Zen Synthwave Empty State */
+  .empty-hint {
+    margin:auto; padding:36px 16px; text-align:center;
+    display:flex; flex-direction:column; align-items:center; gap:12px;
+    animation:fade-in .45s cubic-bezier(.22,1,.36,1);
+  }
   @keyframes fade-in { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
+  .empty-emblem {
+    width:68px; height:68px; border-radius:20px; display:grid; place-items:center;
+    background:radial-gradient(circle at 50% 45%, rgba(56,242,255,.16), rgba(255,62,165,.08) 72%, transparent);
+    border:1px solid rgba(56,242,255,.34);
+    box-shadow:0 0 32px rgba(56,242,255,.18), inset 0 0 18px rgba(255,62,165,.1);
+    animation:emblemFloat 5s ease-in-out infinite;
+  }
+  @keyframes emblemFloat {
+    0%,100% { transform:translateY(0); box-shadow:0 0 28px rgba(56,242,255,.18); }
+    50% { transform:translateY(-3px); box-shadow:0 0 40px rgba(56,242,255,.3), 0 0 18px rgba(255,62,165,.2); }
+  }
+  .empty-title {
+    font-size:1.35rem; font-weight:700; letter-spacing:.18em; text-transform:lowercase;
+    background:linear-gradient(90deg, var(--accent), var(--text) 48%, var(--secondary));
+    background-size:200% auto; -webkit-background-clip:text; background-clip:text; color:transparent;
+    animation:shimmer 8s linear infinite;
+  }
+  @keyframes shimmer { 0% { background-position:0% center; } 100% { background-position:200% center; } }
+  .synth-horizon {
+    width:min(240px, 66vw); display:flex; align-items:center; gap:10px;
+  }
+  .synth-horizon::before, .synth-horizon::after { content:''; flex:1; height:1px; }
+  .synth-horizon::before { background:linear-gradient(90deg, transparent, var(--tir) 45%, var(--accent)); }
+  .synth-horizon::after { background:linear-gradient(90deg, var(--secondary), var(--tir) 55%, transparent); }
+  .synth-horizon span { font-size:11px; color:var(--accent); text-shadow:0 0 12px var(--accent); animation:pulse-dot 3.4s ease-in-out infinite; }
+  .empty-sub { color:var(--dim); font-size:.86rem; font-style:italic; }
+
+  /* Messages */
   .msg {
-    max-width:78%; padding:11px 15px; border-radius:16px; line-height:1.5; font-size:.92rem;
-    white-space:pre-wrap; word-wrap:break-word; animation:msg-in .3s cubic-bezier(.2,.8,.3,1);
+    max-width:86%; line-height:1.62; font-size:.94rem; word-wrap:break-word;
   }
-  @keyframes msg-in { from { opacity:0; transform:translateY(10px) scale(.98); } to { opacity:1; transform:none; } }
   .msg.user {
-    align-self:flex-end; background:var(--user-bg); border:1px solid rgba(91,192,255,.2);
-    border-bottom-right-radius:5px; box-shadow:var(--shadow);
+    align-self:flex-end; padding:11px 16px; border-radius:18px 18px 5px 18px;
+    background:var(--user-bg); border:1px solid rgba(56,242,255,.22);
+    box-shadow:var(--shadow); position:relative; overflow:hidden;
+    white-space:pre-wrap;
   }
+  .msg.user.entering { animation:msg-in .32s cubic-bezier(.22,1,.36,1) both; }
+  @keyframes msg-in { from { opacity:0; transform:translateY(8px) scale(.985); } to { opacity:1; transform:none; } }
+  .msg.user.entering::after {
+    content:''; position:absolute; inset:0; pointer-events:none;
+    background:linear-gradient(105deg, transparent 15%, rgba(56,242,255,.28) 44%, rgba(255,62,165,.28) 58%, transparent 85%);
+    transform:translateX(-115%);
+    animation:laserSweep .55s cubic-bezier(.22,1,.36,1) forwards;
+  }
+  @keyframes laserSweep { 0% { transform:translateX(-115%); opacity:1; } 100% { transform:translateX(115%); opacity:0; } }
+
   .msg.assistant {
-    align-self:flex-start; background:var(--panel); border:1px solid var(--border-soft);
-    border-bottom-left-radius:5px;
+    align-self:stretch; max-width:100%; padding:2px 2px;
   }
-  .msg.assistant.thinking { opacity:.9; }
-  .msg.assistant.thinking .body { color:var(--muted); font-style:italic; }
-  .msg.assistant.thinking .body::after { content:'…'; animation:pulse 1.1s ease-in-out infinite; }
-  @keyframes pulse { 0%,100% { opacity:.2; } 50% { opacity:1; } }
+  .msg.assistant .body { color:var(--text); }
+  .msg.assistant.thinking .body {
+    color:var(--muted); font-style:italic; font-size:.88rem;
+    display:flex; align-items:center; gap:8px;
+  }
+  .think-orb {
+    display:inline-block; width:8px; height:8px; border-radius:50%; flex-shrink:0;
+    background:linear-gradient(135deg, var(--accent), var(--tir), var(--secondary));
+    box-shadow:0 0 10px var(--tir);
+    animation:pulse-dot 1.15s ease-in-out infinite;
+  }
+  .think-whisper { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dim); }
 
-  .meta { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:6px; }
+  /* Lightweight Markdown */
+  .body p { margin:0 0 10px; }
+  .body p:last-child { margin-bottom:0; }
+  .body h1, .body h2, .body h3 {
+    margin:14px 0 6px; font-weight:650; line-height:1.3; width:fit-content;
+    background:linear-gradient(90deg, var(--accent), var(--tir) 55%, var(--secondary));
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+  }
+  .body h1 { font-size:1.22em; } .body h2 { font-size:1.1em; } .body h3 { font-size:1.02em; }
+  .body ul, .body ol { margin:4px 0 10px; padding-left:20px; }
+  .body li { margin:3px 0; }
+  .body code {
+    font-family:var(--mono); font-size:.86em; padding:1.5px 5px; border-radius:6px;
+    background:rgba(20,15,42,.9); border:1px solid var(--border); color:#7ef9ff;
+  }
+  .body pre {
+    margin:10px 0; padding:12px 14px; border-radius:12px; overflow-x:auto;
+    background:var(--code-bg); border:1px solid var(--border);
+    font-family:var(--mono); font-size:.82rem; line-height:1.5;
+  }
+  .body pre code { background:none; border:none; padding:0; color:#d8e6ff; font-size:inherit; }
+  .body blockquote {
+    margin:8px 0; padding:6px 12px; border-left:2.5px solid var(--accent);
+    background:rgba(20,15,38,.55); border-radius:0 8px 8px 0; color:var(--muted);
+  }
+  .body a { color:var(--accent); text-decoration:none; border-bottom:1px solid rgba(56,242,255,.35); }
+
+  /* Liquid-Ink Prism Wake & Cursor */
+  .ink-wake {
+    background:linear-gradient(90deg, var(--text) 0%, var(--tir) 30%, var(--secondary) 64%, var(--accent) 88%, #fff 100%);
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+    filter:drop-shadow(0 0 7px rgba(56,242,255,.42));
+  }
+  .ink-wake.cooling { animation:inkCool .85s cubic-bezier(.22,1,.36,1) forwards; }
+  @keyframes inkCool {
+    0% { color:transparent; filter:drop-shadow(0 0 7px rgba(56,242,255,.42)); }
+    100% { color:var(--text); filter:drop-shadow(0 0 0 transparent); }
+  }
+  .ink-cursor {
+    display:inline-block; width:2.5px; height:1.05em; margin-left:2px; vertical-align:-.14em; border-radius:2px;
+    background:linear-gradient(180deg, #fff, var(--accent) 45%, var(--secondary));
+    box-shadow:0 0 8px var(--accent), 0 0 14px rgba(255,62,165,.65);
+    animation:curPulse .75s ease-in-out infinite;
+  }
+  @keyframes curPulse { 0%,100% { opacity:1; transform:scaleY(1); } 50% { opacity:.4; transform:scaleY(.82); } }
+
+  /* Meta Pills & Feedback */
+  .meta { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:7px; }
   .meta:empty { display:none; }
-  .tir-pill { background:#241a35; border:1px solid #4a3470; color:#d2a8ff; border-radius:6px; padding:2px 8px; font-size:.7rem; font-variant-numeric:tabular-nums; }
-  .badge { border-radius:6px; padding:2px 8px; font-size:.68rem; font-variant-numeric:tabular-nums; }
-  .badge.rollback { background:#2e2416; color:var(--amber); border:1px solid rgba(224,164,74,.4); }
-  .badge.fold { background:#14271f; color:var(--green); border:1px solid rgba(63,208,138,.35); }
+  .tir-pill {
+    background:rgba(36,22,68,.75); border:1px solid rgba(178,120,255,.35); color:#d8b8ff;
+    border-radius:999px; padding:2px 9px; font-size:.69rem; font-family:var(--mono);
+  }
+  .badge { border-radius:999px; padding:2px 9px; font-size:.69rem; font-family:var(--mono); }
+  .badge.rollback { background:rgba(46,32,16,.8); color:var(--amber); border:1px solid rgba(255,198,92,.35); }
+  .badge.fold { background:rgba(16,38,32,.8); color:var(--green); border:1px solid rgba(66,245,185,.32); }
 
-  .feedback { margin-top:8px; display:flex; gap:6px; }
-  .feedback button { background:var(--panel-2); color:var(--muted); border:1px solid var(--border); padding:3px 10px; font-size:.75rem; border-radius:8px; cursor:pointer; transition:all .15s ease; }
+  .feedback { margin-top:8px; display:flex; gap:6px; align-items:center; }
+  .feedback button {
+    background:rgba(20,15,38,.7); color:var(--dim); border:1px solid var(--border);
+    padding:4px 10px; font-size:.76rem; border-radius:999px; cursor:pointer;
+    transition:all .16s ease;
+  }
   .feedback button:hover { color:var(--text); border-color:var(--accent); }
 
-  /* Approval */
+  /* Approval Card */
   .approval {
-    background:linear-gradient(180deg, #2a2314 0%, #211c11 100%); border:1px solid rgba(224,164,74,.4);
-    border-radius:14px; padding:12px 14px; max-width:78%; align-self:flex-start;
-    animation:msg-in .3s cubic-bezier(.2,.8,.3,1);
+    background:linear-gradient(180deg, rgba(36,24,48,.92), rgba(22,15,34,.94));
+    border:1px solid rgba(255,198,92,.4); border-radius:16px; padding:13px 15px;
+    max-width:100%; align-self:stretch; backdrop-filter:blur(14px);
+    animation:msg-in .3s cubic-bezier(.22,1,.36,1);
   }
+  .approval strong { color:var(--amber); font-size:.86rem; }
   .approval .row { display:flex; gap:8px; margin-top:10px; }
-  .approval button { border:none; border-radius:9px; padding:8px 16px; font-weight:600; cursor:pointer; font-size:.82rem; transition:transform .12s ease, opacity .12s ease; }
-  .approval button:hover { transform:translateY(-1px); }
-  .approval button.approve { background:var(--green); color:#0a0e14; }
+  .approval button {
+    border:none; border-radius:10px; padding:9px 18px; font-weight:650; cursor:pointer; font-size:.84rem;
+    transition:transform .14s ease, opacity .14s ease;
+  }
+  .approval button:active { transform:scale(.97); }
+  .approval button.approve { background:var(--green); color:#081018; }
   .approval button.deny { background:var(--red); color:#fff; }
-  .approval button:disabled { opacity:.5; cursor:default; transform:none; }
+  .approval button:disabled { opacity:.5; cursor:default; }
 
-  /* Input bar */
+  /* Reactive Hairline Composer */
+  #inputwrap {
+    position:relative; padding:10px 14px calc(12px + env(safe-area-inset-bottom));
+    background:linear-gradient(to top, rgba(8,6,18,.95) 75%, transparent);
+    flex-shrink:0;
+  }
   #inputbar {
-    display:flex; gap:10px; padding:14px 18px; border-top:1px solid var(--border-soft);
-    background:rgba(17,22,31,.75); backdrop-filter:blur(12px);
+    position:relative; max-width:780px; margin:0 auto; overflow:hidden;
+    display:flex; gap:8px; align-items:center; padding:8px 8px 8px 14px;
+    border-radius:20px; border:1px solid var(--border-strong);
+    background:rgba(18,13,35,.88); backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px);
+    box-shadow:var(--shadow);
+    transition:border-color .2s ease, box-shadow .22s ease;
   }
-  #msg {
-    flex:1; background:var(--panel-2); border:1px solid var(--border); border-radius:12px;
-    padding:13px 16px; color:var(--text); font-size:.92rem; outline:none;
-    transition:border-color .2s ease, box-shadow .2s ease;
+  #inputbar:focus-within {
+    border-color:rgba(56,242,255,.45);
+    box-shadow:0 0 0 1px rgba(255,62,165,.2), 0 12px 34px rgba(56,242,255,.12), var(--shadow);
   }
-  #msg:focus { border-color:var(--accent); box-shadow:0 0 0 3px rgba(91,192,255,.15); }
-  #msg::placeholder { color:var(--muted-2); }
-  #send {
-    background:linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%); color:#0a0e14;
-    border:none; border-radius:12px; padding:0 22px; font-weight:700; font-size:.9rem; cursor:pointer;
-    transition:transform .15s ease, box-shadow .15s ease; box-shadow:0 4px 14px var(--accent-glow);
+  #hairline {
+    position:absolute; top:0; left:0; right:0; height:2px; pointer-events:none;
+    background:linear-gradient(90deg, transparent, rgba(56,242,255,.35) 25%, rgba(178,120,255,.38) 52%, rgba(255,62,165,.35) 78%, transparent);
+    opacity:.6; transition:opacity .25s ease;
   }
-  #send:hover { transform:translateY(-1px); box-shadow:0 6px 20px var(--accent-glow); }
-  #send:active { transform:translateY(0); }
+  #inputbar:focus-within #hairline { opacity:.95; }
+  #hairline::before, #hairline::after { content:''; position:absolute; inset:0; opacity:0; pointer-events:none; }
+  #hairline.ripple::before {
+    background:radial-gradient(100px 6px at var(--rx, 25%) 50%, #fff 0%, var(--accent) 28%, var(--secondary) 60%, transparent 100%);
+    animation:hlRipple .42s cubic-bezier(.22,1,.36,1) forwards;
+  }
+  @keyframes hlRipple { 0% { opacity:1; transform:scaleX(.65); } 100% { opacity:0; transform:scaleX(1.35); } }
+  #hairline.sweep::after {
+    background:linear-gradient(90deg, transparent, var(--tir) 22%, var(--secondary) 54%, var(--accent) 82%, #fff 95%, transparent);
+    animation:hlSweep .48s cubic-bezier(.22,1,.36,1) forwards;
+  }
+  @keyframes hlSweep { 0% { opacity:1; transform:translateX(-100%); } 100% { opacity:.1; transform:translateX(100%); } }
+  body.busy #hairline {
+    opacity:1;
+    background:linear-gradient(90deg, transparent, var(--tir) 18%, var(--accent) 40%, #fff 50%, var(--secondary) 64%, var(--tir) 84%, transparent);
+    background-size:220% 100%;
+    animation:hlAurora 2s linear infinite;
+    box-shadow:0 0 12px rgba(56,242,255,.45);
+  }
+  @keyframes hlAurora { 0% { background-position:200% 0; } 100% { background-position:-200% 0; } }
+  #hairline.done::after {
+    background:linear-gradient(90deg, transparent, var(--green) 35%, var(--accent) 65%, transparent);
+    animation:hlDone .65s ease-out forwards;
+  }
+  @keyframes hlDone { 0% { opacity:.95; } 100% { opacity:0; } }
 
-  #badge { background:var(--red); color:#fff; border-radius:999px; padding:1px 8px; font-size:.7rem; margin-left:6px; font-weight:700; }
-  #menu-btn { display:none; background:var(--panel-2); color:var(--text); border:1px solid var(--border); border-radius:10px; padding:8px 12px; font-size:1rem; line-height:1; flex-shrink:0; cursor:pointer; }
+  #msg {
+    flex:1; min-width:0; background:transparent; border:none; color:var(--text);
+    font:inherit; font-size:16px; padding:8px 2px; outline:none;
+  }
+  #msg::placeholder { color:var(--dim); font-style:italic; }
+  #send {
+    width:40px; height:40px; border-radius:999px; border:none; flex-shrink:0;
+    background:linear-gradient(135deg, var(--accent) 0%, var(--secondary) 100%);
+    color:#0b0718; display:grid; place-items:center; cursor:pointer; font-weight:800; font-size:1rem;
+    box-shadow:0 4px 16px rgba(56,242,255,.32);
+    transition:transform .16s cubic-bezier(.22,1,.36,1), box-shadow .16s ease;
+  }
+  #send:hover { transform:scale(1.06); box-shadow:0 6px 22px rgba(255,62,165,.38); }
+  #send:active { transform:scale(.95); }
+
+  #badge { background:var(--red); color:#fff; border-radius:999px; padding:1px 7px; font-size:.68rem; margin-left:auto; font-weight:700; }
+  #menu-btn {
+    display:none; width:36px; height:36px; border-radius:10px; flex-shrink:0;
+    background:rgba(20,15,38,.8); color:var(--text); border:1px solid var(--border);
+    font-size:1.05rem; line-height:1; cursor:pointer; place-items:center;
+  }
   #scrim { display:none; }
 
-  /* Mobile / tablet */
-  @media (max-width: 768px) {
-    body { height:100dvh; }
-    #sidebar { position:fixed; top:0; left:0; bottom:0; width:min(300px, 86vw); z-index:30; transform:translateX(-106%); transition:transform .26s cubic-bezier(.2,.8,.3,1); box-shadow:0 0 50px rgba(0,0,0,.6); }
+  /* Mobile & Tablet Slide-Out Glass Drawer */
+  @media (max-width: 820px) {
+    #sidebar {
+      position:fixed; top:0; left:0; bottom:0; width:min(300px, 84vw); z-index:40;
+      transform:translateX(-105%); transition:transform .28s cubic-bezier(.22,1,.36,1);
+      box-shadow:0 0 60px rgba(0,0,0,.72);
+    }
     #sidebar.open { transform:translateX(0); }
-    #scrim.show { display:block; position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:25; backdrop-filter:blur(2px); }
-    #main { width:100%; min-width:0; }
-    #statusbar { padding:8px 12px; gap:6px; }
-    #statusbar .pill { font-size:.66rem; padding:4px 10px; }
-    #menu-btn { display:inline-block; }
-    #chat { padding:14px 12px; gap:12px; }
-    .msg, .approval { max-width:94%; font-size:.88rem; }
-    #inputbar { padding:10px; gap:8px; padding-bottom:max(10px, env(safe-area-inset-bottom)); }
-    #msg { padding:12px 12px; font-size:16px; }
-    #send { padding:12px 18px; }
-    #chat, #sessions { overscroll-behavior:contain; }
+    #scrim.show {
+      display:block; position:fixed; inset:0; z-index:30;
+      background:rgba(4,2,14,.58); backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px);
+    }
+    #menu-btn { display:grid; }
+    #statusbar { padding:calc(8px + env(safe-area-inset-top)) 12px 8px; }
+    #chat { padding:16px 12px 14px; }
+    .msg.user { max-width:88%; }
+    #inputwrap { padding:8px 10px calc(10px + env(safe-area-inset-bottom)); }
   }
-  @media (max-width: 720px) {
-    body { flex-direction:column; height:100dvh; -webkit-tap-highlight-color:transparent; }
-    #sidebar { width:100%; flex-direction:row; align-items:center; border-right:none; border-bottom:1px solid var(--border-soft); flex-shrink:0; position:static; transform:none; box-shadow:none; z-index:1; }
-    #sidebar.open { transform:none; }
-    #sidebar h1 { padding:10px 12px; border-bottom:none; border-right:1px solid var(--border-soft); white-space:nowrap; font-size:.95rem; margin:0; flex-shrink:0; }
-    #new-session { margin:8px 8px 8px 0; padding:10px 12px; font-size:.8rem; white-space:nowrap; flex-shrink:0; }
-    #sessions { display:flex; flex-direction:row; overflow-x:auto; overflow-y:hidden; flex:1; min-width:0; -webkit-overflow-scrolling:touch; padding:0; }
-    .session { border-bottom:none; border-right:1px solid var(--border-soft); padding:12px; white-space:nowrap; font-size:.8rem; margin-bottom:0; border-radius:0; }
-    .session.active { box-shadow:inset 0 -3px 0 var(--accent); }
-    #sidebar .footer { display:none; }
-    #main { flex:1; min-height:0; }
-    #statusbar { padding:6px 10px; gap:6px; flex-wrap:wrap; }
-    .pill { font-size:.6rem; padding:3px 8px; }
-    #chat { padding:12px 10px; gap:10px; }
-    .msg { max-width:94%; font-size:.9rem; }
-    .approval { max-width:94%; }
-    #inputbar { padding:8px; gap:6px; padding-bottom:calc(8px + env(safe-area-inset-bottom)); }
-    #msg { font-size:16px; padding:12px; }
-    #send { padding:12px 18px; font-size:.95rem; }
-    #chat, #sessions { overscroll-behavior:contain; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation:none !important; transition-duration:.01ms !important; }
   }
 </style>
 </head>
 <body>
 <div id="scrim"></div>
-<div id="sidebar">
-  <h1><span class="dot"></span>Modesty <span id="badge" style="display:none">0</span></h1>
+<aside id="sidebar">
+  <h1>
+    <span class="brand-emblem">
+      <svg viewBox="0 0 256 256" width="20" height="20" fill="none" aria-hidden="true">
+        <path d="M 106 85 L 101 55 L 117 69 L 128 45 L 139 69 L 155 55 L 150 85 Q 128 90 106 85 Z" stroke="#ffd25a" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z" stroke="#3af3ff" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="104" cy="152" r="11" fill="#d7fdff"/><circle cx="152" cy="152" r="11" fill="#d7fdff"/>
+        <path d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z" fill="#ff3ea5"/>
+      </svg>
+    </span>
+    <span class="brand-word">Modesty</span>
+    <span class="dot"></span>
+    <span id="badge" style="display:none">0</span>
+  </h1>
   <button id="new-session">+ New Session</button>
   <div id="sessions"></div>
   <div class="footer"><div id="rsi">RSI: loading…</div></div>
-</div>
-<div id="main">
-  <div id="statusbar">
-    <button id="menu-btn" title="Sessions">☰</button>
+</aside>
+<main id="main">
+  <header id="statusbar">
+    <button id="menu-btn" title="Sessions" aria-label="Sessions">☰</button>
     <span class="pill ok" id="basalt-pill"><span class="dot"></span>Basalt: …</span>
     <span class="pill" id="vram-pill">VRAM: …</span>
     <span class="pill" id="temp-pill">Temp: …</span>
+  </header>
+  <div id="chat"><div class="chat-inner" id="chat-inner"></div></div>
+  <div id="inputwrap">
+    <div id="inputbar">
+      <div id="hairline" aria-hidden="true"></div>
+      <input id="msg" placeholder="ask modesty anything…" autocomplete="off"/>
+      <button id="send" title="Send" aria-label="Send">↑</button>
+    </div>
   </div>
-  <div id="chat"></div>
-  <div id="inputbar">
-    <input id="msg" placeholder="Message Modesty…" autocomplete="off"/>
-    <button id="send">Send</button>
-  </div>
-</div>
+</main>
 <script>
 const $ = s => document.querySelector(s);
 let currentSession = null;
 const API_PREFIX = location.pathname.startsWith('/modesty') ? '/modesty' : '';
+
+const EMPTY_HTML = `<div class="empty-hint">
+  <div class="empty-emblem">
+    <svg viewBox="0 0 256 256" width="42" height="42" fill="none" aria-hidden="true">
+      <path d="M 106 85 L 101 55 L 117 69 L 128 45 L 139 69 L 155 55 L 150 85 Q 128 90 106 85 Z" stroke="#ffd25a" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z" stroke="#3af3ff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="104" cy="152" r="10.5" fill="#d7fdff"/><circle cx="152" cy="152" r="10.5" fill="#d7fdff"/>
+      <path d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z" fill="#ff3ea5"/>
+    </svg>
+  </div>
+  <div class="empty-title">modesty</div>
+  <div class="synth-horizon"><span>◈</span></div>
+  <div class="empty-sub">say anything to begin</div>
+</div>`;
+
+function esc(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function renderMd(raw) {
+  if (!raw) return '';
+  const blocks = [];
+  let text = String(raw).replace(/\r\n/g, '\n');
+  text = text.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const id = blocks.length;
+    blocks.push(`<pre><code>${esc(code)}</code></pre>`);
+    return `\u0000B${id}\u0000`;
+  });
+  const openFence = text.match(/```([a-zA-Z0-9_+-]*)\n([\s\S]*)$/);
+  if (openFence) {
+    const id = blocks.length;
+    blocks.push(`<pre><code>${esc(openFence[2])}</code></pre>`);
+    text = text.slice(0, openFence.index) + `\u0000B${id}\u0000`;
+  }
+  const inline = s => esc(s)
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+
+  const out = [];
+  let inUl = false;
+  for (const line of text.split('\n')) {
+    const t = line.trim();
+    const bm = t.match(/^\u0000B(\d+)\u0000$/);
+    if (bm) {
+      if (inUl) { out.push('</ul>'); inUl = false; }
+      out.push(blocks[Number(bm[1])]);
+      continue;
+    }
+    if (!t) {
+      if (inUl) { out.push('</ul>'); inUl = false; }
+      continue;
+    }
+    const hm = t.match(/^(#{1,3})\s+(.+)$/);
+    if (hm) {
+      if (inUl) { out.push('</ul>'); inUl = false; }
+      out.push(`<h${hm[1].length}>${inline(hm[2])}</h${hm[1].length}>`);
+      continue;
+    }
+    if (t.startsWith('> ')) {
+      if (inUl) { out.push('</ul>'); inUl = false; }
+      out.push(`<blockquote>${inline(t.slice(2))}</blockquote>`);
+      continue;
+    }
+    const lm = t.match(/^[-*•]\s+(.+)$/);
+    if (lm) {
+      if (!inUl) { out.push('<ul>'); inUl = true; }
+      out.push(`<li>${inline(lm[1])}</li>`);
+      continue;
+    }
+    if (inUl) { out.push('</ul>'); inUl = false; }
+    out.push(`<p>${inline(line)}</p>`);
+  }
+  if (inUl) out.push('</ul>');
+  return out.join('');
+}
+
+function decorateInkTip(bodyEl, cooling) {
+  const walker = document.createTreeWalker(bodyEl, NodeFilter.SHOW_TEXT);
+  let lastInline = null, lastAny = null, n;
+  while ((n = walker.nextNode())) {
+    if (!n.nodeValue || !n.nodeValue.trim()) continue;
+    lastAny = n;
+    if (n.parentElement && !n.parentElement.closest('pre, code, button, script, style')) lastInline = n;
+  }
+  if (lastInline && lastInline === lastAny) {
+    const v = lastInline.nodeValue;
+    const take = Math.min(28, v.length), split = v.length - take;
+    const frag = document.createDocumentFragment();
+    if (split > 0) frag.appendChild(document.createTextNode(v.slice(0, split)));
+    const wake = document.createElement('span');
+    wake.className = cooling ? 'ink-wake cooling' : 'ink-wake';
+    wake.textContent = v.slice(split);
+    frag.appendChild(wake);
+    if (!cooling) {
+      const cur = document.createElement('span'); cur.className = 'ink-cursor';
+      frag.appendChild(cur);
+    }
+    lastInline.parentNode.replaceChild(frag, lastInline);
+  } else if (!cooling && lastAny && lastAny.parentElement) {
+    const cur = document.createElement('span'); cur.className = 'ink-cursor';
+    lastAny.parentElement.appendChild(cur);
+  }
+}
+
+let hlTimers = {};
+function fireHairline(cls, ms, rx) {
+  const hl = $('#hairline'); if (!hl) return;
+  if (rx != null) hl.style.setProperty('--rx', rx + '%');
+  hl.classList.remove(cls); void hl.offsetWidth; hl.classList.add(cls);
+  clearTimeout(hlTimers[cls]);
+  hlTimers[cls] = setTimeout(() => hl.classList.remove(cls), ms);
+}
+
+function scrollChat(force) {
+  const sc = $('#chat'); if (!sc) return;
+  const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+  if (force || dist < 140) sc.scrollTop = sc.scrollHeight;
+}
+
+function showEmpty() {
+  const inner = $('#chat-inner');
+  if (inner && !inner.querySelector('.msg')) inner.innerHTML = EMPTY_HTML;
+}
 
 function toggleSidebar(force) {
   const sb = $('#sidebar'), scrim = $('#scrim');
@@ -254,9 +581,11 @@ async function pollStatus() {
   try {
     const r = await fetch(API_PREFIX + '/api/status'); const d = await r.json();
     const b = d.basalt || {};
-    $('#basalt-pill').textContent = 'model: ' + (b.model || 'unknown');
-    $('#vram-pill').textContent = 'VRAM: ' + (b.vram_used_mib ?? '?') + '/' + (b.vram_total_mib ?? '?') + ' MiB';
-    $('#temp-pill').textContent = 'Temp: ' + (b.temp_c ?? '?') + ' °C';
+    $('#basalt-pill').innerHTML = '<span class="dot"></span>' + esc(b.model || 'Basalt');
+    const used = b.vram_used_mib != null ? (b.vram_used_mib / 1024).toFixed(1) : '?';
+    const tot = b.vram_total_mib != null ? (b.vram_total_mib / 1024).toFixed(0) : '?';
+    $('#vram-pill').textContent = `${used}/${tot}G`;
+    $('#temp-pill').textContent = (b.temp_c != null ? Math.round(b.temp_c) : '?') + '°C';
     const n = d.pending_approvals || 0;
     const badge = $('#badge');
     badge.style.display = n ? 'inline' : 'none'; badge.textContent = n;
@@ -278,46 +607,46 @@ async function loadSessions() {
 async function loadRsi() {
   try {
     const r = await fetch(API_PREFIX + '/api/rsi'); const d = await r.json();
-    $('#rsi').textContent = `RSI: ${d.total_turns || 0} turns · ${d.total_tir_hops || 0} TIR hops · ${(d.median_decode_tok_s || 0).toFixed(0)} tok/s`;
+    $('#rsi').textContent = `${d.total_turns || 0} turns · ${d.total_tir_hops || 0} TIR · ${(d.median_decode_tok_s || 0).toFixed(0)} t/s`;
   } catch(e) { $('#rsi').textContent = 'RSI: n/a'; }
 }
 async function refresh() { await loadSessions(); await loadRsi(); }
 $('#new-session').onclick = async () => {
   const r = await fetch(API_PREFIX + '/api/sessions', {method:'POST'}); const d = await r.json();
-  currentSession = d.id; $('#chat').innerHTML = ''; toggleSidebar(false); await refresh();
+  currentSession = d.id; $('#chat-inner').innerHTML = ''; showEmpty(); toggleSidebar(false); await refresh();
 };
 async function selectSession(id) {
   currentSession = id; toggleSidebar(false); await refresh();
   const r = await fetch(API_PREFIX + '/api/sessions/' + id + '/messages'); const msgs = await r.json();
-  const chat = $('#chat'); chat.innerHTML = '';
+  const inner = $('#chat-inner'); inner.innerHTML = '';
   for (const m of msgs) {
     if (m.role === 'system' || m.role === 'tool') continue;
     const body = (m.content || '').trim();
     const reasoning = (m.reasoning_content || '').trim();
     if (m.role === 'assistant' && !body && !reasoning) continue;
-    addMessage(m.role, m.content || '', m.role === 'user');
+    addMessage(m.role, m.content || '', m.role === 'user', false);
   }
-  if (!chat.querySelector('.msg')) {
-    const empty = document.createElement('div');
-    empty.className = 'empty-hint';
-    empty.innerHTML = '<div style="font-size:2rem;margin-bottom:8px">✦</div>No messages yet.<br/>Type below to start a conversation.';
-    chat.appendChild(empty);
-  }
+  showEmpty();
+  scrollChat(true);
 }
-function addMessage(role, content, isUser) {
-  const chat = $('#chat');
+function addMessage(role, content, isUser, animate) {
+  const inner = $('#chat-inner');
+  inner.querySelector('.empty-hint')?.remove();
   const div = document.createElement('div');
-  div.className = 'msg ' + (isUser ? 'user' : 'assistant');
+  div.className = 'msg ' + (isUser ? 'user' : 'assistant') + (animate ? ' entering' : '');
   const meta = document.createElement('div'); meta.className = 'meta';
-  const body = document.createElement('div'); body.className = 'body'; body.textContent = content;
+  const body = document.createElement('div'); body.className = 'body';
+  if (isUser) body.textContent = content;
+  else body.innerHTML = renderMd(content);
   div.appendChild(meta); div.appendChild(body);
-  chat.appendChild(div); chat.scrollTop = chat.scrollHeight;
+  inner.appendChild(div);
+  scrollChat(animate || isUser);
+  if (animate) setTimeout(() => div.classList.remove('entering'), 600);
   return div;
 }
 function addTirPill(parent, ev) {
-  const p = document.createElement('span');
-  p.className = 'tir-pill';
-  const ms = ev.latency_ms != null ? ' (' + Number(ev.latency_ms).toFixed(1) + 'ms)' : '';
+  const p = document.createElement('span'); p.className = 'tir-pill';
+  const ms = ev.latency_ms != null ? ' ' + Number(ev.latency_ms).toFixed(0) + 'ms' : '';
   p.textContent = '⚡ ' + (ev.tool || 'tool') + ms;
   p.title = ev.summary || '';
   parent.querySelector('.meta').appendChild(p);
@@ -329,26 +658,27 @@ function addBadge(parent, kind, text) {
   parent.querySelector('.meta').appendChild(b);
 }
 function addApproval(ap) {
-  const chat = $('#chat');
-  const card = document.createElement('div');
-  card.className = 'approval';
+  const inner = $('#chat-inner');
+  const card = document.createElement('div'); card.className = 'approval';
   const title = document.createElement('strong');
-  title.textContent = 'Approval required (' + (ap.risk || 'medium') + ')';
+  title.textContent = 'Approval required · ' + (ap.risk || 'medium');
   const desc = document.createElement('div');
+  desc.style.marginTop = '4px';
   desc.textContent = ap.summary || (ap.request && ap.request.kind) || 'effect';
   card.appendChild(title); card.appendChild(desc);
   const row = document.createElement('div'); row.className = 'row';
   const ok = document.createElement('button'); ok.className = 'approve'; ok.textContent = 'Approve';
   const no = document.createElement('button'); no.className = 'deny'; no.textContent = 'Deny';
   const decide = async (approve) => {
+    ok.disabled = no.disabled = true;
     const r = await fetch(API_PREFIX + '/api/approvals/' + ap.id + '/decide', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({approve})});
     const out = await r.json();
-    card.textContent = (approve ? '✅ Approved: ' : '❌ Denied: ') + (out.output || out.status || '');
+    card.textContent = (approve ? '✓ Approved: ' : '✗ Denied: ') + (out.output || out.status || '');
     refresh(); pollStatus();
   };
   ok.onclick = () => decide(true); no.onclick = () => decide(false);
   row.appendChild(ok); row.appendChild(no); card.appendChild(row);
-  chat.appendChild(card); chat.scrollTop = chat.scrollHeight;
+  inner.appendChild(card); scrollChat(true);
 }
 function addFeedback(parent, sessionId) {
   const row = document.createElement('div'); row.className = 'feedback';
@@ -363,60 +693,104 @@ async function sendFeedback(sessionId, fb) {
   await fetch(API_PREFIX + '/api/rsi/feedback', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id: sessionId, feedback: fb})});
   loadRsi();
 }
+
 async function send() {
   const input = $('#msg'); const text = input.value.trim(); if (!text) return;
   input.value = '';
-  document.querySelector('#chat .empty-hint')?.remove();
-  addMessage('user', text, true);
-  const chat = $('#chat');
-  const assistantDiv = addMessage('assistant', '', false);
+  fireHairline('sweep', 500);
+  document.body.classList.add('busy');
+  addMessage('user', text, true, true);
+
+  const assistantDiv = addMessage('assistant', '', false, false);
   const body = assistantDiv.querySelector('.body');
   assistantDiv.classList.add('thinking');
-  body.textContent = 'Thinking';
-  chat.scrollTop = chat.scrollHeight;
-  const ensureAssistant = () => assistantDiv;
+  body.innerHTML = '<span class="think-orb"></span><span class="think-whisper">thinking…</span>';
+  scrollChat(true);
+
+  let rawText = '', rawReason = '';
+  let revealedPos = 0, revealVel = 60, lastTs = performance.now(), lastLen = 0, raf = null;
+  let streamDone = false, onDoneReveal = null;
+
+  const updateWhisper = () => {
+    if (!assistantDiv.classList.contains('thinking')) return;
+    const lines = rawReason.split('\n');
+    let tail = 'thinking…';
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const s = lines[i].trim();
+      if (s) { tail = s.length > 52 ? '…' + s.slice(-52) : s; break; }
+    }
+    const w = body.querySelector('.think-whisper');
+    if (w) w.textContent = tail;
+  };
+
+  const paintFrame = (live, cooling) => {
+    const slice = live ? rawText.slice(0, Math.min(rawText.length, Math.floor(revealedPos))) : rawText;
+    if (!slice) return;
+    body.innerHTML = renderMd(slice);
+    decorateInkTip(body, cooling);
+    scrollChat(false);
+  };
+
+  const stepInk = (ts) => {
+    raf = null;
+    const dt = Math.min(0.05, Math.max(0.008, (ts - lastTs) / 1000));
+    lastTs = ts;
+    const total = rawText.length;
+    if (revealedPos < total) {
+      const backlog = total - revealedPos;
+      const target = Math.max(58, backlog * (streamDone ? 18 : 11.5));
+      revealVel += (target - revealVel) * (1 - Math.exp(-dt * 14));
+      revealedPos = Math.min(total, revealedPos + Math.max(1, revealVel * dt));
+      const cur = Math.floor(revealedPos);
+      if (cur !== lastLen) { lastLen = cur; paintFrame(true, false); }
+      if (revealedPos < total) { raf = requestAnimationFrame(stepInk); return; }
+    }
+    if (streamDone && onDoneReveal) { const cb = onDoneReveal; onDoneReveal = null; cb(); }
+  };
+
+  const scheduleInk = () => {
+    if (!raf) { lastTs = performance.now(); raf = requestAnimationFrame(stepInk); }
+  };
+
   const clearThinking = () => assistantDiv.classList.remove('thinking');
   const handleEvent = (ev) => {
     const kind = ev.event || ev.type;
     if (kind === 'content_delta') {
-      // first real content: drop the thinking state and placeholder
-      if (assistantDiv.classList.contains('thinking')) {
-        clearThinking();
-        body.textContent = '';
-      }
-      body.textContent += ev.text || '';
-      chat.scrollTop = chat.scrollHeight;
+      if (assistantDiv.classList.contains('thinking')) { clearThinking(); body.innerHTML = ''; }
+      rawText += ev.text || '';
+      scheduleInk();
     } else if (kind === 'reasoning_delta') {
-      // keep the thinking hint, show a live "thinking" state
-      if (!assistantDiv.classList.contains('thinking')) assistantDiv.classList.add('thinking');
+      rawReason += ev.text || '';
+      if (!rawText) updateWhisper();
     } else if (kind === 'tir_hop') {
-      addTirPill(ensureAssistant(), ev);
+      addTirPill(assistantDiv, ev);
     } else if (kind === 'kv_rollback') {
-      addBadge(ensureAssistant(), 'rollback', '↩ KV rollback -' + (ev.tokens_reclaimed || 0) + ' tok');
+      addBadge(assistantDiv, 'rollback', '↩ KV -' + (ev.tokens_reclaimed || 0) + 't');
     } else if (kind === 'kv_fold') {
-      addBadge(ensureAssistant(), 'fold', '⤓ KV fold -' + (ev.tokens_saved || 0) + ' tok');
+      addBadge(assistantDiv, 'fold', '⤓ fold -' + (ev.tokens_saved || 0) + 't');
     } else if (kind === 'tool_call_pending' && ev.approval) {
-      addApproval(ev.approval);
-      pollStatus();
+      addApproval(ev.approval); pollStatus();
     } else if (kind === 'tool_executed' && ev.outcome) {
-      addBadge(ensureAssistant(), 'fold', '🔧 ' + ev.tool + ': ' + ev.outcome.status);
+      addBadge(assistantDiv, 'fold', (ev.outcome.ok ? '✓ ' : '✗ ') + ev.tool);
     } else if (kind === 'error') {
       clearThinking();
-      if (body.textContent !== 'Thinking') body.textContent += '\n[Error] ' + (ev.message || 'unknown');
-      else body.textContent = '[Error] ' + (ev.message || 'unknown');
+      rawText += (rawText ? '\n\n' : '') + '> **Error:** ' + (ev.message || 'unknown');
+      revealedPos = rawText.length; lastLen = rawText.length; paintFrame(false, false);
     } else if (kind === 'done') {
       clearThinking();
       if (ev.trace && ev.trace.session_id) currentSession = ev.trace.session_id;
-      if (assistantDiv && currentSession) addFeedback(assistantDiv, currentSession);
+      if (currentSession) addFeedback(assistantDiv, currentSession);
       refresh(); pollStatus();
     }
   };
+
   const parseChunk = (chunk) => {
     const line = chunk.split('\n').find(l => l.startsWith('data:'));
     if (!line) return;
     let ev; try { ev = JSON.parse(line.slice(5).trim()); } catch(e) { return; }
     handleEvent(ev);
   };
+
   try {
     const res = await fetch(API_PREFIX + '/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id: currentSession, message: text})});
     if (!res.ok) {
@@ -425,11 +799,7 @@ async function send() {
       body.textContent = '[Error] HTTP ' + res.status + (t ? ': ' + t.slice(0, 200) : '');
       return;
     }
-    if (!res.body) {
-      clearThinking();
-      body.textContent = '[Error] No response stream from server.';
-      return;
-    }
+    if (!res.body) { clearThinking(); body.textContent = '[Error] No response stream.'; return; }
     const reader = res.body.getReader(); const dec = new TextDecoder();
     let buf = '';
     while (true) {
@@ -438,23 +808,41 @@ async function send() {
       const parts = buf.split('\n\n'); buf = parts.pop() || '';
       for (const p of parts) parseChunk(p);
     }
-    // flush the trailing partial buffer so a final `done` is never dropped
     if (buf.trim()) parseChunk(buf);
-    clearThinking();
-    if (!body.textContent || body.textContent === 'Thinking') {
+    streamDone = true;
+    if (rawText) {
+      if (revealedPos < rawText.length && rawText.length - revealedPos <= 160) {
+        await new Promise(r => { onDoneReveal = r; scheduleInk(); });
+      }
+      if (raf) { cancelAnimationFrame(raf); raf = null; }
+      revealedPos = rawText.length; lastLen = rawText.length;
+      paintFrame(false, true);
+    } else {
+      clearThinking();
       body.textContent = '(no response)';
     }
+    fireHairline('done', 660);
   } catch (e) {
     clearThinking();
     body.textContent = '[Error] ' + (e && e.message ? e.message : 'request failed');
+  } finally {
+    if (raf) cancelAnimationFrame(raf);
+    document.body.classList.remove('busy');
   }
 }
+
 $('#send').onclick = send;
+$('#msg').addEventListener('input', e => {
+  const el = e.target;
+  const pct = Math.max(6, Math.min(94, ((el.selectionStart || 0) / Math.max(22, (el.clientWidth || 300) / 8.5)) * 100));
+  fireHairline('ripple', 440, pct.toFixed(1));
+});
 $('#msg').addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+showEmpty();
 refresh();
 </script>
 </body>
-</html>"#;
+</html>"##;
 
 #[derive(Debug, Deserialize)]
 struct ChatRequest {
@@ -578,11 +966,19 @@ async fn api_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     let auto_approve = rt.effects.is_auto_approve();
     let active_model = rt.active_model().await;
     let thinking_level = rt.active_thinking_level().await;
+    let active_scope = rt.active_scope_name(None).await;
+    let open_sentinel_cases = rt
+        .list_sentinel_cases(Some("open"))
+        .await
+        .map(|v| v.len())
+        .unwrap_or(0);
     Json(json!({
         "basalt": basalt,
         "active_model": active_model,
         "thinking_level": thinking_level,
+        "active_scope": active_scope,
         "pending_approvals": pending,
+        "open_sentinel_cases": open_sentinel_cases,
         "plugins": plugins,
         "auto_approve": auto_approve,
         "persona": rt.config.persona,
@@ -1843,19 +2239,998 @@ pub async fn autostart_configured_gateways(runtime: Arc<ModestyRuntime>) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Five-Pillar Sovereign Studio APIs (Scopes, Audit Verify, Speculate,
+// Melange Proxy, Ambient Sentinels, Morning Desk, Proposals, Static Modules)
+// ---------------------------------------------------------------------------
+
+const MELANGE_OFFLINE_REASON: &str =
+    "Melange service (:8798) is not running. Start it with: python3 -m living_replay.service.melange_service";
+
+fn melange_base_url() -> String {
+    std::env::var("MODESTY_MELANGE_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:8798".to_string())
+}
+
+fn melange_http() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_millis(800))
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+fn melange_offline_response() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "online": false,
+            "locked_reason": MELANGE_OFFLINE_REASON,
+        })),
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct ScopeQuery {
+    session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SetScopeReq {
+    scope: Option<String>,
+    session_id: Option<String>,
+}
+
+async fn api_scopes(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Query(q): Query<ScopeQuery>,
+) -> Json<Value> {
+    let file = rt.scopes();
+    let active = rt.active_scope_name(q.session_id.as_deref()).await;
+    let active_def = active
+        .as_deref()
+        .and_then(|name| file.get(name).cloned())
+        .or_else(|| file.get("default").cloned());
+    Json(json!({
+        "active": active.unwrap_or_else(|| "default".to_string()),
+        "active_definition": active_def,
+        "scopes": file.list(),
+    }))
+}
+
+async fn api_set_scope_active(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(req): Json<SetScopeReq>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let resolved = rt
+        .set_active_scope(req.scope.as_deref(), req.session_id.as_deref())
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let active_name = resolved
+        .as_ref()
+        .map(|d| d.name.clone())
+        .unwrap_or_else(|| "default".to_string());
+    let def = resolved.or_else(|| rt.scopes().get("default").cloned());
+    Ok(Json(json!({
+        "ok": true,
+        "active": active_name,
+        "active_definition": def,
+    })))
+}
+
+async fn api_audit_verify(
+    State(rt): State<Arc<ModestyRuntime>>,
+) -> Result<Json<AuditVerifyReport>, (StatusCode, String)> {
+    let report = rt
+        .effects
+        .audit_verify()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(report))
+}
+
+#[derive(Debug, Deserialize)]
+struct SpeculateReq {
+    session_id: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    k: Option<usize>,
+}
+
+async fn api_speculate(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(req): Json<SpeculateReq>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    let prompt_text = req
+        .message
+        .or(req.prompt)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let k = req.k.unwrap_or(4);
+    let sid = req.session_id.filter(|s| !s.trim().is_empty());
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<SpeculateEvent>();
+    let rt_clone = rt.clone();
+
+    tokio::spawn(async move {
+        if prompt_text.is_empty() {
+            let err_lane = modesty_core::SpeculateLaneResult {
+                lane: 0,
+                label: "Ghost A".to_string(),
+                temperature: 0.0,
+                status: "error".to_string(),
+                verified_pass: false,
+                score: -1000.0,
+                tir_hops: 0,
+                tir_errors: 1,
+                decode_tok_s: 0.0,
+                elapsed_ms: 0,
+                content: String::new(),
+                reasoning: String::new(),
+                diff_preview: None,
+                reason: "prompt is empty".to_string(),
+            };
+            let _ = tx.send(SpeculateEvent::SpeculateDone {
+                winner_lane: 0,
+                winner: err_lane.clone(),
+                lanes: vec![err_lane],
+                elapsed_ms: 0,
+            });
+            return;
+        }
+        let _ = rt_clone
+            .speculate_k_branches(sid.as_deref(), &prompt_text, k, tx)
+            .await;
+    });
+
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|ev| {
+            let ev_name = match &ev {
+                SpeculateEvent::LaneStart { .. } => "lane_start",
+                SpeculateEvent::LaneUpdate { .. } => "lane_update",
+                SpeculateEvent::SpeculateDone { .. } => "speculate_done",
+            };
+            let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+            (Ok(Event::default().event(ev_name).data(data)), rx)
+        })
+    });
+    Sse::new(stream)
+}
+
+// --- Melange thin proxy (:8798) ---
+
+#[derive(Debug, Deserialize, Default)]
+struct MelangeQuery {
+    store: Option<String>,
+    branch: Option<String>,
+    step: Option<usize>,
+    row: Option<usize>,
+    col: Option<usize>,
+    meta: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MelangeTryDifferentlyReq {
+    store: Option<String>,
+    branch: Option<String>,
+    step: Option<usize>,
+    #[serde(default)]
+    note: String,
+    #[serde(default)]
+    new_branch: Option<String>,
+    #[serde(default)]
+    clamp: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MelangeNoteReq {
+    store: Option<String>,
+    branch: Option<String>,
+    step: Option<usize>,
+    text: String,
+}
+
+async fn resolve_melange_target(
+    base: &str,
+    store_opt: Option<&str>,
+    branch_opt: Option<&str>,
+) -> Result<Option<(String, String)>, ()> {
+    let s = store_opt.map(str::trim).filter(|v| !v.is_empty());
+    let b = branch_opt.map(str::trim).filter(|v| !v.is_empty());
+    if let (Some(sid), Some(br)) = (s, b) {
+        return Ok(Some((sid.to_string(), br.to_string())));
+    }
+    let resp = melange_http()
+        .get(format!("{base}/api/stores"))
+        .send()
+        .await
+        .map_err(|_| ())?;
+    let stores: Value = resp.json().await.map_err(|_| ())?;
+    let arr = stores.as_array().cloned().unwrap_or_default();
+    let chosen_store = if let Some(sid) = s {
+        arr.into_iter().find(|it| it["id"].as_str() == Some(sid))
+    } else {
+        arr.into_iter().next()
+    };
+    let Some(st) = chosen_store else {
+        return Ok(None);
+    };
+    let sid = st["id"].as_str().unwrap_or("").to_string();
+    if sid.is_empty() {
+        return Ok(None);
+    }
+    let br = if let Some(br_name) = b {
+        br_name.to_string()
+    } else {
+        st["branches"]
+            .as_array()
+            .and_then(|bs| bs.first())
+            .and_then(|v| v["name"].as_str())
+            .unwrap_or("main")
+            .to_string()
+    };
+    Ok(Some((sid, br)))
+}
+
+async fn forward_melange_response(resp: reqwest::Response) -> (StatusCode, Json<Value>) {
+    let status = resp.status();
+    let ctype = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/json")
+        .to_string();
+    if ctype.starts_with("image/") {
+        use base64::Engine;
+        let step_hdr = resp
+            .headers()
+            .get("x-melange-step")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<usize>().ok());
+        let steps_hdr = resp
+            .headers()
+            .get("x-melange-steps")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<usize>().ok());
+        return match resp.bytes().await {
+            Ok(bytes) => {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "online": true,
+                        "kind": "video",
+                        "step": step_hdr,
+                        "of": steps_hdr,
+                        "image_data_url": format!("data:{ctype};base64,{b64}"),
+                    })),
+                )
+            }
+            Err(e) => (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "online": true,
+                    "error": format!("failed to read Melange image frame: {e}"),
+                })),
+            ),
+        };
+    }
+    let body_text = resp.text().await.unwrap_or_default();
+    let parsed: Value = serde_json::from_str(&body_text).unwrap_or_else(|_| json!({ "raw": body_text }));
+    if status == StatusCode::FORBIDDEN {
+        let msg = parsed
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("This recording does not support that operation.")
+            .to_string();
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "online": true,
+                "locked": true,
+                "locked_reason": msg,
+                "error": msg,
+            })),
+        );
+    }
+    let mut out = match parsed {
+        Value::Object(map) => {
+            let mut m = map;
+            m.insert("online".to_string(), json!(true));
+            Value::Object(m)
+        }
+        other => json!({ "online": true, "data": other }),
+    };
+    if !status.is_success() && out.get("error").is_none() {
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("error".to_string(), json!(format!("Melange HTTP {}", status)));
+        }
+    }
+    let ax_status = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::OK);
+    (ax_status, Json(out))
+}
+
+async fn api_melange_status() -> (StatusCode, Json<Value>) {
+    let base = melange_base_url();
+    let health_resp = match melange_http().get(format!("{base}/api/health")).send().await {
+        Ok(r) if r.status().is_success() => r,
+        _ => return melange_offline_response(),
+    };
+    let health: Value = health_resp.json().await.unwrap_or_else(|_| json!({"ok": true}));
+    let stores: Value = match melange_http().get(format!("{base}/api/stores")).send().await {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_else(|_| json!([])),
+        _ => json!([]),
+    };
+    (
+        StatusCode::OK,
+        Json(json!({
+            "online": true,
+            "url": base,
+            "health": health,
+            "stores": stores,
+        })),
+    )
+}
+
+async fn api_melange_recordings(Query(q): Query<MelangeQuery>) -> (StatusCode, Json<Value>) {
+    let base = melange_base_url();
+    let resp = match melange_http().get(format!("{base}/api/stores")).send().await {
+        Ok(r) => r,
+        Err(_) => return melange_offline_response(),
+    };
+    if !resp.status().is_success() {
+        return forward_melange_response(resp).await;
+    }
+    let stores: Value = resp.json().await.unwrap_or_else(|_| json!([]));
+    let mut detail: Option<Value> = None;
+    if let Ok(Some((sid, br))) =
+        resolve_melange_target(&base, q.store.as_deref(), q.branch.as_deref()).await
+    {
+        if let Ok(dr) = melange_http()
+            .get(format!("{base}/api/store/{sid}/branch/{br}"))
+            .send()
+            .await
+        {
+            if dr.status().is_success() {
+                detail = dr.json::<Value>().await.ok();
+            }
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "online": true,
+            "recordings": stores,
+            "detail": detail,
+        })),
+    )
+}
+
+async fn api_melange_step(Query(q): Query<MelangeQuery>) -> (StatusCode, Json<Value>) {
+    let base = melange_base_url();
+    let target = match resolve_melange_target(&base, q.store.as_deref(), q.branch.as_deref()).await {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "online": true,
+                    "locked_reason": "No recordings found in Melange service.",
+                })),
+            );
+        }
+        Err(_) => return melange_offline_response(),
+    };
+    let step = q.step.unwrap_or(1).max(1);
+    let mut url = format!("{base}/api/store/{}/branch/{}/step/{step}", target.0, target.1);
+    if let Some(m) = q.meta.as_deref().filter(|s| !s.is_empty()) {
+        url.push_str(&format!("?meta={m}"));
+    }
+    match melange_http().get(&url).send().await {
+        Ok(resp) => forward_melange_response(resp).await,
+        Err(_) => melange_offline_response(),
+    }
+}
+
+async fn api_melange_try_differently(
+    Json(req): Json<MelangeTryDifferentlyReq>,
+) -> (StatusCode, Json<Value>) {
+    let base = melange_base_url();
+    let target = match resolve_melange_target(&base, req.store.as_deref(), req.branch.as_deref()).await {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "online": true,
+                    "locked_reason": "No recordings found in Melange service.",
+                })),
+            );
+        }
+        Err(_) => return melange_offline_response(),
+    };
+    let mut body = json!({ "note": req.note });
+    if let Some(s) = req.step {
+        body["step"] = json!(s);
+    }
+    if let Some(nb) = req.new_branch.filter(|s| !s.trim().is_empty()) {
+        body["branch"] = json!(nb);
+    }
+    if let Some(clamp) = req.clamp {
+        body["clamp"] = clamp;
+    }
+    match melange_http()
+        .post(format!("{base}/api/store/{}/branch/{}/fork", target.0, target.1))
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(resp) => forward_melange_response(resp).await,
+        Err(_) => melange_offline_response(),
+    }
+}
+
+async fn api_melange_note(Json(req): Json<MelangeNoteReq>) -> (StatusCode, Json<Value>) {
+    let base = melange_base_url();
+    let target = match resolve_melange_target(&base, req.store.as_deref(), req.branch.as_deref()).await {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "online": true,
+                    "locked_reason": "No recordings found in Melange service.",
+                })),
+            );
+        }
+        Err(_) => return melange_offline_response(),
+    };
+    let body = json!({
+        "step": req.step.unwrap_or(1).max(1),
+        "text": req.text,
+    });
+    match melange_http()
+        .post(format!("{base}/api/store/{}/branch/{}/note", target.0, target.1))
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(resp) => forward_melange_response(resp).await,
+        Err(_) => melange_offline_response(),
+    }
+}
+
+async fn api_melange_where_from(Query(q): Query<MelangeQuery>) -> (StatusCode, Json<Value>) {
+    let base = melange_base_url();
+    let target = match resolve_melange_target(&base, q.store.as_deref(), q.branch.as_deref()).await {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "online": true,
+                    "locked_reason": "No recordings found in Melange service.",
+                })),
+            );
+        }
+        Err(_) => return melange_offline_response(),
+    };
+    let step = q.step.unwrap_or(1).max(1);
+    let row = q.row.unwrap_or(0);
+    let col = q.col.unwrap_or(0);
+    let url = format!(
+        "{base}/api/store/{}/branch/{}/wherefrom/{step}?row={row}&col={col}",
+        target.0, target.1
+    );
+    match melange_http().get(&url).send().await {
+        Ok(resp) => forward_melange_response(resp).await,
+        Err(_) => melange_offline_response(),
+    }
+}
+
+async fn api_melange_house_rules(Query(q): Query<MelangeQuery>) -> (StatusCode, Json<Value>) {
+    let base = melange_base_url();
+    let target = match resolve_melange_target(&base, q.store.as_deref(), q.branch.as_deref()).await {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "online": true,
+                    "house_rules": [],
+                    "locked_reason": "No recordings found in Melange service.",
+                })),
+            );
+        }
+        Err(_) => return melange_offline_response(),
+    };
+    match melange_http()
+        .get(format!("{base}/api/store/{}/branch/{}", target.0, target.1))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "online": true,
+                    "store": target.0,
+                    "branch": target.1,
+                    "house_rules": v.get("house_rules").cloned().unwrap_or_else(|| json!([])),
+                    "caps": v.get("caps").cloned().unwrap_or_else(|| json!([])),
+                    "refusals": v.get("refusals").cloned().unwrap_or_else(|| json!({})),
+                    "seal": v.get("seal").cloned().unwrap_or(Value::Null),
+                })),
+            )
+        }
+        Ok(resp) => forward_melange_response(resp).await,
+        Err(_) => melange_offline_response(),
+    }
+}
+
+async fn api_melange_verify(Query(q): Query<MelangeQuery>) -> (StatusCode, Json<Value>) {
+    let base = melange_base_url();
+    if let (Some(sid), Some(br)) = (
+        q.store.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        q.branch.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        return match melange_http()
+            .get(format!("{base}/api/store/{sid}/branch/{br}"))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+                let seal = v.get("seal").and_then(|s| s.as_bool()).unwrap_or(false);
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "online": true,
+                        "ok": seal,
+                        "store": sid,
+                        "branch": br,
+                        "seal": seal,
+                    })),
+                )
+            }
+            Ok(resp) => forward_melange_response(resp).await,
+            Err(_) => melange_offline_response(),
+        };
+    }
+    match melange_http().get(format!("{base}/api/stores")).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            let stores: Value = resp.json().await.unwrap_or_else(|_| json!([]));
+            let mut all_ok = true;
+            if let Some(arr) = stores.as_array() {
+                for st in arr {
+                    if let Some(bs) = st["branches"].as_array() {
+                        for br in bs {
+                            if br["seal"].as_bool() == Some(false) {
+                                all_ok = false;
+                            }
+                        }
+                    }
+                }
+            }
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "online": true,
+                    "ok": all_ok,
+                    "stores": stores,
+                })),
+            )
+        }
+        Ok(resp) => forward_melange_response(resp).await,
+        Err(_) => melange_offline_response(),
+    }
+}
+
+// --- Pillar 3: Ambient Sentinels ---
+
+#[derive(Debug, Deserialize)]
+struct SentinelListQuery {
+    status: Option<String>,
+}
+
+async fn api_sentinels_cases(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Query(q): Query<SentinelListQuery>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let cases = rt
+        .list_sentinel_cases(q.status.as_deref())
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let open_count = cases.iter().filter(|c| c.status == "open").count();
+    Ok(Json(json!({
+        "cases": cases,
+        "open_count": open_count,
+    })))
+}
+
+async fn api_webhook_sentinel(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(payload): Json<NewSentinelCase>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    if payload.title.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "sentinel case requires a non-empty title".into()));
+    }
+    let (case, created) = rt
+        .ingest_sentinel_case(payload)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({
+        "ok": true,
+        "created": created,
+        "case": case,
+    })))
+}
+
+async fn api_sentinels_stream(
+    State(rt): State<Arc<ModestyRuntime>>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    let rx = rt.sentinel_tx.subscribe();
+    let initial_cases: Vec<SentinelCase> = rt
+        .list_sentinel_cases(None)
+        .await
+        .unwrap_or_default();
+    let stream = futures_util::stream::unfold(
+        (Some(initial_cases), rx),
+        |(mut init, mut rx)| async move {
+            if let Some(snapshot) = init.take() {
+                let data = serde_json::to_string(&json!({
+                    "event": "snapshot",
+                    "cases": snapshot,
+                }))
+                .unwrap_or_else(|_| "{}".to_string());
+                return Some((Ok(Event::default().event("snapshot").data(data)), (None, rx)));
+            }
+            loop {
+                match rx.recv().await {
+                    Ok(case) => {
+                        let data = serde_json::to_string(&case).unwrap_or_else(|_| "{}".to_string());
+                        return Some((
+                            Ok(Event::default().event("sentinel_case").data(data)),
+                            (None, rx),
+                        ));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        },
+    );
+    Sse::new(stream).keep_alive(
+        axum::response::sse::KeepAlive::new().interval(std::time::Duration::from_secs(20)),
+    )
+}
+
+async fn api_sentinel_approve(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let case = rt
+        .resolve_sentinel_case(&id, "approved")
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "case": case })))
+}
+
+async fn api_sentinel_dismiss(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let case = rt
+        .resolve_sentinel_case(&id, "dismissed")
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "case": case })))
+}
+
+// --- Pillars 1 & 4: Morning Desk & Co-Evolution Proposals ---
+
+async fn api_morning_desk(State(rt): State<Arc<ModestyRuntime>>) -> Json<MorningDeskSnapshot> {
+    Json(rt.morning_desk_snapshot())
+}
+
+async fn api_proposals(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    let proposals = rt.morning_desk_snapshot().proposals;
+    let count = proposals.len();
+    Json(json!({
+        "proposals": proposals,
+        "count": count,
+    }))
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PromotePackReq {
+    #[serde(default)]
+    action: Option<String>,
+}
+
+async fn api_morning_desk_promote(
+    State(rt): State<Arc<ModestyRuntime>>,
+    body: Option<Json<PromotePackReq>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let data_dir = rt.data_dir_path();
+    let staged_path = data_dir.join("staged_pack.json");
+    if !staged_path.exists() {
+        return Ok(Json(json!({
+            "ok": false,
+            "validated": false,
+            "locked_reason": "No staged candidate pack found at ~/.modesty/staged_pack.json. Run a nightly sleep consolidation pass first.",
+        })));
+    }
+    let raw_text = std::fs::read_to_string(&staged_path)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let staged: Value = serde_json::from_str(&raw_text)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid staged_pack.json: {e}")))?;
+
+    let action = body
+        .and_then(|Json(r)| r.action)
+        .unwrap_or_else(|| "promote".to_string())
+        .to_ascii_lowercase();
+
+    if action == "archive" {
+        let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+        let archived = data_dir.join(format!("staged_pack.archived.{ts}.json"));
+        std::fs::rename(&staged_path, &archived)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        rt.effects.record_custom_audit(
+            "morning-desk",
+            "pack_archive",
+            "Archived staged candidate pack",
+            "approved",
+            true,
+            &archived.to_string_lossy(),
+        );
+        return Ok(Json(json!({
+            "ok": true,
+            "archived": true,
+            "archived_path": archived.to_string_lossy(),
+            "message": "Staged candidate archived cleanly.",
+        })));
+    }
+
+    // Validate multi-domain promotion gates honestly (never silently restarts Basalt).
+    let mut failed_gates: Vec<String> = Vec::new();
+    let bfcl = staged.get("bfcl_600").and_then(|v| v.as_f64());
+    let blind = staged.get("blind192").and_then(|v| v.as_f64());
+    let rep = staged.get("blind192_rep").and_then(|v| v.as_f64());
+    let swebench = staged.get("swebench").and_then(|v| v.as_f64());
+    let tir_pass = staged.get("tir_pass").and_then(|v| v.as_f64());
+    let tir_base = staged.get("tir_baseline").and_then(|v| v.as_f64()).unwrap_or(0.0);
+
+    if let Some(v) = bfcl {
+        if v < 92.0 {
+            failed_gates.push(format!("BFCL-600 {:.1}% < 92.0%", v));
+        }
+    }
+    if let Some(v) = blind {
+        if v < 94.0 {
+            failed_gates.push(format!("Blind192 {:.1}% < 94.0%", v));
+        }
+    }
+    if let Some(v) = rep {
+        if v > 0.0 {
+            failed_gates.push(format!("Blind192 repetition {:.2}% > 0%", v));
+        }
+    }
+    if let Some(v) = tir_pass {
+        if v < tir_base {
+            failed_gates.push(format!("TIR {:.1}% < baseline {:.1}%", v, tir_base));
+        }
+    }
+    if let Some(v) = swebench {
+        if v < 80.0 {
+            failed_gates.push(format!("SWE-bench {:.1}% < 80.0%", v));
+        }
+    }
+    if let Some(pack_path) = staged
+        .get("pack_path")
+        .or_else(|| staged.get("path"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        let expanded = ModestyConfig::expand_path(pack_path);
+        if !expanded.exists() {
+            failed_gates.push(format!("Candidate pack file missing: {}", expanded.display()));
+        }
+    }
+
+    let validated = failed_gates.is_empty();
+    if validated {
+        let req_path = data_dir.join("promote_request.json");
+        let manifest = json!({
+            "requested_at": chrono::Utc::now().to_rfc3339(),
+            "validated": true,
+            "staged": staged,
+        });
+        std::fs::write(&req_path, serde_json::to_string_pretty(&manifest).unwrap_or_default())
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        rt.effects.record_custom_audit(
+            "morning-desk",
+            "pack_promote_stage",
+            "Validated staged candidate pack and recorded promotion manifest",
+            "approved",
+            true,
+            &req_path.to_string_lossy(),
+        );
+        Ok(Json(json!({
+            "ok": true,
+            "validated": true,
+            "failed_gates": [],
+            "manifest_path": req_path.to_string_lossy(),
+            "message": "All promotion gates passed and promotion manifest recorded. Live Basalt was not restarted automatically; swap when ready.",
+        })))
+    } else {
+        Ok(Json(json!({
+            "ok": false,
+            "validated": false,
+            "failed_gates": failed_gates,
+            "locked_reason": format!("Promotion blocked by failed gates: {}", failed_gates.join("; ")),
+        })))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct QueueToggleReq {
+    id: String,
+    #[serde(default)]
+    included: Option<bool>,
+}
+
+async fn api_morning_desk_queue_toggle(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(req): Json<QueueToggleReq>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let item = rt
+        .toggle_frontier_queue_item(&req.id, req.included)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "item": item })))
+}
+
+async fn api_morning_desk_refresh_bng(
+    State(rt): State<Arc<ModestyRuntime>>,
+) -> Json<Value> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/jeffrey-watts".to_string());
+    let script = std::env::var("MODESTY_BNG_SCRIPT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::path::PathBuf::from(&home)
+                .join("model-tests/basalt-inkling-20261121/ngram-tools/build_corpus_ngram.py")
+        });
+    if !script.exists() {
+        return Json(json!({
+            "ok": false,
+            "locked_reason": format!("Corpus n-gram builder script not found at {}", script.display()),
+        }));
+    }
+    let tokenizer = std::path::PathBuf::from(&home).join("models/Inkling-2-Mini-Uncensored-hf");
+    let builder = std::path::PathBuf::from(&home)
+        .join("model-tests/basalt-inkling-20261121/basalt-turbo5-prefill/build/basalt-ngram-build");
+    if !tokenizer.exists() || !builder.exists() {
+        return Json(json!({
+            "ok": false,
+            "locked_reason": format!(
+                "Missing tokenizer ({}) or basalt-ngram-build ({}); cannot build candidate .bng.",
+                tokenizer.display(),
+                builder.display()
+            ),
+        }));
+    }
+    let out_dir = rt.data_dir_path().join("candidates");
+    let _ = std::fs::create_dir_all(&out_dir);
+    let out_bng = out_dir.join("inkling_corpus.bng.new");
+    let input_code = std::path::PathBuf::from(&home).join("modesty/crates");
+    let mut cmd = tokio::process::Command::new("python3");
+    cmd.arg(&script)
+        .arg("--tokenizer")
+        .arg(&tokenizer)
+        .arg("--builder")
+        .arg(&builder)
+        .arg("--out")
+        .arg(&out_bng)
+        .arg("--inputs")
+        .arg(&input_code);
+    match tokio::time::timeout(std::time::Duration::from_secs(90), cmd.output()).await {
+        Ok(Ok(output)) if output.status.success() => {
+            let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+            rt.effects.record_custom_audit(
+                "morning-desk",
+                "refresh_bng",
+                "Built candidate corpus n-gram table (.bng.new)",
+                "approved",
+                true,
+                &out_bng.to_string_lossy(),
+            );
+            Json(json!({
+                "ok": true,
+                "candidate_path": out_bng.to_string_lossy(),
+                "output": stdout,
+                "message": "Built candidate .bng.new safely (live Basalt .bng untouched).",
+            }))
+        }
+        Ok(Ok(output)) => {
+            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+            Json(json!({
+                "ok": false,
+                "locked_reason": format!("build_corpus_ngram.py exited with {}: {}", output.status, stderr.trim()),
+            }))
+        }
+        Ok(Err(e)) => Json(json!({
+            "ok": false,
+            "locked_reason": format!("failed to launch build_corpus_ngram.py: {e}"),
+        })),
+        Err(_) => Json(json!({
+            "ok": false,
+            "locked_reason": "Corpus n-gram refresh timed out after 90s.",
+        })),
+    }
+}
+
+// --- Static ES modules from desktop/renderer/modules/* ---
+
+async fn api_static_module(Path(file): Path<String>) -> impl IntoResponse {
+    // Strict allowlist: no slashes, no parent dir traversal, only .js/.mjs/.css
+    let valid_name = !file.is_empty()
+        && !file.contains('/')
+        && !file.contains('\\')
+        && !file.contains("..")
+        && file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+        && (file.ends_with(".js") || file.ends_with(".mjs") || file.ends_with(".css"));
+    if !valid_name {
+        return (StatusCode::BAD_REQUEST, [(header::CONTENT_TYPE, "text/plain")], "invalid module name".to_string());
+    }
+    let repo_dir = std::env::var("MODESTY_REPO_DIR").unwrap_or_else(|_| {
+        std::env::var("HOME")
+            .map(|h| format!("{h}/modesty"))
+            .unwrap_or_else(|_| ".".to_string())
+    });
+    let full = std::path::Path::new(&repo_dir)
+        .join("desktop/renderer/modules")
+        .join(&file);
+    match std::fs::read_to_string(&full) {
+        Ok(body) => {
+            let mime = if file.ends_with(".css") {
+                "text/css; charset=utf-8"
+            } else {
+                "application/javascript; charset=utf-8"
+            };
+            (StatusCode::OK, [(header::CONTENT_TYPE, mime)], body)
+        }
+        Err(_) => (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/plain")], "module not found".to_string()),
+    }
+}
+
 /// Build the Modesty gateway router.
 pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
     Router::new()
         .route("/", get(root))
+        .route("/modules/:file", get(api_static_module))
         .route("/api/health", get(api_health))
         .route("/api/personas", get(api_personas))
         .route("/api/models", get(api_models))
         .route("/api/model", post(api_set_model))
         .route("/api/status", get(api_status))
+        .route("/api/scopes", get(api_scopes))
+        .route("/api/scopes/active", post(api_set_scope_active))
         .route("/api/sessions", get(api_sessions).post(api_create_session))
         .route("/api/sessions/:id", patch(api_rename_session).delete(api_delete_session))
         .route("/api/sessions/:id/messages", get(api_messages))
         .route("/api/chat", post(api_chat))
+        .route("/api/speculate", post(api_speculate))
         .route("/api/approvals", get(api_approvals))
         .route("/api/approvals/:id/decide", post(api_decide))
         .route("/api/approvals/:id/decide-stream", post(api_decide_stream))
@@ -1868,9 +3243,28 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/secrets", get(api_secrets_list).post(api_secrets_set))
         .route("/api/secrets/:scope/:name", delete(api_secrets_delete))
         .route("/api/audit", get(api_audit))
+        .route("/api/audit/verify", post(api_audit_verify))
+        .route("/api/melange/status", get(api_melange_status))
+        .route("/api/melange/recordings", get(api_melange_recordings))
+        .route("/api/melange/step", get(api_melange_step))
+        .route("/api/melange/try-differently", post(api_melange_try_differently))
+        .route("/api/melange/note", post(api_melange_note))
+        .route("/api/melange/where-from", get(api_melange_where_from))
+        .route("/api/melange/house-rules", get(api_melange_house_rules))
+        .route("/api/melange/verify", get(api_melange_verify))
+        .route("/api/sentinels/cases", get(api_sentinels_cases))
+        .route("/api/sentinels/stream", get(api_sentinels_stream))
+        .route("/api/sentinels/cases/:id/approve", post(api_sentinel_approve))
+        .route("/api/sentinels/cases/:id/dismiss", post(api_sentinel_dismiss))
+        .route("/api/morning-desk", get(api_morning_desk))
+        .route("/api/morning-desk/promote", post(api_morning_desk_promote))
+        .route("/api/morning-desk/queue/toggle", post(api_morning_desk_queue_toggle))
+        .route("/api/morning-desk/refresh-bng", post(api_morning_desk_refresh_bng))
+        .route("/api/proposals", get(api_proposals))
         .route("/api/rsi", get(api_rsi))
         .route("/api/rsi/feedback", post(api_feedback))
         .route("/api/rsi/export", post(api_rsi_export))
+        .route("/api/webhook/sentinel", post(api_webhook_sentinel))
         .route("/api/webhook/:trigger", post(api_webhook))
         .route("/api/gateways", get(api_gateways_status))
         .route("/api/gateways/telegram", post(api_configure_telegram))
@@ -2706,5 +4100,204 @@ mod tests {
         // Use a minimal check via type-level assertion.
         fn _takes_router(_r: Router) {}
         let _ = _takes_router;
+    }
+
+    #[tokio::test]
+    async fn sovereign_studio_endpoints_end_to_end() {
+        let tmp_dir = std::env::temp_dir().join(format!("modesty-gw-test-{}", uuid::Uuid::new_v4()));
+        let data_dir = tmp_dir.join("data");
+        let repo_dir = tmp_dir.join("repo");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::write(repo_dir.join("sample.txt"), "before\n").unwrap();
+        std::fs::write(
+            data_dir.join("dream-journal.md"),
+            "## Dream Test\nConsolidated 5 sessions.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data_dir.join("rsi_frontier_queue.jsonl"),
+            "{\"id\":\"q1\",\"domain\":\"code\",\"prompt_preview\":\"test\",\"included\":true}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(data_dir.join("proposals")).unwrap();
+        std::fs::write(
+            data_dir.join("proposals/p1.json"),
+            r#"{"id":"p1","title":"TIR fix","layer":"harness","status":"pending"}"#,
+        )
+        .unwrap();
+
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+        let app = build_router(rt);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Scopes GET & POST active
+        let sc: Value = client
+            .get(format!("{base}/api/scopes"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sc["active"], "default");
+        assert!(sc["scopes"].as_array().unwrap().len() >= 5);
+
+        let set_sc: Value = client
+            .post(format!("{base}/api/scopes/active"))
+            .json(&json!({"scope": "accounting"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(set_sc["ok"], true);
+        assert_eq!(set_sc["active"], "accounting");
+        assert_eq!(set_sc["active_definition"]["no_rsi_export"], true);
+
+        // 2. Audit verify
+        let av: Value = client
+            .post(format!("{base}/api/audit/verify"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(av["ok"], true);
+
+        // 3. Melange offline Rule Zero honesty (point to an unused port if unset)
+        std::env::set_var("MODESTY_MELANGE_URL", "http://127.0.0.1:1");
+        let mel: Value = client
+            .get(format!("{base}/api/melange/status"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(mel["online"], false);
+        assert!(mel["locked_reason"]
+            .as_str()
+            .unwrap()
+            .contains("melange_service"));
+
+        // 4. Sentinel webhook ingest (no mutation) -> list -> approve (applies diff + audits)
+        let diff = "--- a/sample.txt\n+++ b/sample.txt\n@@ -1,1 +1,1 @@\n-before\n+after\n";
+        let ingested: Value = client
+            .post(format!("{base}/api/webhook/sentinel"))
+            .json(&json!({
+                "source": "code",
+                "title": "unit test broke",
+                "summary": "sample.txt mismatch",
+                "proof": "Reproduced in bwrap (15ms)",
+                "repo_path": repo_dir.to_string_lossy(),
+                "diff": diff,
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ingested["ok"], true);
+        assert_eq!(ingested["created"], true);
+        let cid = ingested["case"]["id"].as_str().unwrap().to_string();
+        assert_eq!(std::fs::read_to_string(repo_dir.join("sample.txt")).unwrap(), "before\n");
+
+        let cases: Value = client
+            .get(format!("{base}/api/sentinels/cases"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cases["open_count"], 1);
+
+        let approved: Value = client
+            .post(format!("{base}/api/sentinels/cases/{cid}/approve"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(approved["ok"], true);
+        assert_eq!(approved["case"]["status"], "approved");
+        assert_eq!(std::fs::read_to_string(repo_dir.join("sample.txt")).unwrap(), "after");
+
+        // Verify audit chain now has 1 verified chained record from sentinel approve
+        let av2: Value = client
+            .post(format!("{base}/api/audit/verify"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(av2["ok"], true);
+        assert_eq!(av2["verified"], 1);
+
+        // 5. Morning Desk + Queue Toggle + Proposals + Promote (no staged pack -> Rule Zero)
+        let md: Value = client
+            .get(format!("{base}/api/morning-desk"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(md["proposals"].as_array().unwrap().len(), 1);
+        assert_eq!(md["frontier_queue"][0]["included"], true);
+
+        let tog: Value = client
+            .post(format!("{base}/api/morning-desk/queue/toggle"))
+            .json(&json!({"id": "q1"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(tog["ok"], true);
+        assert_eq!(tog["item"]["included"], false);
+
+        let props: Value = client
+            .get(format!("{base}/api/proposals"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(props["count"], 1);
+
+        let prom: Value = client
+            .post(format!("{base}/api/morning-desk/promote"))
+            .json(&json!({"action": "promote"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(prom["ok"], false);
+        assert!(prom["locked_reason"].as_str().unwrap().contains("staged_pack.json"));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -4,6 +4,7 @@
 //! SQLite+FTS5 session store, and after-effects / plugins / RSI orchestration.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -14,12 +15,12 @@ use futures_util::StreamExt;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc::UnboundedSender, Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc::UnboundedSender, Mutex, RwLock};
 use uuid::Uuid;
 
 use modesty_effects::{
-    AuditLog, EffectDecision, EffectEngine, EffectOutcome, EffectPolicy, EffectRequest,
-    PendingApproval,
+    sha256_hex, AuditLog, EffectDecision, EffectEngine, EffectOutcome, EffectPolicy,
+    EffectRequest, PendingApproval,
 };
 use modesty_plugins::PluginRegistry;
 use modesty_rsi::{RsiStore, TirHopRecord, TurnTrace};
@@ -308,6 +309,675 @@ impl ModestyConfig {
             Some(token)
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Pillar 5: Compartmented Scopes (~/.modesty/scopes.toml)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScopeDefinition {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub allowed_roots: Vec<String>,
+    #[serde(default)]
+    pub denied_subpaths: Vec<String>,
+    #[serde(default = "default_hindsight_bank")]
+    pub hindsight_bank: String,
+    #[serde(default)]
+    pub no_rsi_export: bool,
+    #[serde(default)]
+    pub encrypt_melange_timeline: bool,
+    #[serde(default)]
+    pub locked_reason: Option<String>,
+    #[serde(default)]
+    pub accent_hint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ScopesFile {
+    #[serde(default)]
+    pub scopes: BTreeMap<String, ScopeDefinition>,
+}
+
+impl ScopesFile {
+    pub fn builtin_defaults() -> Self {
+        let mut scopes = BTreeMap::new();
+        scopes.insert(
+            "code".to_string(),
+            ScopeDefinition {
+                name: "code".to_string(),
+                label: "Code".to_string(),
+                description: "Local engineering repositories; standard TIR & RSI learning enabled.".to_string(),
+                allowed_roots: vec![
+                    "~/modesty".to_string(),
+                    "~/basalt-tir-rsi".to_string(),
+                    "~/melange".to_string(),
+                    "~/model-tests/basalt-inkling-20261121".to_string(),
+                    "~/recursive-self-improving-loopers".to_string(),
+                ],
+                denied_subpaths: vec![
+                    "bearden-ledger".to_string(),
+                    "bearden-portal".to_string(),
+                ],
+                hindsight_bank: "hermes-code".to_string(),
+                no_rsi_export: false,
+                encrypt_melange_timeline: false,
+                locked_reason: None,
+                accent_hint: "amber".to_string(),
+            },
+        );
+        scopes.insert(
+            "accounting".to_string(),
+            ScopeDefinition {
+                name: "accounting".to_string(),
+                label: "Accounting".to_string(),
+                description: "Client ledger & tax compartment; encrypted timelines and zero RSI export.".to_string(),
+                allowed_roots: vec![
+                    "~/bearden-ledger".to_string(),
+                    "~/bearden-portal".to_string(),
+                ],
+                denied_subpaths: vec![],
+                hindsight_bank: "hermes-accounting".to_string(),
+                no_rsi_export: true,
+                encrypt_melange_timeline: true,
+                locked_reason: Some(
+                    "Accounting scope is vaulted: RSI training export is locked to prevent client PII leakage."
+                        .to_string(),
+                ),
+                accent_hint: "gold".to_string(),
+            },
+        );
+        scopes.insert(
+            "fleet".to_string(),
+            ScopeDefinition {
+                name: "fleet".to_string(),
+                label: "Fleet".to_string(),
+                description: "Tailscale & systemd diagnostics only; zero home-directory file reads.".to_string(),
+                allowed_roots: vec![],
+                denied_subpaths: vec![],
+                hindsight_bank: "hermes-fleet".to_string(),
+                no_rsi_export: false,
+                encrypt_melange_timeline: false,
+                locked_reason: Some(
+                    "Fleet scope blocks home-directory file reads; only sys_probe and fleet tools are permitted."
+                        .to_string(),
+                ),
+                accent_hint: "slate".to_string(),
+            },
+        );
+        scopes.insert(
+            "personal".to_string(),
+            ScopeDefinition {
+                name: "personal".to_string(),
+                label: "Personal".to_string(),
+                description: "Private personal compartment; isolated Hindsight bank and zero RSI export.".to_string(),
+                allowed_roots: vec!["~/Documents".to_string(), "~/Notes".to_string()],
+                denied_subpaths: vec![
+                    "bearden-ledger".to_string(),
+                    "bearden-portal".to_string(),
+                ],
+                hindsight_bank: "hermes-personal".to_string(),
+                no_rsi_export: true,
+                encrypt_melange_timeline: true,
+                locked_reason: Some(
+                    "Personal scope is private: RSI training export is locked and stays in your local encrypted store."
+                        .to_string(),
+                ),
+                accent_hint: "sage".to_string(),
+            },
+        );
+        scopes.insert(
+            "default".to_string(),
+            ScopeDefinition {
+                name: "default".to_string(),
+                label: "Default".to_string(),
+                description: "Standard workspace policy with shared Hindsight bank.".to_string(),
+                allowed_roots: vec![],
+                denied_subpaths: vec![],
+                hindsight_bank: DEFAULT_HINDSIGHT_BANK.to_string(),
+                no_rsi_export: false,
+                encrypt_melange_timeline: false,
+                locked_reason: None,
+                accent_hint: "default".to_string(),
+            },
+        );
+        Self { scopes }
+    }
+
+    pub fn load_or_default(data_dir: &Path) -> Self {
+        let mut merged = Self::builtin_defaults();
+        let path = data_dir.join("scopes.toml");
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(parsed) = toml::from_str::<ScopesFile>(&text) {
+                for (key, mut def) in parsed.scopes {
+                    let norm = key.trim().to_ascii_lowercase();
+                    if norm.is_empty() {
+                        continue;
+                    }
+                    let existing = merged.scopes.get(&norm).cloned();
+                    if def.name.trim().is_empty() {
+                        def.name = norm.clone();
+                    }
+                    if def.label.trim().is_empty() {
+                        def.label = existing
+                            .as_ref()
+                            .map(|e| e.label.clone())
+                            .unwrap_or_else(|| {
+                                let mut chars = norm.chars();
+                                match chars.next() {
+                                    Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+                                    None => norm.clone(),
+                                }
+                            });
+                    }
+                    if def.description.trim().is_empty() {
+                        if let Some(e) = &existing {
+                            def.description = e.description.clone();
+                        }
+                    }
+                    if def.accent_hint.trim().is_empty() {
+                        def.accent_hint = existing
+                            .as_ref()
+                            .map(|e| e.accent_hint.clone())
+                            .unwrap_or_else(|| "default".to_string());
+                    }
+                    if def.locked_reason.is_none() {
+                        if def.no_rsi_export {
+                            def.locked_reason = Some(format!(
+                                "Scope '{}' has no_rsi_export enabled: turns are excluded from RSI training exports.",
+                                def.label
+                            ));
+                        } else if let Some(e) = &existing {
+                            def.locked_reason = e.locked_reason.clone();
+                        }
+                    }
+                    merged.scopes.insert(norm, def);
+                }
+            }
+        }
+        merged
+    }
+
+    pub fn get(&self, name: &str) -> Option<&ScopeDefinition> {
+        let norm = name.trim().to_ascii_lowercase();
+        self.scopes.get(&norm)
+    }
+
+    pub fn list(&self) -> Vec<ScopeDefinition> {
+        // Stable studio display order: code, accounting, fleet, personal, default, then custom.
+        let preferred = ["code", "accounting", "fleet", "personal", "default"];
+        let mut out = Vec::with_capacity(self.scopes.len());
+        for key in preferred {
+            if let Some(def) = self.scopes.get(key) {
+                out.push(def.clone());
+            }
+        }
+        for (k, def) in &self.scopes {
+            if !preferred.contains(&k.as_str()) {
+                out.push(def.clone());
+            }
+        }
+        out
+    }
+}
+
+/// Hard invariant helper: returns `false` whenever an active scope marks `no_rsi_export = true`.
+pub fn should_record_rsi_for_scope(scope: Option<&ScopeDefinition>) -> bool {
+    !scope.is_some_and(|s| s.no_rsi_export)
+}
+
+// ---------------------------------------------------------------------------
+// Pillar 3: Ambient Sentinel Cases
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SentinelCase {
+    pub id: String,
+    pub issue_hash: String,
+    pub source: String,
+    pub title: String,
+    pub summary: String,
+    pub proof: String,
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    #[serde(default)]
+    pub diff: Option<String>,
+    #[serde(default)]
+    pub melange_recording: Option<String>,
+    #[serde(default)]
+    pub severity: String,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub resolution_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct NewSentinelCase {
+    #[serde(default)]
+    pub issue_hash: Option<String>,
+    #[serde(default)]
+    pub source: String,
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub proof: String,
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    #[serde(default)]
+    pub diff: Option<String>,
+    #[serde(default)]
+    pub melange_recording: Option<String>,
+    #[serde(default)]
+    pub severity: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Pillar 2: Speculative K-Branch Runner Types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpeculateLaneResult {
+    pub lane: usize,
+    pub label: String,
+    pub temperature: f32,
+    pub status: String,
+    pub verified_pass: bool,
+    pub score: f64,
+    pub tir_hops: usize,
+    pub tir_errors: usize,
+    pub decode_tok_s: f64,
+    pub elapsed_ms: u64,
+    pub content: String,
+    pub reasoning: String,
+    #[serde(default)]
+    pub diff_preview: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum SpeculateEvent {
+    LaneStart {
+        lane: usize,
+        label: String,
+        temperature: f32,
+        session_header: String,
+    },
+    LaneUpdate {
+        lane: usize,
+        label: String,
+        status: String,
+        delta_preview: String,
+        tir_hops: usize,
+        tir_errors: usize,
+        decode_tok_s: f64,
+        verified_pass: bool,
+    },
+    SpeculateDone {
+        winner_lane: usize,
+        winner: SpeculateLaneResult,
+        lanes: Vec<SpeculateLaneResult>,
+        elapsed_ms: u64,
+    },
+}
+
+/// Deterministic scorer for speculative ghost lanes (prefers VERIFIED PASS and zero TIR errors).
+pub fn score_speculate_lane(
+    content: &str,
+    reasoning: &str,
+    tir_hops: &[TirHopRecord],
+    ok: bool,
+    temperature: f32,
+) -> (f64, bool, String) {
+    if !ok {
+        return (-1000.0, false, "backend request failed".to_string());
+    }
+    let verified_pass = content.contains("VERIFIED PASS") || reasoning.contains("VERIFIED PASS");
+    let tir_errors = tir_hops.iter().filter(|h| !h.ok).count();
+    let has_diff = extract_unified_diff(content).is_some();
+
+    let mut score = 0.0f64;
+    if verified_pass {
+        score += 100.0;
+    }
+    if tir_errors == 0 {
+        score += if tir_hops.is_empty() { 10.0 } else { 25.0 };
+    } else {
+        score -= (tir_errors as f64) * 15.0;
+    }
+    if has_diff {
+        score += 10.0;
+    }
+    if !content.trim().is_empty() {
+        score += 5.0;
+    }
+    // Slight tie-breaker favoring lower temperature determinism
+    score -= (temperature as f64) * 0.5;
+
+    let reason = if verified_pass && tir_errors == 0 {
+        format!("VERIFIED PASS · {} TIR hop(s), 0 errors", tir_hops.len())
+    } else if verified_pass {
+        format!("VERIFIED PASS · {} TIR error(s) recovered", tir_errors)
+    } else if tir_errors > 0 {
+        format!("{} TIR error(s) without VERIFIED PASS", tir_errors)
+    } else if has_diff {
+        "candidate diff produced (unverified)".to_string()
+    } else {
+        "completed without verification badge".to_string()
+    };
+    (score, verified_pass, reason)
+}
+
+/// Extract a unified diff block (`--- ` / `+++ ` / `@@ `) from model output if present.
+pub fn extract_unified_diff(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.iter().position(|l| l.starts_with("--- "))?;
+    let rest = &lines[start..];
+    let has_plus = rest.iter().any(|l| l.starts_with("+++ "));
+    let has_hunk = rest.iter().any(|l| l.starts_with("@@ "));
+    if !has_plus || !has_hunk {
+        return None;
+    }
+    let mut out = Vec::new();
+    for line in rest {
+        if line.trim_start().starts_with("```") {
+            break;
+        }
+        out.push(*line);
+    }
+    let joined = out.join("\n").trim().to_string();
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pillar 1 & 4: Morning Desk & Co-Evolution Triage Loader
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProposalItem {
+    pub id: String,
+    pub file_name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub layer: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub diff: Option<String>,
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    #[serde(default)]
+    pub raw: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FrontierQueueItem {
+    pub id: String,
+    pub index: usize,
+    #[serde(default = "default_true")]
+    pub included: bool,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub prompt_preview: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub raw: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MorningDeskSnapshot {
+    pub dream_journal: String,
+    pub dream_entries: Vec<String>,
+    pub staged_pack: Option<Value>,
+    pub proposals: Vec<ProposalItem>,
+    pub frontier_queue: Vec<FrontierQueueItem>,
+    pub drafter_queue: Option<Value>,
+    pub data_dir: String,
+}
+
+pub fn load_morning_desk(data_dir: &Path) -> MorningDeskSnapshot {
+    let dream_journal = std::fs::read_to_string(data_dir.join("dream-journal.md"))
+        .unwrap_or_default();
+    let mut dream_entries = Vec::new();
+    let mut current = String::new();
+    for line in dream_journal.lines() {
+        if line.starts_with("## ") && !current.trim().is_empty() {
+            dream_entries.push(current.trim().to_string());
+            current.clear();
+        }
+        current.push_str(line);
+        current.push('\n');
+    }
+    if !current.trim().is_empty() {
+        dream_entries.push(current.trim().to_string());
+    }
+    dream_entries.reverse();
+
+    let staged_pack = std::fs::read_to_string(data_dir.join("staged_pack.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+
+    let drafter_queue = std::fs::read_to_string(data_dir.join("drafter_queue.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+
+    let mut proposals = Vec::new();
+    let proposals_dir = data_dir.join("proposals");
+    if let Ok(entries) = std::fs::read_dir(&proposals_dir) {
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+            .collect();
+        paths.sort();
+        paths.reverse();
+        for p in paths {
+            let file_name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if let Ok(text) = std::fs::read_to_string(&p) {
+                if let Ok(raw) = serde_json::from_str::<Value>(&text) {
+                    let stem = p
+                        .file_stem()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| file_name.clone());
+                    let id = raw
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or(stem);
+                    let title = raw
+                        .get("title")
+                        .or_else(|| raw.get("name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&file_name)
+                        .to_string();
+                    let layer = raw
+                        .get("layer")
+                        .or_else(|| raw.get("queue"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("harness")
+                        .to_string();
+                    let status = raw
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("pending")
+                        .to_string();
+                    let summary = raw
+                        .get("summary")
+                        .or_else(|| raw.get("description"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let created_at = raw
+                        .get("created_at")
+                        .or_else(|| raw.get("ts"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let diff = raw
+                        .get("diff")
+                        .or_else(|| raw.get("patch"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    let repo_path = raw
+                        .get("repo_path")
+                        .or_else(|| raw.get("repo_dir"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    proposals.push(ProposalItem {
+                        id,
+                        file_name,
+                        title,
+                        layer,
+                        status,
+                        summary,
+                        created_at,
+                        diff,
+                        repo_path,
+                        raw,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut frontier_queue = Vec::new();
+    let queue_path = data_dir.join("rsi_frontier_queue.jsonl");
+    if let Ok(text) = std::fs::read_to_string(&queue_path) {
+        for (idx, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(raw) = serde_json::from_str::<Value>(trimmed) {
+                frontier_queue.push(parse_frontier_item(idx, raw));
+            }
+        }
+    }
+
+    MorningDeskSnapshot {
+        dream_journal,
+        dream_entries,
+        staged_pack,
+        proposals,
+        frontier_queue,
+        drafter_queue,
+        data_dir: data_dir.to_string_lossy().to_string(),
+    }
+}
+
+fn parse_frontier_item(index: usize, raw: Value) -> FrontierQueueItem {
+    let id = raw
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("row-{index}"));
+    let included = raw
+        .get("included")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let domain = raw
+        .get("domain")
+        .or_else(|| raw.get("regime"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("general")
+        .to_string();
+    let prompt_preview = raw
+        .get("prompt_preview")
+        .or_else(|| raw.get("prompt_text"))
+        .or_else(|| raw.get("prompt"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.chars().take(240).collect())
+        .unwrap_or_default();
+    let tags = raw
+        .get("anomaly_tags")
+        .or_else(|| raw.get("tags"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    FrontierQueueItem {
+        id,
+        index,
+        included,
+        domain,
+        prompt_preview,
+        tags,
+        raw,
+    }
+}
+
+/// Toggle or set the `included` flag on a row in `<data_dir>/rsi_frontier_queue.jsonl` atomically.
+pub fn toggle_frontier_queue_item(
+    data_dir: &Path,
+    target_id: &str,
+    included_override: Option<bool>,
+) -> Result<FrontierQueueItem> {
+    let queue_path = data_dir.join("rsi_frontier_queue.jsonl");
+    let text = std::fs::read_to_string(&queue_path)
+        .with_context(|| format!("failed to read {}", queue_path.display()))?;
+
+    let mut out_lines = Vec::new();
+    let mut updated_item: Option<FrontierQueueItem> = None;
+
+    for (idx, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut val: Value = serde_json::from_str(trimmed)
+            .with_context(|| format!("invalid JSON on line {} of rsi_frontier_queue.jsonl", idx + 1))?;
+        let row_id = val
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("row-{idx}"));
+        if updated_item.is_none() && (row_id == target_id || format!("{idx}") == target_id) {
+            let cur = val.get("included").and_then(|v| v.as_bool()).unwrap_or(true);
+            let next = included_override.unwrap_or(!cur);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("included".to_string(), json!(next));
+            }
+            updated_item = Some(parse_frontier_item(idx, val.clone()));
+        }
+        out_lines.push(serde_json::to_string(&val)?);
+    }
+
+    let item = updated_item
+        .ok_or_else(|| anyhow::anyhow!("frontier queue item not found: {}", target_id))?;
+    let tmp_path = data_dir.join(format!(".rsi_frontier_queue.{}.tmp", Uuid::new_v4()));
+    let mut body = out_lines.join("\n");
+    if !body.is_empty() {
+        body.push('\n');
+    }
+    std::fs::write(&tmp_path, body)?;
+    std::fs::rename(&tmp_path, &queue_path)?;
+    Ok(item)
 }
 
 // ---------------------------------------------------------------------------
@@ -625,6 +1295,8 @@ pub struct SessionSummary {
     pub title: String,
     pub updated_at: String,
     pub message_count: usize,
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -691,10 +1363,29 @@ impl SessionStore {
             );
             CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
                 INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
-            END;",
+            END;
+            CREATE TABLE IF NOT EXISTS sentinel_cases (
+                id TEXT PRIMARY KEY,
+                issue_hash TEXT NOT NULL,
+                source TEXT NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                proof TEXT NOT NULL,
+                repo_path TEXT,
+                diff TEXT,
+                melange_recording TEXT,
+                severity TEXT NOT NULL DEFAULT 'warn',
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                resolution_note TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_sentinel_hash ON sentinel_cases(issue_hash, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_sentinel_status ON sentinel_cases(status, updated_at DESC);",
         )?;
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN reasoning_content TEXT", []);
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN images TEXT", []);
+        let _ = conn.execute("ALTER TABLE sessions ADD COLUMN scope TEXT", []);
         Ok(())
     }
 
@@ -800,7 +1491,7 @@ impl SessionStore {
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
         let conn = self.conn.lock().await;
         let mut stmt = conn.prepare_cached(
-            "SELECT s.id, s.title, s.updated_at, COUNT(m.id)
+            "SELECT s.id, s.title, s.updated_at, COUNT(m.id), s.scope
              FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
              GROUP BY s.id ORDER BY s.updated_at DESC",
         )?;
@@ -810,6 +1501,7 @@ impl SessionStore {
                 title: r.get(1)?,
                 updated_at: r.get(2)?,
                 message_count: r.get::<_, i64>(3)? as usize,
+                scope: r.get(4)?,
             })
         })?;
         let mut out = Vec::new();
@@ -822,7 +1514,7 @@ impl SessionStore {
     pub async fn search(&self, query: &str) -> Result<Vec<SessionSummary>> {
         let conn = self.conn.lock().await;
         let mut stmt = conn.prepare_cached(
-            "SELECT DISTINCT s.id, s.title, s.updated_at, COUNT(m.id)
+            "SELECT DISTINCT s.id, s.title, s.updated_at, COUNT(m.id), s.scope
              FROM sessions s
              JOIN messages m ON m.session_id = s.id
              JOIN messages_fts f ON f.rowid = m.id
@@ -836,6 +1528,7 @@ impl SessionStore {
                 title: r.get(1)?,
                 updated_at: r.get(2)?,
                 message_count: r.get::<_, i64>(3)? as usize,
+                scope: r.get(4)?,
             })
         })?;
         let mut out = Vec::new();
@@ -843,6 +1536,225 @@ impl SessionStore {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    pub async fn set_session_scope(&self, session_id: &str, scope: Option<&str>) -> Result<bool> {
+        let cleaned = scope.map(str::trim).filter(|s| !s.is_empty());
+        let conn = self.conn.lock().await;
+        let n = conn.execute(
+            "UPDATE sessions SET scope = ?1, updated_at = ?2 WHERE id = ?3",
+            params![cleaned, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub async fn get_session_scope(&self, session_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().await;
+        let mut stmt = conn.prepare_cached("SELECT scope FROM sessions WHERE id = ?1")?;
+        let res = stmt.query_row(params![session_id], |r| r.get::<_, Option<String>>(0));
+        match res {
+            Ok(s) => Ok(s.filter(|v| !v.trim().is_empty())),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub async fn upsert_sentinel_case(&self, input: NewSentinelCase) -> Result<(SentinelCase, bool)> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let source = if input.source.trim().is_empty() {
+            "code".to_string()
+        } else {
+            input.source.trim().to_ascii_lowercase()
+        };
+        let severity = input
+            .severity
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("warn")
+            .to_ascii_lowercase();
+        let issue_hash = input
+            .issue_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                let basis = format!(
+                    "{}|{}|{}",
+                    source,
+                    input.title.trim(),
+                    input.repo_path.as_deref().unwrap_or("")
+                );
+                sha256_hex(basis.as_bytes())[..16].to_string()
+            });
+
+        let conn = self.conn.lock().await;
+        // 15-minute cooldown deduplication by issue_hash
+        let existing: Option<SentinelCase> = conn
+            .query_row(
+                "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+                 FROM sentinel_cases WHERE issue_hash = ?1 ORDER BY updated_at DESC LIMIT 1",
+                params![&issue_hash],
+                Self::row_to_sentinel_case,
+            )
+            .ok();
+
+        if let Some(prev) = existing {
+            let within_cooldown = chrono::DateTime::parse_from_rfc3339(&prev.updated_at)
+                .map(|dt| (now - dt.with_timezone(&Utc)).num_seconds() < 900)
+                .unwrap_or(false);
+            if within_cooldown {
+                if prev.status == "open" {
+                    let next_summary = if input.summary.trim().is_empty() {
+                        prev.summary.clone()
+                    } else {
+                        input.summary.clone()
+                    };
+                    let next_proof = if input.proof.trim().is_empty() {
+                        prev.proof.clone()
+                    } else {
+                        input.proof.clone()
+                    };
+                    let next_diff = input.diff.or(prev.diff.clone());
+                    let next_rec = input.melange_recording.or(prev.melange_recording.clone());
+                    conn.execute(
+                        "UPDATE sentinel_cases SET summary = ?1, proof = ?2, diff = ?3, melange_recording = ?4, updated_at = ?5 WHERE id = ?6",
+                        params![next_summary, next_proof, next_diff, next_rec, now_str, prev.id],
+                    )?;
+                    let updated = conn.query_row(
+                        "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+                         FROM sentinel_cases WHERE id = ?1",
+                        params![prev.id],
+                        Self::row_to_sentinel_case,
+                    )?;
+                    return Ok((updated, false));
+                }
+                return Ok((prev, false));
+            }
+        }
+
+        let case = SentinelCase {
+            id: Uuid::new_v4().to_string(),
+            issue_hash,
+            source,
+            title: input.title,
+            summary: input.summary,
+            proof: input.proof,
+            repo_path: input.repo_path,
+            diff: input.diff,
+            melange_recording: input.melange_recording,
+            severity,
+            status: "open".to_string(),
+            created_at: now_str.clone(),
+            updated_at: now_str,
+            resolution_note: None,
+        };
+        conn.execute(
+            "INSERT INTO sentinel_cases (id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                case.id,
+                case.issue_hash,
+                case.source,
+                case.title,
+                case.summary,
+                case.proof,
+                case.repo_path,
+                case.diff,
+                case.melange_recording,
+                case.severity,
+                case.status,
+                case.created_at,
+                case.updated_at,
+                case.resolution_note,
+            ],
+        )?;
+        Ok((case, true))
+    }
+
+    pub async fn list_sentinel_cases(&self, status_filter: Option<&str>) -> Result<Vec<SentinelCase>> {
+        let conn = self.conn.lock().await;
+        let mut out = Vec::new();
+        if let Some(status) = status_filter.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+                 FROM sentinel_cases WHERE status = ?1 ORDER BY updated_at DESC LIMIT 100",
+            )?;
+            let rows = stmt.query_map(params![status], Self::row_to_sentinel_case)?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+                 FROM sentinel_cases ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END, updated_at DESC LIMIT 100",
+            )?;
+            let rows = stmt.query_map([], Self::row_to_sentinel_case)?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn get_sentinel_case(&self, id: &str) -> Result<Option<SentinelCase>> {
+        let conn = self.conn.lock().await;
+        let res = conn.query_row(
+            "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+             FROM sentinel_cases WHERE id = ?1",
+            params![id],
+            Self::row_to_sentinel_case,
+        );
+        match res {
+            Ok(c) => Ok(Some(c)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub async fn update_sentinel_case_status(
+        &self,
+        id: &str,
+        status: &str,
+        resolution_note: Option<&str>,
+    ) -> Result<Option<SentinelCase>> {
+        let now_str = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().await;
+        let n = conn.execute(
+            "UPDATE sentinel_cases SET status = ?1, resolution_note = ?2, updated_at = ?3 WHERE id = ?4",
+            params![status, resolution_note, now_str, id],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let updated = conn.query_row(
+            "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+             FROM sentinel_cases WHERE id = ?1",
+            params![id],
+            Self::row_to_sentinel_case,
+        )?;
+        Ok(Some(updated))
+    }
+
+    fn row_to_sentinel_case(r: &rusqlite::Row<'_>) -> rusqlite::Result<SentinelCase> {
+        Ok(SentinelCase {
+            id: r.get(0)?,
+            issue_hash: r.get(1)?,
+            source: r.get(2)?,
+            title: r.get(3)?,
+            summary: r.get(4)?,
+            proof: r.get(5)?,
+            repo_path: r.get(6)?,
+            diff: r.get(7)?,
+            melange_recording: r.get(8)?,
+            severity: r.get(9)?,
+            status: r.get(10)?,
+            created_at: r.get(11)?,
+            updated_at: r.get(12)?,
+            resolution_note: r.get(13)?,
+        })
     }
 
     pub async fn rename_session(&self, session_id: &str, title: &str) -> Result<bool> {
@@ -933,6 +1845,13 @@ struct StreamOptionsPayload {
     include_usage: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct BasaltRequestOptions {
+    pub scope: Option<String>,
+    pub session_header: Option<String>,
+    pub temperature: Option<f32>,
+}
+
 #[derive(Serialize)]
 struct ChatCompletionPayload<'a> {
     model: &'a str,
@@ -942,6 +1861,8 @@ struct ChatCompletionPayload<'a> {
     stream_options: StreamOptionsPayload,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1192,6 +2113,26 @@ impl BasaltClient {
         tools: &[Value],
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnCompletion> {
+        self.stream_chat_with_options(
+            model,
+            thinking_level,
+            messages,
+            tools,
+            &BasaltRequestOptions::default(),
+            tx,
+        )
+        .await
+    }
+
+    pub async fn stream_chat_with_options(
+        &self,
+        model: &str,
+        thinking_level: ThinkingLevel,
+        messages: &[ChatMessage],
+        tools: &[Value],
+        opts: &BasaltRequestOptions,
+        tx: UnboundedSender<StreamEvent>,
+    ) -> Result<TurnCompletion> {
         let payload = ChatCompletionPayload {
             model,
             messages,
@@ -1201,6 +2142,7 @@ impl BasaltClient {
                 include_usage: true,
             },
             max_tokens: (self.config.max_tokens > 0).then_some(self.config.max_tokens),
+            temperature: opts.temperature,
             reasoning_effort: Some(thinking_level.reasoning_effort()),
             reasoning_budget: thinking_level.reasoning_budget_flag(),
             reasoning_budget_tokens: thinking_level
@@ -1208,13 +2150,19 @@ impl BasaltClient {
         };
 
         let t_start = Instant::now();
-        let resp = self
-            .http
-            .post(&self.chat_url)
-            .json(&payload)
-            .send()
-            .await
-            .context("basalt request failed")?;
+        let mut req = self.http.post(&self.chat_url).json(&payload);
+        if let Some(scope) = opts.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.header("X-Basalt-Scope", scope);
+        }
+        if let Some(sid) = opts
+            .session_header
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            req = req.header("X-Basalt-Session", sid);
+        }
+        let resp = req.send().await.context("basalt request failed")?;
         if !resp.status().is_success() {
             let msg = format!("basalt returned {}", resp.status());
             let _ = tx.send(StreamEvent::Error { message: msg.clone() });
@@ -1492,6 +2440,15 @@ impl HindsightClient {
         }
     }
 
+    pub fn with_bank(&self, bank: &str) -> Self {
+        let trimmed = bank.trim();
+        let mut cloned = self.clone();
+        if !trimmed.is_empty() {
+            cloned.bank = trimmed.to_string();
+        }
+        cloned
+    }
+
     pub async fn status(&self) -> HindsightStatus {
         let mut st = HindsightStatus {
             url: self.base_url.clone(),
@@ -1637,6 +2594,8 @@ pub struct ModestyRuntime {
     pub live_system_prompt: RwLock<String>,
     pub live_model: RwLock<String>,
     pub live_thinking_level: RwLock<ThinkingLevel>,
+    pub live_scope: RwLock<Option<String>>,
+    pub sentinel_tx: broadcast::Sender<SentinelCase>,
     pub basalt: BasaltClient,
     pub hindsight: HindsightClient,
     pub sessions: Arc<SessionStore>,
@@ -1675,6 +2634,7 @@ impl ModestyRuntime {
         let initial_model = config.model.clone();
         let initial_thinking = config.thinking_level;
         let hindsight = HindsightClient::new(&config);
+        let (sentinel_tx, _) = broadcast::channel(64);
         let initial_vault_mtime = std::fs::metadata(data_dir.join("vault.enc"))
             .ok()
             .and_then(|m| m.modified().ok());
@@ -1684,6 +2644,8 @@ impl ModestyRuntime {
             live_system_prompt: RwLock::new(initial_prompt),
             live_model: RwLock::new(initial_model),
             live_thinking_level: RwLock::new(initial_thinking),
+            live_scope: RwLock::new(None),
+            sentinel_tx,
             config,
             sessions: Arc::new(store),
             effects: Arc::new(effects),
@@ -1694,6 +2656,408 @@ impl ModestyRuntime {
             vault_mtime: Mutex::new(initial_vault_mtime),
         });
         Ok(runtime)
+    }
+
+    pub fn scopes(&self) -> ScopesFile {
+        ScopesFile::load_or_default(&self.data_dir_path())
+    }
+
+    pub async fn active_scope_name(&self, session_id: Option<&str>) -> Option<String> {
+        if let Some(sid) = session_id {
+            if let Ok(Some(s)) = self.sessions.get_session_scope(sid).await {
+                return Some(s);
+            }
+        }
+        self.live_scope.read().await.clone()
+    }
+
+    pub async fn resolve_scope(&self, session_id: Option<&str>) -> Option<ScopeDefinition> {
+        let name = self.active_scope_name(session_id).await?;
+        let file = self.scopes();
+        file.get(&name).cloned()
+    }
+
+    pub async fn set_active_scope(
+        &self,
+        scope: Option<&str>,
+        session_id: Option<&str>,
+    ) -> Result<Option<ScopeDefinition>> {
+        let cleaned = scope
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        let resolved = match cleaned.as_deref() {
+            None | Some("default") => None,
+            Some(name) => {
+                let file = self.scopes();
+                let def = file
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("unknown scope: {}", name))?;
+                Some(def)
+            }
+        };
+        let stored_name = resolved.as_ref().map(|d| d.name.clone());
+        *self.live_scope.write().await = stored_name.clone();
+        if let Some(sid) = session_id {
+            if !sid.trim().is_empty() {
+                let _ = self
+                    .sessions
+                    .set_session_scope(sid, stored_name.as_deref())
+                    .await?;
+            }
+        }
+        Ok(resolved)
+    }
+
+    pub fn hindsight_for_scope(&self, scope: Option<&ScopeDefinition>) -> HindsightClient {
+        match scope {
+            Some(def) if !def.hindsight_bank.trim().is_empty() => {
+                self.hindsight.with_bank(&def.hindsight_bank)
+            }
+            _ => self.hindsight.clone(),
+        }
+    }
+
+    pub async fn list_sentinel_cases(&self, status_filter: Option<&str>) -> Result<Vec<SentinelCase>> {
+        self.sessions.list_sentinel_cases(status_filter).await
+    }
+
+    /// Ingest a sentinel anomaly case with 15-min hash deduplication.
+    /// HARD INVARIANT: never mutates host files or auto-applies diffs on ingest.
+    pub async fn ingest_sentinel_case(&self, input: NewSentinelCase) -> Result<(SentinelCase, bool)> {
+        let (case, created) = self.sessions.upsert_sentinel_case(input).await?;
+        if created || case.status == "open" {
+            let _ = self.sentinel_tx.send(case.clone());
+        }
+        Ok((case, created))
+    }
+
+    /// Resolve a sentinel case ("approved" or "dismissed").
+    /// On "approved", if `diff` and `repo_path` are present, safely applies via `modesty-effects`
+    /// (with backup snapshot + SHA-256 hash-chained audit record).
+    pub async fn resolve_sentinel_case(&self, id: &str, action: &str) -> Result<SentinelCase> {
+        let norm = action.trim().to_ascii_lowercase();
+        if norm != "approved" && norm != "dismissed" {
+            anyhow::bail!("invalid sentinel action '{action}': expected 'approved' or 'dismissed'");
+        }
+        let existing = self
+            .sessions
+            .get_sentinel_case(id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("sentinel case not found: {}", id))?;
+        let note = if norm == "approved" {
+            match (
+                existing.repo_path.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                existing.diff.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            ) {
+                (Some(repo_dir), Some(diff)) => {
+                    let req = EffectRequest::ApplyVerifiedDiff {
+                        repo_dir: repo_dir.to_string(),
+                        diff: diff.to_string(),
+                        verified_badge: true,
+                    };
+                    let outcome = self
+                        .effects
+                        .execute(&format!("sentinel-{}", existing.id), &req, "sentinel_approved")
+                        .await;
+                    if !outcome.ok {
+                        anyhow::bail!("failed to apply sentinel diff: {}", outcome.output);
+                    }
+                    outcome.output
+                }
+                _ => {
+                    self.effects.record_custom_audit(
+                        &format!("sentinel-{}", existing.id),
+                        "sentinel_approve",
+                        &format!("Approved sentinel case '{}' (no diff attached)", existing.title),
+                        "sentinel_approved",
+                        true,
+                        "approved without disk mutation",
+                    );
+                    "Approved (no diff attached)".to_string()
+                }
+            }
+        } else {
+            self.effects.record_custom_audit(
+                &format!("sentinel-{}", existing.id),
+                "sentinel_dismiss",
+                &format!("Dismissed sentinel case '{}'", existing.title),
+                "sentinel_dismissed",
+                true,
+                "dismissed by user",
+            );
+            "Dismissed by user".to_string()
+        };
+
+        let updated = self
+            .sessions
+            .update_sentinel_case_status(id, &norm, Some(&note))
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("sentinel case not found: {}", id))?;
+        let _ = self.sentinel_tx.send(updated.clone());
+        Ok(updated)
+    }
+
+    pub fn morning_desk_snapshot(&self) -> MorningDeskSnapshot {
+        load_morning_desk(&self.data_dir_path())
+    }
+
+    pub fn toggle_frontier_queue_item(
+        &self,
+        target_id: &str,
+        included: Option<bool>,
+    ) -> Result<FrontierQueueItem> {
+        toggle_frontier_queue_item(&self.data_dir_path(), target_id, included)
+    }
+
+    /// Fan out `k` (default 4, clamped 2..=4) concurrent speculative branches across Basalt slots
+    /// with distinct `X-Basalt-Session` headers and temperatures `(0.0, 0.35, 0.65, 0.85)`.
+    /// Streams `SpeculateEvent` updates and returns the highest-scoring winning branch.
+    pub async fn speculate_k_branches(
+        self: &Arc<Self>,
+        session_id: Option<&str>,
+        prompt: &str,
+        k: usize,
+        tx: UnboundedSender<SpeculateEvent>,
+    ) -> Result<SpeculateLaneResult> {
+        const TEMPS: [f32; 4] = [0.0, 0.35, 0.65, 0.85];
+        const LABELS: [&str; 4] = ["Ghost A", "Ghost B", "Ghost C", "Ghost D"];
+
+        let lane_count = if k == 0 { 4 } else { k.clamp(2, 4) };
+        let run_id = Uuid::new_v4().to_string();
+        let active_model = self.active_model().await;
+        let active_thinking = self.active_thinking_level().await;
+        let active_scope = self.resolve_scope(session_id).await;
+        let scope_name = active_scope.as_ref().map(|s| s.name.clone());
+        let frozen_sys_prompt = self
+            .compose_system_prompt_for_scope(active_scope.as_ref())
+            .await;
+
+        let mut base_messages = vec![ChatMessage {
+            role: "system".to_string(),
+            content: frozen_sys_prompt,
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+        }];
+        if let Some(sid) = session_id {
+            if let Ok(mut history) = self.sessions.get_messages(sid).await {
+                fold_completed_turns_history(&mut history);
+                base_messages.extend(history);
+            }
+        }
+        base_messages.push(ChatMessage {
+            role: "user".to_string(),
+            content: prompt.to_string(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+        });
+        let shared_messages = Arc::new(base_messages);
+        let shared_tools = Arc::new(self.all_tool_specs().await);
+        let t_all = Instant::now();
+
+        let mut handles = Vec::with_capacity(lane_count);
+        for lane in 0..lane_count {
+            let rt = Arc::clone(self);
+            let model = active_model.clone();
+            let msgs = Arc::clone(&shared_messages);
+            let tools = Arc::clone(&shared_tools);
+            let scope = scope_name.clone();
+            let spec_tx = tx.clone();
+            let temp = TEMPS[lane];
+            let label = LABELS[lane].to_string();
+            let sess_hdr = format!("spec-{}-lane-{}", &run_id[..8], lane);
+
+            handles.push(tokio::spawn(async move {
+                let t_lane = Instant::now();
+                let _ = spec_tx.send(SpeculateEvent::LaneStart {
+                    lane,
+                    label: label.clone(),
+                    temperature: temp,
+                    session_header: sess_hdr.clone(),
+                });
+
+                let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+                let fwd_tx = spec_tx.clone();
+                let fwd_label = label.clone();
+                let fwd_handle = tokio::spawn(async move {
+                    let mut hops = 0usize;
+                    let mut errs = 0usize;
+                    let mut preview = String::new();
+                    let mut last_sent_len = 0usize;
+                    while let Some(ev) = ev_rx.recv().await {
+                        match ev {
+                            StreamEvent::TirHop { ok, tool, summary, .. } => {
+                                hops += 1;
+                                if !ok {
+                                    errs += 1;
+                                }
+                                let _ = fwd_tx.send(SpeculateEvent::LaneUpdate {
+                                    lane,
+                                    label: fwd_label.clone(),
+                                    status: "running".to_string(),
+                                    delta_preview: format!("[{tool}] {summary}"),
+                                    tir_hops: hops,
+                                    tir_errors: errs,
+                                    decode_tok_s: 0.0,
+                                    verified_pass: false,
+                                });
+                            }
+                            StreamEvent::ContentDelta { text } => {
+                                preview.push_str(&text);
+                                if preview.len().saturating_sub(last_sent_len) >= 160 {
+                                    last_sent_len = preview.len();
+                                    let tail: String = preview.chars().take(160).collect();
+                                    let _ = fwd_tx.send(SpeculateEvent::LaneUpdate {
+                                        lane,
+                                        label: fwd_label.clone(),
+                                        status: "running".to_string(),
+                                        delta_preview: tail,
+                                        tir_hops: hops,
+                                        tir_errors: errs,
+                                        decode_tok_s: 0.0,
+                                        verified_pass: preview.contains("VERIFIED PASS"),
+                                    });
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+
+                let opts = BasaltRequestOptions {
+                    scope,
+                    session_header: Some(sess_hdr),
+                    temperature: Some(temp),
+                };
+                let res = rt
+                    .basalt
+                    .stream_chat_with_options(&model, active_thinking, &msgs, &tools, &opts, ev_tx)
+                    .await;
+                let _ = fwd_handle.await;
+                let elapsed_ms = t_lane.elapsed().as_millis() as u64;
+
+                let lane_result = match res {
+                    Ok(comp) => {
+                        let tir_hops = comp.tir_hops.len();
+                        let tir_errors = comp.tir_hops.iter().filter(|h| !h.ok).count();
+                        let (score, verified_pass, reason) = score_speculate_lane(
+                            &comp.content,
+                            &comp.reasoning,
+                            &comp.tir_hops,
+                            true,
+                            temp,
+                        );
+                        let diff_preview = extract_unified_diff(&comp.content);
+                        let status = if verified_pass { "passed" } else { "completed" }.to_string();
+                        let _ = spec_tx.send(SpeculateEvent::LaneUpdate {
+                            lane,
+                            label: label.clone(),
+                            status: status.clone(),
+                            delta_preview: reason.clone(),
+                            tir_hops,
+                            tir_errors,
+                            decode_tok_s: comp.decode_tok_s,
+                            verified_pass,
+                        });
+                        SpeculateLaneResult {
+                            lane,
+                            label,
+                            temperature: temp,
+                            status,
+                            verified_pass,
+                            score,
+                            tir_hops,
+                            tir_errors,
+                            decode_tok_s: comp.decode_tok_s,
+                            elapsed_ms,
+                            content: comp.content,
+                            reasoning: comp.reasoning,
+                            diff_preview,
+                            reason,
+                        }
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let _ = spec_tx.send(SpeculateEvent::LaneUpdate {
+                            lane,
+                            label: label.clone(),
+                            status: "error".to_string(),
+                            delta_preview: msg.clone(),
+                            tir_hops: 0,
+                            tir_errors: 1,
+                            decode_tok_s: 0.0,
+                            verified_pass: false,
+                        });
+                        SpeculateLaneResult {
+                            lane,
+                            label,
+                            temperature: temp,
+                            status: "error".to_string(),
+                            verified_pass: false,
+                            score: -1000.0,
+                            tir_hops: 0,
+                            tir_errors: 1,
+                            decode_tok_s: 0.0,
+                            elapsed_ms,
+                            content: String::new(),
+                            reasoning: String::new(),
+                            diff_preview: None,
+                            reason: msg,
+                        }
+                    }
+                };
+                lane_result
+            }));
+        }
+
+        let joined = futures_util::future::join_all(handles).await;
+        let mut lanes: Vec<SpeculateLaneResult> = joined
+            .into_iter()
+            .filter_map(|r| r.ok())
+            .collect();
+        lanes.sort_by_key(|l| l.lane);
+
+        if lanes.is_empty() {
+            anyhow::bail!("speculative tournament produced no lane results");
+        }
+
+        let winner_idx = lanes
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| {
+                a.score
+                    .partial_cmp(&b.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+
+        for (i, lane) in lanes.iter_mut().enumerate() {
+            if i == winner_idx {
+                if lane.status != "error" {
+                    lane.status = "winner".to_string();
+                }
+            } else if lane.status != "error" {
+                lane.status = "folded".to_string();
+            }
+        }
+
+        let winner = lanes[winner_idx].clone();
+        let winner_lane = winner.lane;
+        let _ = tx.send(SpeculateEvent::SpeculateDone {
+            winner_lane,
+            winner: winner.clone(),
+            lanes,
+            elapsed_ms: t_all.elapsed().as_millis() as u64,
+        });
+        Ok(winner)
     }
 
     pub async fn active_model(&self) -> String {
@@ -1776,6 +3140,10 @@ impl ModestyRuntime {
     /// Build the full system prompt hot-loaded with SOUL.md, USER.md, and MEMORY.md.
     /// Kept deterministic across turns of a session to preserve Basalt's KV prefix cache.
     pub async fn compose_system_prompt(&self) -> String {
+        self.compose_system_prompt_for_scope(None).await
+    }
+
+    pub async fn compose_system_prompt_for_scope(&self, scope: Option<&ScopeDefinition>) -> String {
         let base = self.live_system_prompt.read().await.clone();
         let mut sections = vec![base];
         let soul = self.read_memory_file("SOUL.md");
@@ -1793,11 +3161,31 @@ impl ModestyRuntime {
                 memory.trim()
             ));
         }
+        let hs_bank = scope
+            .map(|s| s.hindsight_bank.as_str())
+            .filter(|b| !b.trim().is_empty())
+            .unwrap_or(&self.hindsight.bank);
+        if let Some(sc) = scope {
+            let mut scope_note = format!(
+                "## Active Sovereign Scope: `{}` ({})\n- Hindsight bank: `{}`\n- RSI training export: {}",
+                sc.name,
+                sc.label,
+                hs_bank,
+                if sc.no_rsi_export { "LOCKED (no_rsi_export=true)" } else { "enabled" }
+            );
+            if !sc.allowed_roots.is_empty() {
+                scope_note.push_str(&format!("\n- Allowed roots: {}", sc.allowed_roots.join(", ")));
+            }
+            if !sc.denied_subpaths.is_empty() {
+                scope_note.push_str(&format!("\n- Denied subpaths: {}", sc.denied_subpaths.join(", ")));
+            }
+            sections.push(scope_note);
+        }
         sections.push(format!(
             "## Memory & Device Integrations\n\
              - Hindsight long-term memory is active on `{}` (bank `{}`): use Basalt native `kb_recall` or `hindsight_recall` / `hindsight_reflect` to look up past facts, and `hindsight_retain` or `memory_update` to save durable facts.\n\
              - Any configured `mcp__*` plugin tools are exposed directly as outer tools.",
-            self.hindsight.base_url, self.hindsight.bank
+            self.hindsight.base_url, hs_bank
         ));
         sections.join("\n\n")
     }
@@ -2236,9 +3624,17 @@ impl ModestyRuntime {
         let tools = self.all_tool_specs_cow().await;
         let active_model = self.active_model().await;
         let active_thinking = self.active_thinking_level().await;
+        let active_scope = self.resolve_scope(Some(session_id)).await;
+        let basalt_opts = BasaltRequestOptions {
+            scope: active_scope.as_ref().map(|s| s.name.clone()),
+            session_header: Some(session_id.to_string()),
+            temperature: None,
+        };
         // Freeze the system prompt once per user turn so mid-turn file/memory edits
         // never mutate the prefix and invalidate Basalt's GPU KV prefix cache.
-        let frozen_sys_prompt = self.compose_system_prompt().await;
+        let frozen_sys_prompt = self
+            .compose_system_prompt_for_scope(active_scope.as_ref())
+            .await;
         let mut history = self.sessions.get_messages(session_id).await?;
         fold_completed_turns_history(&mut history);
         let mut messages = Vec::with_capacity(history.len() + 16);
@@ -2304,7 +3700,14 @@ impl ModestyRuntime {
 
             let completion = self
                 .basalt
-                .stream_chat_with(&active_model, active_thinking, &messages, &tools, tx.clone())
+                .stream_chat_with_options(
+                    &active_model,
+                    active_thinking,
+                    &messages,
+                    &tools,
+                    &basalt_opts,
+                    tx.clone(),
+                )
                 .await?;
             // Strip any ephemeral per-round harness nudge before appending persistent turn messages
             messages.truncate(base_len);
@@ -2382,8 +3785,9 @@ impl ModestyRuntime {
             }
 
             let futs = completion.tool_calls.into_iter().map(|tc| {
+                let scope_ref = active_scope.as_ref();
                 async move {
-                    if let Some(outcome) = self.try_execute_memory_tool(&tc).await {
+                    if let Some(outcome) = self.try_execute_memory_tool(&tc, scope_ref).await {
                         return ToolExecResult::Executed {
                             tc,
                             outcome,
@@ -2505,7 +3909,14 @@ impl ModestyRuntime {
             });
             if let Ok(wrap) = self
                 .basalt
-                .stream_chat_with(&active_model, active_thinking, &messages, &[], tx.clone())
+                .stream_chat_with_options(
+                    &active_model,
+                    active_thinking,
+                    &messages,
+                    &[],
+                    &basalt_opts,
+                    tx.clone(),
+                )
                 .await
             {
                 total_prompt_tokens += wrap.prompt_tokens;
@@ -2563,8 +3974,12 @@ impl ModestyRuntime {
             .read()
             .map(|r| r.clone())
             .unwrap_or_else(|_| SecretRedactor::default_patterns());
-        self.rsi.record_turn(&trace, &redactor_snap)?;
-        // Non-blocking async retain of completed turn to Hindsight (scrubbed of secrets).
+        // HARD INVARIANT (Pillar 5): scopes with `no_rsi_export = true` (e.g. accounting, personal)
+        // never write full trajectories into rsi.db / RSI training exports.
+        if should_record_rsi_for_scope(active_scope.as_ref()) {
+            self.rsi.record_turn(&trace, &redactor_snap)?;
+        }
+        // Non-blocking async retain of completed turn to Hindsight (routed to active scope's bank, scrubbed of secrets).
         if self.hindsight.auto_retain
             && !final_content.trim().is_empty()
             && prompt_label != "[continued after approval]"
@@ -2575,7 +3990,7 @@ impl ModestyRuntime {
             let clipped_user: String = scrubbed_user.chars().take(1200).collect();
             let clipped_asst: String = scrubbed_asst.chars().take(1800).collect();
             let summary = format!("User: {clipped_user}\nModesty: {clipped_asst}");
-            let hs = self.hindsight.clone();
+            let hs = self.hindsight_for_scope(active_scope.as_ref());
             let doc_id = format!("modesty-session-{session_id}");
             tokio::spawn(async move {
                 let _ = hs
@@ -2587,7 +4002,11 @@ impl ModestyRuntime {
         Ok(trace)
     }
 
-    async fn try_execute_memory_tool(&self, tc: &ToolCall) -> Option<EffectOutcome> {
+    async fn try_execute_memory_tool(
+        &self,
+        tc: &ToolCall,
+        scope: Option<&ScopeDefinition>,
+    ) -> Option<EffectOutcome> {
         // Fast bail-out for non-memory tools without parsing JSON arguments twice
         if !matches!(
             tc.name.as_str(),
@@ -2720,7 +4139,8 @@ impl ModestyRuntime {
             "hindsight_recall" => {
                 let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
                 let budget = args.get("budget").and_then(|v| v.as_str()).unwrap_or("mid");
-                match self.hindsight.recall(query, budget, 1200).await {
+                let hs = self.hindsight_for_scope(scope);
+                match hs.recall(query, budget, 1200).await {
                     Ok(out) => Some(EffectOutcome {
                         ok: true,
                         status: "ok".to_string(),
@@ -2739,7 +4159,8 @@ impl ModestyRuntime {
                 let raw = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
                 let ctx = args.get("context").and_then(|v| v.as_str());
                 let clean = self.scrub(raw);
-                match self.hindsight.retain(&clean, ctx, None).await {
+                let hs = self.hindsight_for_scope(scope);
+                match hs.retain(&clean, ctx, None).await {
                     Ok(out) => Some(EffectOutcome {
                         ok: true,
                         status: "ok".to_string(),
@@ -2757,7 +4178,8 @@ impl ModestyRuntime {
             "hindsight_reflect" => {
                 let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
                 let budget = args.get("budget").and_then(|v| v.as_str()).unwrap_or("mid");
-                match self.hindsight.reflect(query, budget).await {
+                let hs = self.hindsight_for_scope(scope);
+                match hs.reflect(query, budget).await {
                     Ok(out) => Some(EffectOutcome {
                         ok: true,
                         status: "ok".to_string(),
@@ -3052,5 +4474,212 @@ mod tests {
         assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_recall"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_retain"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_reflect"));
+    }
+
+    #[test]
+    fn scopes_defaults_and_toml_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let defaults = ScopesFile::load_or_default(tmp.path());
+        assert_eq!(defaults.get("accounting").unwrap().hindsight_bank, "hermes-accounting");
+        assert!(defaults.get("accounting").unwrap().no_rsi_export);
+        assert!(defaults.get("accounting").unwrap().encrypt_melange_timeline);
+        assert!(!defaults.get("code").unwrap().no_rsi_export);
+        assert!(defaults.get("personal").unwrap().no_rsi_export);
+        assert_eq!(defaults.get("fleet").unwrap().hindsight_bank, "hermes-fleet");
+        assert!(!should_record_rsi_for_scope(defaults.get("accounting")));
+        assert!(!should_record_rsi_for_scope(defaults.get("personal")));
+        assert!(should_record_rsi_for_scope(defaults.get("code")));
+        assert!(should_record_rsi_for_scope(None));
+
+        std::fs::write(
+            tmp.path().join("scopes.toml"),
+            r#"
+[scopes.research]
+allowed_roots = ["~/papers"]
+hindsight_bank = "hermes-research"
+no_rsi_export = true
+encrypt_melange_timeline = false
+"#,
+        )
+        .unwrap();
+        let loaded = ScopesFile::load_or_default(tmp.path());
+        let res = loaded.get("research").unwrap();
+        assert_eq!(res.name, "research");
+        assert_eq!(res.hindsight_bank, "hermes-research");
+        assert!(res.no_rsi_export);
+        assert!(res.locked_reason.is_some());
+    }
+
+    #[tokio::test]
+    async fn session_scope_and_hindsight_bank_routing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = tmp.path().to_string_lossy().to_string();
+        let vault = SecretVault::open_or_create_auto(tmp.path(), None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+
+        let sid = rt.create_session().await;
+        assert_eq!(rt.sessions.get_session_scope(&sid).await.unwrap(), None);
+
+        let def = rt
+            .set_active_scope(Some("accounting"), Some(&sid))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(def.name, "accounting");
+        assert!(def.no_rsi_export);
+        assert_eq!(
+            rt.sessions.get_session_scope(&sid).await.unwrap().as_deref(),
+            Some("accounting")
+        );
+        let listed = rt.sessions.list_sessions().await.unwrap();
+        assert_eq!(listed[0].scope.as_deref(), Some("accounting"));
+
+        let hs = rt.hindsight_for_scope(Some(&def));
+        assert_eq!(hs.bank, "hermes-accounting");
+    }
+
+    #[tokio::test]
+    async fn sentinel_case_dedup_and_approve_applies_diff_with_audit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("hello.txt"), "hello world\n").unwrap();
+
+        let data_dir = tmp.path().join("data");
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        let vault = SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+
+        let diff = "--- a/hello.txt\n+++ b/hello.txt\n@@ -1,1 +1,1 @@\n-hello world\n+hello sovereign\n";
+        let (c1, created1) = rt
+            .ingest_sentinel_case(NewSentinelCase {
+                issue_hash: Some("hash-123".to_string()),
+                source: "code".to_string(),
+                title: "test failure".to_string(),
+                summary: "hello.txt needs update".to_string(),
+                proof: "Reproduced in bwrap (12ms)".to_string(),
+                repo_path: Some(repo.to_string_lossy().to_string()),
+                diff: Some(diff.to_string()),
+                melange_recording: None,
+                severity: Some("warn".to_string()),
+            })
+            .await
+            .unwrap();
+        assert!(created1);
+        assert_eq!(c1.status, "open");
+        // HARD INVARIANT: ingest NEVER mutates disk
+        assert_eq!(
+            std::fs::read_to_string(repo.join("hello.txt")).unwrap(),
+            "hello world\n"
+        );
+
+        // Second ingest with same issue_hash within 15 min deduplicates
+        let (c2, created2) = rt
+            .ingest_sentinel_case(NewSentinelCase {
+                issue_hash: Some("hash-123".to_string()),
+                source: "code".to_string(),
+                title: "test failure".to_string(),
+                summary: "updated summary".to_string(),
+                proof: "Reproduced in bwrap (11ms)".to_string(),
+                repo_path: Some(repo.to_string_lossy().to_string()),
+                diff: Some(diff.to_string()),
+                melange_recording: None,
+                severity: Some("warn".to_string()),
+            })
+            .await
+            .unwrap();
+        assert!(!created2);
+        assert_eq!(c2.id, c1.id);
+
+        // Explicit approve safely applies diff + records hash-chained audit entry
+        let resolved = rt.resolve_sentinel_case(&c1.id, "approved").await.unwrap();
+        assert_eq!(resolved.status, "approved");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("hello.txt")).unwrap(),
+            "hello sovereign"
+        );
+        let audit_report = rt.effects.audit_verify().unwrap();
+        assert!(audit_report.ok);
+        assert_eq!(audit_report.verified, 1);
+    }
+
+    #[test]
+    fn speculate_lane_scoring_prefers_verified_pass() {
+        let clean_hops = vec![TirHopRecord {
+            tool: "sandbox_test".to_string(),
+            summary: "pytest".to_string(),
+            latency_ms: 25.0,
+            ok: true,
+        }];
+        let bad_hops = vec![TirHopRecord {
+            tool: "sandbox_test".to_string(),
+            summary: "pytest".to_string(),
+            latency_ms: 25.0,
+            ok: false,
+        }];
+        let (s_pass, vp1, _) = score_speculate_lane(
+            "VERIFIED PASS\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n",
+            "",
+            &clean_hops,
+            true,
+            0.35,
+        );
+        let (s_fail, vp2, _) = score_speculate_lane("maybe fix", "", &bad_hops, true, 0.0);
+        let (s_err, vp3, _) = score_speculate_lane("", "", &[], false, 0.0);
+        assert!(vp1);
+        assert!(!vp2);
+        assert!(!vp3);
+        assert!(s_pass > s_fail);
+        assert!(s_fail > s_err);
+    }
+
+    #[test]
+    fn morning_desk_snapshot_and_frontier_queue_toggle() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("dream-journal.md"),
+            "## Dream 1\nFirst night.\n\n## Dream 2\nSecond night.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("staged_pack.json"),
+            r#"{"pack":"inkling-v8.basalt","bfcl_600":93.4}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("proposals")).unwrap();
+        std::fs::write(
+            tmp.path().join("proposals/prop-1.json"),
+            r#"{"id":"p1","title":"Fix grep quote","layer":"harness","status":"pending"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("rsi_frontier_queue.jsonl"),
+            "{\"id\":\"f1\",\"domain\":\"code\",\"prompt_preview\":\"fix parser\",\"included\":true}\n{\"id\":\"f2\",\"domain\":\"tir\",\"prompt_preview\":\"retry test\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("drafter_queue.json"),
+            r#"{"needs_bng_refresh":true,"avg_dl":2.4}"#,
+        )
+        .unwrap();
+
+        let snap = load_morning_desk(tmp.path());
+        assert_eq!(snap.dream_entries.len(), 2);
+        assert!(snap.dream_entries[0].starts_with("## Dream 2"));
+        assert!(snap.staged_pack.is_some());
+        assert_eq!(snap.proposals.len(), 1);
+        assert_eq!(snap.proposals[0].id, "p1");
+        assert_eq!(snap.frontier_queue.len(), 2);
+        assert!(snap.frontier_queue[0].included);
+        assert!(snap.frontier_queue[1].included);
+        assert!(snap.drafter_queue.is_some());
+
+        let toggled = toggle_frontier_queue_item(tmp.path(), "f1", None).unwrap();
+        assert!(!toggled.included);
+        let snap2 = load_morning_desk(tmp.path());
+        assert!(!snap2.frontier_queue[0].included);
+        assert!(snap2.frontier_queue[1].included);
     }
 }

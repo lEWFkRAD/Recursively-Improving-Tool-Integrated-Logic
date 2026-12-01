@@ -3,23 +3,335 @@ const $$ = (s) => Array.from(document.querySelectorAll(s));
 
 let API = 'http://127.0.0.1:8790';
 let HOME_DIR = '';
+let API_TOKEN = '';
+let CSRF_TOKEN = '';
 let currentSession = null;
+let cachedSessions = [];
+let lastTurnSteps = [];
 let busy = false;
 let activeAbort = null;
 let frameSeq = 0;
 
-const VALID_THEMES = ['synthwave', 'fireside', 'obsidian', 'matcha', 'twilight', 'daylight'];
+const VALID_THEMES = ['fireside', 'obsidian', 'matcha', 'twilight', 'daylight', 'synthwave'];
 
 const VIEW_TITLES = {
   chat: 'Chat',
   memory: 'Memory & Identity',
   gateways: 'Gateways',
   approvals: 'Approvals',
-  rsi: 'Active RSI Loop',
+  rsi: 'Morning Desk',
   audit: 'Audit Log',
   plugins: 'Vault & MCP',
   settings: 'Settings',
 };
+
+function buildHeaders(extra) {
+  const headers = Object.assign({}, extra || {});
+  if (API_TOKEN && !headers.Authorization) {
+    headers.Authorization = `Bearer ${API_TOKEN}`;
+  }
+  if (CSRF_TOKEN && !headers['X-CSRF-Token']) {
+    headers['X-CSRF-Token'] = CSRF_TOKEN;
+  }
+  const activeScope = window.StudioModules?.ScopeFrame?.getActive?.();
+  if (activeScope?.name && !headers['X-Basalt-Scope']) {
+    headers['X-Basalt-Scope'] = activeScope.name;
+  }
+  return headers;
+}
+
+function apiFetch(path, opts) {
+  const url = /^https?:\/\//i.test(path) ? path : `${API}${path}`;
+  const initOpts = Object.assign({}, opts || {});
+  initOpts.headers = buildHeaders(initOpts.headers);
+  return fetch(url, initOpts);
+}
+
+/* ── Studio Event Bus & Ephemeral Calm Toasts ───────────────────────────── */
+
+const studioListeners = new Map();
+function studioOn(event, fn) {
+  if (!studioListeners.has(event)) studioListeners.set(event, new Set());
+  studioListeners.get(event).add(fn);
+}
+function studioEmit(event, payload) {
+  const set = studioListeners.get(event);
+  if (!set) return;
+  for (const fn of set) {
+    try { fn(payload); } catch {}
+  }
+}
+
+function showToast(message, kind = 'info') {
+  const stack = $('#studio-toast-stack');
+  if (!stack || !message) return;
+  const el = document.createElement('div');
+  el.className = `studio-toast ${kind}`;
+  el.textContent = message;
+  stack.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('visible'));
+  setTimeout(() => {
+    el.classList.remove('visible');
+    setTimeout(() => el.remove(), 220);
+  }, 3600);
+}
+
+/* ── Adaptive Split-Canvas Inspector (Ctrl+\) ───────────────────────────── */
+
+const splitState = {
+  open: false,
+  tab: 'screen', // screen | steps | inside | provenance
+  title: 'Inspector Stage',
+  subtitle: 'Diffs, previews, steps, and provenance',
+  kind: 'empty', // empty | diff | compare | html | image | markdown | melange-screen
+  diff: '',
+  html: '',
+  image: '',
+  markdown: '',
+  screenText: '',
+  compareA: null,
+  compareB: null,
+  steps: [],
+  currentStep: 0,
+  notes: [],
+  tree: null,
+  provenance: null,
+  houseRules: [],
+  onApplyDiff: null,
+};
+
+function renderDiffLines(diffText) {
+  const lines = String(diffText || '').replace(/\r\n/g, '\n').split('\n');
+  return lines.map((line) => {
+    let cls = 'diff-ctx';
+    if (line.startsWith('+++') || line.startsWith('---')) cls = 'diff-file';
+    else if (line.startsWith('@@')) cls = 'diff-hunk';
+    else if (line.startsWith('+')) cls = 'diff-add';
+    else if (line.startsWith('-')) cls = 'diff-del';
+    return `<div class="diff-line ${cls}">${escHtml(line || ' ')}</div>`;
+  }).join('');
+}
+
+function renderSplitCanvas() {
+  const stage = $('#chat-stage');
+  const pane = $('#split-inspector');
+  const toggleBtn = $('#split-toggle-btn');
+  if (!stage || !pane) return;
+
+  stage.classList.toggle('split-open', splitState.open);
+  pane.classList.toggle('hidden', !splitState.open);
+  toggleBtn?.classList.toggle('active', splitState.open);
+  if (!splitState.open) return;
+
+  if ($('#split-title')) $('#split-title').textContent = splitState.title || 'Inspector Stage';
+  if ($('#split-subtitle')) $('#split-subtitle').textContent = splitState.subtitle || '';
+
+  $$('#split-tabs .split-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.splitTab === splitState.tab);
+  });
+
+  const body = $('#split-inspector-body');
+  if (!body) return;
+
+  if (splitState.tab === 'screen') {
+    if (splitState.kind === 'diff' && splitState.diff) {
+      body.innerHTML = `
+        <div class="split-toolbar">
+          <span class="split-kind-pill">Unified Diff</span>
+          <div class="split-toolbar-btns">
+            <button type="button" class="btn-ghost btn-xs" id="split-copy-diff">Copy Diff</button>
+            ${splitState.onApplyDiff ? '<button type="button" class="btn-primary btn-xs" id="split-apply-diff">Apply Verified Diff</button>' : ''}
+          </div>
+        </div>
+        <div class="split-diff-view">${renderDiffLines(splitState.diff)}</div>
+      `;
+      $('#split-copy-diff').onclick = () => {
+        navigator.clipboard?.writeText(splitState.diff);
+        showToast('Diff copied to clipboard.', 'ok');
+      };
+      if (splitState.onApplyDiff && $('#split-apply-diff')) {
+        $('#split-apply-diff').onclick = () => splitState.onApplyDiff();
+      }
+    } else if (splitState.kind === 'compare' && splitState.compareA && splitState.compareB) {
+      const a = splitState.compareA;
+      const b = splitState.compareB;
+      body.innerHTML = `
+        <div class="split-toolbar">
+          <span class="split-kind-pill">Side-by-Side Ghost Comparison</span>
+          <div class="split-toolbar-btns">
+            ${splitState.onApplyDiff ? '<button type="button" class="btn-primary btn-xs" id="split-apply-diff">Apply Winner Diff</button>' : ''}
+          </div>
+        </div>
+        <div class="split-compare-grid">
+          <div class="split-compare-col ${a.passed ? 'passed' : 'folded'}">
+            <div class="split-compare-head"><strong>${escHtml(a.label)}</strong><span>${escHtml(a.summary || '')}</span></div>
+            <div class="split-diff-view">${renderDiffLines(a.diff)}</div>
+          </div>
+          <div class="split-compare-col ${b.passed ? 'passed' : 'folded'}">
+            <div class="split-compare-head"><strong>${escHtml(b.label)}</strong><span>${escHtml(b.summary || '')}</span></div>
+            <div class="split-diff-view">${renderDiffLines(b.diff)}</div>
+          </div>
+        </div>
+      `;
+      if (splitState.onApplyDiff && $('#split-apply-diff')) {
+        $('#split-apply-diff').onclick = () => splitState.onApplyDiff();
+      }
+    } else if (splitState.kind === 'html' && splitState.html) {
+      const fid = 'split_html_' + (++frameSeq);
+      const srcdoc = buildSandboxedSrcdoc(splitState.html, fid, /^\s*<svg/i.test(splitState.html));
+      body.innerHTML = `
+        <div class="split-toolbar">
+          <span class="split-kind-pill">Sandboxed Preview</span>
+          <button type="button" class="btn-ghost btn-xs" id="split-copy-html">Copy Source</button>
+        </div>
+        <iframe class="split-html-frame" id="frame_${fid}" sandbox="allow-scripts" srcdoc="${escAttr(srcdoc)}"></iframe>
+      `;
+      $('#split-copy-html').onclick = () => {
+        navigator.clipboard?.writeText(splitState.html);
+        showToast('Preview source copied.', 'ok');
+      };
+    } else if (splitState.kind === 'image' && splitState.image) {
+      body.innerHTML = `
+        <div class="split-toolbar"><span class="split-kind-pill">Image Preview</span></div>
+        <div class="split-img-wrap"><img src="${escAttr(resolveAssetSrc(splitState.image))}" alt="${escAttr(splitState.title)}" /></div>
+      `;
+    } else if (splitState.kind === 'melange-screen') {
+      body.innerHTML = `
+        <div class="split-toolbar">
+          <span class="split-kind-pill">Re-drawn from the recording</span>
+        </div>
+        <pre class="split-melange-screen">${escHtml(splitState.screenText || '(Empty screen at this step)')}</pre>
+      `;
+    } else if (splitState.kind === 'markdown' && splitState.markdown) {
+      body.innerHTML = `<div class="split-md md">${renderMarkdown(splitState.markdown, false)}</div>`;
+    } else {
+      body.innerHTML = `
+        <div class="split-empty">
+          <div class="split-empty-title">Inspector Stage</div>
+          <p>Inspect any code diff, <code>/preview</code> artifact, Ghost Race branch, Sentinel Case, or Melange step here side-by-side with chat.</p>
+        </div>
+      `;
+    }
+  } else if (splitState.tab === 'steps') {
+    const steps = splitState.steps.length ? splitState.steps : lastTurnSteps;
+    if (!steps.length) {
+      body.innerHTML = '<div class="split-empty"><p>No steps recorded in this view yet. Run a turn or open the Melange Recording Ribbon (<code>Ctrl+R</code>).</p></div>';
+    } else {
+      const notesByStep = new Map();
+      for (const n of splitState.notes || []) {
+        const k = Number(n.at_event || n.step || 0);
+        if (!notesByStep.has(k)) notesByStep.set(k, []);
+        notesByStep.get(k).push(n.text);
+      }
+      body.innerHTML = `<div class="split-steps-list">${steps.map((s, idx) => {
+        const stepNum = s.index ?? idx + 1;
+        const isCurrent = stepNum === splitState.currentStep;
+        const stepNotes = notesByStep.get(stepNum) || [];
+        return `
+          <div class="split-step-row ${isCurrent ? 'current' : ''}">
+            <div class="split-step-head">
+              <span class="split-step-num">Step ${stepNum}</span>
+              <span class="split-step-kind">${escHtml(s.kind || s.tool || 'step')}</span>
+              ${s.ms != null ? `<span class="split-step-ms">${Number(s.ms).toFixed(1)}ms</span>` : ''}
+            </div>
+            <div class="split-step-desc">${escHtml(s.summary || s.label || '')}</div>
+            ${stepNotes.map((nt) => `<div class="split-step-note">📝 ${escHtml(nt)}</div>`).join('')}
+          </div>
+        `;
+      }).join('')}</div>`;
+    }
+  } else if (splitState.tab === 'inside') {
+    const hops = lastTurnSteps;
+    if (splitState.tree) {
+      body.innerHTML = `<pre class="split-melange-screen">${escHtml(JSON.stringify(splitState.tree, null, 2))}</pre>`;
+    } else if (hops.length) {
+      body.innerHTML = `
+        <div class="split-toolbar"><span class="split-kind-pill">TIR &amp; Tool Hop Tree</span></div>
+        <div class="split-steps-list">${hops.map((h, i) => `
+          <div class="split-step-row">
+            <div class="split-step-head">
+              <span class="split-step-num">#${i + 1}</span>
+              <span class="split-step-kind">${escHtml(h.tool || h.kind || 'hop')}</span>
+              <span class="split-step-ms">${h.ok === false ? 'err' : 'ok'}${h.ms != null ? ` · ${Number(h.ms).toFixed(1)}ms` : ''}</span>
+            </div>
+            <div class="split-step-desc">${escHtml(h.summary || '')}</div>
+          </div>
+        `).join('')}</div>
+      `;
+    } else {
+      body.innerHTML = '<div class="split-empty"><p>Look inside shows Melange outline parts or live TIR hop trees once a step or turn runs.</p></div>';
+    }
+  } else if (splitState.tab === 'provenance') {
+    const prov = splitState.provenance;
+    const rules = splitState.houseRules || [];
+    body.innerHTML = `
+      <div class="split-prov-card">
+        <div class="split-prov-k">Where did this come from?</div>
+        ${prov
+          ? `<div class="split-prov-sentence">${escHtml(prov.sentence || '')}</div>
+             ${prov.snippet ? `<div class="split-prov-snip">Selected: <code>${escHtml(prov.snippet)}</code></div>` : ''}`
+          : '<div class="muted">Click <strong>Where did this come from?</strong> in the Melange Recording Ribbon (<code>Ctrl+R</code>), then click any word or number in chat or Split View.</div>'}
+      </div>
+      <div class="split-prov-card">
+        <div class="split-prov-k">House rules</div>
+        ${rules.length
+          ? rules.map((r) => {
+              const broken = r.status === 'broken' || r.ok === false;
+              const holding = r.status === 'holding' || r.ok === true;
+              const badge = broken
+                ? `<span class="rule-chip bad">Broken${r.broken_at != null ? ` at step ${r.broken_at}` : ''}</span>`
+                : holding
+                  ? '<span class="rule-chip ok">Holding ✓</span>'
+                  : '<span class="rule-chip">Not checked</span>';
+              return `<div class="mel-rule-row"><span>${escHtml(r.text || r.statement || r.rule || 'Rule')}</span>${badge}</div>`;
+            }).join('')
+          : '<div class="muted">No House rules loaded for this recording.</div>'}
+      </div>
+    `;
+  }
+}
+
+function openSplitCanvas(opts) {
+  splitState.open = true;
+  if (opts && typeof opts === 'object') {
+    if (opts.tab) splitState.tab = opts.tab;
+    if (opts.title !== undefined) splitState.title = opts.title;
+    if (opts.subtitle !== undefined) splitState.subtitle = opts.subtitle;
+    if (opts.kind !== undefined) splitState.kind = opts.kind;
+    if (opts.diff !== undefined) splitState.diff = opts.diff;
+    if (opts.html !== undefined) splitState.html = opts.html;
+    if (opts.image !== undefined) splitState.image = opts.image;
+    if (opts.markdown !== undefined) splitState.markdown = opts.markdown;
+    if (opts.screenText !== undefined) splitState.screenText = opts.screenText;
+    if (opts.compareA !== undefined) splitState.compareA = opts.compareA;
+    if (opts.compareB !== undefined) splitState.compareB = opts.compareB;
+    if (opts.steps !== undefined) splitState.steps = opts.steps;
+    if (opts.currentStep !== undefined) splitState.currentStep = opts.currentStep;
+    if (opts.notes !== undefined) splitState.notes = opts.notes;
+    if (opts.tree !== undefined) splitState.tree = opts.tree;
+    if (opts.provenance !== undefined) splitState.provenance = opts.provenance;
+    if (opts.houseRules !== undefined) splitState.houseRules = opts.houseRules;
+    if (opts.onApplyDiff !== undefined) splitState.onApplyDiff = opts.onApplyDiff;
+  }
+  renderSplitCanvas();
+  studioEmit('split:opened', splitState);
+}
+
+function closeSplitCanvas() {
+  splitState.open = false;
+  renderSplitCanvas();
+  studioEmit('split:closed', null);
+}
+
+function toggleSplitCanvas() {
+  if (splitState.open) closeSplitCanvas();
+  else openSplitCanvas({});
+}
+
+function setSplitTab(tab) {
+  splitState.tab = tab;
+  renderSplitCanvas();
+}
 
 function escHtml(s) {
   return String(s)
@@ -166,7 +478,10 @@ function renderMarkdown(raw, streaming = false) {
         html += renderHtmlCard(langLow, code, false);
       } else {
         const id = 'code_' + Math.random().toString(36).slice(2, 9);
-        html += `<div class="code-wrap"><div class="code-head"><span>${escHtml(lang || 'text')}</span><button class="copy-btn" data-copy="${id}">Copy</button></div><pre><code id="${id}">${highlightCode(code, langLow)}</code></pre></div>`;
+        const inspectBtn = langLow === 'diff'
+          ? `<button class="html-action" data-inspect-diff="${id}">Split View</button>`
+          : '';
+        html += `<div class="code-wrap"><div class="code-head"><span>${escHtml(lang || 'text')}</span><div class="code-head-btns">${inspectBtn}<button class="copy-btn" data-copy="${id}">Copy</button></div></div><pre><code id="${id}">${highlightCode(code, langLow)}</code></pre></div>`;
       }
     }
   }
@@ -387,11 +702,25 @@ function openLightbox(src, caption) {
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (window.StudioModules?.Omnibox?.isOpen?.()) {
+      window.StudioModules.Omnibox.close();
+      return;
+    }
     const lb = document.getElementById('modesty-lightbox');
     if (lb?.classList.contains('open')) {
       lb.classList.remove('open');
     } else if (busy && activeAbort) {
       activeAbort.abort();
+    } else if (window.StudioModules?.GhostRace?.isRunning?.()) {
+      window.StudioModules.GhostRace.abort();
+    }
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
+    const k = e.key.toLowerCase();
+    if (k === 's') {
+      e.preventDefault();
+      window.StudioModules?.GhostRace?.toggle?.();
     }
     return;
   }
@@ -402,11 +731,27 @@ document.addEventListener('keydown', (e) => {
       createNewChat();
     } else if (k === 'k') {
       e.preventDefault();
-      $('#sidebar')?.classList.remove('collapsed');
-      $('#session-search')?.focus();
+      if (window.StudioModules?.Omnibox) {
+        window.StudioModules.Omnibox.toggle();
+      } else {
+        $('#sidebar')?.classList.remove('collapsed');
+        $('#session-search')?.focus();
+      }
     } else if (k === 'b') {
       e.preventDefault();
       toggleSidebar();
+    } else if (k === 'g') {
+      e.preventDefault();
+      window.StudioModules?.ScopeFrame?.toggleScopeMenu?.();
+    } else if (k === 'r') {
+      e.preventDefault();
+      window.StudioModules?.MelangeRibbon?.toggle?.();
+    } else if (k === 'e') {
+      e.preventDefault();
+      window.StudioModules?.PulseRail?.toggle?.();
+    } else if (e.key === '\\') {
+      e.preventDefault();
+      toggleSplitCanvas();
     }
   }
 });
@@ -453,10 +798,32 @@ document.addEventListener('click', async (ev) => {
     return;
   }
 
+  const diffBtn = ev.target.closest('[data-inspect-diff]');
+  if (diffBtn) {
+    const codeEl = document.getElementById(diffBtn.dataset.inspectDiff);
+    if (codeEl) {
+      openSplitCanvas({
+        tab: 'screen',
+        title: 'Unified Diff',
+        subtitle: 'Inspecting patch in Split-Canvas',
+        kind: 'diff',
+        diff: codeEl.textContent || '',
+      });
+    }
+    return;
+  }
+
   const prevBtn = ev.target.closest('[data-preview-html]');
   if (prevBtn && window.modestyDesktop?.readHtmlFile) {
     const res = await window.modestyDesktop.readHtmlFile(prevBtn.dataset.previewHtml);
     if (res?.ok) {
+      openSplitCanvas({
+        tab: 'screen',
+        title: res.path.split('/').pop() || 'HTML Preview',
+        subtitle: res.path,
+        kind: 'html',
+        html: res.content,
+      });
       addMessage('assistant', `**Inline Preview:** \`${res.path}\`\n\n\`\`\`html\n${res.content}\n\`\`\``);
     } else {
       addMessage('assistant', `> **Preview failed:** ${res?.error || 'Could not read file'}`);
@@ -561,9 +928,11 @@ async function createNewChat() {
 }
 
 function resetChatView() {
+  const banner = $('#morning-brief-banner');
   const empty = $('#empty-state');
   const chat = $('#chat');
   chat.innerHTML = '';
+  if (banner) chat.appendChild(banner);
   if (empty) {
     empty.classList.remove('hidden');
     chat.appendChild(empty);
@@ -579,7 +948,10 @@ function switchView(name) {
   if (name === 'memory') loadMemory();
   if (name === 'gateways') loadGateways();
   if (name === 'approvals') loadApprovals();
-  if (name === 'rsi') loadRsi();
+  if (name === 'rsi') {
+    window.StudioModules?.MorningDesk?.load?.();
+    loadRsi();
+  }
   if (name === 'audit') loadAudit();
   if (name === 'plugins') loadPluginsAndVault();
   if (name === 'settings') loadSettings();
@@ -693,12 +1065,13 @@ async function pollStatus() {
 async function refreshSessions() {
   try {
     const q = ($('#session-search')?.value || '').trim();
-    const url = q ? `${API}/api/sessions?q=${encodeURIComponent(q)}` : `${API}/api/sessions`;
-    const r = await fetch(url);
+    const url = q ? `/api/sessions?q=${encodeURIComponent(q)}` : '/api/sessions';
+    const r = await apiFetch(url);
     const list = await r.json();
+    cachedSessions = Array.isArray(list) ? list : [];
     const el = $('#sessions');
     el.innerHTML = '';
-    for (const s of list) {
+    for (const s of cachedSessions) {
       const cnt = s.message_count || 0;
       const rawTitle = (s.title || '').trim();
       const label = (!rawTitle || rawTitle === 'New session') ? 'New chat' : rawTitle;
@@ -719,18 +1092,37 @@ async function refreshSessions() {
       renBtn.className = 'sess-act-btn';
       renBtn.title = 'Rename thread';
       renBtn.textContent = '✎';
-      renBtn.onclick = async (ev) => {
+      renBtn.onclick = (ev) => {
         ev.stopPropagation();
-        const next = window.prompt('Rename thread:', label);
-        if (next && next.trim()) {
-          await fetch(`${API}/api/sessions/${encodeURIComponent(s.id)}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ title: next.trim() }),
-          });
-          if (s.id === currentSession) $('#header-title').textContent = next.trim();
+        if (item.querySelector('.session-rename-input')) return;
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = 'session-rename-input';
+        inp.value = label;
+        titleSpan.replaceWith(inp);
+        inp.focus();
+        inp.select();
+        let committed = false;
+        const finish = async (save) => {
+          if (committed) return;
+          committed = true;
+          const next = inp.value.trim();
+          if (save && next && next !== label) {
+            await apiFetch(`/api/sessions/${encodeURIComponent(s.id)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ title: next }),
+            });
+            if (s.id === currentSession) $('#header-title').textContent = next;
+          }
           refreshSessions();
-        }
+        };
+        inp.onclick = (e) => e.stopPropagation();
+        inp.onkeydown = (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+          else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+        };
+        inp.onblur = () => finish(true);
       };
 
       const delBtn = document.createElement('button');
@@ -739,7 +1131,7 @@ async function refreshSessions() {
       delBtn.textContent = '×';
       delBtn.onclick = async (ev) => {
         ev.stopPropagation();
-        await fetch(`${API}/api/sessions/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+        await apiFetch(`/api/sessions/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
         if (s.id === currentSession) {
           currentSession = null;
           resetChatView();
@@ -763,10 +1155,12 @@ async function selectSession(id, label) {
   switchView('chat');
   if (label) $('#header-title').textContent = label;
   await refreshSessions();
-  const r = await fetch(`${API}/api/sessions/${encodeURIComponent(id)}/messages`);
+  const r = await apiFetch(`/api/sessions/${encodeURIComponent(id)}/messages`);
   const msgs = await r.json();
+  const banner = $('#morning-brief-banner');
   const chat = $('#chat');
   chat.innerHTML = '';
+  if (banner) chat.appendChild(banner);
   let rendered = 0;
   for (const m of msgs) {
     if (m.role === 'system' || m.role === 'tool') continue;
@@ -782,6 +1176,7 @@ async function selectSession(id, label) {
     rendered++;
   }
   if (rendered === 0) resetChatView();
+  studioEmit('session:changed', id);
 }
 
 /* ── Chat UI Components (ReasoningPanel, TIR Pills, Approvals) ──────────── */
@@ -1096,6 +1491,14 @@ async function consumeSseStream(res, onToolExecuted) {
           hopCount += 1;
           const ms = Number(ev.latency_ms || 0);
           hopMs += ms;
+          lastTurnSteps.push({
+            index: lastTurnSteps.length + 1,
+            kind: 'TIR hop',
+            tool: ev.tool || 'tir',
+            ms,
+            ok: ev.ok !== false,
+            summary: ev.summary || '',
+          });
           if (liveTirEnabled) {
             const bar = ensureTirBar(row);
             const chip = document.createElement('span');
@@ -1179,16 +1582,23 @@ async function consumeSseStream(res, onToolExecuted) {
             foot.appendChild(copyAns);
           }
 
+          const rsiLocked = Boolean(window.StudioModules?.ScopeFrame?.isRsiExportLocked?.());
+          const lockReason = window.StudioModules?.ScopeFrame?.getLockReason?.()
+            || 'RSI feedback is disabled in vaulted scopes.';
           const up = document.createElement('button');
-          up.className = 'fb-btn';
-          up.title = 'Good turn (RSI)';
-          up.textContent = '👍';
+          up.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '');
+          up.title = rsiLocked ? lockReason : 'Good turn (RSI)';
+          up.textContent = rsiLocked ? '🔒 👍' : '👍';
           const down = document.createElement('button');
-          down.className = 'fb-btn';
-          down.title = 'Needs improvement (RSI)';
-          down.textContent = '👎';
+          down.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '');
+          down.title = rsiLocked ? lockReason : 'Needs improvement (RSI)';
+          down.textContent = rsiLocked ? '🔒 👎' : '👎';
           const sendFb = async (fb, btn) => {
-            await fetch(`${API}/api/rsi/feedback`, {
+            if (window.StudioModules?.ScopeFrame?.isRsiExportLocked?.()) {
+              showToast(window.StudioModules.ScopeFrame.getLockReason() || lockReason, 'info');
+              return;
+            }
+            await apiFetch('/api/rsi/feedback', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ session_id: currentSession, feedback: fb }),
@@ -1202,6 +1612,10 @@ async function consumeSseStream(res, onToolExecuted) {
           foot.appendChild(down);
           row.appendChild(foot);
 
+          studioEmit('turn:completed', ev.trace);
+          if (splitState.open && (splitState.tab === 'steps' || splitState.tab === 'inside')) {
+            renderSplitCanvas();
+          }
           await Promise.all([refreshSessions(), loadRsi(), pollStatus()]);
         }
       }
@@ -1209,8 +1623,9 @@ async function consumeSseStream(res, onToolExecuted) {
     }
   } finally {
     clearInterval(elapsedTimer);
-    if (renderTimer) clearTimeout(renderTimer);
-    if (renderDirty && rawMarkdown) flushMarkdown(false);
+    if (reasoningRaf) cancelAnimationFrame(reasoningRaf);
+    if (inkRaf) cancelAnimationFrame(inkRaf);
+    if (rawMarkdown && lastRenderedLen < rawMarkdown.length) flushMarkdown(false);
     const totalSec = ((performance.now() - startedAt) / 1000).toFixed(1);
     if (!rawReasoning.trim() && hopCount === 0 && reasoning.el.parentNode) {
       reasoning.el.remove();
@@ -1299,10 +1714,24 @@ async function send() {
     const target = text.slice(9).trim();
     addMessage('user', text);
     if (/\.(png|jpe?g|webp|gif)$/i.test(target)) {
+      openSplitCanvas({
+        tab: 'screen',
+        title: target.split('/').pop() || 'Image Preview',
+        subtitle: target,
+        kind: 'image',
+        image: target,
+      });
       addMessage('assistant', `![${target.split('/').pop()}](${target})`);
     } else if (window.modestyDesktop?.readHtmlFile) {
       const res = await window.modestyDesktop.readHtmlFile(target);
       if (res?.ok) {
+        openSplitCanvas({
+          tab: 'screen',
+          title: res.path.split('/').pop() || 'HTML Preview',
+          subtitle: res.path,
+          kind: 'html',
+          html: res.content,
+        });
         addMessage('assistant', `**Inline Preview:** \`${res.path}\`\n\n\`\`\`html\n${res.content}\n\`\`\``);
       } else {
         addMessage('assistant', `> **Preview failed:** ${res?.error || 'Could not load file'}`);
@@ -1312,13 +1741,33 @@ async function send() {
     return;
   }
 
+  // Speculative K=4 Ghost Tournament trigger (via composer toggle or /speculate)
+  const isSlashSpec = text.startsWith('/speculate ');
+  const specPrompt = isSlashSpec ? text.slice(11).trim() : text;
+  if ((isSlashSpec || window.StudioModules?.GhostRace?.isEnabled?.()) && window.StudioModules?.GhostRace) {
+    if (!specPrompt) {
+      input.focus();
+      return;
+    }
+    setStreamingUi(true);
+    triggerHairlineSweep();
+    try {
+      await window.StudioModules.GhostRace.run(specPrompt);
+    } finally {
+      setStreamingUi(false);
+      input.focus();
+    }
+    return;
+  }
+
+  lastTurnSteps = [];
   activeAbort = new AbortController();
   setStreamingUi(true);
   triggerHairlineSweep();
   addMessage('user', text, true);
 
   try {
-    const res = await fetch(`${API}/api/chat`, {
+    const res = await apiFetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1326,6 +1775,7 @@ async function send() {
         message: text,
         model: activeModel,
         thinking_level: activeThinkingLevel,
+        scope: window.StudioModules?.ScopeFrame?.getActive?.()?.name || 'code',
       }),
       signal: activeAbort.signal,
     });
@@ -1548,11 +1998,17 @@ async function loadRsi() {
 }
 
 async function exportRsi() {
+  if (window.StudioModules?.ScopeFrame?.isRsiExportLocked?.()) {
+    const reason = window.StudioModules.ScopeFrame.getLockReason()
+      || 'Training export is locked in this vaulted scope so private data never enters rsi.db.';
+    showToast(reason, 'info');
+    return;
+  }
   const out = $('#rsi-export-out');
   out.classList.remove('hidden');
   out.innerHTML = '<div class="card-sub">Exporting zero-PII traces…</div>';
   try {
-    const r = await fetch(`${API}/api/rsi/export`, { method: 'POST' });
+    const r = await apiFetch('/api/rsi/export', { method: 'POST' });
     const d = await r.json();
     out.innerHTML = `
       <div class="card-head"><h3>Exported ${d.exported_traces || 0} Traces</h3><span class="state-pill live">Dry-Run Ready</span></div>
@@ -1755,7 +2211,59 @@ async function init() {
     const cfg = await window.modestyDesktop.getConfig();
     if (cfg?.apiBase) API = cfg.apiBase;
     if (cfg?.homeDir) HOME_DIR = cfg.homeDir;
+    if (cfg?.apiToken) API_TOKEN = cfg.apiToken;
+    if (cfg?.csrfToken) CSRF_TOKEN = cfg.csrfToken;
   }
+  const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+  if (csrfMeta?.content && !CSRF_TOKEN) CSRF_TOKEN = csrfMeta.content;
+
+  // Split-Canvas controls
+  $('#split-toggle-btn')?.addEventListener('click', toggleSplitCanvas);
+  $('#split-close-btn')?.addEventListener('click', closeSplitCanvas);
+  $$('#split-tabs .split-tab').forEach((btn) => {
+    btn.addEventListener('click', () => setSplitTab(btn.dataset.splitTab));
+  });
+
+  // Wire Sovereign Studio host & initialize all 6 zero-build modules
+  const studioHost = {
+    getApi: () => API,
+    getHeaders: buildHeaders,
+    apiFetch,
+    getSessionId: () => currentSession,
+    setSessionId: (id) => { currentSession = id; },
+    getActiveScope: () => window.StudioModules?.ScopeFrame?.getActive?.() || { name: 'code', label: 'Code', no_rsi_export: false },
+    getModel: () => activeModel,
+    getThinkingLevel: () => activeThinkingLevel,
+    escHtml,
+    escAttr,
+    renderMarkdown,
+    switchView,
+    selectSession,
+    createNewChat,
+    getSessions: () => cachedSessions,
+    refreshSessions,
+    pollStatus,
+    loadRsi,
+    loadAudit,
+    openSplitCanvas,
+    closeSplitCanvas,
+    toggleSplitCanvas,
+    setSplitTab,
+    isSplitOpen: () => splitState.open,
+    addMessage,
+    scrollChat,
+    showToast,
+    on: studioOn,
+    emit: studioEmit,
+  };
+  window.StudioHost = studioHost;
+
+  window.StudioModules?.ScopeFrame?.init?.(studioHost);
+  window.StudioModules?.GhostRace?.init?.(studioHost);
+  window.StudioModules?.MelangeRibbon?.init?.(studioHost);
+  window.StudioModules?.PulseRail?.init?.(studioHost);
+  window.StudioModules?.MorningDesk?.init?.(studioHost);
+  window.StudioModules?.Omnibox?.init?.(studioHost);
 
   $$('.nav-item').forEach((b) => { b.onclick = () => switchView(b.dataset.view); });
   $$('.starter').forEach((b) => {
@@ -1794,12 +2302,8 @@ async function init() {
     btn.onclick = () => selectModelOrThinking(null, btn.dataset.think);
   });
 
-  // Theme selection (dots + settings cards)
-  if (!localStorage.getItem('modesty_theme_synth_init')) {
-    localStorage.setItem('modesty_theme', 'synthwave');
-    localStorage.setItem('modesty_theme_synth_init', '1');
-  }
-  const savedTheme = localStorage.getItem('modesty_theme') || 'synthwave';
+  // Theme selection (dots + settings cards — Fireside default, all themes supported)
+  const savedTheme = localStorage.getItem('modesty_theme') || 'fireside';
   applyTheme(savedTheme);
   $$('[data-pick-theme]').forEach((el) => {
     el.onclick = () => {
@@ -1847,7 +2351,10 @@ async function init() {
   $('#refresh-memory').onclick = loadMemory;
   $('#save-memory').onclick = saveMemory;
   $('#refresh-approvals').onclick = loadApprovals;
-  $('#refresh-rsi').onclick = loadRsi;
+  $('#refresh-rsi').onclick = () => {
+    window.StudioModules?.MorningDesk?.load?.();
+    loadRsi();
+  };
   $('#refresh-audit').onclick = loadAudit;
   $('#refresh-plugins').onclick = loadPluginsAndVault;
   $('#refresh-settings').onclick = loadSettings;
