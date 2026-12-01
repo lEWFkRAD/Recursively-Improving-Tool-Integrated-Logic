@@ -832,6 +832,18 @@ impl EffectEngine {
                 if !out.stderr.is_empty() {
                     s.push_str(&format!("\n[stderr] {}", String::from_utf8_lossy(&out.stderr)));
                 }
+                const MAX_EXEC_OUTPUT_CHARS: usize = 12_000;
+                if s.len() > MAX_EXEC_OUTPUT_CHARS {
+                    let head_end = s.floor_char_boundary(8_000);
+                    let tail_start = s.ceil_char_boundary(s.len().saturating_sub(3_500));
+                    let omitted = tail_start.saturating_sub(head_end);
+                    s = format!(
+                        "{}\n... [truncated {} bytes of output; use targeted rg/head/tail or fs_inspect] ...\n{}",
+                        &s[..head_end],
+                        omitted,
+                        &s[tail_start..]
+                    );
+                }
                 if !out.status.success() {
                     return Err(anyhow!("command failed ({}): {}", out.status, s));
                 }
