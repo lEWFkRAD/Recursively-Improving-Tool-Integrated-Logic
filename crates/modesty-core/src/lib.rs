@@ -365,6 +365,8 @@ pub struct ChatMessage {
     pub role: String,
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -421,6 +423,7 @@ impl SessionStore {
                 session_id TEXT NOT NULL,
                 role TEXT NOT NULL,
                 content TEXT NOT NULL,
+                reasoning_content TEXT,
                 tool_call_id TEXT,
                 name TEXT,
                 tool_calls TEXT,
@@ -436,6 +439,7 @@ impl SessionStore {
                 INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
             END;",
         )?;
+        let _ = conn.execute("ALTER TABLE messages ADD COLUMN reasoning_content TEXT", []);
         Ok(())
     }
 
@@ -453,12 +457,13 @@ impl SessionStore {
     pub async fn append_message(&self, session_id: &str, msg: &ChatMessage) -> Result<()> {
         let conn = self.conn.lock().await;
         conn.execute(
-            "INSERT INTO messages(session_id, role, content, tool_call_id, name, tool_calls, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO messages(session_id, role, content, reasoning_content, tool_call_id, name, tool_calls, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 session_id,
                 msg.role,
                 msg.content,
+                msg.reasoning_content,
                 msg.tool_call_id,
                 msg.name,
                 msg.tool_calls.as_ref().map(|v| v.to_string()),
@@ -492,16 +497,17 @@ impl SessionStore {
     pub async fn get_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>> {
         let conn = self.conn.lock().await;
         let mut stmt = conn.prepare(
-            "SELECT role, content, tool_call_id, name, tool_calls FROM messages
+            "SELECT role, content, reasoning_content, tool_call_id, name, tool_calls FROM messages
              WHERE session_id = ?1 ORDER BY id ASC",
         )?;
         let rows = stmt.query_map(params![session_id], |r| {
-            let tool_calls_raw: Option<String> = r.get(4)?;
+            let tool_calls_raw: Option<String> = r.get(5)?;
             Ok(ChatMessage {
                 role: r.get(0)?,
                 content: r.get(1)?,
-                tool_call_id: r.get(2)?,
-                name: r.get(3)?,
+                reasoning_content: r.get(2)?,
+                tool_call_id: r.get(3)?,
+                name: r.get(4)?,
                 tool_calls: tool_calls_raw.and_then(|s| serde_json::from_str(&s).ok()),
             })
         })?;
@@ -604,17 +610,16 @@ impl BasaltClient {
                 headers.insert("X-Basalt-Kernel-Token", v);
             }
         }
-        let mut builder = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .default_headers(headers);
         if let Some(key) = &config.api_key {
-            let mut h = reqwest::header::HeaderMap::new();
             if let Ok(v) = reqwest::header::HeaderValue::from_str(&format!("Bearer {}", key)) {
-                h.insert(reqwest::header::AUTHORIZATION, v);
+                headers.insert(reqwest::header::AUTHORIZATION, v);
             }
-            builder = builder.default_headers(h);
         }
-        let http = builder.build().unwrap_or_else(|_| reqwest::Client::new());
+        let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .default_headers(headers)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             config: config.clone(),
             http,
@@ -1495,6 +1500,7 @@ impl ModestyRuntime {
         let user_msg = ChatMessage {
             role: "user".to_string(),
             content: user_text.to_string(),
+            reasoning_content: None,
             tool_call_id: None,
             name: None,
             tool_calls: None,
@@ -1514,6 +1520,7 @@ impl ModestyRuntime {
         let user_msg = ChatMessage {
             role: "user".to_string(),
             content: user_text.to_string(),
+            reasoning_content: None,
             tool_call_id: None,
             name: None,
             tool_calls: None,
@@ -1559,15 +1566,26 @@ impl ModestyRuntime {
             let mut messages = vec![ChatMessage {
                 role: "system".to_string(),
                 content: sys_prompt,
+                reasoning_content: None,
                 tool_call_id: None,
                 name: None,
                 tool_calls: None,
             }];
-            messages.extend(self.sessions.get_messages(session_id).await?);
+            let mut history = self.sessions.get_messages(session_id).await?;
+            // Preserve reasoning_content on all assistant turns since the last user message
+            // (required for Inkling-2-Mini interleaved TIR thinking + Basalt KV prefix cache),
+            // and strip reasoning_content from older completed turns to keep context compact.
+            if let Some(last_user_idx) = history.iter().rposition(|m| m.role == "user") {
+                for m in &mut history[..last_user_idx] {
+                    m.reasoning_content = None;
+                }
+            }
+            messages.extend(history);
             if round + 3 == max_rounds {
                 messages.push(ChatMessage {
                     role: "user".to_string(),
                     content: "[Harness note: 3 tool rounds remain in this turn. Finish your active edits or give a concise status report.]".to_string(),
+                    reasoning_content: None,
                     tool_call_id: None,
                     name: None,
                     tool_calls: None,
@@ -1592,6 +1610,11 @@ impl ModestyRuntime {
             let assistant = ChatMessage {
                 role: "assistant".to_string(),
                 content: completion.content.clone(),
+                reasoning_content: if completion.reasoning.is_empty() {
+                    None
+                } else {
+                    Some(completion.reasoning.clone())
+                },
                 tool_call_id: None,
                 name: None,
                 tool_calls: if completion.tool_calls.is_empty() {
@@ -1617,6 +1640,7 @@ impl ModestyRuntime {
                     let tool_msg = ChatMessage {
                         role: "tool".to_string(),
                         content: outcome.output,
+                        reasoning_content: None,
                         tool_call_id: Some(tc.id.clone()),
                         name: Some(tc.name.clone()),
                         tool_calls: None,
@@ -1642,6 +1666,7 @@ impl ModestyRuntime {
                         let tool_msg = ChatMessage {
                             role: "tool".to_string(),
                             content: outcome.output,
+                            reasoning_content: None,
                             tool_call_id: Some(tc.id.clone()),
                             name: Some(tc.name.clone()),
                             tool_calls: None,
@@ -1667,6 +1692,7 @@ impl ModestyRuntime {
                         let tool_msg = ChatMessage {
                             role: "tool".to_string(),
                             content: format!("DENIED: {}", outcome.output),
+                            reasoning_content: None,
                             tool_call_id: Some(tc.id.clone()),
                             name: Some(tc.name.clone()),
                             tool_calls: None,
@@ -1691,16 +1717,24 @@ impl ModestyRuntime {
             let mut messages = vec![ChatMessage {
                 role: "system".to_string(),
                 content: sys_prompt,
+                reasoning_content: None,
                 tool_call_id: None,
                 name: None,
                 tool_calls: None,
             }];
-            messages.extend(self.sessions.get_messages(session_id).await?);
+            let mut history = self.sessions.get_messages(session_id).await?;
+            if let Some(last_user_idx) = history.iter().rposition(|m| m.role == "user") {
+                for m in &mut history[..last_user_idx] {
+                    m.reasoning_content = None;
+                }
+            }
+            messages.extend(history);
             messages.push(ChatMessage {
                 role: "user".to_string(),
                 content: format!(
                     "[Harness note: reached {max_rounds}-round tool cap for this turn. Do not call more tools; concisely report what you completed, what you found, and what remains so the user can tell you to continue.]"
                 ),
+                reasoning_content: None,
                 tool_call_id: None,
                 name: None,
                 tool_calls: None,
@@ -1717,6 +1751,11 @@ impl ModestyRuntime {
                 let assistant = ChatMessage {
                     role: "assistant".to_string(),
                     content: wrap.content,
+                    reasoning_content: if wrap.reasoning.is_empty() {
+                        None
+                    } else {
+                        Some(wrap.reasoning)
+                    },
                     tool_call_id: None,
                     name: None,
                     tool_calls: None,
@@ -1999,6 +2038,7 @@ impl ModestyRuntime {
         let tool_msg = ChatMessage {
             role: "tool".to_string(),
             content,
+            reasoning_content: None,
             tool_call_id: Some(pending.tool_call_id.unwrap_or_else(|| pending.id.clone())),
             name: Some(tool.clone()),
             tool_calls: None,
@@ -2058,6 +2098,7 @@ mod tests {
                 &ChatMessage {
                     role: "user".into(),
                     content: "hello basalt world".into(),
+                    reasoning_content: None,
                     tool_call_id: None,
                     name: None,
                     tool_calls: None,
@@ -2070,6 +2111,37 @@ mod tests {
         let hits = store.search("basalt").await.unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, sid);
+    }
+
+    #[tokio::test]
+    async fn session_store_persists_reasoning_content() {
+        let store = SessionStore::in_memory().unwrap();
+        let sid = store.create_session("reasoning test").await.unwrap();
+        store
+            .append_message(
+                &sid,
+                &ChatMessage {
+                    role: "assistant".into(),
+                    content: "Final answer".into(),
+                    reasoning_content: Some("Step 1: inspect files via fs_inspect".into()),
+                    tool_call_id: None,
+                    name: None,
+                    tool_calls: None,
+                },
+            )
+            .await
+            .unwrap();
+        let msgs = store.get_messages(&sid).await.unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(
+            msgs[0].reasoning_content.as_deref(),
+            Some("Step 1: inspect files via fs_inspect")
+        );
+        let serialized = serde_json::to_value(&msgs[0]).unwrap();
+        assert_eq!(
+            serialized["reasoning_content"],
+            "Step 1: inspect files via fs_inspect"
+        );
     }
 
     #[test]

@@ -571,9 +571,12 @@ async fn api_openai_chat_completions(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let mut content = String::new();
+    let mut reasoning = String::new();
     while let Ok(ev) = rx.try_recv() {
-        if let StreamEvent::ContentDelta { text } = ev {
-            content.push_str(&text);
+        match ev {
+            StreamEvent::ContentDelta { text } => content.push_str(&text),
+            StreamEvent::ReasoningDelta { text } => reasoning.push_str(&text),
+            _ => {}
         }
     }
     let reply = if content.trim().is_empty() {
@@ -582,6 +585,13 @@ async fn api_openai_chat_completions(
         content
     };
     let model = req.model.unwrap_or_else(|| rt.config.model.clone());
+    let mut message = json!({
+        "role": "assistant",
+        "content": reply,
+    });
+    if !reasoning.trim().is_empty() {
+        message["reasoning_content"] = json!(reasoning);
+    }
     Ok(Json(json!({
         "id": format!("chatcmpl-{}", trace.id),
         "object": "chat.completion",
@@ -589,10 +599,7 @@ async fn api_openai_chat_completions(
         "model": model,
         "choices": [{
             "index": 0,
-            "message": {
-                "role": "assistant",
-                "content": reply,
-            },
+            "message": message,
             "finish_reason": "stop",
         }],
         "usage": {
@@ -1671,11 +1678,11 @@ async fn handle_telegram_update(
         send_telegram(client, base, chat_id, &modesty_rsi::format_scorecard(&card), None).await;
         return;
     }
-    if text.starts_with("/threads") {
+    if text.starts_with("/threads") || text.starts_with("/sessions") {
         let mut sessions = runtime.sessions.list_sessions().await.unwrap_or_default();
         sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         sessions.truncate(10);
-        let mut msg = String::from("🧵 Recent threads:\n");
+        let mut msg = String::from("🧵 Recent sessions:\n");
         if sessions.is_empty() {
             msg.push_str("(none)");
         } else {

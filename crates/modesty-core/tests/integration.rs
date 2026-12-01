@@ -137,6 +137,7 @@ async fn tir_parser_and_session_fts() {
             &ChatMessage {
                 role: "user".to_string(),
                 content: "Check basalt kernel_merge latency".to_string(),
+                reasoning_content: None,
                 tool_call_id: None,
                 name: None,
                 tool_calls: None,
