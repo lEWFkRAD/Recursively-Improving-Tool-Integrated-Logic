@@ -2111,11 +2111,140 @@ async fn send_telegram(client: &reqwest::Client, base: &str, chat_id: i64, text:
     }
 }
 
+/// Validate that `path` is a local image file under the user's home directory.
+/// Returns the canonicalized path if safe to send, else None.
+fn safe_image_path(path: &str) -> Option<std::path::PathBuf> {
+    let trimmed = path.trim().trim_matches('"').trim_matches('\'');
+    if trimmed.is_empty() || trimmed.contains('\n') {
+        return None;
+    }
+    let p = std::path::PathBuf::from(trimmed);
+    let p = if p.is_absolute() { p } else { std::env::current_dir().ok()?.join(p) };
+    let canon = p.canonicalize().ok()?;
+    if !canon.is_file() {
+        return None;
+    }
+    let ext = canon.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") {
+        return None;
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = std::path::PathBuf::from(home);
+        if !canon.starts_with(&home) {
+            return None;
+        }
+    }
+    let size = std::fs::metadata(&canon).map(|m| m.len()).unwrap_or(0);
+    if size == 0 || size > 12 * 1024 * 1024 {
+        return None;
+    }
+    Some(canon)
+}
+
+/// Send a local image file to a Telegram chat via sendPhoto.
+async fn send_telegram_photo(
+    client: &reqwest::Client,
+    base: &str,
+    chat_id: i64,
+    thread_id: Option<i64>,
+    path: &str,
+    caption: Option<&str>,
+) -> bool {
+    let Some(canon) = safe_image_path(path) else {
+        return false;
+    };
+    let bytes = match std::fs::read(&canon) {
+        Ok(b) => b,
+        Err(_) => return false,
+    };
+    let file_name = canon.file_name().and_then(|n| n.to_str()).unwrap_or("photo.jpg").to_string();
+    let mime = match canon.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => "image/jpeg",
+    };
+    let boundary = "----modestyphotoboundary";
+    let mut body = Vec::new();
+    let mut field = |name: &str, value: &str| {
+        body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
+    };
+    field("chat_id", &chat_id.to_string());
+    if let Some(tid) = thread_id {
+        field("message_thread_id", &tid.to_string());
+    }
+    if let Some(cap) = caption {
+        if !cap.trim().is_empty() {
+            let cap: String = cap.chars().take(1000).collect();
+            field("caption", &cap);
+        }
+    }
+    body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"{file_name}\"\r\nContent-Type: {mime}\r\n\r\n").as_bytes());
+    body.extend(&bytes);
+    body.extend(format!("\r\n--{boundary}--\r\n").as_bytes());
+    match client.post(format!("{base}/sendPhoto"))
+        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+        .body(body)
+        .send().await
+    {
+        Ok(resp) if resp.status().is_success() => true,
+        Ok(resp) => {
+            warn!("telegram sendPhoto failed ({}): {}", resp.status(), resp.text().await.unwrap_or_default());
+            false
+        }
+        Err(e) => {
+            warn!("telegram sendPhoto error: {e}");
+            false
+        }
+    }
+}
+
+/// Extract local image paths referenced in a reply: markdown images
+/// `![alt](path)` or bare paths ending in a known image extension.
+fn extract_image_paths(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("![") {
+        if let Some(close) = rest[i..].find(']') {
+            let after_alt = &rest[i + close + 1..];
+            if let Some(p_start) = after_alt.find('(') {
+                let after_p = &after_alt[p_start + 1..];
+                if let Some(p_end) = after_p.find(')') {
+                    let p = after_p[..p_end].trim().to_string();
+                    if !p.is_empty() && !p.starts_with("http") && safe_image_path(&p).is_some() {
+                        if !out.contains(&p) { out.push(p); }
+                    }
+                }
+            }
+        }
+        rest = &rest[i + 2..];
+    }
+    // Bare paths: whitespace-separated tokens that resolve to a safe image
+    for tok in text.split(|c: char| c.is_whitespace() || c == '`' || c == '(' || c == ')' || c == ',' || c == ';') {
+        let tok = tok.trim_matches(|c| c == '"' || c == '\'' || c == '.' || c == '!');
+        if tok.is_empty() || tok.starts_with("http") { continue; }
+        if tok.contains('/') && safe_image_path(tok).is_some() && !out.iter().any(|p| p == tok) {
+            out.push(tok.to_string());
+        }
+    }
+    out.truncate(4);
+    out
+}
+
 fn approval_keyboard(ap: &PendingApproval) -> Value {
     json!({"inline_keyboard": [[
         {"text": "✅ Approve", "callback_data": format!("approve:{}", ap.id)},
         {"text": "❌ Deny", "callback_data": format!("deny:{}", ap.id)}
     ]]})
+}
+
+/// Build the correct Telegram file download URL for a `file_path` returned by
+/// `getFile`. Telegram serves files at
+/// `https://api.telegram.org/file/bot<token>/<file_path>`, NOT
+/// `{base}/file/<file_path>` (where base already contains the bot token).
+fn telegram_file_url(base: &str, file_path: &str) -> String {
+    let file_base = base.replace("api.telegram.org/bot", "api.telegram.org/file/bot");
+    format!("{file_base}/{file_path}")
 }
 
 /// Fetch a Telegram file (photo or image document) and return it as an
@@ -2137,7 +2266,7 @@ async fn fetch_telegram_image(
     }
     let body: Value = resp.json().await.ok()?;
     let file_path = body["result"]["file_path"].as_str()?;
-    let url = format!("{base}/file/{file_path}");
+    let url = telegram_file_url(base, file_path);
     let resp = client.get(&url).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
@@ -2278,6 +2407,18 @@ async fn handle_telegram_update(
         send_telegram(client, base, chat_id, &format!("Your Telegram chat_id is: {chat_id}"), None, thread_id, mode).await;
         return;
     }
+    if text.starts_with("/photo") {
+        let path = text.split_whitespace().nth(1).unwrap_or("");
+        if path.is_empty() {
+            send_telegram(client, base, chat_id, "Usage: /photo <path-to-image> (PNG/JPG/GIF/WebP under your home directory)", None, thread_id, mode).await;
+            return;
+        }
+        if send_telegram_photo(client, base, chat_id, thread_id, path, None).await {
+            return;
+        }
+        send_telegram(client, base, chat_id, &format!("⚠️ Could not send '{path}'. It must be a local PNG/JPG/GIF/WebP under your home directory (max 12 MB)."), None, thread_id, mode).await;
+        return;
+    }
     if !allowed.is_empty() && !allowed.contains(&chat_id) {
         warn!("telegram ignored message from non-allowlisted chat_id={chat_id}");
         return;
@@ -2355,6 +2496,10 @@ async fn handle_telegram_update(
                 trace.kv_rollbacks,
                 trace.decode_tok_s
             );
+            // Auto-send any local image files referenced in the reply
+            for img_path in extract_image_paths(&reply) {
+                let _ = send_telegram_photo(client, base, chat_id, thread_id, &img_path, None).await;
+            }
             if let Some(ap) = pending_for_sid {
                 send_telegram(client, base, chat_id, &format!("{reply}{footer}"), Some(approval_keyboard(&ap)), thread_id, mode).await;
             } else {
@@ -2370,6 +2515,13 @@ async fn handle_telegram_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn telegram_file_url_uses_file_prefix() {
+        let base = "https://api.telegram.org/bot123:ABC";
+        let url = telegram_file_url(base, "photos/file_1.jpg");
+        assert_eq!(url, "https://api.telegram.org/file/bot123:ABC/photos/file_1.jpg");
+    }
 
     #[test]
     fn web_ui_has_required_markers() {
