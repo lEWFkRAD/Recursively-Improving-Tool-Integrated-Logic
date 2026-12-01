@@ -1640,12 +1640,19 @@ async fn handle_discord_message(
 pub async fn autostart_configured_gateways(runtime: Arc<ModestyRuntime>) {
     let (tg, dc) = {
         let vault = runtime.vault.read().await;
-        let tg = vault.get_unscoped("telegram", "bot_token").map(|t| {
-            (
-                t.to_string(),
-                parse_i64_csv(vault.get_unscoped("telegram", "allowed_chats").unwrap_or("")),
-            )
-        });
+        let tg = vault
+            .get_unscoped("telegram", "bot_token")
+            .map(|t| {
+                (
+                    t.to_string(),
+                    parse_i64_csv(vault.get_unscoped("telegram", "allowed_chats").unwrap_or("")),
+                )
+            })
+            .or_else(|| {
+                std::env::var("TELEGRAM_BOT_TOKEN").ok().map(|tok| {
+                    (tok, parse_i64_csv(vault.get_unscoped("telegram", "allowed_chats").unwrap_or("")))
+                })
+            });
         let dc = vault.get_unscoped("discord", "bot_token").map(|t| {
             (
                 t.to_string(),

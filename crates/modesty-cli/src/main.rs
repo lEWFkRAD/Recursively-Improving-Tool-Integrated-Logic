@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 
 use modesty_core::{BasaltClient, ModestyConfig, ModestyRuntime, StreamEvent, ThinkingLevel};
 use modesty_effects::AuditLog;
-use modesty_gateways::{run_telegram_gateway, serve_web};
+use modesty_gateways::serve_web;
 use modesty_plugins::PluginRegistry;
 use modesty_rsi::{RsiStore, RsiTrainConfig};
 use modesty_secrets::SecretVault;
@@ -819,21 +819,13 @@ fn main() -> Result<()> {
                 let (runtime, _dir) = build_runtime(&cli, true, true).await?;
                 let bind_addr = bind.unwrap_or_else(|| runtime.config.bind_addr.clone());
                 if telegram {
-                    let token = {
+                    // Telegram is started by serve_web's autostart (single gateway loop).
+                    // Just warn here if no token is available at all.
+                    let has_token = {
                         let v = runtime.vault.read().await;
-                        v.get_unscoped("telegram", "bot_token")
-                            .map(|s| s.to_string())
-                    }
-                    .or_else(|| std::env::var("TELEGRAM_BOT_TOKEN").ok());
-                    if let Some(tok) = token {
-                        let rt_tg = runtime.clone();
-                        let allowed = runtime.config.telegram_allowed_chat_ids.clone();
-                        tokio::spawn(async move {
-                            if let Err(e) = run_telegram_gateway(rt_tg, tok, allowed).await {
-                                tracing::error!("telegram gateway stopped: {e}");
-                            }
-                        });
-                    } else {
+                        v.get_unscoped("telegram", "bot_token").is_some()
+                    } || std::env::var("TELEGRAM_BOT_TOKEN").is_ok();
+                    if !has_token {
                         eprintln!(
                             "warning: no telegram bot token (set via `modesty secret set telegram bot_token ...` or TELEGRAM_BOT_TOKEN)"
                         );
