@@ -1658,7 +1658,7 @@ async fn send_telegram(client: &reqwest::Client, base: &str, chat_id: i64, text:
         } else {
             chars[start..end].iter().collect()
         };
-        let mut payload = json!({"chat_id": chat_id, "text": piece});
+        let mut payload = json!({"chat_id": chat_id, "text": piece, "parse_mode": "Markdown"});
         if let Some(tid) = thread_id {
             payload["message_thread_id"] = json!(tid);
         }
@@ -1671,7 +1671,21 @@ async fn send_telegram(client: &reqwest::Client, base: &str, chat_id: i64, text:
             Ok(resp) if !resp.status().is_success() => {
                 let st = resp.status();
                 let body = resp.text().await.unwrap_or_default();
-                warn!("telegram sendMessage failed ({st}): {body}");
+                // Markdown parse errors (400) — retry as plain text
+                if st.as_u16() == 400 {
+                    let mut plain = json!({"chat_id": chat_id, "text": piece});
+                    if let Some(tid) = thread_id {
+                        plain["message_thread_id"] = json!(tid);
+                    }
+                    if idx + 1 == total_chunks {
+                        if let Some(kb) = &keyboard {
+                            plain["reply_markup"] = kb.clone();
+                        }
+                    }
+                    let _ = client.post(format!("{base}/sendMessage")).json(&plain).send().await;
+                } else {
+                    warn!("telegram sendMessage failed ({st}): {body}");
+                }
             }
             Err(e) => warn!("telegram sendMessage error: {e}"),
             _ => {}
