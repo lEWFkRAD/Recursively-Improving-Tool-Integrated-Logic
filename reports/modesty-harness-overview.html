@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Modesty — The Harness</title>
+<style>
+  :root {
+    --bg: #0a0c11; --card: #12161f; --card-2: #171d2b;
+    --border: rgba(255,255,255,0.08);
+    --text: #eef2f7; --soft: #b8c3d4; --muted: #7c889c;
+    --m: #73daca; --m2: #7aa2f7; --amber: #e0af68; --red: #f7768e; --violet: #c792ea;
+    --mono: "JetBrains Mono","Fira Code",ui-monospace,SFMono-Regular,Menlo,monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 44px 20px 70px; color: var(--text);
+    font-family: Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    line-height: 1.58;
+    background:
+      radial-gradient(circle at 15% 0%, rgba(115,218,202,0.10), transparent 46%),
+      radial-gradient(circle at 88% 6%, rgba(122,162,247,0.10), transparent 44%),
+      radial-gradient(circle at 55% 110%, rgba(199,146,234,0.06), transparent 50%),
+      var(--bg);
+  }
+  .wrap { max-width: 1060px; margin: 0 auto; }
+  .eyebrow {
+    display:inline-flex; align-items:center; gap:8px; font-family:var(--mono);
+    font-size:0.74rem; color:var(--m); background:rgba(115,218,202,0.10);
+    border:1px solid rgba(115,218,202,0.28); padding:4px 13px; border-radius:999px;
+    margin-bottom:16px;
+  }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--m); box-shadow:0 0 9px var(--m); animation:pulse 1.6s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
+  h1 { margin:0 0 12px; font-size:clamp(2.1rem,4.6vw,3.1rem); letter-spacing:-0.03em; font-weight:800; line-height:1.05; }
+  h1 .grad { background:linear-gradient(92deg,var(--m),var(--m2)); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .subtitle { color:var(--soft); font-size:1.04rem; max-width:820px; margin:0 0 26px; }
+  .kpi-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin-bottom:8px; }
+  .kpi { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:15px 16px; }
+  .kpi .label { font-size:0.68rem; color:var(--muted); text-transform:uppercase; letter-spacing:0.08em; }
+  .kpi .val { font-size:1.45rem; font-weight:750; margin:7px 0 3px; letter-spacing:-0.02em; font-variant-numeric:tabular-nums; }
+  .kpi .sub { font-size:0.72rem; color:var(--soft); font-family:var(--mono); }
+  h2 { font-size:1.18rem; margin:42px 0 14px; letter-spacing:-0.01em; display:flex; align-items:center; gap:12px; }
+  h2::after { content:""; flex:1; height:1px; background:var(--border); }
+  h2 .num { font-family:var(--mono); color:var(--m); font-size:0.8rem; border:1px solid rgba(115,218,202,0.35); border-radius:8px; padding:2px 8px; }
+  .panel { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:20px 22px; margin-bottom:16px; }
+  .panel p { margin:0; color:var(--soft); font-size:0.92rem; }
+  .pill { display:inline-block; font-family:var(--mono); font-size:0.7rem; padding:2px 10px; border-radius:999px; border:1px solid var(--border); color:var(--soft); margin:3px 3px 0 0; }
+  .pill.ok { color:var(--m); border-color:rgba(115,218,202,0.4); background:rgba(115,218,202,0.08); }
+  .pill.amber { color:var(--amber); border-color:rgba(224,175,104,0.4); background:rgba(224,175,104,0.08); }
+  .pill.blue { color:var(--m2); border-color:rgba(122,162,247,0.4); background:rgba(122,162,247,0.08); }
+  .pill.violet { color:var(--violet); border-color:rgba(199,146,234,0.4); background:rgba(199,146,234,0.08); }
+  /* architecture stack */
+  .stack { display:flex; flex-direction:column; gap:0; }
+  .layer { display:flex; align-items:stretch; gap:14px; padding:13px 16px; border-radius:12px; border:1px solid var(--border); background:var(--card-2); margin-bottom:-1px; position:relative; }
+  .layer:first-child { border-radius:14px 14px 0 0; }
+  .layer:last-child { border-radius:0 0 14px 14px; margin-bottom:0; }
+  .layer .tag { font-family:var(--mono); font-size:0.66rem; text-transform:uppercase; letter-spacing:0.09em; color:var(--muted); min-width:118px; padding-top:3px; }
+  .layer .body { flex:1; }
+  .layer .body b { color:var(--text); font-size:0.9rem; }
+  .layer .body span { color:var(--soft); font-size:0.8rem; display:block; margin-top:2px; }
+  .layer .owner { font-family:var(--mono); font-size:0.68rem; padding:3px 9px; border-radius:999px; height:fit-content; white-space:nowrap; }
+  .owner.shared { color:var(--m2); border:1px solid rgba(122,162,247,0.4); background:rgba(122,162,247,0.08); }
+  .owner.owned { color:var(--m); border:1px solid rgba(115,218,202,0.4); background:rgba(115,218,202,0.08); }
+  .crate-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(255px,1fr)); gap:12px; }
+  .crate { background:var(--card-2); border:1px solid var(--border); border-radius:12px; padding:14px 16px; transition:border-color .15s, transform .15s; }
+  .crate:hover { border-color:rgba(115,218,202,0.35); transform:translateY(-2px); }
+  .crate .name { font-family:var(--mono); color:var(--m); font-size:0.85rem; font-weight:600; margin-bottom:6px; }
+  .crate .desc { font-size:0.8rem; color:var(--soft); line-height:1.48; }
+  table { width:100%; border-collapse:collapse; font-size:0.85rem; }
+  th,td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--border); }
+  thead th { color:var(--muted); font-size:0.7rem; text-transform:uppercase; letter-spacing:0.07em; }
+  tbody tr:last-child td { border-bottom:none; }
+  td { color:var(--soft); }
+  td:first-child { color:var(--text); font-family:var(--mono); font-size:0.78rem; }
+  td .bar { display:inline-block; height:7px; border-radius:4px; background:linear-gradient(90deg,var(--m),var(--m2)); vertical-align:middle; margin-right:8px; }
+  ul.tight { margin:6px 0 0; padding-left:18px; }
+  ul.tight li { margin:6px 0; color:var(--soft); font-size:0.88rem; }
+  ul.tight li b { color:var(--text); }
+  .loop { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:10px; }
+  .step { font-family:var(--mono); font-size:0.72rem; padding:6px 12px; border-radius:9px; border:1px solid var(--border); background:var(--card-2); color:var(--soft); }
+  .step.hot { color:var(--m); border-color:rgba(115,218,202,0.4); background:rgba(115,218,202,0.07); }
+  .arrow { color:var(--muted); font-family:var(--mono); }
+  .footer { margin-top:40px; text-align:center; color:var(--muted); font-family:var(--mono); font-size:0.73rem; }
+  code { font-family:var(--mono); font-size:0.82em; color:var(--m2); background:rgba(122,162,247,0.10); padding:1px 6px; border-radius:5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="eyebrow"><span class="dot"></span> LIVE — modesty.service active on 127.0.0.1:8790</div>
+  <h1><span class="grad">Modesty</span></h1>
+  <p class="subtitle">The thin, auditable outer membrane around <b>Basalt Engine</b> and <b>TIR Kernel v4</b>. It owns secrets, tiered after-effects, sessions, gateways, plugins and RSI telemetry — while the GPU-side kernel owns the cognitive inner loop.</p>
+
+  <div class="kpi-grid">
+    <div class="kpi"><div class="label">Model</div><div class="val" style="color:var(--m)">inkling2-mini</div><div class="sub">Basalt :8010</div></div>
+    <div class="kpi"><div class="label">Context</div><div class="val">262k</div><div class="sub">ctx tokens</div></div>
+    <div class="kpi"><div class="label">VRAM</div><div class="val">95.1<span style="font-size:0.85rem;color:var(--muted)">/97.9 GB</span></div><div class="sub">58°C — loaded</div></div>
+    <div class="kpi"><div class="label">TIR efficiency</div><div class="val" style="color:var(--m2)">31.0%</div><div class="sub">last 336 turns</div></div>
+    <div class="kpi"><div class="label">KV reclaimed</div><div class="val" style="color:var(--m)">94,443</div><div class="sub">tokens saved</div></div>
+    <div class="kpi"><div class="label">Plugins</div><div class="val">6</div><div class="sub">MCP tools active</div></div>
+  </div>
+
+  <h2><span class="num">01</span> What it is</h2>
+  <div class="panel">
+    <p><b style="color:var(--text)">Basalt's TIR Kernel v4</b> already owns the cognitive read/search/calc/shadow-test loop inside the GPU decode pass — <code>fs_inspect</code>, <code>kb_recall</code>, <code>sys_probe</code>, <code>python_calc</code>, <code>fork_think</code>, <code>sandbox_*</code> — plus live KV rollback and context folding. <b style="color:var(--text)">Modesty is the outer membrane</b>: encrypted secrets, tiered after-effects with rollback, sessions, a native TUI + dark web UI + Electron desktop app, gateways (Telegram / Discord / Twilio SMS), MCP plugins and zero-PII RSI telemetry.</p>
+    <div style="margin-top:12px">
+      <span class="pill ok">Basalt + TIR v4 — shared</span>
+      <span class="pill ok">Hindsight + Skills — read-only</span>
+      <span class="pill blue">State isolated in ~/.modesty/</span>
+    </div>
+  </div>
+
+  <h2><span class="num">02</span> Architecture</h2>
+  <div class="stack">
+    <div class="layer">
+      <div class="tag">Interfaces</div>
+      <div class="body"><b>TUI · Web UI · Desktop · CLI</b><span>ratatui cockpit, embedded dark web UI, React 19 + Electron desktop app, single <code>modesty</code> binary</span></div>
+      <div class="owner owned">Modesty</div>
+    </div>
+    <div class="layer">
+      <div class="tag">Gateways</div>
+      <div class="body"><b>Axum HTTP/SSE/webhooks</b><span>127.0.0.1:8790 — Telegram <code>@ModestyOnyxBot</code> (Approve/Deny), Discord, Twilio SMS</span></div>
+      <div class="owner owned">Modesty</div>
+    </div>
+    <div class="layer">
+      <div class="tag">Core loop</div>
+      <div class="body"><b>Agent turn loop</b><span>SQLite+FTS5 sessions · SSE client · TIR/rollback/fold event parser · append-only audit</span></div>
+      <div class="owner owned">Modesty</div>
+    </div>
+    <div class="layer">
+      <div class="tag">Effects</div>
+      <div class="body"><b>Tiered after-effects</b><span>auto-apply verified diffs · confirm raw writes/exec · hard-deny destructive patterns · backup rollback</span></div>
+      <div class="owner owned">Modesty</div>
+    </div>
+    <div class="layer">
+      <div class="tag">Kernel</div>
+      <div class="body"><b>Basalt Engine + TIR Kernel v4</b><span>inkling2-mini · <code>X-Basalt-TIR: kernel_merge</code> · in-KV folding · live rollback</span></div>
+      <div class="owner shared">Shared</div>
+    </div>
+    <div class="layer">
+      <div class="tag">Memory</div>
+      <div class="body"><b>Hindsight + Skills</b><span>read-only via <code>kb_recall</code> · bank <code>hermes</code> · :9177</span></div>
+      <div class="owner shared">Shared</div>
+    </div>
+  </div>
+
+  <h2><span class="num">03</span> Workspace crates</h2>
+  <div class="crate-grid">
+    <div class="crate"><div class="name">modesty-secrets</div><div class="desc">XChaCha20-Poly1305 vault (<code>vault.enc</code>), scoped <code>secret://scope/name</code> handles, automatic output redaction.</div></div>
+    <div class="crate"><div class="name">modesty-effects</div><div class="desc">Tiered policy: auto-apply verified diffs (with backup rollback), confirm raw writes/exec, hard-deny destructive patterns. Append-only SQLite audit log.</div></div>
+    <div class="crate"><div class="name">modesty-rsi</div><div class="desc">Zero-PII trajectory store, <code>/good</code> &amp; <code>/bad</code> feedback, scorecard vs pre-TIR baseline, JSONL export.</div></div>
+    <div class="crate"><div class="name">modesty-plugins</div><div class="desc">Built-in MCP client (stdio + Streamable HTTP) with scoped secret injection via <code>~/.modesty/plugins/</code> manifests.</div></div>
+    <div class="crate"><div class="name">modesty-core</div><div class="desc">Basalt SSE client, TIR/rollback/fold event parser, SQLite+FTS5 sessions, agent turn loop.</div></div>
+    <div class="crate"><div class="name">modesty-gateways</div><div class="desc">Axum HTTP/SSE/webhook API on <code>127.0.0.1:8790</code>, embedded dark Web UI, Telegram bot, Discord + Twilio SMS.</div></div>
+    <div class="crate"><div class="name">modesty-tui</div><div class="desc">Native ratatui cockpit: live GPU/VRAM/temp bar, inline TIR/rollback/fold timeline, y/n approval modal.</div></div>
+    <div class="crate"><div class="name">modesty-cli</div><div class="desc">Single <code>modesty</code> binary: <code>tui | ask | serve | status | secret | rsi | audit | plugins</code>, global <code>--yolo</code>.</div></div>
+  </div>
+
+  <h2><span class="num">04</span> Live RSI scorecard</h2>
+  <div class="panel">
+    <table>
+      <thead><tr><th>Metric</th><th>Last 336 turns</th><th>Pre-TIR baseline</th></tr></thead>
+      <tbody>
+        <tr><td>TIR hops</td><td><span class="bar" style="width:96px"></span>484 <span style="color:var(--muted)">(430 ok / 54 err)</span></td><td>—</td></tr>
+        <tr><td>TIR efficiency</td><td><span class="bar" style="width:62px"></span>31.0%</td><td>—</td></tr>
+        <tr><td>KV rollbacks</td><td><span class="bar" style="width:56px"></span>28 · 4,722 tokens reclaimed</td><td>—</td></tr>
+        <tr><td>Context folds</td><td><span class="bar" style="width:82px"></span>41 · 94,443 tokens saved</td><td>—</td></tr>
+        <tr><td>Cache hit rate</td><td><span class="bar" style="width:17px"></span>8.5%</td><td>—</td></tr>
+        <tr><td>Client tools / turn</td><td><span class="bar" style="width:32px"></span>mean 3.21 · p90 8</td><td>mean 9.9 · p90 21</td></tr>
+        <tr><td>Bursts ≥5 tools</td><td><span class="bar" style="width:32px"></span>15.8%</td><td>49.3%</td></tr>
+        <tr><td>Median decode</td><td><span class="bar" style="width:74px"></span>267.8 tok/s</td><td>—</td></tr>
+        <tr><td>Anomalous turns</td><td><span class="bar" style="width:38px"></span>55</td><td>—</td></tr>
+      </tbody>
+    </table>
+    <div style="margin-top:14px">
+      <span class="pill violet">fs_inspect 195</span>
+      <span class="pill violet">sys_probe 114</span>
+      <span class="pill violet">kb_recall 67</span>
+      <span class="pill violet">read_file 49</span>
+      <span class="pill violet">python_calc 26</span>
+    </div>
+  </div>
+
+  <h2><span class="num">05</span> Safety &amp; audit</h2>
+  <div class="panel">
+    <ul class="tight">
+      <li><b>Hard-deny patterns</b> — destructive commands are blocked before they run; never removed.</li>
+      <li><b>Secret redaction</b> — <code>SecretRedactor</code> strips vault values from output automatically.</li>
+      <li><b>Append-only audit</b> — every effect lands in an immutable SQLite audit log; nothing is silently overwritten.</li>
+      <li><b>Tiered effects</b> — verified diffs auto-apply (with backup rollback); raw writes/exec require confirmation; destructive patterns hard-deny.</li>
+    </ul>
+  </div>
+
+  <h2><span class="num">06</span> Self-modification loop</h2>
+  <div class="panel">
+    <p>Modesty edits its own harness in <code>~/modesty</code> (git <code>main</code>). Every self-edit is reversible with <code>git revert</code>.</p>
+    <div class="loop">
+      <span class="step">read (fs_inspect)</span><span class="arrow">→</span>
+      <span class="step">patch</span><span class="arrow">→</span>
+      <span class="step hot">self_rebuild</span><span class="arrow">→</span>
+      <span class="step">node --check</span><span class="arrow">→</span>
+      <span class="step">cargo test --offline</span><span class="arrow">→</span>
+      <span class="step">build --release</span><span class="arrow">→</span>
+      <span class="step">git checkpoint</span><span class="arrow">→</span>
+      <span class="step hot">health-checked restart</span>
+    </div>
+    <ul class="tight" style="margin-top:12px">
+      <li><code>self_rebuild</code> backs up the last-known-good binary and auto-restores it if the new build fails its health check.</li>
+      <li>Hard invariants are never weakened: <code>deny_command_patterns</code>, <code>SecretRedactor</code>, append-only <code>audit_log</code> triggers.</li>
+    </ul>
+  </div>
+
+  <h2><span class="num">07</span> Desktop app</h2>
+  <div class="panel">
+    <p><b style="color:var(--text)">desktop-grok/</b> — React 19 + TypeScript + Vite + Electron 42 app speaking ACP to <code>modesty.service</code>. Streaming Markdown + highlight.js, live TIR/tool cards, permission modal, split file/diff/browser/terminal panels, and soft themes:</p>
+    <div style="margin-top:10px">
+      <span class="pill ok">Fireside</span>
+      <span class="pill ok">Matcha</span>
+      <span class="pill blue">Twilight</span>
+      <span class="pill blue">Daylight</span>
+    </div>
+  </div>
+
+  <div class="footer">Modesty · ~/modesty · branch main · service 127.0.0.1:8790 · built 2026-11-30</div>
+
+</div>
+</body>
+</html>

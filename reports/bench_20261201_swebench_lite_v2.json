@@ -1,0 +1,77 @@
+{
+  "benchmark": "SWE-bench Lite (SymPy 2022-2023 subset)",
+  "harness": "Modesty + Basalt TIR v4 (kernel_merge)",
+  "resolved": 3,
+  "total": 5,
+  "pass_rate_pct": 60.0,
+  "mean_elapsed_s": 20.48,
+  "total_tir_hops": 61,
+  "elapsed_total_s": 105.79,
+  "tasks": [
+    {
+      "instance_id": "sympy__sympy-24909",
+      "resolved": false,
+      "f2p_ok": false,
+      "p2p_ok": true,
+      "timed_out": false,
+      "elapsed_s": 34.24,
+      "tir_hops": 3,
+      "decode_tps": 352.4,
+      "diff_lines": 17,
+      "f2p_tail": "ns\n\nTraceback (most recent call last):\n  File \"<string>\", line 21, in <module>\n  File \"/home/jeffrey-watts/modesty-bench/swebench/work/sympy__sympy-24909/sympy/physics/units/tests/test_prefixes.py\", line 20, in test_prefix_operations\n    assert m * k is S.One\n           ^^^^^^^^^^^^^^\nAssertionError",
+      "p2p_tail": "PASS: test_prefix_unit\nPASS: test_bases\nALL_OK 2/2"
+    },
+    {
+      "instance_id": "sympy__sympy-24213",
+      "resolved": true,
+      "f2p_ok": true,
+      "p2p_ok": true,
+      "timed_out": false,
+      "elapsed_s": 12.22,
+      "tir_hops": 23,
+      "decode_tps": 381.3,
+      "diff_lines": 13,
+      "f2p_tail": "PASS: test_issue_24211\nALL_OK 1/1",
+      "p2p_tail": "4932\nPASS: test_issue_14547\nPASS: test_deprecated_quantity_methods\nPASS: test_issue_22164\nPASS: test_issue_22819\nPASS: test_issue_20288\nPASS: test_issue_24062\nPASS: test_prefixed_property\nALL_OK 31/31"
+    },
+    {
+      "instance_id": "sympy__sympy-24152",
+      "resolved": true,
+      "f2p_ok": true,
+      "p2p_ok": true,
+      "timed_out": false,
+      "elapsed_s": 16.04,
+      "tir_hops": 9,
+      "decode_tps": 371.1,
+      "diff_lines": 18,
+      "f2p_tail": "PASS: test_tensor_product_expand\nALL_OK 1/1",
+      "p2p_tail": "PASS: test_sparse_matrices\nPASS: test_tensor_product_dagger\nPASS: test_tensor_product_abstract\nPASS: test_tensor_product_commutator\nPASS: test_tensor_product_simp\nPASS: test_issue_5923\nALL_OK 6/6"
+    },
+    {
+      "instance_id": "sympy__sympy-24102",
+      "resolved": false,
+      "f2p_ok": false,
+      "p2p_ok": true,
+      "timed_out": false,
+      "elapsed_s": 21.85,
+      "tir_hops": 8,
+      "decode_tps": 353.3,
+      "diff_lines": 13,
+      "f2p_tail": ":\n  File \"<string>\", line 21, in <module>\n  File \"/home/jeffrey-watts/modesty-bench/swebench/work/sympy__sympy-24102/sympy/parsing/tests/test_mathematica.py\", line 74, in test_mathematica\n    assert parse_mathematica(e) == sympify(d[e])\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError",
+      "p2p_tail": "no p2p"
+    },
+    {
+      "instance_id": "sympy__sympy-24066",
+      "resolved": true,
+      "f2p_ok": true,
+      "p2p_ok": true,
+      "timed_out": false,
+      "elapsed_s": 18.05,
+      "tir_hops": 18,
+      "decode_tps": 355.5,
+      "diff_lines": 19,
+      "f2p_tail": "PASS: test_issue_24062\nALL_OK 1/1",
+      "p2p_tail": "subs\nPASS: test_issue_14932\nPASS: test_issue_14547\nPASS: test_deprecated_quantity_methods\nPASS: test_issue_22164\nPASS: test_issue_22819\nPASS: test_issue_20288\nPASS: test_prefixed_property\nALL_OK 30/30"
+    }
+  ]
+}
