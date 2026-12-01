@@ -104,16 +104,43 @@ class TirWorker:
             raise ValueError(f"unknown TIR worker method: {method!r}")
         pf = p.get("pipe_filter")
         if isinstance(pf, dict) and not out.startswith("ERROR:"):
-            out = self._apply_pipe_filter(out, pf)
+            out = self._apply_pipe_filter(out, pf, method=method, params=p)
         return out
 
     @staticmethod
-    def _apply_pipe_filter(text: str, pf: dict[str, Any]) -> str:
+    def _strip_fs_formatting(text: str, method: str, params: dict[str, Any]) -> str:
+        """Strip synthetic fs_inspect headers and line-number prefixes before stage-2 pipe filters."""
+        if method != "fs_inspect":
+            return text
+        op = str(params.get("op") or "ls").strip().lower()
+        lines = text.splitlines()
+        if not lines:
+            return text
+        if op == "read_lines":
+            if lines[0].endswith(":") and "(lines " in lines[0]:
+                lines = lines[1:]
+            cleaned = [re.sub(r"^\d+:\s?", "", ln, count=1) for ln in lines]
+            return "\n".join(cleaned)
+        if op in ("ls", "find"):
+            if lines[0].endswith(":") and (lines[0].startswith("ls ") or lines[0].startswith("find ")):
+                lines = lines[1:]
+            if lines == ["(empty)"] or lines == ["(no matches)"]:
+                return ""
+            return "\n".join(lines)
+        return text
+
+    @staticmethod
+    def _apply_pipe_filter(
+        text: str,
+        pf: dict[str, Any],
+        *,
+        method: str = "",
+        params: dict[str, Any] | None = None,
+    ) -> str:
         """Pure-Python stage-2 pipe post-filter (head/tail/wc/sort/uniq/grep) — zero shell execution."""
         op = str(pf.get("op") or "").lower()
-        lines = text.splitlines()
-        # Preserve header line on fs_inspect outputs only when filtering content lines
-        body_lines = lines
+        clean_text = TirWorker._strip_fs_formatting(text, method, params or {})
+        body_lines = clean_text.splitlines()
         if op == "head":
             n = max(1, min(200, int(pf.get("n") or 40)))
             return "\n".join(body_lines[:n])
@@ -126,12 +153,19 @@ class TirWorker:
             if "-l" in flags:
                 parts.append(f"lines={len(body_lines)}")
             if "-w" in flags:
-                parts.append(f"words={len(text.split())}")
+                parts.append(f"words={len(clean_text.split())}")
             if "-c" in flags or "-m" in flags:
-                parts.append(f"chars={len(text)}")
+                parts.append(f"chars={len(clean_text)}")
             return " ".join(parts) or f"lines={len(body_lines)}"
         if op == "sort":
-            key_fn = (lambda s: s.lower()) if pf.get("ignore_case") else None
+            if pf.get("numeric"):
+                def _num_key(s: str) -> tuple[float, str]:
+                    m = re.match(r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", s)
+                    val = float(m.group(1)) if m else 0.0
+                    return (val, s.lower() if pf.get("ignore_case") else s)
+                key_fn: Any = _num_key
+            else:
+                key_fn = (lambda s: s.lower()) if pf.get("ignore_case") else None
             res = sorted(body_lines, key=key_fn, reverse=bool(pf.get("reverse")))
             if pf.get("unique"):
                 seen, dedup = set(), []
@@ -254,7 +288,9 @@ class TirWorker:
             if not target.is_dir():
                 return f"{target}"
             glob_pat = str(params.get("glob") or "*").strip()
-            max_depth = max(1, min(8, int(params.get("max_depth") or 4)))
+            file_type = str(params.get("file_type") or "").strip().lower()
+            raw_depth = params.get("max_depth")
+            max_depth = max(0, min(12, int(raw_depth) if raw_depth is not None else 4))
             base_depth = len(target.parts)
             hits: list[str] = []
             for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
@@ -269,9 +305,16 @@ class TirWorker:
                         self.policy.check_path(dp / d, cwd=target)
                     except (PolicyDenied, FileNotFoundError, OSError):
                         continue
+                    if file_type == "d" and fnmatch.fnmatch(d.lower(), glob_pat.lower()):
+                        hits.append(str((dp / d).relative_to(target)) + "/")
+                        if len(hits) >= self.policy.max_list_entries:
+                            hits.append(f"... [capped at {self.policy.max_list_entries} matches]")
+                            return _clip(f"find {target} ({glob_pat}):\n" + "\n".join(hits), limit)
                     if depth < max_depth:
                         kept_dirs.append(d)
                 dirnames[:] = kept_dirs
+                if file_type == "d":
+                    continue
                 for fn in sorted(filenames):
                     if not fnmatch.fnmatch(fn.lower(), glob_pat.lower()):
                         continue
@@ -387,7 +430,7 @@ class TirWorker:
                 with open(target, "rb") as f:
                     data = f.read()
                 if not _is_binary_bytes(data[:4096]):
-                    extra = f", lines={data.count(b'\\n') + (1 if data and not data.endswith(b'\\n') else 0)}"
+                    extra = f", lines={data.count(b'\n') + (1 if data and not data.endswith(b'\n') else 0)}"
             except OSError:
                 pass
         return f"{target}: type={kind}, size={st.st_size}B{extra}"
@@ -827,7 +870,10 @@ class TirWorker:
             rev = str(params.get("rev") or "HEAD").strip()
             if not GIT_REV_RE.match(rev):
                 raise PolicyDenied(f"invalid git revision: {rev!r}")
-            argv = ["git", "-C", str(repo), "show", "--stat", "--no-ext-diff", rev]
+            argv = ["git", "-C", str(repo), "show", "--no-ext-diff"]
+            if params.get("stat_only", False):
+                argv.append("--stat")
+            argv.append(rev)
             return _clip(self._run_argv(argv), limit)
 
         if probe == "git_log":
@@ -1029,14 +1075,40 @@ class TirWorkerClient:
             self.socket_path = tmp_dir / "worker.sock"
             self._owns_socket = True
 
+    def _socket_alive(self) -> bool:
+        if not self.socket_path.exists():
+            return False
+        if self._proc is not None and self._proc.poll() is not None:
+            return False
+        if self._proc is not None:
+            return True
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(0.25)
+                probe.connect(str(self.socket_path))
+            return True
+        except OSError:
+            return False
+
     def ensure_ready(self) -> None:
-        if self.socket_path.exists():
+        if self._socket_alive():
             return
         if not self._auto_spawn:
-            raise RuntimeError(f"TIR worker socket not found: {self.socket_path}")
+            raise RuntimeError(f"TIR worker socket not found or unresponsive: {self.socket_path}")
         with self._lock:
-            if self.socket_path.exists() and self._proc is not None and self._proc.poll() is None:
+            if self._socket_alive():
                 return
+            if self._proc is not None:
+                try:
+                    self._proc.terminate()
+                except Exception:
+                    pass
+                self._proc = None
+            if self.socket_path.exists():
+                try:
+                    self.socket_path.unlink()
+                except OSError:
+                    pass
             basalt_root = str(Path(__file__).resolve().parent.parent)
             cmd = [sys.executable, "-m", "serve.tir_worker", "--socket", str(self.socket_path)]
             if self._allowed_roots:

@@ -203,7 +203,7 @@ index b6a8b09a6..ef973c12e 100644
      svc.gpu_index = svc.gpu_indices[0]
      if multi:
 diff --git a/serve/service.py b/serve/service.py
-index b19af9e22..5bbb6f445 100644
+index b19af9e22..3dac4ad7f 100644
 --- a/serve/service.py
 +++ b/serve/service.py
 @@ -2,9 +2,11 @@
@@ -218,7 +218,7 @@ index b19af9e22..5bbb6f445 100644
  import subprocess
  import threading
  import time
-@@ -30,6 +32,35 @@ from serve.config import more_samplers_on
+@@ -30,6 +32,59 @@ from serve.config import more_samplers_on
  from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, Channels as LogprobChannels, entry as logprob_entry
  from serve.config import GRAMMAR_DEFAULT
  from serve.monitor import Monitor
@@ -251,10 +251,34 @@ index b19af9e22..5bbb6f445 100644
 +from serve import tir_senses
 +
 +TIR_CTX_KEY = "__basalt_tir_ctx__"
++
++
++def _detect_token_cycle(ids: list[int], min_span: int = 192, max_period: int = 64) -> int:
++    """Return period `p` (1..max_period) if the tail of `ids` is a consecutive cycle spanning >= min_span tokens."""
++    n = len(ids)
++    if min_span <= 0 or n < min_span:
++        return 0
++    upper = min(max_period, n // 4)
++    for p in range(1, upper + 1):
++        reps = max(4, (min_span + p - 1) // p)
++        span = p * reps
++        if n < span:
++            continue
++        unit = ids[n - p:]
++        if all(ids[n - (k + 1) * p : n - k * p] == unit for k in range(1, reps)):
++            return p
++    return 0
++
++
++def _strip_gprompt(sampling: dict | None, reply_at: int) -> dict:
++    """Build a continuation sampling dict with REPLY_KEY updated and any stale GPROMPT_KEY removed."""
++    out = {k: v for k, v in (sampling or {}).items() if k != GPROMPT_KEY}
++    out[REPLY_KEY] = reply_at
++    return out
  
  
  def meminfo_mib(field: str) -> int | None:
-@@ -181,6 +212,16 @@ class Service:
+@@ -181,6 +236,16 @@ class Service:
          self.answer_room: str | int = "auto"             # answer reserve when thinking: "auto" or a fixed token count (0: none)
          self.reasoning_effort: str | None = None         # effort for a request that names none (None: the template's)
          self.thinking_loop_tokens = 256                  # one token repeated this often in the thinking ends it (0: off)
@@ -265,13 +289,13 @@ index b19af9e22..5bbb6f445 100644
 +        self.tir_max_calls: int = 16
 +        self.tir_kv_rollback: bool = True                # auto-rewind failed speculative TIR branches in KV
 +        self.tir_kv_fold: bool = True                    # auto-fold older TIR hops in KV on deep multi-hop turns
-+        self.tir_kv_fold_trigger_tokens: int = 1200      # min older-hop token count before folding into digest
++        self.tir_kv_fold_trigger_tokens: int = 24576     # min older-hop token count before folding into digest
 +        self.tir_policy: TirPolicy = TirPolicy()
 +        self.tir_worker = None                           # optional isolated TirWorkerClient
          self.anthropic_think_unasked = True               # "anthropic_thinking": "on_request" -> False
          self.stop_ids = {t for s in self.dialect.stop_texts for t in tokenizer.encode(s, parse_special=True)}
  
-@@ -287,6 +328,32 @@ class Service:
+@@ -287,6 +352,32 @@ class Service:
              return room
          return budget
  
@@ -304,7 +328,7 @@ index b19af9e22..5bbb6f445 100644
      def _vision_down(self) -> bool:
          return self.vision is not None and hasattr(self.vision, "alive") and not self.vision.alive()
  
-@@ -850,6 +917,18 @@ class Service:
+@@ -850,6 +941,18 @@ class Service:
                      print(f"[server] warning: idle unload failed ({e})", flush=True)
          threading.Thread(target=loop, daemon=True).start()
  
@@ -323,7 +347,7 @@ index b19af9e22..5bbb6f445 100644
      def telemetry_extra(self) -> dict:
          """This model's speeds, for the hardware sampler behind GET /metrics."""
          return {"tok_s": self._tok_s(), "prefill_tok_s_mean": self._prefill_tok_s_mean(),
-@@ -1241,13 +1320,53 @@ class Service:
+@@ -1241,13 +1344,53 @@ class Service:
          if not state.startswith("on"):
              _refuse_images("this server cannot read video: " + state[4:].strip())
  
@@ -378,7 +402,7 @@ index b19af9e22..5bbb6f445 100644
          try:
              return self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources)
          except BaseException:
-@@ -1399,6 +1518,112 @@ class Service:
+@@ -1399,6 +1542,112 @@ class Service:
              max_new = max(1, room)          # fit_max_tokens: shorten rather than 400
          return ids, kwargs.get("enable_thinking", True) is not False, max_new
  
@@ -491,7 +515,7 @@ index b19af9e22..5bbb6f445 100644
      def _note(self, n, evs, st=None, rate=None):
          with self.status_lock:
              s = self.status if st is None else st
-@@ -1510,7 +1735,16 @@ class Service:
+@@ -1510,7 +1759,16 @@ class Service:
          if self.sampling_defaults:     # the request's own fields win
              req_values = {k: v for k, v in (sampling or {}).items() if v is not None}
              sampling = {**self.sampling_defaults, **req_values}
@@ -509,7 +533,7 @@ index b19af9e22..5bbb6f445 100644
          detok, n, finish = Detokenizer(self.tok), 0, "length"
          lp_channels = LogprobChannels(thinking) if (sampling or {}).get(LOGPROBS_KEY) is not None else None
          thinking_n = 0                                 # tokens written while thinking
-@@ -1663,6 +1897,47 @@ class Service:
+@@ -1663,6 +1921,48 @@ class Service:
                      pt_settled = False                  # the engine's PT line was applied to the total cap
                      run_id, run_n = None, 0             # the token the thinking is repeating, and how often in a row
                      reply_at = None                     # the prompt's token count where this reply's own tokens begin (once a pass continues it)
@@ -544,8 +568,9 @@ index b19af9e22..5bbb6f445 100644
 +                        if sense is not None:
 +                            if (sampling or {}).get(LOGPROBS_KEY) is None:
 +                                sampling = {**(sampling or {}), LOGPROBS_KEY: 5}
-+                            if thinking and isinstance(prompt, list):
-+                                prompt = prompt + self.tok.encode(sense.preamble(self._sense_stats()), parse_special=True)
++                            if thinking and isinstance(prompt, (list, PromptText)):
++                                pre_ids = self.tok.encode(sense.preamble(self._sense_stats()), parse_special=True)
++                                prompt = (prompt.ids() if isinstance(prompt, PromptText) else prompt) + pre_ids
 +                            tir_senses.ensure_dream_watcher(lambda: self.last_request_at)
 +                    except Exception:
 +                        sense = None
@@ -557,7 +582,7 @@ index b19af9e22..5bbb6f445 100644
                      for ev in opening:
                          yield "event", ev
                      while True:
-@@ -1678,11 +1953,15 @@ class Service:
+@@ -1678,23 +1978,35 @@ class Service:
                              budget = self.answer_budget(budget_req, max_new, budget)
                              budget_ready = True
                          cap = max_new - n
@@ -575,8 +600,9 @@ index b19af9e22..5bbb6f445 100644
                          gen = self.engine.generate(prompt, cap, sampling, cancel, embeddings=emb,
                                                     session=session, **more) if emb \
                              else self.engine.generate(prompt, cap, sampling, cancel, session=session, **more)
-@@ -1690,11 +1969,18 @@ class Service:
+                         n_pass0 = n
                          seg, wrap, leaving = [], False, False   # this pass's tokens; budget reached; consumer left
++                        reason_tail: list[int] = []             # sliding window of reasoning tokens for multi-token cycle detection
                          over = False                    # the budget was reached in a pass it does not cap: stopping soon
                          looped = False                  # the wrap is for a repeated token, not the budget
 +                        sense_wrap = False              # the wrap is a heartbeat tick: splice a sense line and go on
@@ -594,7 +620,7 @@ index b19af9e22..5bbb6f445 100644
                          try:
                              # a held-back tool argument can leave the stream silent for long: ping after a quiet spell
                              last_out = time.monotonic()
-@@ -1739,6 +2025,13 @@ class Service:
+@@ -1739,6 +2051,13 @@ class Service:
                                      continue
                                  n += 1
                                  if t in self.stop_ids:
@@ -608,7 +634,18 @@ index b19af9e22..5bbb6f445 100644
                                      if (parser.state == "reasoning" and not closed_early and not parser.buf
                                              and not detok.pending()):
                                          n -= 1              # the end token is not part of the reply
-@@ -1764,6 +2057,58 @@ class Service:
+@@ -1757,13 +2076,80 @@ class Service:
+                                 if parser.state == "reasoning":
+                                     run_n = run_n + 1 if t == run_id else 1
+                                     run_id = t
++                                    reason_tail.append(int(t))
++                                    if len(reason_tail) > 512:
++                                        del reason_tail[:-512]
+                                 else:
+                                     run_n = 0
++                                    reason_tail.clear()
+                                 thinking_n += parser.state == "reasoning"
+                                 piece = detok.push(t)
                                  tail = (tail + piece)[-2:]
                                  state0 = parser.state
                                  evs = cut(parser.feed(piece))
@@ -632,8 +669,10 @@ index b19af9e22..5bbb6f445 100644
 +                                        if ev.kind in ("tool_args", "tool_delta") and ev.call.id in buffered_calls:
 +                                            buffered_calls[ev.call.id].append(ev)
 +                                            continue
-+                                        if ev.kind == "tool_call" and ev.call.id in buffered_calls:
-+                                            buf = buffered_calls.pop(ev.call.id)
++                                        if ev.kind == "tool_call" and (
++                                            ev.call.id in buffered_calls or ev.call.name in candidate_buffer_names
++                                        ):
++                                            buf = buffered_calls.pop(ev.call.id, [])
 +                                            buf.append(ev)
 +                                            plan = plan_tir_dispatch(
 +                                                ev.call.name,
@@ -662,15 +701,41 @@ index b19af9e22..5bbb6f445 100644
 +                                                continue
 +                                            pending_calcs.append((plan, buf))
 +                                            continue
++                                        if ev.kind == "tool_call" and ev.call.name not in candidate_buffer_names:
++                                            pass_has_passthrough = True
++                                            if pending_calcs:
++                                                for p_plan, p_buf in pending_calcs:
++                                                    if p_plan.get("name") in client_tool_names:
++                                                        visible_evs.extend(p_buf)
++                                                pending_calcs.clear()
++                                            visible_evs.append(ev)
++                                            continue
 +                                        visible_evs.append(ev)
 +                                    evs = visible_evs
                                  if not answered and any(ev.kind in ("content", "tool_start", "tool_call") for ev in evs):
                                      answered = True
                                  if lp_channels is not None:
-@@ -1792,14 +2137,26 @@ class Service:
-                                         and parser.state == "reasoning" and not parser.buf and not detok.pending()):
-                                     wrap = looped = True
+@@ -1788,18 +2174,40 @@ class Service:
+                                 if stops is not None and stops.hit is not None:
+                                     finish = "stop"         # gen.close() below STOPs the engine
                                      break
+-                                if (self.thinking_loop_tokens and run_n >= self.thinking_loop_tokens
++                                if (self.thinking_loop_tokens
+                                         and parser.state == "reasoning" and not parser.buf and not detok.pending()):
+-                                    wrap = looped = True
+-                                    break
++                                    cycle_hit = run_n >= self.thinking_loop_tokens
++                                    if not cycle_hit and len(reason_tail) >= min(192, self.thinking_loop_tokens) and (len(seg) & 15) == 0:
++                                        cycle_p = _detect_token_cycle(reason_tail, min_span=min(192, self.thinking_loop_tokens))
++                                        if cycle_p > 0:
++                                            cycle_hit = True
++                                            print(
++                                                f"[server] detected reasoning token cycle (period={cycle_p}, window={len(reason_tail)}); forcing wrap",
++                                                flush=True,
++                                            )
++                                    if cycle_hit:
++                                        wrap = looped = True
++                                        break
 +                                if sense is not None:
 +                                    _lp = getattr(t, "lp", None)
 +                                    sense.note_token(_lp[0] if _lp else None, parser.state == "reasoning")
@@ -695,7 +760,7 @@ index b19af9e22..5bbb6f445 100644
                                              and not (capped and n - n_pass0 >= cap):
                                          if capped or soft is None or max_new - n < 2 * WRAP_SOFT_MAX:
                                              wrap = True
-@@ -1808,9 +2165,21 @@ class Service:
+@@ -1808,9 +2216,21 @@ class Service:
                                          # tokens it still writes are kept, so the next pass extends what it holds
                                          soft.set()
                                          over = True
@@ -718,7 +783,7 @@ index b19af9e22..5bbb6f445 100644
                                  if live is not None:
                                      live.state = "thinking" if (
                                          parser.state == "reasoning"
-@@ -1882,7 +2251,8 @@ class Service:
+@@ -1882,7 +2302,8 @@ class Service:
                                  with self.status_lock:
                                      st["prompt_ms"] = prompt_ms0
                          if drained and capped and not wrap and n - n_pass0 >= cap and n < max_new and not cancel.is_set():
@@ -728,7 +793,7 @@ index b19af9e22..5bbb6f445 100644
                                  wrap = True             # the budget's last token: close the thinking
                              else:                       # a split tag or character, or the thinking ended on it
                                  resumed = True
-@@ -1892,10 +2262,259 @@ class Service:
+@@ -1892,10 +2313,280 @@ class Service:
                                  asked = not over
                              else:                       # a split tag or character, or the thinking ended meanwhile
                                  resumed = True
@@ -741,7 +806,26 @@ index b19af9e22..5bbb6f445 100644
 +                            tool_blocks = []
 +                            note_lines = []
 +                            executed_items: list[tuple[str, str, str]] = []  # (cname, summary, calc_out)
-+                            for plan in native_calcs:
++                            # Pre-dispatch batched read-only Tier 1 worker calls concurrently while preserving order.
++                            prefetched_worker: dict[int, tuple[str, float]] = {}
++                            ro_methods = {"fs_inspect", "kb_recall", "sys_probe"}
++                            ro_indices = [
++                                idx for idx, pl in enumerate(native_calcs)
++                                if pl["action"] == "tier1_worker"
++                                and pl.get("method") in ro_methods
++                                and tir_ctx.tier1_authorized
++                                and self.tir_worker is not None
++                                and (calc_calls + idx) < tir_max
++                                and not (sense is not None and sense.pain_refusal(f"{pl['name']}|{pl.get('summary') or pl['name']}"[:160]) is not None)
++                            ]
++                            if len(ro_indices) > 1 and self.tir_worker is not None:
++                                def _run_ro(idx: int) -> tuple[int, tuple[str, float]]:
++                                    pl = native_calcs[idx]
++                                    return idx, self.tir_worker.call(pl["method"], dict(pl["params"]), timeout_s=3.0)
++                                with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(ro_indices))) as pool:
++                                    for idx, res in pool.map(_run_ro, ro_indices):
++                                        prefetched_worker[idx] = res
++                            for plan_idx, plan in enumerate(native_calcs):
 +                                act = plan["action"]
 +                                cname = plan["name"]
 +                                summary = plan.get("summary") or cname
@@ -774,6 +858,8 @@ index b19af9e22..5bbb6f445 100644
 +                                        if not tir_ctx.tier1_authorized or self.tir_worker is None:
 +                                            calc_out = "ERROR: Tier 1 TIR worker is not authorized or unavailable."
 +                                            calc_ms = 0.0
++                                        elif plan_idx in prefetched_worker:
++                                            calc_out, calc_ms = prefetched_worker[plan_idx]
 +                                        else:
 +                                            wparams = dict(plan["params"])
 +                                            if plan["method"] in ("sandbox_patch", "sandbox_test", "sandbox_diff", "sandbox_shell"):
@@ -863,12 +949,12 @@ index b19af9e22..5bbb6f445 100644
 +                                # Rewind: drop `seg` from the live KV sequence, keep only `prompt + tombstone`!
 +                                prompt = prompt + extra
 +                                reply_at = base_len if reply_at is None else reply_at
-+                                sampling = {**(sampling or {}), REPLY_KEY: reply_at}
++                                sampling = _strip_gprompt(sampling, reply_at)
 +                                tir_hops.append({
 +                                    "seg": [],
 +                                    "extra": list(extra),
 +                                    "summary": f"rollback({executed_items[0][0]})",
-+                                    "preview": executed_items[0][2].replace("\n", " ")[:140],
++                                    "preview": executed_items[0][2].replace("\n", " ")[:512],
 +                                    "tokens": len(extra),
 +                                })
 +                                continue
@@ -888,9 +974,9 @@ index b19af9e22..5bbb6f445 100644
 +                            tail = ""
 +                            prompt = prompt + seg + extra
 +                            reply_at = base_len if reply_at is None else reply_at
-+                            sampling = {**(sampling or {}), REPLY_KEY: reply_at}
++                            sampling = _strip_gprompt(sampling, reply_at)
 +                            hop_summary = "; ".join(f"{cn}:{sm[:45]}" for cn, sm, _ in executed_items)
-+                            hop_preview = "; ".join(co.replace("\n", " ")[:140] for _, _, co in executed_items)
++                            hop_preview = "; ".join(co.replace("\n", " ")[:512] for _, _, co in executed_items)
 +                            tir_hops.append({
 +                                "seg": list(seg),
 +                                "extra": list(extra),
@@ -968,7 +1054,7 @@ index b19af9e22..5bbb6f445 100644
 +                            tail = ""
 +                            prompt = prompt + extra
 +                            reply_at = base_len if reply_at is None else reply_at
-+                            sampling = {**(sampling or {}), REPLY_KEY: reply_at}
++                            sampling = _strip_gprompt(sampling, reply_at)
 +                            continue
 +                        if sense_wrap and not cancel.is_set():
 +                            sense_text = sense.maybe_sense(self._sense_stats(), force=True)
@@ -984,14 +1070,14 @@ index b19af9e22..5bbb6f445 100644
 +                            base_len = len(prompt.ids()) if isinstance(prompt, PromptText) else len(prompt)
 +                            prompt = prompt + seg + extra
 +                            reply_at = base_len if reply_at is None else reply_at
-+                            sampling = {**(sampling or {}), REPLY_KEY: reply_at}
++                            sampling = _strip_gprompt(sampling, reply_at)
 +                            continue
 +                        # budget reached, mid-thought calc, or turn ended in thinking: inject tokens and continue;
 +                        # the next prompt extends this one, so the engine keeps its prefix
                          forced_here = bool(force) and (ended_thinking or wrap)
                          close_n = 0
                          if ended_thinking:
-@@ -1914,6 +2533,7 @@ class Service:
+@@ -1914,6 +2605,7 @@ class Service:
                              print("[server] the model ended while thinking, closing it for an answer", flush=True)
                          elif wrap:
                              budget = None
@@ -999,7 +1085,7 @@ index b19af9e22..5bbb6f445 100644
                              close = self.dialect.reasoning_close if looped or asked else \
                                  (self.dialect.reasoning_wrap_up or self.dialect.reasoning_close)
                              def closing(text):
-@@ -1933,6 +2553,16 @@ class Service:
+@@ -1933,6 +2625,16 @@ class Service:
                                  print(f"[server] thinking repeated one token {run_n} times, ending it", flush=True)
                              else:
                                  print(f"[server] thinking budget reached ({thought} tokens), wrapping up", flush=True)
@@ -1016,7 +1102,7 @@ index b19af9e22..5bbb6f445 100644
                          elif resumed:
                              extra = []
                          else:
-@@ -1951,7 +2581,10 @@ class Service:
+@@ -1951,7 +2653,10 @@ class Service:
                          for t in extra:
                              n += 1
                              raw_ids.append(t)
@@ -1028,7 +1114,7 @@ index b19af9e22..5bbb6f445 100644
                              state0 = parser.state
                              evs = cut(parser.feed(detok.push(t)))
                              if not answered and any(ev.kind in ("content", "tool_start", "tool_call") for ev in evs):
-@@ -2007,6 +2640,13 @@ class Service:
+@@ -2007,6 +2712,13 @@ class Service:
                      finish = "disconnect"
                      raise
                  finally:
@@ -1131,7 +1217,7 @@ index e52aacb91..10720c7f4 100644
          sl.sfx->append(x);
      }
 diff --git a/src/spec/suffix_drafter.cpp b/src/spec/suffix_drafter.cpp
-index ff4e3e214..801aeeb44 100644
+index ff4e3e214..75fa1e513 100644
 --- a/src/spec/suffix_drafter.cpp
 +++ b/src/spec/suffix_drafter.cpp
 @@ -31,6 +31,7 @@ void SuffixDrafter::reset() {
@@ -1142,7 +1228,7 @@ index ff4e3e214..801aeeb44 100644
  }
  
  void SuffixDrafter::grow() {
-@@ -104,33 +105,72 @@ void SuffixDrafter::push(Slot* s, size_t end) {
+@@ -104,33 +105,73 @@ void SuffixDrafter::push(Slot* s, size_t end) {
      if (s->n < WAYS) ++s->n;
  }
  
@@ -1214,10 +1300,11 @@ index ff4e3e214..801aeeb44 100644
 -    return k;
 +
 +    if (corpus_ != nullptr && corpus_->is_open()) {
-+        std::vector<int32_t> cbuf((size_t) max_k);
++        int32_t cbuf[64];
++        const int capped_k = std::min(max_k, 64);
 +        int cmatch = 0;
-+        const int corpus_min = (hint_first >= 0) ? std::max(min_match_, corpus_min_match_) : min_match_;
-+        const int ck = corpus_->propose(hist_.data(), n, max_k, cbuf.data(), cmatch, hint_first, corpus_min, max_match_);
++        const int corpus_min = (hint_first >= 0) ? min_match_ : std::max(min_match_, corpus_min_match_);
++        const int ck = corpus_->propose(hist_.data(), n, capped_k, cbuf, cmatch, hint_first, corpus_min, max_match_);
 +        if (ck > 0) {
 +            const bool take_corpus = (in_k == 0) || !in_hint_ok || (cmatch >= in_match + 2);
 +            if (take_corpus) {

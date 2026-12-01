@@ -30,9 +30,9 @@ from typing import Any
 
 from serve.tir_policy import PolicyDenied, TirPolicy, redact_secrets
 
-MAX_SHADOW_FILES = 300
-MAX_SHADOW_BYTES = 12 * 1024 * 1024
-MAX_SINGLE_FILE_BYTES = 1 * 1024 * 1024
+MAX_SHADOW_FILES = 1500
+MAX_SHADOW_BYTES = 48 * 1024 * 1024
+MAX_SINGLE_FILE_BYTES = 2 * 1024 * 1024
 SHADOW_TTL_S = 900.0
 
 SKIP_COPY_DIRS = frozenset({
@@ -122,6 +122,7 @@ class ShadowWorkspaceManager:
             os.chmod(shadow_root, 0o700)
             copied_files = 0
             copied_bytes = 0
+            skipped_cap = 0
             originals: dict[str, str] = {}
 
             try:
@@ -153,8 +154,10 @@ class ShadowWorkspaceManager:
                         except (PolicyDenied, FileNotFoundError, OSError):
                             continue
                         if st.st_size > MAX_SINGLE_FILE_BYTES:
+                            skipped_cap += 1
                             continue
                         if copied_files >= MAX_SHADOW_FILES or copied_bytes + st.st_size > MAX_SHADOW_BYTES:
+                            skipped_cap += 1
                             continue
                         dst = shadow_root / rel_dir / fn
                         shutil.copy2(resolved, dst)
@@ -169,6 +172,7 @@ class ShadowWorkspaceManager:
                 "orig_root": orig_root,
                 "originals": originals,
                 "copied_files": copied_files,
+                "skipped_cap": skipped_cap,
                 "last_test_passed": None,
                 "last_test_summary": "",
                 "touched": time.monotonic(),
@@ -321,6 +325,49 @@ class ShadowWorkspaceManager:
             out += "\n--- READY-TO-COMMIT SINGLE-SHOT PATCHES ---\n" + json.dumps(commit_patches, indent=2, ensure_ascii=False)
         return redact_secrets(out[:3800])
 
+    @staticmethod
+    def _build_bwrap_test_argv(
+        bwrap_bin: str,
+        shadow_root: Path,
+        inner_argv: list[str],
+        *,
+        extra_ro_binds: list[str] | None = None,
+    ) -> list[str]:
+        argv = [
+            bwrap_bin,
+            "--unshare-net",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--die-with-parent",
+            "--new-session",
+        ]
+        seen_ro: set[str] = set()
+        for ro_dir in ("/usr", "/bin", "/lib", "/lib64", "/sbin", "/etc/alternatives"):
+            if os.path.exists(ro_dir) and ro_dir not in seen_ro:
+                argv.extend(["--ro-bind", ro_dir, ro_dir])
+                seen_ro.add(ro_dir)
+        for ro_dir in (extra_ro_binds or []):
+            if ro_dir and os.path.exists(ro_dir) and ro_dir not in seen_ro:
+                argv.extend(["--ro-bind", ro_dir, ro_dir])
+                seen_ro.add(ro_dir)
+        argv.extend([
+            "--bind", str(shadow_root), "/work",
+            "--chdir", "/work",
+            "--tmpfs", "/tmp",
+            "--proc", "/proc",
+            "--dev", "/dev",
+            "--clearenv",
+            "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
+            "--setenv", "HOME", "/tmp",
+            "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
+            "--setenv", "PYTHONPATH", "/work",
+            "--setenv", "TERM", "dumb",
+            "--",
+        ])
+        argv.extend(inner_argv)
+        return argv
+
     def sandbox_test(self, params: dict[str, Any]) -> str:
         sid = str(params.get("session_id") or "default")
         repo = params.get("repo") or params.get("path")
@@ -330,9 +377,63 @@ class ShadowWorkspaceManager:
 
         entry = self._ensure_shadow(sid, repo, params.get("cwd"))
         shadow_root: Path = entry["shadow_root"]
+        orig_root: Path = entry["orig_root"]
 
         if target and not TARGET_TOKEN_RE.match(target):
             raise PolicyDenied(f"invalid test target token: {target!r}")
+
+        # Prefer the project's own .venv/venv if present, else Basalt's Python.
+        py_exe = sys.executable
+        for vdir in (orig_root / ".venv", orig_root / "venv"):
+            cand = vdir / "bin" / "python"
+            if cand.exists():
+                py_exe = str(cand)
+                break
+
+        bwrap_bin = shutil.which("bwrap") or "/usr/bin/bwrap"
+        use_bwrap = os.path.isfile(bwrap_bin)
+
+        def _shadow_target_path(rel_or_abs: str) -> tuple[Path, str]:
+            f_path, rel = self._resolve_shadow_file(entry, rel_or_abs)
+            return f_path, f"/work/{rel}"
+
+        extra_ro_binds: list[str] = []
+        if runner == "unittest":
+            if not target:
+                inner_argv = [py_exe, "-m", "unittest", "discover", "-s", ".", "-v"]
+            elif (shadow_root / target).is_dir():
+                inner_argv = [py_exe, "-m", "unittest", "discover", "-s", target, "-v"]
+            else:
+                inner_argv = [py_exe, "-m", "unittest", "-v", target]
+        elif runner == "pytest":
+            inner_argv = [py_exe, "-m", "pytest", "-q"] + ([target] if target else [])
+        elif runner == "py_compile":
+            if not target:
+                return "ERROR: runner='py_compile' requires 'target' file"
+            f_path, work_path = _shadow_target_path(target)
+            inner_argv = [py_exe, "-m", "py_compile", work_path if use_bwrap else str(f_path)]
+        elif runner == "beancount":
+            if not target:
+                return "ERROR: runner='beancount' requires 'target' .beancount file"
+            f_path, work_path = _shadow_target_path(target)
+            bearden_py = Path.home() / "client-ledger/.venv/bin/python"
+            if bearden_py.exists():
+                py_exe = str(bearden_py)
+            check_code = (
+                "import sys; from beancount import loader; "
+                "entries, errs, _ = loader.load_file(sys.argv[1]); "
+                "print(f'entries={len(entries)} errors={len(errs)}'); "
+                "[print(f'line {(e.source or {}).get(\"lineno\",\"?\")}: {e.message}') for e in errs[:10]]; "
+                "sys.exit(1 if errs else 0)"
+            )
+            inner_argv = [py_exe, "-c", check_code, work_path if use_bwrap else str(f_path)]
+        else:
+            return f"ERROR: unsupported sandbox_test runner={runner!r} (use unittest, pytest, py_compile, beancount)"
+
+        # Mount venv root read-only inside bwrap if python lives outside /usr
+        for candidate_root in {str(Path(py_exe).parent.parent), str(Path(py_exe).resolve().parent.parent)}:
+            if candidate_root and not candidate_root.startswith(("/usr", "/bin", "/lib")):
+                extra_ro_binds.append(candidate_root)
 
         env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
@@ -341,40 +442,13 @@ class ShadowWorkspaceManager:
             "PYTHONPATH": str(shadow_root),
         }
 
-        if runner == "unittest":
-            if not target:
-                argv = [sys.executable, "-m", "unittest", "discover", "-s", ".", "-v"]
-            elif (shadow_root / target).is_dir():
-                argv = [sys.executable, "-m", "unittest", "discover", "-s", target, "-v"]
-            else:
-                argv = [sys.executable, "-m", "unittest", "-v", target]
-        elif runner == "pytest":
-            argv = [sys.executable, "-m", "pytest", "-q"] + ([target] if target else [])
-        elif runner == "py_compile":
-            if not target:
-                return "ERROR: runner='py_compile' requires 'target' file"
-            f_path, _ = self._resolve_shadow_file(entry, target)
-            argv = [sys.executable, "-m", "py_compile", str(f_path)]
-        elif runner == "beancount":
-            if not target:
-                return "ERROR: runner='beancount' requires 'target' .beancount file"
-            f_path, _ = self._resolve_shadow_file(entry, target)
-            beancount_py = Path.home() / "client-ledger/.venv/bin/python"
-            py_exe = str(beancount_py) if beancount_py.exists() else sys.executable
-            check_code = (
-                "import sys; from beancount import loader; "
-                "entries, errs, _ = loader.load_file(sys.argv[1]); "
-                "print(f'entries={len(entries)} errors={len(errs)}'); "
-                "[print(f'line {(e.source or {}).get(\"lineno\",\"?\")}: {e.message}') for e in errs[:10]]; "
-                "sys.exit(1 if errs else 0)"
-            )
-            argv = [py_exe, "-c", check_code, str(f_path)]
-        else:
-            return f"ERROR: unsupported sandbox_test runner={runner!r} (use unittest, pytest, py_compile, beancount)"
-
-        try:
-            proc = subprocess.run(
-                argv,
+        def _run_host_fallback() -> subprocess.CompletedProcess[str]:
+            host_argv = [
+                str(shadow_root / a[len("/work/"):]) if isinstance(a, str) and a.startswith("/work/") else a
+                for a in inner_argv
+            ]
+            return subprocess.run(
+                host_argv,
                 cwd=str(shadow_root),
                 capture_output=True,
                 text=True,
@@ -383,6 +457,30 @@ class ShadowWorkspaceManager:
                 preexec_fn=_test_preexec(cpu_s=int(timeout_s) + 2, mem_mib=1024),
                 check=False,
             )
+
+        try:
+            if use_bwrap:
+                bwrap_argv = self._build_bwrap_test_argv(
+                    bwrap_bin, shadow_root, inner_argv, extra_ro_binds=extra_ro_binds,
+                )
+                proc = subprocess.run(
+                    bwrap_argv,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_s,
+                    preexec_fn=_test_preexec(cpu_s=int(timeout_s) + 2, mem_mib=1536),
+                    check=False,
+                )
+                if (
+                    proc.returncode != 0
+                    and "Creating new namespace failed" in (proc.stderr or "")
+                    and os.environ.get("BASALT_TEST_ALLOW_NO_BWRAP") == "1"
+                ):
+                    proc = _run_host_fallback()
+            else:
+                if os.environ.get("BASALT_TEST_ALLOW_NO_BWRAP") != "1":
+                    return "ERROR: bubblewrap (bwrap) is required for sandbox_test isolation"
+                proc = _run_host_fallback()
         except subprocess.TimeoutExpired:
             return f"ERROR: sandbox_test({runner}) timed out after {timeout_s:.1f}s"
         except FileNotFoundError as e:
@@ -390,13 +488,16 @@ class ShadowWorkspaceManager:
 
         combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
         combined = redact_secrets(combined)
+        trunc_warn = ""
+        if entry.get("skipped_cap", 0) > 0:
+            trunc_warn = f"\n[WARNING: shadow workspace skipped {entry['skipped_cap']} file(s) due to shadow cap ({MAX_SHADOW_FILES} files / {MAX_SHADOW_BYTES // (1024 * 1024)} MiB)]"
         if proc.returncode == 0:
             entry["last_test_passed"] = True
             entry["last_test_summary"] = f"{runner}" + (f" {target}" if target else "")
-            return f"PASS (exit=0, shadow workspace):\n{combined[-2400:]}"
+            return f"PASS (exit=0, shadow workspace):{trunc_warn}\n{combined[-2400:]}"
         entry["last_test_passed"] = False
         entry["last_test_summary"] = f"{runner} exit={proc.returncode}"
-        return f"ERROR: FAIL (exit={proc.returncode}, shadow workspace):\n{combined[-2400:]}"
+        return f"ERROR: FAIL (exit={proc.returncode}, shadow workspace):{trunc_warn}\n{combined[-2400:]}"
 
     def _snapshot_shadow_hashes(self, shadow_root: Path) -> dict[str, tuple[int, int]]:
         snap: dict[str, tuple[int, int]] = {}

@@ -14,6 +14,7 @@ import copy
 import json
 import os
 import re
+import select
 import subprocess
 import sys
 import tempfile
@@ -273,17 +274,48 @@ def _ctx_grep(pattern, max_hits=40, ignore_case=False):
     return hits
 
 def _make_ws_helpers(sock_path, default_cwd):
-    def _rpc(method, params):
-        payload = (json.dumps({"method": method, "params": params}, ensure_ascii=False) + "\n").encode("utf-8")
-        with _priv_socket.socket(_priv_socket.AF_UNIX, _priv_socket.SOCK_STREAM) as s:
+    _conn = {"sock": None, "rfile": None}
+
+    def _close_conn():
+        for k in ("rfile", "sock"):
+            obj = _conn.get(k)
+            if obj is not None:
+                try:
+                    obj.close()
+                except Exception:
+                    pass
+                _conn[k] = None
+
+    def _ensure_conn():
+        if _conn["sock"] is None:
+            s = _priv_socket.socket(_priv_socket.AF_UNIX, _priv_socket.SOCK_STREAM)
             s.settimeout(2.5)
             s.connect(sock_path)
-            s.sendall(payload)
-            line = s.makefile("rb").readline(512 * 1024)
-        resp = json.loads(line.decode("utf-8", errors="replace"))
-        if not resp.get("ok"):
-            raise PermissionError(resp.get("error") or "workspace request denied")
-        return str(resp.get("output") or "")
+            _conn["sock"] = s
+            _conn["rfile"] = s.makefile("rb")
+        return _conn["sock"], _conn["rfile"]
+
+    def _rpc(method, params):
+        payload = (json.dumps({"method": method, "params": params}, ensure_ascii=False) + "\n").encode("utf-8")
+        last_err = None
+        for _ in range(2):
+            try:
+                s, rf = _ensure_conn()
+                s.sendall(payload)
+                line = rf.readline(512 * 1024)
+                if not line:
+                    _close_conn()
+                    continue
+                resp = json.loads(line.decode("utf-8", errors="replace"))
+                if not resp.get("ok"):
+                    raise PermissionError(resp.get("error") or "workspace request denied")
+                return str(resp.get("output") or "")
+            except PermissionError:
+                raise
+            except Exception as e:
+                last_err = e
+                _close_conn()
+        raise PermissionError(f"workspace RPC failed: {last_err}")
 
     def ws_read(path, max_bytes=262144):
         return _rpc("ws_read", {"path": str(path), "cwd": default_cwd, "max_bytes": int(max_bytes)})
@@ -342,10 +374,85 @@ def _make_ws_helpers(sock_path, default_cwd):
             return _RoPath(_posixpath.join(self._p, str(other)))
 
         def __eq__(self, other):
-            return str(self) == str(other)
+            if isinstance(other, _RoPath):
+                return self._p == other._p
+            return NotImplemented
+
+        def __lt__(self, other):
+            if isinstance(other, _RoPath):
+                return self._p < other._p
+            return NotImplemented
+
+        def __le__(self, other):
+            if isinstance(other, _RoPath):
+                return self._p <= other._p
+            return NotImplemented
+
+        def __gt__(self, other):
+            if isinstance(other, _RoPath):
+                return self._p > other._p
+            return NotImplemented
+
+        def __ge__(self, other):
+            if isinstance(other, _RoPath):
+                return self._p >= other._p
+            return NotImplemented
+
+        def __fspath__(self):
+            return self._p
 
         def __hash__(self):
             return hash(self._p)
+
+        def is_absolute(self):
+            return _posixpath.isabs(self._p)
+
+        def resolve(self):
+            if _posixpath.isabs(self._p):
+                return _RoPath(_posixpath.normpath(self._p))
+            return _RoPath(_posixpath.normpath(_posixpath.join(default_cwd, self._p)))
+
+        def relative_to(self, other):
+            base = _posixpath.normpath(str(other)).rstrip("/")
+            cur = _posixpath.normpath(self._p)
+            if cur == base:
+                return _RoPath(".")
+            prefix = base + "/"
+            if cur.startswith(prefix):
+                return _RoPath(cur[len(prefix):])
+            raise ValueError(f"{self._p!r} is not in the subpath of {base!r}")
+
+        def with_name(self, name):
+            if not name or "/" in name:
+                raise ValueError(f"invalid name {name!r}")
+            return self.parent / name
+
+        def with_suffix(self, suffix):
+            if suffix and not suffix.startswith("."):
+                raise ValueError(f"invalid suffix {suffix!r}")
+            return self.parent / (self.stem + suffix)
+
+        def stat(self):
+            info = self._stat_info()
+            if not info.get("exists"):
+                raise FileNotFoundError(self._p)
+            class _RoStat:
+                def __init__(self, sz):
+                    self.st_size = int(sz or 0)
+            return _RoStat(info.get("size", 0))
+
+        def iterdir(self):
+            raw = _rpc("fs_inspect", {"op": "ls", "path": self._p, "cwd": default_cwd})
+            out = []
+            for ln in raw.splitlines()[1:]:
+                s = ln.strip()
+                if not s or s.startswith("(") or s.startswith("..."):
+                    continue
+                parts = s.split(None, 1)
+                if len(parts) == 2:
+                    name = parts[1].rstrip("/@")
+                    out.append(self / name)
+            return out
 
         @property
         def name(self):
@@ -399,7 +506,11 @@ def _make_ws_helpers(sock_path, default_cwd):
             return ws_open(self._p, mode=mode, encoding=encoding, errors=errors)
 
         def glob(self, pattern):
-            raw = _rpc("fs_inspect", {"op": "find", "path": self._p, "glob": str(pattern), "cwd": default_cwd, "max_depth": 4})
+            pat = str(pattern)
+            depth = 12 if "**" in pat else 0
+            if "**/" in pat:
+                pat = pat.split("**/")[-1] or "*"
+            raw = _rpc("fs_inspect", {"op": "find", "path": self._p, "glob": pat, "cwd": default_cwd, "max_depth": depth})
             hits = []
             for ln in raw.splitlines()[1:]:
                 s = ln.strip()
@@ -408,7 +519,16 @@ def _make_ws_helpers(sock_path, default_cwd):
             return hits
 
         def rglob(self, pattern):
-            return self.glob(pattern)
+            pat = str(pattern)
+            if "**/" in pat:
+                pat = pat.split("**/")[-1] or "*"
+            raw = _rpc("fs_inspect", {"op": "find", "path": self._p, "glob": pat, "cwd": default_cwd, "max_depth": 12})
+            hits = []
+            for ln in raw.splitlines()[1:]:
+                s = ln.strip()
+                if s and not s.startswith("(") and not s.startswith("..."):
+                    hits.append(self / s)
+            return hits
 
     return ws_read, ws_ls, ws_rg, ws_json, ws_csv, ws_sqlite, ws_open, _RoPath
 
@@ -726,8 +846,13 @@ def _validate_and_prepare(code: str, *, allow_tier1_ro: bool = False) -> tuple[s
             # while strictly blocking ALL dunder attribute escapes (`__class__`, `__globals__`, etc.).
             if node.attr.startswith("__"):
                 return None, f"ERROR: attribute access {node.attr!r} is not allowed"
+            if node.attr == "format_map":
+                return None, "ERROR: attribute access 'format_map' is not allowed"
             if allow_tier1_ro and node.attr in _TIER1_MUTATING_ATTRS:
                 return None, f"ERROR: mutating attribute {node.attr!r} is not allowed in read-only sandbox"
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if ".__" in node.value or "[__" in node.value:
+                return None, "ERROR: dunder format/attribute traversal string is not allowed"
         elif isinstance(node, ast.Name):
             if node.id in blocked_names or (node.id.startswith("__") and node.id.endswith("__")):
                 if node.id == "open":
@@ -862,22 +987,15 @@ class CalcSession:
             self.close()
             return f"ERROR: sandbox pipe failed: {exc}", (time.perf_counter() - t0) * 1000.0
 
-        line_box: list[str] = []
-
-        def _reader() -> None:
-            try:
-                line_box.append(proc.stdout.readline())
-            except Exception:
-                pass
-
-        rd = threading.Thread(target=_reader, daemon=True)
-        rd.start()
-        rd.join(timeout=limit)
-        if rd.is_alive():
+        ready, _, _ = select.select([proc.stdout], [], [], limit)
+        if not ready:
             self.close()
             return f"ERROR: timeout after {limit:.1f}s", (time.perf_counter() - t0) * 1000.0
 
-        raw = line_box[0] if line_box else ""
+        try:
+            raw = proc.stdout.readline()
+        except Exception:
+            raw = ""
         if not raw:
             err_text = ""
             try:

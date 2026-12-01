@@ -41,7 +41,7 @@ DENIED_DIR_NAMES = frozenset({
 # Path prefixes (relative to allowed root, POSIX lowercased) that contain client PII or auth stores.
 DENIED_REL_PREFIXES = (
     "client-ledger/clients",
-    "client-ledger-portal/clients",
+    "client-portal/clients",
     "va-claims-catalog",
     "veterans-pipeline",
     ".claude/backups",
@@ -63,7 +63,12 @@ DENIED_FILE_GLOBS = (
     "*passwd*",
     "*apikey*",
     "*api_key*",
-    "*token*",
+    ".*token*",
+    "*_token",
+    "*_token.*",
+    "*token.txt",
+    "*token.json",
+    "*.token",
     "auth.json",
     "auth.json.*",
     "*.key",
@@ -289,7 +294,13 @@ def _parse_pipe_filter(stage2_cmd: str) -> dict[str, Any] | None:
         return None
     if b == "sort":
         if all(a in ("-r", "-u", "-f", "-n") for a in args):
-            return {"op": "sort", "reverse": "-r" in args, "unique": "-u" in args, "ignore_case": "-f" in args}
+            return {
+                "op": "sort",
+                "reverse": "-r" in args,
+                "unique": "-u" in args,
+                "ignore_case": "-f" in args,
+                "numeric": "-n" in args,
+            }
         return None
     if b == "uniq":
         if all(a in ("-c", "-i") for a in args):
@@ -318,6 +329,39 @@ def _parse_pipe_filter(stage2_cmd: str) -> dict[str, Any] | None:
     return None
 
 
+def _split_pipe_outside_quotes(cmd: str) -> list[str]:
+    """Split a command on unquoted '|' characters, respecting single/double quotes and backslash escapes."""
+    parts: list[str] = []
+    buf: list[str] = []
+    in_squote = False
+    in_dquote = False
+    escaped = False
+    for ch in cmd:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\" and not in_squote:
+            buf.append(ch)
+            escaped = True
+            continue
+        if ch == "'" and not in_dquote:
+            in_squote = not in_squote
+            buf.append(ch)
+            continue
+        if ch == '"' and not in_squote:
+            in_dquote = not in_dquote
+            buf.append(ch)
+            continue
+        if ch == "|" and not in_squote and not in_dquote:
+            parts.append("".join(buf))
+            buf = []
+            continue
+        buf.append(ch)
+    parts.append("".join(buf))
+    return parts
+
+
 def classify_readonly_terminal(command: str, cwd: str | None, policy: TirPolicy) -> dict[str, Any] | None:
     """Classify a Hermes `terminal` command into a structured Tier 1 worker request if strictly read-only.
 
@@ -334,10 +378,10 @@ def classify_readonly_terminal(command: str, cwd: str | None, policy: TirPolicy)
         return None
 
     pipe_filter: dict[str, Any] | None = None
-    if "|" in cmd:
-        parts = cmd.split("|")
-        if len(parts) != 2:
-            return None
+    parts = _split_pipe_outside_quotes(cmd)
+    if len(parts) > 2:
+        return None
+    if len(parts) == 2:
         pipe_filter = _parse_pipe_filter(parts[1])
         if pipe_filter is None:
             return None
@@ -468,6 +512,7 @@ def classify_readonly_terminal(command: str, cwd: str | None, policy: TirPolicy)
         if args and not args[0].startswith("-"):
             target_arg = args[0]
             i = 1
+        find_type: str | None = None
         while i < len(args):
             a = args[i]
             if a in ("-name", "-iname") and i + 1 < len(args):
@@ -479,15 +524,19 @@ def classify_readonly_terminal(command: str, cwd: str | None, policy: TirPolicy)
                 i += 2
                 continue
             if a in ("-type",) and i + 1 < len(args) and args[i + 1] in ("f", "d"):
+                find_type = args[i + 1]
                 i += 2
                 continue
             return None
         target = _safe_path_or_none(target_arg) if target_arg else str(policy.check_cwd(cwd))
         if target is None:
             return None
+        find_params: dict[str, Any] = {"op": "find", "path": target, "glob": name_glob or "*", "max_depth": max_depth}
+        if find_type is not None:
+            find_params["file_type"] = find_type
         return _wrap({
             "method": "fs_inspect",
-            "params": {"op": "find", "path": target, "glob": name_glob or "*", "max_depth": max_depth},
+            "params": find_params,
         })
 
     if bin_name == "git":
@@ -525,7 +574,7 @@ def classify_readonly_terminal(command: str, cwd: str | None, policy: TirPolicy)
             rev = revs[0] if revs else "HEAD"
             if len(revs) > 1 or not GIT_REV_RE.match(rev):
                 return None
-            return _wrap({"method": "sys_probe", "params": {"probe": "git_show", "target": repo_dir, "rev": rev, "stat_only": "--stat" in rest or True}})
+            return _wrap({"method": "sys_probe", "params": {"probe": "git_show", "target": repo_dir, "rev": rev, "stat_only": "--stat" in rest}})
         if sub == "log":
             n = 15
             for j, tok in enumerate(rest):

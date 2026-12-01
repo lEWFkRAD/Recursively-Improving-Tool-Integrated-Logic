@@ -11,13 +11,19 @@ Optimized 2026-11-27:
 import http.client, os, http.server, itertools, json, logging, logging.handlers, re, socketserver, threading, time
 
 UP = ("127.0.0.1", 8011)
-KEY = open(os.path.expanduser("~/basalt/.api_key")).read().strip()
+_KEY_PATH = os.environ.get("BASALT_API_KEY_FILE") or (
+    os.path.expanduser("~/model-tests/basalt-inkling-20261121/.api_key")
+    if os.path.exists(os.path.expanduser("~/model-tests/basalt-inkling-20261121/.api_key"))
+    else os.path.expanduser("~/basalt/.api_key")
+)
+KEY = open(_KEY_PATH).read().strip()
 ALIAS = "inkling2-mini"
 ALIAS_BYTES = ALIAS.encode("utf-8")
 # Anchored strictly to the first top-level JSON key so strings inside "messages" can never be matched or mutated.
 TOP_MODEL_RE = re.compile(rb'^\s*\{\s*"model"\s*:\s*"([^"\\]*)"')
 STREAM_RE = re.compile(rb'"stream"\s*:\s*(true|false)')
 MAXTOK_RE = re.compile(rb'"(?:max_completion_tokens|max_tokens)"\s*:\s*(\d+)')
+_META_SCAN_EDGE_BYTES = 4096
 
 
 def _read_chunked(rfile):
@@ -51,8 +57,12 @@ def _rewrite_model_and_meta(body: bytes):
     m = TOP_MODEL_RE.match(body)
     if m:
         orig_model = m.group(1)
-        st = STREAM_RE.search(body)
-        mt = MAXTOK_RE.search(body)
+        # Scan only the leading/trailing edges to avoid O(MB) regex scans on 100K-262K prompts.
+        scan_slice = body if len(body) <= _META_SCAN_EDGE_BYTES * 2 else (
+            body[:_META_SCAN_EDGE_BYTES] + b"\n" + body[-_META_SCAN_EDGE_BYTES:]
+        )
+        st = STREAM_RE.search(scan_slice)
+        mt = MAXTOK_RE.search(scan_slice)
         meta = " model=%s max_tokens=%s stream=%s" % (
             orig_model.decode("utf-8", "replace"),
             mt.group(1).decode() if mt else "None",
@@ -80,7 +90,12 @@ def _rewrite_model_and_meta(body: bytes):
     return body, ""
 
 LOG = logging.getLogger("door")
-_h = logging.handlers.RotatingFileHandler(os.path.expanduser("~/basalt/door-requests.log"),
+_LOG_PATH = os.environ.get("BASALT_DOOR_LOG") or (
+    os.path.expanduser("~/model-tests/basalt-inkling-20261121/door-requests.log")
+    if os.path.isdir(os.path.expanduser("~/model-tests/basalt-inkling-20261121"))
+    else os.path.expanduser("~/basalt/door-requests.log")
+)
+_h = logging.handlers.RotatingFileHandler(_LOG_PATH,
                                           maxBytes=20_000_000, backupCount=5)
 _h.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
 LOG.addHandler(_h); LOG.setLevel(logging.INFO)
@@ -144,12 +159,10 @@ class H(http.server.BaseHTTPRequestHandler):
         hd = {
             k: v for k, v in self.headers.items()
             if k.lower() not in HOP | {"host", "content-length", "authorization", "x-api-key"}
-            and (is_loopback or not k.lower().startswith("x-basalt-") or k.lower() == "x-basalt-kernel-token")
+            and (is_loopback or not k.lower().startswith("x-basalt-"))
         }
-        # Fleet TIR (2026-11-29, Jeff's order): the kernel token header is
-        # forwarded for every peer so the engine can authorize Tier 1 for
-        # fleet callers presenting it. All other X-Basalt-* headers stay
-        # stripped for non-loopback peers, and XFF provenance is kept.
+        # Strip ALL X-Basalt-* headers (including X-Basalt-Kernel-Token) for non-loopback
+        # peers so LAN/fleet callers remain locked out of Tier 1 TIR, matching verify_tier1_auth.
         if not is_loopback:
             hd["X-Forwarded-For"] = peer_ip
         hd["Authorization"] = "Bearer " + KEY
