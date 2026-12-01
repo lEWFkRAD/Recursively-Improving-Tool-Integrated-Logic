@@ -58,6 +58,10 @@ pub const WEB_UI_HTML: &str = r#"<!DOCTYPE html>
   .msg { max-width:75%; padding:10px 14px; border-radius:12px; line-height:1.45; font-size:.9rem; white-space:pre-wrap; }
   .msg.user { align-self:flex-end; background:#1f3a5f; }
   .msg.assistant { align-self:flex-start; background:var(--panel); border:1px solid var(--border); }
+  .msg.assistant.thinking { border-color:var(--border); opacity:.85; }
+  .msg.assistant.thinking .body { color:var(--muted); font-style:italic; }
+  .msg.assistant.thinking .body::after { content:'…'; animation:pulse 1.1s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity:.25; } 50% { opacity:1; } }
   .tir-pill { display:inline-block; background:#2d1f3d; border:1px solid #6e40c9; color:#d2a8ff; border-radius:6px; padding:2px 8px; font-size:.72rem; margin:2px 2px 0 0; }
   .badge { display:inline-block; border-radius:6px; padding:2px 8px; font-size:.7rem; margin:2px 2px 0 0; }
   .badge.rollback { background:#3d2b1f; color:var(--amber); border:1px solid var(--amber); }
@@ -253,42 +257,85 @@ async function send() {
   const input = $('#msg'); const text = input.value.trim(); if (!text) return;
   input.value = '';
   addMessage('user', text, true);
-  const res = await fetch(API_PREFIX + '/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id: currentSession, message: text})});
-  const reader = res.body.getReader(); const dec = new TextDecoder();
-  let buf = '';
-  let assistantDiv = null;
-  const ensureAssistant = () => { if (!assistantDiv) assistantDiv = addMessage('assistant', '', false); return assistantDiv; };
-  while (true) {
-    const {done, value} = await reader.read(); if (done) break;
-    buf += dec.decode(value, {stream:true});
-    const parts = buf.split('\n\n'); buf = parts.pop();
-    for (const p of parts) {
-      const line = p.split('\n').find(l => l.startsWith('data:'));
-      if (!line) continue;
-      let ev; try { ev = JSON.parse(line.slice(5).trim()); } catch(e) { continue; }
-      const kind = ev.event || ev.type;
-      if (kind === 'content_delta') {
-        ensureAssistant().querySelector('.body').textContent += ev.text || '';
-        $('#chat').scrollTop = $('#chat').scrollHeight;
-      } else if (kind === 'tir_hop') {
-        addTirPill(ensureAssistant(), ev);
-      } else if (kind === 'kv_rollback') {
-        addBadge(ensureAssistant(), 'rollback', '↩ KV rollback -' + (ev.tokens_reclaimed || 0) + ' tok');
-      } else if (kind === 'kv_fold') {
-        addBadge(ensureAssistant(), 'fold', '⤓ KV fold -' + (ev.tokens_saved || 0) + ' tok');
-      } else if (kind === 'tool_call_pending' && ev.approval) {
-        addApproval(ev.approval);
-        pollStatus();
-      } else if (kind === 'tool_executed' && ev.outcome) {
-        addBadge(ensureAssistant(), 'fold', '🔧 ' + ev.tool + ': ' + ev.outcome.status);
-      } else if (kind === 'error') {
-        ensureAssistant().querySelector('.body').textContent += '\n[Error] ' + (ev.message || 'unknown');
-      } else if (kind === 'done') {
-        if (ev.trace && ev.trace.session_id) currentSession = ev.trace.session_id;
-        if (assistantDiv && currentSession) addFeedback(assistantDiv, currentSession);
-        refresh(); pollStatus();
+  const chat = $('#chat');
+  const assistantDiv = addMessage('assistant', '', false);
+  const body = assistantDiv.querySelector('.body');
+  assistantDiv.classList.add('thinking');
+  body.textContent = 'Thinking';
+  chat.scrollTop = chat.scrollHeight;
+  const ensureAssistant = () => assistantDiv;
+  const clearThinking = () => assistantDiv.classList.remove('thinking');
+  const handleEvent = (ev) => {
+    const kind = ev.event || ev.type;
+    if (kind === 'content_delta') {
+      // first real content: drop the thinking state and placeholder
+      if (assistantDiv.classList.contains('thinking')) {
+        clearThinking();
+        body.textContent = '';
       }
+      body.textContent += ev.text || '';
+      chat.scrollTop = chat.scrollHeight;
+    } else if (kind === 'reasoning_delta') {
+      // keep the thinking hint, show a live "thinking" state
+      if (!assistantDiv.classList.contains('thinking')) assistantDiv.classList.add('thinking');
+    } else if (kind === 'tir_hop') {
+      addTirPill(ensureAssistant(), ev);
+    } else if (kind === 'kv_rollback') {
+      addBadge(ensureAssistant(), 'rollback', '↩ KV rollback -' + (ev.tokens_reclaimed || 0) + ' tok');
+    } else if (kind === 'kv_fold') {
+      addBadge(ensureAssistant(), 'fold', '⤓ KV fold -' + (ev.tokens_saved || 0) + ' tok');
+    } else if (kind === 'tool_call_pending' && ev.approval) {
+      addApproval(ev.approval);
+      pollStatus();
+    } else if (kind === 'tool_executed' && ev.outcome) {
+      addBadge(ensureAssistant(), 'fold', '🔧 ' + ev.tool + ': ' + ev.outcome.status);
+    } else if (kind === 'error') {
+      clearThinking();
+      if (body.textContent !== 'Thinking') body.textContent += '\n[Error] ' + (ev.message || 'unknown');
+      else body.textContent = '[Error] ' + (ev.message || 'unknown');
+    } else if (kind === 'done') {
+      clearThinking();
+      if (ev.trace && ev.trace.session_id) currentSession = ev.trace.session_id;
+      if (assistantDiv && currentSession) addFeedback(assistantDiv, currentSession);
+      refresh(); pollStatus();
     }
+  };
+  const parseChunk = (chunk) => {
+    const line = chunk.split('\n').find(l => l.startsWith('data:'));
+    if (!line) return;
+    let ev; try { ev = JSON.parse(line.slice(5).trim()); } catch(e) { return; }
+    handleEvent(ev);
+  };
+  try {
+    const res = await fetch(API_PREFIX + '/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id: currentSession, message: text})});
+    if (!res.ok) {
+      clearThinking();
+      const t = await res.text().catch(() => '');
+      body.textContent = '[Error] HTTP ' + res.status + (t ? ': ' + t.slice(0, 200) : '');
+      return;
+    }
+    if (!res.body) {
+      clearThinking();
+      body.textContent = '[Error] No response stream from server.';
+      return;
+    }
+    const reader = res.body.getReader(); const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const {done, value} = await reader.read(); if (done) break;
+      buf += dec.decode(value, {stream:true});
+      const parts = buf.split('\n\n'); buf = parts.pop() || '';
+      for (const p of parts) parseChunk(p);
+    }
+    // flush the trailing partial buffer so a final `done` is never dropped
+    if (buf.trim()) parseChunk(buf);
+    clearThinking();
+    if (!body.textContent || body.textContent === 'Thinking') {
+      body.textContent = '(no response)';
+    }
+  } catch (e) {
+    clearThinking();
+    body.textContent = '[Error] ' + (e && e.message ? e.message : 'request failed');
   }
 }
 $('#send').onclick = send;
