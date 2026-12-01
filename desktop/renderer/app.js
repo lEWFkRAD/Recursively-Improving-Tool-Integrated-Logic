@@ -1179,6 +1179,11 @@ async function loadGateways() {
       tgPill.className = 'state-pill';
     }
     if (g.telegram?.allowed_chat_ids != null) $('#tg-chats').value = g.telegram.allowed_chat_ids;
+    if (g.telegram?.parse_mode != null && g.telegram.parse_mode !== '') {
+      const pm = String(g.telegram.parse_mode).toLowerCase();
+      const map = { html: 'rich', rich: 'rich', markdown: 'markdown', md: 'markdown', mark: 'markdown', plain: 'plain', none: 'plain' };
+      $('#tg-parse').value = map[pm] || 'rich';
+    }
 
     const dcPill = $('#dc-state');
     if (g.discord?.running) {
@@ -1223,6 +1228,7 @@ async function saveTelegram(enable) {
       body: JSON.stringify({
         bot_token: $('#tg-token').value,
         allowed_chat_ids: $('#tg-chats').value,
+        parse_mode: $('#tg-parse').value,
         enable,
       }),
     });

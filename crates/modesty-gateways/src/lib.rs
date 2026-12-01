@@ -895,6 +895,7 @@ struct GatewayHandles {
     telegram: Option<JoinHandle<()>>,
     telegram_username: Option<String>,
     telegram_error: Option<String>,
+    telegram_parse_mode: Option<String>,
     discord: Option<JoinHandle<()>>,
     sms_sessions: HashMap<String, String>,
 }
@@ -911,6 +912,8 @@ struct TelegramConfigReq {
     bot_token: String,
     #[serde(default)]
     allowed_chat_ids: String,
+    #[serde(default)]
+    parse_mode: String,
     #[serde(default = "default_true_gw")]
     enable: bool,
 }
@@ -1012,6 +1015,7 @@ async fn api_gateways_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Valu
             "allowed_chat_ids": tg_allowed,
             "bot_username": g.telegram_username,
             "last_error": g.telegram_error,
+            "parse_mode": g.telegram_parse_mode,
         },
         "discord": {
             "configured": dc_configured,
@@ -1067,7 +1071,7 @@ async fn api_configure_telegram(
     State(rt): State<Arc<ModestyRuntime>>,
     Json(req): Json<TelegramConfigReq>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let token = {
+    let token_pair = {
         let mut vault = rt.vault.write().await;
         if !req.bot_token.trim().is_empty() {
             vault
@@ -1077,10 +1081,18 @@ async fn api_configure_telegram(
         vault
             .set("telegram", "allowed_chats", req.allowed_chat_ids.trim())
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        vault
+        if !req.parse_mode.trim().is_empty() {
+            vault
+                .set("telegram", "parse_mode", req.parse_mode.trim())
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
+        let parse_mode = vault.get_unscoped("telegram", "parse_mode").map(|s| s.to_string());
+        let token = vault
             .get_unscoped("telegram", "bot_token")
-            .map(|s| s.to_string())
+            .map(|s| s.to_string());
+        (token, parse_mode)
     };
+    let (token, parse_mode) = token_pair;
     rt.sync_redactor().await;
 
     {
@@ -1089,9 +1101,10 @@ async fn api_configure_telegram(
             old.abort();
         }
         g.telegram_error = None;
+        g.telegram_parse_mode = parse_mode.clone();
         if !req.enable {
             g.telegram_username = None;
-            return Ok(Json(json!({"ok": true, "running": false})));
+            return Ok(Json(json!({"ok": true, "running": false, "parse_mode": parse_mode})));
         }
     }
 
@@ -1112,6 +1125,7 @@ async fn api_configure_telegram(
                     "ok": true,
                     "running": true,
                     "bot_username": uname,
+                    "parse_mode": parse_mode,
                 })))
             }
             Err(err) => {
@@ -1574,6 +1588,18 @@ pub async fn run_telegram_gateway(
         .unwrap_or_else(|_| reqwest::Client::new());
     let base = format!("https://api.telegram.org/bot{bot_token}");
 
+    // Load configured parse mode (defaults to Markdown)
+    let stored_pm = runtime
+        .vault
+        .read()
+        .await
+        .get_unscoped("telegram", "parse_mode")
+        .map(|s| s.to_string());
+    {
+        let mut g = gw_state().lock().await;
+        g.telegram_parse_mode = stored_pm;
+    }
+
     // Ensure username is populated & any stale webhook is removed on autostart
     match validate_telegram_token(&bot_token).await {
         Ok(uname) => {
@@ -1590,6 +1616,7 @@ pub async fn run_telegram_gateway(
 
     let mut offset: Option<i64> = None;
     let mut chat_sessions: std::collections::HashMap<(i64, i64), String> = std::collections::HashMap::new();
+    let mut chat_modes: std::collections::HashMap<(i64, i64), TgMode> = std::collections::HashMap::new();
     info!("Telegram gateway started ({} allowed chats)", allowed_chat_ids.len());
 
     loop {
@@ -1640,14 +1667,251 @@ pub async fn run_telegram_gateway(
             if let Some(id) = upd["update_id"].as_i64() {
                 offset = Some(id + 1);
             }
-            handle_telegram_update(&client, &base, &runtime, &allowed_chat_ids, &mut chat_sessions, &upd).await;
+            handle_telegram_update(&client, &base, &runtime, &allowed_chat_ids, &mut chat_sessions, &mut chat_modes, &upd).await;
         }
     }
 }
 
-async fn send_telegram(client: &reqwest::Client, base: &str, chat_id: i64, text: &str, keyboard: Option<Value>, thread_id: Option<i64>) {
+/// Telegram rich-format modes for outgoing text.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+enum TgMode {
+    /// Markdown-ish text converted to Telegram HTML (rich, default).
+    #[default]
+    Html,
+    /// Legacy Telegram Markdown mode.
+    Markdown,
+    /// No formatting.
+    Plain,
+    /// Raw global parse_mode string (e.g. "MarkdownV2"), passed through as-is.
+    Raw(String),
+}
+
+impl TgMode {
+    fn parse(s: &str) -> Option<Self> {
+        let t = s.trim();
+        if t.is_empty() {
+            return None;
+        }
+        match t.to_lowercase().as_str() {
+            "html" | "rich" => Some(Self::Html),
+            "markdown" | "md" | "mark" => Some(Self::Markdown),
+            "plain" | "none" => Some(Self::Plain),
+            _ => Some(Self::Raw(t.to_string())),
+        }
+    }
+    fn parse_mode_str(&self) -> Option<&str> {
+        match self {
+            Self::Html => Some("HTML"),
+            Self::Markdown => Some("Markdown"),
+            Self::Plain => None,
+            Self::Raw(s) => Some(s.as_str()),
+        }
+    }
+    fn label(&self) -> String {
+        match self {
+            Self::Html => "html (rich)".to_string(),
+            Self::Markdown => "markdown".to_string(),
+            Self::Plain => "plain".to_string(),
+            Self::Raw(s) => format!("raw:{s}"),
+        }
+    }
+}
+
+fn esc_html(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// Replace `marker`-delimited pairs with `<open>..</open>` wrapping.
+fn wrap_pairs(s: &str, marker: &str, open: &str, close: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    loop {
+        if let Some(i) = rest.find(marker) {
+            let after = &rest[i + marker.len()..];
+            if let Some(j) = after.find(marker) {
+                out.push_str(&rest[..i]);
+                out.push_str(open);
+                out.push_str(&after[..j]);
+                out.push_str(close);
+                rest = &after[j + marker.len()..];
+                continue;
+            }
+        }
+        out.push_str(rest);
+        break;
+    }
+    out
+}
+
+/// Apply links + bold + italic to an already-escaped line.
+fn fmt_emphasis(s: &str) -> String {
+    let mut s = s.to_string();
+    // [text](url) links
+    while let Some(i) = s.find('[') {
+        let mut done = false;
+        if let Some(j_rel) = s[i..].find(']') {
+            let j = i + j_rel;
+            if let Some(k_rel) = s[j..].find('(') {
+                let k = j + k_rel;
+                if let Some(l_rel) = s[k..].find(')') {
+                    let l = k + l_rel;
+                    let text = &s[i + 1..j];
+                    let url = &s[k + 1..l];
+                    if !url.is_empty() && !url.contains(' ') && !text.is_empty() {
+                        s = format!("{}<a href=\"{url}\">{text}</a>{}", &s[..i], &s[l + 1..]);
+                        done = true;
+                    }
+                }
+            }
+        }
+        if !done {
+            break;
+        }
+    }
+    s = wrap_pairs(&s, "**", "<b>", "</b>");
+    s = wrap_pairs(&s, "__", "<b>", "</b>");
+    s = wrap_pairs(&s, "*", "<i>", "</i>");
+    s
+}
+
+/// Inline formatting: code spans (backticks) first, then emphasis.
+fn fmt_inline(escaped_line: &str) -> String {
+    let mut out = String::with_capacity(escaped_line.len());
+    let mut rest = escaped_line;
+    loop {
+        if let Some(i) = rest.find('`') {
+            out.push_str(&fmt_emphasis(&rest[..i]));
+            let after = &rest[i + 1..];
+            if let Some(j) = after.find('`') {
+                let inner = &after[..j];
+                out.push_str(&format!("<code>{inner}</code>"));
+                rest = &after[j + 1..];
+                continue;
+            } else {
+                out.push('`');
+                rest = &rest[i + 1..];
+                continue;
+            }
+        } else {
+            out.push_str(&fmt_emphasis(rest));
+            break;
+        }
+    }
+    out
+}
+
+/// Convert markdown-ish text into Telegram-compatible HTML.
+/// Handles: fenced code, tables (as <pre>), headers, lists, bold/italic/code/links.
+fn rich_format_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut table_buf: Vec<String> = Vec::new();
+    let mut in_pre = false;
+    let mut pre_buf = String::new();
+
+    macro_rules! flush_table {
+        () => {
+            if !table_buf.is_empty() {
+                out.push_str("<pre>");
+                out.push_str(&esc_html(&table_buf.join("\n")));
+                out.push_str("</pre>\n");
+                table_buf.clear();
+            }
+        };
+    }
+
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            flush_table!();
+            if in_pre {
+                out.push_str("<pre>");
+                out.push_str(&esc_html(&pre_buf));
+                out.push_str("</pre>\n");
+                pre_buf.clear();
+                in_pre = false;
+            } else {
+                in_pre = true;
+                pre_buf.clear();
+            }
+            continue;
+        }
+        if in_pre {
+            pre_buf.push_str(line);
+            pre_buf.push('\n');
+            continue;
+        }
+        let t = line.trim();
+        if t.starts_with('|') && t.ends_with('|') {
+            table_buf.push(line.to_string());
+            continue;
+        }
+        flush_table!();
+        // header?
+        let header_match = {
+            let stripped = trimmed.trim_start_matches('#');
+            if stripped.len() < trimmed.len() && !stripped.is_empty() && trimmed.starts_with('#') {
+                let rest = stripped.trim_start();
+                if !rest.is_empty() { Some(rest) } else { None }
+            } else { None }
+        };
+        if let Some(h) = header_match {
+            out.push_str(&format!("<b>{}</b>\n", fmt_inline(&esc_html(h))));
+            continue;
+        }
+        // list item?
+        let list_rest = {
+            let rest = trimmed;
+            let mut found = None;
+            for prefix in ["- ", "* ", "+ "] {
+                if let Some(r) = rest.strip_prefix(prefix) { found = Some(r); break; }
+            }
+            if found.is_none() {
+                if let Some(dot) = rest.find(". ") {
+                    let head = &rest[..dot];
+                    if !head.is_empty() && head.chars().all(|c| c.is_ascii_digit()) {
+                        found = Some(&rest[dot + 2..]);
+                    }
+                }
+            }
+            found
+        };
+        if let Some(item) = list_rest {
+            out.push_str(&format!("• {}\n", fmt_inline(&esc_html(item))));
+            continue;
+        }
+        out.push_str(&fmt_inline(&esc_html(line)));
+        out.push('\n');
+    }
+    flush_table!();
+    if in_pre {
+        out.push_str("<pre>");
+        out.push_str(&esc_html(&pre_buf));
+        out.push_str("</pre>\n");
+    }
+    out.trim_end().to_string()
+}
+
+/// Resolve the effective parse mode for a chat: per-chat override wins,
+/// otherwise the global configured mode (rich HTML by default).
+async fn resolve_mode(
+    chat_modes: &std::collections::HashMap<(i64, i64), TgMode>,
+    key: (i64, i64),
+) -> TgMode {
+    if let Some(m) = chat_modes.get(&key) {
+        return m.clone();
+    }
+    let stored = gw_state().lock().await.telegram_parse_mode.clone();
+    stored.as_deref().and_then(TgMode::parse).unwrap_or(TgMode::Html)
+}
+
+async fn send_telegram(client: &reqwest::Client, base: &str, chat_id: i64, text: &str, keyboard: Option<Value>, thread_id: Option<i64>, mode: TgMode) {
+    // Rich-format the text before chunking (chunking raw text could split a pre block).
+    let formatted = match mode {
+        TgMode::Html => rich_format_html(text),
+        _ => text.to_string(),
+    };
     // Chunk messages to stay safely under Telegram's 4096-char limit
-    let chars: Vec<char> = text.chars().collect();
+    let chars: Vec<char> = formatted.chars().collect();
     let chunk_size = 3900;
     let total_chunks = chars.len().div_ceil(chunk_size).max(1);
     for idx in 0..total_chunks {
@@ -1658,7 +1922,10 @@ async fn send_telegram(client: &reqwest::Client, base: &str, chat_id: i64, text:
         } else {
             chars[start..end].iter().collect()
         };
-        let mut payload = json!({"chat_id": chat_id, "text": piece, "parse_mode": "Markdown"});
+        let mut payload = json!({"chat_id": chat_id, "text": piece});
+        if let Some(pm) = mode.parse_mode_str() {
+            payload["parse_mode"] = json!(pm);
+        }
         if let Some(tid) = thread_id {
             payload["message_thread_id"] = json!(tid);
         }
@@ -1706,12 +1973,15 @@ async fn handle_telegram_update(
     runtime: &Arc<ModestyRuntime>,
     allowed: &[i64],
     chat_sessions: &mut std::collections::HashMap<(i64, i64), String>,
+    chat_modes: &mut std::collections::HashMap<(i64, i64), TgMode>,
     upd: &Value,
 ) {
     // Callback query (inline button press)
     if let Some(cq) = upd["callback_query"].as_object() {
         let chat_id = cq["message"]["chat"]["id"].as_i64().unwrap_or(0);
         let thread_id = cq["message"]["message_thread_id"].as_i64();
+        let key = (chat_id, thread_id.unwrap_or(0));
+        let mode = resolve_mode(chat_modes, key).await;
         let data = cq["data"].as_str().unwrap_or("").to_string();
         let _ = client.post(format!("{base}/answerCallbackQuery"))
             .json(&json!({"callback_query_id": cq["id"]})).send().await;
@@ -1745,13 +2015,13 @@ async fn handle_telegram_update(
                 let next_ap = runtime.effects.list_pending().into_iter().next();
                 if let Some(ap) = next_ap {
                     let msg = format!("{body}\n\n⚠️ Next approval required:\n{}", ap.summary);
-                    send_telegram(client, base, chat_id, &msg, Some(approval_keyboard(&ap)), thread_id).await;
+                    send_telegram(client, base, chat_id, &msg, Some(approval_keyboard(&ap)), thread_id, mode).await;
                 } else {
-                    send_telegram(client, base, chat_id, &body, None, thread_id).await;
+                    send_telegram(client, base, chat_id, &body, None, thread_id, mode).await;
                 }
             }
             Err(e) => {
-                send_telegram(client, base, chat_id, &format!("⚠️ Approval failed: {e}"), None, thread_id).await;
+                send_telegram(client, base, chat_id, &format!("⚠️ Approval failed: {e}"), None, thread_id, mode).await;
             }
         }
         return;
@@ -1763,9 +2033,27 @@ async fn handle_telegram_update(
     if chat_id == 0 { return; }
     let text = msg["text"].as_str().unwrap_or("").trim().to_string();
     if text.is_empty() { return; }
+    let key = (chat_id, thread_id.unwrap_or(0));
+    let mode = resolve_mode(chat_modes, key).await;
+
+    // Per-chat parse-mode override: /mode [rich|markdown|plain]
+    if text.starts_with("/mode") {
+        let arg = text.split_whitespace().nth(1).unwrap_or("");
+        if arg.is_empty() {
+            let per_chat = chat_modes.get(&key).map(|m| m.label());
+            let cur = per_chat.unwrap_or_else(|| format!("{} (default)", mode.label()));
+            send_telegram(client, base, chat_id, &format!("Current parse mode: {cur}. Usage: /mode [rich|markdown|plain]"), None, thread_id, mode).await;
+        } else if let Some(m) = TgMode::parse(arg) {
+            chat_modes.insert(key, m.clone());
+            send_telegram(client, base, chat_id, &format!("Parse mode set to {m_label} for this chat.", m_label = m.label()), None, thread_id, m).await;
+        } else {
+            send_telegram(client, base, chat_id, "Usage: /mode [rich|markdown|plain]", None, thread_id, mode).await;
+        }
+        return;
+    }
 
     if text.starts_with("/id") {
-        send_telegram(client, base, chat_id, &format!("Your Telegram chat_id is: {chat_id}"), None, thread_id).await;
+        send_telegram(client, base, chat_id, &format!("Your Telegram chat_id is: {chat_id}"), None, thread_id, mode).await;
         return;
     }
     if !allowed.is_empty() && !allowed.contains(&chat_id) {
@@ -1777,15 +2065,15 @@ async fn handle_telegram_update(
         let fb = if text.starts_with("/good") { "good" } else { "bad" };
         if let Some(sid) = chat_sessions.get(&(chat_id, thread_id.unwrap_or(0))) {
             let _ = runtime.rsi.set_latest_feedback(sid, fb);
-            send_telegram(client, base, chat_id, &format!("Thanks — recorded '{fb}'."), None, thread_id).await;
+            send_telegram(client, base, chat_id, &format!("Thanks — recorded '{fb}'."), None, thread_id, mode).await;
         } else {
-            send_telegram(client, base, chat_id, "No active session to attach feedback to.", None, thread_id).await;
+            send_telegram(client, base, chat_id, "No active session to attach feedback to.", None, thread_id, mode).await;
         }
         return;
     }
     if text.starts_with("/rsi") {
         let card = runtime.rsi.scorecard(500).unwrap_or_default();
-        send_telegram(client, base, chat_id, &modesty_rsi::format_scorecard(&card), None, thread_id).await;
+        send_telegram(client, base, chat_id, &modesty_rsi::format_scorecard(&card), None, thread_id, mode).await;
         return;
     }
     if text.starts_with("/threads") || text.starts_with("/sessions") {
@@ -1800,13 +2088,13 @@ async fn handle_telegram_update(
                 msg.push_str(&format!("\n• {} — {} ({} msgs)", s.id, s.title, s.message_count));
             }
         }
-        send_telegram(client, base, chat_id, &msg, None, thread_id).await;
+        send_telegram(client, base, chat_id, &msg, None, thread_id, mode).await;
         return;
     }
     if text.starts_with("/new") {
         let id = runtime.create_session().await;
         chat_sessions.insert((chat_id, thread_id.unwrap_or(0)), id.clone());
-        send_telegram(client, base, chat_id, &format!("🆕 New session: {id}"), None, thread_id).await;
+        send_telegram(client, base, chat_id, &format!("🆕 New session: {id}"), None, thread_id, mode).await;
         return;
     }
 
@@ -1846,13 +2134,13 @@ async fn handle_telegram_update(
                 trace.decode_tok_s
             );
             if let Some(ap) = pending_for_sid {
-                send_telegram(client, base, chat_id, &format!("{reply}{footer}"), Some(approval_keyboard(&ap)), thread_id).await;
+                send_telegram(client, base, chat_id, &format!("{reply}{footer}"), Some(approval_keyboard(&ap)), thread_id, mode).await;
             } else {
-                send_telegram(client, base, chat_id, &format!("{reply}{footer}"), None, thread_id).await;
+                send_telegram(client, base, chat_id, &format!("{reply}{footer}"), None, thread_id, mode).await;
             }
         }
         Err(e) => {
-            send_telegram(client, base, chat_id, &format!("⚠️ Error: {e}"), None, thread_id).await;
+            send_telegram(client, base, chat_id, &format!("⚠️ Error: {e}"), None, thread_id, mode).await;
         }
     }
 }

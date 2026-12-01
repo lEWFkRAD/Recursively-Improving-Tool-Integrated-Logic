@@ -266,6 +266,14 @@
                     <span>Allowed Chat IDs (comma-separated, optional)</span>
                     <input type="text" id="tg-chats" placeholder="e.g. 123456789" />
                   </label>
+                  <label>
+                    <span>Parse Mode (rich format)</span>
+                    <select id="tg-parse">
+                      <option value="rich">Rich (HTML)</option>
+                      <option value="markdown">Markdown</option>
+                      <option value="plain">Plain text</option>
+                    </select>
+                  </label>
                 </div>
                 <div class="card-actions">
                   <button class="btn-primary" id="tg-save">Save &amp; Connect</button>
