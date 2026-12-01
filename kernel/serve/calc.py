@@ -30,12 +30,13 @@ INTERNAL_CALC_NAMES = frozenset({"python_calc", "calc", "tax_lookup"})
 CALC_TOOL_SPEC = {
     "name": "python_calc",
     "description": (
-        "Persistent sandboxed Python REPL (variables, functions, and classes persist across calls in this turn; "
-        "final expression auto-prints). Pre-loaded: math, cmath, sqrt, isqrt, gcd, lcm, comb, perm, factorial, "
-        "Decimal, Fraction, statistics, itertools, collections, dataclasses, csv, date, timedelta; "
-        "`import sympy` for exact symbolic algebra/equations; `mem_db()` / `mem_sql(sql, tables)` for in-memory SQLite; "
-        "`ctx_grep(pattern)` / `ctx_lines(start, end)` / `ctx_info()` to search or slice the current prompt text. "
-        "Use to verify multi-step math, query pasted data/ledgers, or dry-run assert tests on code."
+        "Persistent sandboxed pure-Python REPL (variables, functions, and classes persist across calls in this turn; "
+        "final expression auto-prints). Pre-loaded globals (call directly, do NOT import): math, cmath, sqrt, isqrt, "
+        "gcd, lcm, comb, perm, factorial, Decimal, Fraction, statistics, itertools, collections, dataclasses, csv, "
+        "date, timedelta, mem_db(), mem_sql(sql, tables), ctx_grep(pattern), ctx_lines(start, end), ctx_info(); "
+        "`import sympy` for exact symbolic algebra/equations. "
+        "Use ONLY for pure math, pasted text/ledger queries, or in-memory assert tests — NO filesystem/OS (`os`, "
+        "`sys`, `open`, `subprocess`), NO image/third-party libs (`PIL`, `cv2`, `numpy`), and NO network."
     ),
     "parameters": {
         "type": "object",
@@ -669,6 +670,26 @@ def _strip_fences(code: str) -> str:
     return m.group(1).strip() if m else s
 
 
+_PRELOADED_GLOBAL_NAMES = frozenset({
+    "ctx_grep", "ctx_lines", "ctx_info", "mem_db", "mem_sql", "tax_lookup",
+    "ws_read", "ws_json", "ws_csv", "ws_sqlite", "ws_ls", "ws_rg",
+})
+_IMAGE_LIBS = frozenset({"PIL", "Pillow", "cv2", "skimage", "matplotlib"})
+_OS_LIBS = frozenset({"os", "sys", "subprocess", "shutil", "glob"})
+
+
+def _blocked_import_hint(root: str, *, allow_tier1_ro: bool) -> str:
+    if root in _PRELOADED_GLOBAL_NAMES:
+        return " (already pre-loaded as a global — call it directly without importing)"
+    if root in _IMAGE_LIBS:
+        return " (python_calc has no image libraries; analyze images visually or use terminal/execute_code)"
+    if root in _OS_LIBS:
+        if allow_tier1_ro:
+            return " (no OS/shell imports in python_calc; use ws_ls/ws_read/Path/fs_inspect or terminal)"
+        return " (pure-stdlib math/data sandbox only; no filesystem or OS access)"
+    return ""
+
+
 def _validate_and_prepare(code: str, *, allow_tier1_ro: bool = False) -> tuple[str | None, str | None]:
     """Validate `code` against the AST sandbox allowlist and auto-print a trailing expression.
     Returns `(prepared_source, error_message)` — exactly one is non-None.
@@ -693,11 +714,13 @@ def _validate_and_prepare(code: str, *, allow_tier1_ro: bool = False) -> tuple[s
             for alias in node.names:
                 root = alias.name.split(".")[0]
                 if root not in allowed_mods:
-                    return None, f"ERROR: import of {alias.name!r} is not allowed"
+                    hint = _blocked_import_hint(root, allow_tier1_ro=allow_tier1_ro)
+                    return None, f"ERROR: import of {alias.name!r} is not allowed{hint}"
         elif isinstance(node, ast.ImportFrom):
             root = (node.module or "").split(".")[0]
             if node.level != 0 or root not in allowed_mods:
-                return None, f"ERROR: import from {node.module!r} is not allowed"
+                hint = _blocked_import_hint(root, allow_tier1_ro=allow_tier1_ro)
+                return None, f"ERROR: import from {node.module!r} is not allowed{hint}"
         elif isinstance(node, ast.Attribute):
             # Allow normal private fields like `self._lots` for class self-testing,
             # while strictly blocking ALL dunder attribute escapes (`__class__`, `__globals__`, etc.).
@@ -707,6 +730,8 @@ def _validate_and_prepare(code: str, *, allow_tier1_ro: bool = False) -> tuple[s
                 return None, f"ERROR: mutating attribute {node.attr!r} is not allowed in read-only sandbox"
         elif isinstance(node, ast.Name):
             if node.id in blocked_names or (node.id.startswith("__") and node.id.endswith("__")):
+                if node.id == "open":
+                    return None, "ERROR: name 'open' is not allowed (python_calc has no filesystem access; use ctx_grep/ctx_lines for prompt text)"
                 return None, f"ERROR: name {node.id!r} is not allowed"
         elif allow_tier1_ro and isinstance(node, ast.Call):
             fn = node.func

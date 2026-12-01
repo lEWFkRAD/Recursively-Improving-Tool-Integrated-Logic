@@ -36,6 +36,7 @@ TIER1_KERNEL_NAMES = frozenset({
     "sandbox_patch",
     "sandbox_test",
     "sandbox_diff",
+    "sandbox_shell",
 })
 
 MAX_FORK_TASKS = 6
@@ -204,13 +205,35 @@ SANDBOX_DIFF_TOOL_SPEC = {
     },
 }
 
+SANDBOX_SHELL_TOOL_SPEC = {
+    "name": "sandbox_shell",
+    "description": (
+        "Air-gapped TIR terminal running inside an isolated bubblewrap (`bwrap`) namespace over the ephemeral "
+        "shadow copy of a project repo mounted at `/work` (zero network, zero host `/home` or secret access, "
+        "NEVER mutates real files on disk). Use for arbitrary bash/python/sed/awk/unittest/pytest/node commands "
+        "mid-thought inside a single GPU turn; all edits appear in `sandbox_diff`."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "command": {"type": "string", "description": "Bash command to run inside `/work`."},
+            "repo": {"type": "string", "description": "Project subdirectory to shadow-mount at `/work` (defaults to cwd)."},
+            "timeout_s": {"type": "number", "description": "Wall-clock timeout in seconds (1-15, default 8)."},
+        },
+        "required": ["command"],
+    },
+}
+
 TIER1_CALC_TOOL_SPEC = {
     **CALC_TOOL_SPEC,
     "description": (
-        CALC_TOOL_SPEC["description"]
-        + " Also available: `ctx_grep(pattern)` / `ctx_lines(start, end)` over the current prompt, "
-        "and read-only workspace data helpers `ws_read(path)` / `ws_json(path)` / `ws_csv(path)` / "
-        "`ws_sqlite(db_path, sql)` / `ws_ls(path)` / `ws_rg(pattern, path)` plus read-only `open()` and `Path()`."
+        "Persistent sandboxed Python REPL (variables, functions, and classes persist across calls in this turn; "
+        "final expression auto-prints). Pre-loaded globals (call directly, do NOT import): math, cmath, sqrt, isqrt, "
+        "gcd, lcm, comb, perm, factorial, Decimal, Fraction, statistics, itertools, collections, dataclasses, csv, "
+        "date, timedelta, mem_db(), mem_sql(sql, tables), ctx_grep(pattern), ctx_lines(start, end), ctx_info(), "
+        "and read-only workspace helpers ws_read(path), ws_json(path), ws_csv(path), ws_sqlite(db_path, sql), "
+        "ws_ls(path), ws_rg(pattern, path), plus read-only open() and Path(); `import sympy` for symbolic algebra. "
+        "NO `os`, `sys`, `subprocess`, `PIL`/`cv2`/`numpy`, writes, or network — use `fs_inspect`, `sandbox_shell`, or `terminal` instead."
     ),
 }
 
@@ -222,6 +245,7 @@ TIER1_KERNEL_TOOL_SPECS = (
     SANDBOX_PATCH_TOOL_SPEC,
     SANDBOX_TEST_TOOL_SPEC,
     SANDBOX_DIFF_TOOL_SPEC,
+    SANDBOX_SHELL_TOOL_SPEC,
 )
 
 TIER1_CHILD_KERNEL_TOOL_SPECS = (
@@ -234,7 +258,7 @@ TIER1_CHILD_KERNEL_TOOL_SPECS = (
 @dataclass(frozen=True)
 class TirContext:
     tier1_authorized: bool = False
-    mode: str = "off"          # "off" | "kernel" | "intercept" | "both"
+    mode: str = "off"          # "off" | "kernel" | "intercept" | "both" | "kernel_merge"
     cwd: str | None = None
     prompt_text: str = ""
     auth_reason: str = "unconfigured"
@@ -243,11 +267,15 @@ class TirContext:
 
     @property
     def kernel_enabled(self) -> bool:
-        return self.tier1_authorized and self.mode in ("kernel", "both")
+        return self.tier1_authorized and self.mode in ("kernel", "both", "kernel_merge")
+
+    @property
+    def kernel_merge_enabled(self) -> bool:
+        return self.tier1_authorized and self.mode == "kernel_merge"
 
     @property
     def intercept_enabled(self) -> bool:
-        return self.tier1_authorized and self.mode in ("intercept", "both")
+        return self.tier1_authorized and self.mode in ("intercept", "both", "kernel_merge")
 
     @property
     def fork_allowed(self) -> bool:
@@ -294,8 +322,9 @@ def build_tir_context(
         raw_cwd = (headers.get("X-Basalt-Cwd") or headers.get("x-basalt-cwd") or "").strip() or None
         raw_rb = (headers.get("X-Basalt-KV-Rollback") or headers.get("x-basalt-kv-rollback") or "").strip().lower()
 
-    mode = raw_mode if raw_mode in ("off", "kernel", "intercept", "both") else (
-        default_mode if default_mode in ("off", "kernel", "intercept", "both") else "both"
+    valid_modes = ("off", "kernel", "intercept", "both", "kernel_merge")
+    mode = raw_mode if raw_mode in valid_modes else (
+        default_mode if default_mode in valid_modes else "both"
     )
     kv_rollback = False if raw_rb in ("0", "false", "off", "no") else True
     safe_cwd = str(policy.check_cwd(raw_cwd))
@@ -411,13 +440,13 @@ def plan_tir_dispatch(
         if tir_ctx.cwd and "cwd" not in params:
             params["cwd"] = tir_ctx.cwd
         op = params.get("op") or params.get("source") or params.get("probe") or ""
-        target = params.get("path") or params.get("query") or params.get("name") or params.get("target") or ""
+        target = params.get("path") or params.get("query") or params.get("name") or params.get("target") or params.get("command") or ""
         return {
             "action": "tier1_worker",
             "name": call_name,
             "method": call_name,
             "params": params,
-            "summary": f"{call_name}({op} {str(target)[:60]})".strip(),
+            "summary": f"{call_name}({op} {str(target)[:60]})".strip() if op else f"{call_name}({str(target)[:60]})",
         }
 
     # 3. Tier 1 Transparent Hermes Read-Only Interception (ONLY when authorized & intercept enabled)

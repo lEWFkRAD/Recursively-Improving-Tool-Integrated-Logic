@@ -1,7 +1,8 @@
-"""Ephemeral copy-on-write Shadow Workspace for Basalt Tier 1 TIR (`sandbox_patch`, `sandbox_test`, `sandbox_diff`).
+"""Ephemeral copy-on-write Shadow Workspace for Basalt Tier 1 TIR (`sandbox_patch`, `sandbox_test`, `sandbox_diff`, `sandbox_shell`).
 
 Allows Inkling to apply edits to an isolated `/tmp/basalt-shadow-*` copy of a repo and run
-allowlisted verifiers (`unittest`, `pytest`, `py_compile`, `beancount`) mid-thought until 100% green —
+allowlisted verifiers (`unittest`, `pytest`, `py_compile`, `beancount`) or full air-gapped
+bubblewrap (`bwrap`) shell commands (`sandbox_shell`) mid-thought until 100% green —
 WITHOUT EVER mutating a single real file on disk!
 
 Security guarantees:
@@ -84,6 +85,24 @@ class ShadowWorkspaceManager:
         return f"cleaned {removed} shadow workspace(s)"
 
     def _ensure_shadow(self, session_id: str, repo_raw: str | None, cwd: str | None) -> dict[str, Any]:
+        sid = session_id or "default"
+        # Sticky shadow repo: if a follow-up sandbox_* call omits repo or passes the bare
+        # workspace root while this session already has an active shadow repo, reuse it.
+        with self._lock:
+            self._evict_expired()
+            if not repo_raw or (
+                isinstance(repo_raw, str)
+                and Path(os.path.realpath(repo_raw)) in self.policy.allowed_roots
+            ):
+                active = [v for (k_sid, _), v in self._entries.items() if k_sid == sid]
+                if len(active) == 1:
+                    active[0]["touched"] = time.monotonic()
+                    return active[0]
+                if len(active) > 1:
+                    latest = max(active, key=lambda e: e["touched"])
+                    latest["touched"] = time.monotonic()
+                    return latest
+
         orig_root = self.policy.check_path(repo_raw, cwd=cwd)
         if not orig_root.is_dir():
             orig_root = orig_root.parent
@@ -92,7 +111,7 @@ class ShadowWorkspaceManager:
         if orig_root in self.policy.allowed_roots:
             raise PolicyDenied("sandbox_patch requires a specific project subdirectory, not the workspace root")
 
-        key = (session_id or "default", str(orig_root))
+        key = (sid, str(orig_root))
         with self._lock:
             self._evict_expired()
             if key in self._entries:
@@ -323,7 +342,12 @@ class ShadowWorkspaceManager:
         }
 
         if runner == "unittest":
-            argv = [sys.executable, "-m", "unittest", "-v"] + ([target] if target else ["discover", "-s", "."])
+            if not target:
+                argv = [sys.executable, "-m", "unittest", "discover", "-s", ".", "-v"]
+            elif (shadow_root / target).is_dir():
+                argv = [sys.executable, "-m", "unittest", "discover", "-s", target, "-v"]
+            else:
+                argv = [sys.executable, "-m", "unittest", "-v", target]
         elif runner == "pytest":
             argv = [sys.executable, "-m", "pytest", "-q"] + ([target] if target else [])
         elif runner == "py_compile":
@@ -373,3 +397,145 @@ class ShadowWorkspaceManager:
         entry["last_test_passed"] = False
         entry["last_test_summary"] = f"{runner} exit={proc.returncode}"
         return f"ERROR: FAIL (exit={proc.returncode}, shadow workspace):\n{combined[-2400:]}"
+
+    def _snapshot_shadow_hashes(self, shadow_root: Path) -> dict[str, tuple[int, int]]:
+        snap: dict[str, tuple[int, int]] = {}
+        for dp, dnames, fnames in os.walk(shadow_root, followlinks=False):
+            dnames[:] = [d for d in dnames if d not in SKIP_COPY_DIRS]
+            dpath = Path(dp)
+            for fn in fnames:
+                fp = dpath / fn
+                if fp.is_symlink():
+                    continue
+                try:
+                    st = fp.stat()
+                except OSError:
+                    continue
+                if st.st_size > MAX_SINGLE_FILE_BYTES:
+                    continue
+                rel = fp.relative_to(shadow_root).as_posix()
+                snap[rel] = (st.st_mtime_ns, st.st_size)
+        return snap
+
+    def _sync_new_shadow_files(self, entry: dict[str, Any], before_snap: dict[str, tuple[int, int]]) -> int:
+        """Register only files actually created, modified, or deleted by sandbox_shell
+        so sandbox_diff shows exact deltas without listing untouched repo files."""
+        shadow_root: Path = entry["shadow_root"]
+        orig_root: Path = entry["orig_root"]
+        after_snap = self._snapshot_shadow_hashes(shadow_root)
+        changed = 0
+        for rel, meta in after_snap.items():
+            if before_snap.get(rel) == meta:
+                continue
+            changed += 1
+            if rel not in entry["originals"]:
+                orig_fp = orig_root / rel
+                fp = shadow_root / rel
+                try:
+                    if orig_fp.exists():
+                        raw_orig = orig_fp.read_bytes()
+                        if b"\x00" not in raw_orig[:4096]:
+                            entry["originals"][rel] = raw_orig.decode("utf-8", errors="replace")
+                    else:
+                        raw_new = fp.read_bytes()
+                        if b"\x00" not in raw_new[:4096]:
+                            entry["originals"][rel] = ""
+                except OSError:
+                    pass
+        for rel in before_snap:
+            if rel not in after_snap:
+                changed += 1
+                if rel not in entry["originals"]:
+                    orig_fp = orig_root / rel
+                    try:
+                        if orig_fp.exists():
+                            raw_orig = orig_fp.read_bytes()
+                            if b"\x00" not in raw_orig[:4096]:
+                                entry["originals"][rel] = raw_orig.decode("utf-8", errors="replace")
+                    except OSError:
+                        pass
+        return changed
+
+    def sandbox_shell(self, params: dict[str, Any]) -> str:
+        """Run an arbitrary bash command inside an air-gapped bubblewrap (`bwrap`) sandbox
+        over the ephemeral shadow copy mounted at `/work`.
+
+        Security guarantees:
+          - `--unshare-net --unshare-pid --unshare-ipc --unshare-uts --die-with-parent --new-session`
+          - `--clearenv` (no host tokens/API keys in env)
+          - Host `/home`, `/etc`, `/var`, `/root` are NOT mounted at all
+          - Only read-only `/usr`, `/bin`, `/lib`, `/lib64`, `/sbin`, `/etc/alternatives` + writable shadow `/work`
+          - Real host workspace files are NEVER mutated; edits show up in `sandbox_diff`
+        """
+        sid = str(params.get("session_id") or "default")
+        repo = params.get("repo") or params.get("path") or params.get("cwd")
+        command = str(params.get("command") or "").strip()
+        if not command:
+            return "ERROR: sandbox_shell requires a non-empty 'command' string"
+        if len(command) > 4000:
+            return "ERROR: sandbox_shell command exceeds 4000 chars"
+        timeout_s = max(1.0, min(15.0, float(params.get("timeout_s") or 8.0)))
+
+        bwrap_bin = shutil.which("bwrap") or "/usr/bin/bwrap"
+        if not os.path.isfile(bwrap_bin):
+            return "ERROR: bubblewrap (bwrap) is not installed on host"
+
+        entry = self._ensure_shadow(sid, repo, params.get("cwd"))
+        shadow_root: Path = entry["shadow_root"]
+        before_snap = self._snapshot_shadow_hashes(shadow_root)
+
+        argv = [
+            bwrap_bin,
+            "--unshare-net",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--die-with-parent",
+            "--new-session",
+        ]
+        for ro_dir in ("/usr", "/bin", "/lib", "/lib64", "/sbin", "/etc/alternatives"):
+            if os.path.exists(ro_dir):
+                argv.extend(["--ro-bind", ro_dir, ro_dir])
+        argv.extend([
+            "--bind", str(shadow_root), "/work",
+            "--chdir", "/work",
+            "--tmpfs", "/tmp",
+            "--proc", "/proc",
+            "--dev", "/dev",
+            "--clearenv",
+            "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
+            "--setenv", "HOME", "/tmp",
+            "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
+            "--setenv", "PYTHONPATH", "/work",
+            "--setenv", "TERM", "dumb",
+            "--",
+            "/bin/bash", "-c", command,
+        ])
+
+        try:
+            proc = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                preexec_fn=_test_preexec(cpu_s=int(timeout_s) + 2, mem_mib=1536),
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return f"ERROR: sandbox_shell timed out after {timeout_s:.1f}s"
+        except OSError as e:
+            return f"ERROR: sandbox_shell failed to launch bwrap: {e}"
+
+        changed = self._sync_new_shadow_files(entry, before_snap)
+        if changed > 0:
+            entry["last_test_passed"] = None
+            entry["last_test_summary"] = ""
+
+        combined = ((proc.stdout or "") + ("\n[stderr]\n" + proc.stderr if proc.stderr else "")).strip()
+        combined = redact_secrets(combined)
+        if len(combined) > 3200:
+            combined = combined[:1400] + f"\n... [truncated {len(combined) - 2800} chars] ...\n" + combined[-1400:]
+        change_note = f", {changed} shadow file(s) changed" if changed > 0 else ""
+        if proc.returncode == 0:
+            return f"OK (exit=0, bwrap /work{change_note}):\n{combined}" if combined else f"OK (exit=0, bwrap /work{change_note})"
+        return f"EXIT {proc.returncode} (bwrap /work{change_note}):\n{combined}" if combined else f"EXIT {proc.returncode} (bwrap /work{change_note})"

@@ -157,7 +157,7 @@ class TestTirSecurityAndPolicy(unittest.TestCase):
         # Hermes skills & memories fixtures
         (self.root / ".hermes" / "skills" / "demo-skill").mkdir(parents=True)
         (self.root / ".hermes" / "skills" / "demo-skill" / "SKILL.md").write_text(
-            "# Demo Skill\nUse `client-ledger check` to validate double-entry ledgers.\n", encoding="utf-8"
+            "# Demo Skill\nUse `bearden check` to validate double-entry ledgers.\n", encoding="utf-8"
         )
         (self.root / ".hermes" / "memories").mkdir(parents=True)
         (self.root / ".hermes" / "memories" / "MEMORY.md").write_text(
@@ -323,7 +323,7 @@ class TestTirSecurityAndPolicy(unittest.TestCase):
             self.assertIn("POLICY_DENIED", out)
 
             out, _ = client.call("kb_recall", {"source": "skills", "name": "demo-skill"})
-            self.assertIn("client-ledger check", out)
+            self.assertIn("bearden check", out)
 
             out, _ = client.call("kb_recall", {"source": "memories", "query": "32 fused lanes"})
             self.assertIn("RTX PRO 6000", out)
@@ -886,6 +886,70 @@ class TestTirServiceIntegration(unittest.TestCase):
         self.assertIn("HOP4_KEEP_VERBATIM", eng.prompts[4])
         reasoning = "".join(e.text for e in events if e.kind == "reasoning")
         self.assertIn("[tir:kv-fold]", reasoning)
+
+    def test_sandbox_shell_bwrap_isolation_and_diff(self):
+        proj = self.root / "bwrap_proj"
+        proj.mkdir(exist_ok=True)
+        (proj / "app.py").write_text("def double(x):\n    return x * 3\n", encoding="utf-8")
+        (proj / "untouched.py").write_text("KEEP = 1\n", encoding="utf-8")
+        (proj / ".env").write_text("SECRET_TOKEN=sk-supersecret1234567890abcdef\n", encoding="utf-8")
+        sid = "sess-bwrap-shell"
+
+        # 1. Verify isolation: /home unavailable, .env never copied, network unreachable
+        iso_cmd = (
+            "ls -a; "
+            "ls /home 2>&1 || echo NO_HOME; "
+            "python3 -c 'import urllib.request; urllib.request.urlopen(\"http://1.1.1.1\", timeout=1)' 2>&1 || echo NO_NET"
+        )
+        out1, _ = self.client.call("sandbox_shell", {"session_id": sid, "repo": str(proj), "command": iso_cmd})
+        self.assertIn("OK (exit=0, bwrap /work", out1)
+        self.assertIn("app.py", out1)
+        self.assertNotIn(".env", out1)
+        self.assertNotIn("sk-supersecret", out1)
+        self.assertIn("NO_HOME", out1)
+        self.assertIn("NO_NET", out1)
+
+        # 2. Mutate shadow file + create new test file inside bwrap, verify real disk untouched!
+        fix_cmd = (
+            "sed -i 's/x \\* 3/x * 2/' app.py && "
+            "printf 'import unittest\\nfrom app import double\\nclass T(unittest.TestCase):\\n    def test_d(self): self.assertEqual(double(4), 8)\\n' > test_app.py && "
+            "python3 -m unittest -v test_app"
+        )
+        out2, _ = self.client.call("sandbox_shell", {"session_id": sid, "repo": str(proj), "command": fix_cmd})
+        self.assertIn("OK (exit=0, bwrap /work", out2)
+        self.assertIn("OK", out2)
+        self.assertIn("shadow file(s) changed", out2)
+
+        # Real host files MUST remain completely untouched!
+        self.assertIn("return x * 3", (proj / "app.py").read_text(encoding="utf-8"))
+        self.assertFalse((proj / "test_app.py").exists())
+
+        # sandbox_diff MUST include edited app.py + new test_app.py, and NOT untouched.py!
+        diff_out, _ = self.client.call("sandbox_diff", {"session_id": sid, "repo": str(proj)})
+        self.assertIn("app.py", diff_out)
+        self.assertIn("return x * 2", diff_out)
+        self.assertIn("test_app.py", diff_out)
+        self.assertNotIn("untouched.py", diff_out)
+
+        # Bare sandbox_test (discover -s . -v) MUST pass cleanly!
+        bare_t, _ = self.client.call("sandbox_test", {"session_id": sid, "repo": str(proj), "runner": "unittest"})
+        self.assertIn("PASS (exit=0", bare_t)
+
+        # 2b. Sticky shadow repo: follow-up call omitting repo (or passing workspace root) reuses active shadow
+        sticky_out, _ = self.client.call(
+            "sandbox_shell",
+            {"session_id": sid, "cwd": str(self.root), "command": "ls test_app.py"},
+        )
+        self.assertIn("OK (exit=0, bwrap /work", sticky_out)
+        self.assertIn("test_app.py", sticky_out)
+
+        # 3. Verify timeout enforcement
+        tout, _ = self.client.call(
+            "sandbox_shell",
+            {"session_id": sid, "repo": str(proj), "command": "sleep 5", "timeout_s": 1.0},
+        )
+        self.assertIn("timed out", tout)
+        self.client.call("shadow_cleanup", {"session_id": sid})
 
 
 if __name__ == "__main__":

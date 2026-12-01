@@ -96,6 +96,8 @@ class TirWorker:
             out = self.shadows.sandbox_test(p)
         elif method == "sandbox_diff":
             out = self.shadows.sandbox_diff(p)
+        elif method == "sandbox_shell":
+            out = self.shadows.sandbox_shell(p)
         elif method == "shadow_cleanup":
             out = self.shadows.cleanup_session(str(p.get("session_id") or ""))
         else:
