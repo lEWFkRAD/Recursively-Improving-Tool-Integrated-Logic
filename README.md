@@ -94,7 +94,7 @@ flowchart LR
 | [`modesty-plugins`](crates/modesty-plugins) | Parallel MCP client (**stdio** + **Streamable HTTP**) loading manifests from `~/.modesty/plugins/` with scoped secret injection |
 | [`modesty-core`](crates/modesty-core) | Typed SSE client (`X-Basalt-TIR: kernel_merge`), zero-regex `TirEventParser`, SQLite WAL+FTS5 `SessionStore`, outer KV-fold, built-in personas, Hindsight & Markdown memory |
 | [`modesty-gateways`](crates/modesty-gateways) | Axum HTTP/SSE API, embedded fallback Web UI, OpenAI-compatible `/v1/models` & `/v1/chat/completions`, Telegram, Discord, and Twilio SMS gateways |
-| [`modesty-tui`](crates/modesty-tui) | Native Ratatui terminal cockpit with live GPU telemetry bar, scrollable markdown/TIR stream, and inline `y`/`n` approval modal |
+| [`modesty-tui`](crates/modesty-tui) | Native Ratatui terminal cockpit with 4 true-color themes, Model/Session pickers, Thinking cycler, collapsible GPU/TIR sidebar, multiline editor, and `y`/`a`/`n` approval modal |
 | [`modesty-cli`](crates/modesty-cli) | Single `modesty` binary with lazy Tokio initialization (`tui`, `ask`, `serve`, `status`, `secret`, `rsi`, `audit`, `plugins`, `personas`) |
 | [`desktop/`](desktop) | Lightweight, zero-build Electron desktop GUI with 5 cozy/crisp themes, collapsible `ReasoningPanel`, inline HTML/SVG previews, and full harness controls |
 
@@ -119,19 +119,46 @@ cd modesty
 # Build the 5.3 MiB optimized release binary
 cargo build --release
 
-# Inspect status & built-in personas
+# Inspect status, models & built-in personas
 ./target/release/modesty personas
+./target/release/modesty models
 ./target/release/modesty status
 
 # Launch the native terminal cockpit
 ./target/release/modesty tui
 
-# One-shot streaming CLI turn (--no-plugins skips MCP spawn for lowest latency)
-./target/release/modesty ask --no-plugins "Inspect crates/ and summarize the workspace."
+# One-shot streaming CLI turn with explicit model & thinking level
+./target/release/modesty --model inkling2-mini --thinking medium ask --no-plugins "Inspect crates/ and summarize the workspace."
 
 # Start the persistent HTTP/SSE daemon + embedded Web UI
 ./target/release/modesty serve --bind 127.0.0.1:8790
 ```
+
+### Portable Mode (a drive you can carry)
+
+`modesty portable` builds a self-contained drive layout: a copy of the binary, a `data/` dir for sessions/vault/memory, and launchers for double-click. The brain stays home; the drive holds local state.
+
+```bash
+# Build a drive layout, baking in your cloudflare tunnel URL
+./target/release/modesty portable /mnt/usb/modesty --base-url https://your-tunnel.example.com/v1 --desktop
+
+# Layout produced:
+#   /mnt/usb/modesty/modesty        (binary copy)
+#   /mnt/usb/modesty/data/           (sessions, vault, memory, backups)
+#   /mnt/usb/modesty/run.sh          (Linux/macOS launcher)
+#   /mnt/usb/modesty/run.bat         (Windows launcher)
+#   /mnt/usb/modesty/modesty.desktop (icon launcher, with --desktop)
+```
+
+Plug the drive in, then double-click `run.sh`, `run.bat`, or `modesty.desktop`. The launcher sets `MODESTY_DATA_DIR` to the drive's `data/` dir and execs the binary.
+
+Useful flags and env vars for the portable leash:
+
+- `--data-dir <path>` / `MODESTY_DATA_DIR` — where sessions, vault, and memory live.
+- `--base-url <url>` / `MODESTY_BASE_URL` — which Basalt endpoint to talk to (the tunnel).
+- `MODESTY_VAULT_PASSPHRASE` — force passphrase-only vault mode instead of `master.key`.
+
+The drive carries a copy of the binary, so re-run `modesty portable` after a rebuild to refresh it. The drive also holds the vault key, so treat it as a small keyring. The binary is OS-specific, so a Linux build will not run on a bare Windows PC without the Windows binary.
 
 ### Configuration
 
@@ -162,14 +189,19 @@ npm start
 Highlights:
 - **5 Themes** with 1-click sidebar dots: **Fireside** (warm espresso), **Obsidian** (crisp monochrome dark), **Matcha** (deep sage), **Twilight** (soft dusk), and **Daylight** (warm paper).
 - **Live & Replayed `ReasoningPanel`** — Expands cleanly while thinking (with live elapsed timer and TIR hop pills), collapses when the final answer arrives, and replays saved `reasoning_content` when reopening past threads.
-- **Floating Composer** — Embedded model/TIR badge, Thinking toggle, Auto-approve toggle, and instant Stop/Cancel (`Esc`).
+- **Floating Composer** — Live model selector (auto-discovered from `/v1/models`), 1-click **Thinking Level** segmented bar (`Off` / `Low` / `Med` / `High` / `Max`), Show Trace toggle, Auto-approve pill, and instant Stop/Cancel (`Esc`).
 - **Inline Artifacts** — Sandboxed HTML & SVG preview cards, syntax-highlighted code blocks with Copy, and click-to-zoom image lightbox (`/preview ~/path/to/report.html`).
 - **Full Harness Cockpit** — Thread search/rename/delete, `SOUL.md`/`USER.md`/`MEMORY.md` editor, Approvals queue, Active RSI scorecard & dataset exporter, Gateways manager, Vault handle manager, and Append-Only Audit viewer.
 
 ### Native TUI (`modesty tui`)
 
-- **Keys:** `Enter` send · `Tab` toggle thinking · `PgUp`/`PgDn` or mouse wheel scroll · `y`/`n` approve/deny modal · `Ctrl+C` quit
-- **Slash Commands:** `/new` · `/auto` · `/rsi` · `/good` · `/bad` · `/audit` · `/plugins` · `/thinking` · `/quit`
+A responsive, keyboard-first terminal cockpit built directly into the single Rust binary:
+
+- **4 True-Color Themes** (`/theme [fireside|obsidian|matcha|twilight]`) matching the desktop app.
+- **Live Modals & Telemetry** — Interactive **Model Picker** (`Ctrl+M`), **Session Switcher** (`Ctrl+S`, with saved `reasoning_content` replay), instant **Thinking Level** cycler (`Ctrl+T`: `off` → `low` → `medium` → `high` → `max`), and collapsible **Telemetry Sidebar** (`Ctrl+B`, auto-hides on narrow terminals) showing VRAM & KV bar meters, decode tok/s, rollbacks/folds, and recent TIR hops.
+- **Multiline Cursor Editor** — `Shift+Enter`/`Alt+Enter`/`Ctrl+J` for multiline prompts (auto-expands 1–5 lines), `Left`/`Right`/`Home`/`End`/`Ctrl+W`, `↑`/`↓` & `Alt+↑`/`Alt+↓` command history, `Tab` slash-command autocomplete (with live popover hints) or reasoning trace toggle, and instant `Esc`/`Ctrl+C` stream cancellation.
+- **Rich Terminal Output** — Markdown headings, fenced code blocks with language headers, inline code, bold, blockquotes, live Braille spinner with elapsed timer, collapsible `▸ Thought` / `▾ Reasoning` drawer, and `y` (Approve) / `a` (Approve + Auto) / `n` (Deny) approval modal.
+- **Slash Commands:** `/model` · `/think` · `/theme` · `/sessions` · `/new` · `/clear` · `/auto` · `/rsi` · `/good` · `/bad` · `/audit` · `/plugins` · `/thinking` · `/help` · `/quit`
 
 ---
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use modesty_core::{BasaltClient, ModestyConfig, ModestyRuntime, StreamEvent};
+use modesty_core::{BasaltClient, ModestyConfig, ModestyRuntime, StreamEvent, ThinkingLevel};
 use modesty_effects::AuditLog;
 use modesty_gateways::{run_telegram_gateway, serve_web};
 use modesty_plugins::PluginRegistry;
@@ -95,6 +95,20 @@ struct Cli {
     /// Built-in persona to use (e.g. coder, researcher, security-reviewer, accountant)
     #[arg(long, global = true)]
     persona: Option<String>,
+    /// Override active model ID (e.g. inkling2-mini, qwen3.8-flash-next)
+    #[arg(long, global = true)]
+    model: Option<String>,
+    /// Thinking / reasoning effort level (off, low, medium, high, max)
+    #[arg(long, global = true)]
+    thinking: Option<String>,
+    /// Override data directory (portable mode, per-drive state).
+    /// Wins over MODESTY_DATA_DIR and any config.toml data_dir.
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+    /// Override Basalt base URL (e.g. a cloudflare tunnel).
+    /// Wins over MODESTY_BASE_URL and any config.toml base_url.
+    #[arg(long, global = true)]
+    base_url: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -146,6 +160,19 @@ enum Command {
     Plugins,
     /// List built-in personas (mirroring Hermes profiles)
     Personas,
+    /// List available backend models and active thinking level
+    Models,
+    /// Prepare a portable drive layout: binary + data dir + launcher
+    Portable {
+        /// Target directory on the drive (e.g. /mnt/usb/modesty)
+        dir: PathBuf,
+        /// Basalt base URL to bake into the drive config (e.g. tunnel URL)
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Also stamp a .desktop icon launcher for file-manager double-click
+        #[arg(long)]
+        desktop: bool,
+    },
 }
 
 #[derive(Clone, Subcommand)]
@@ -182,7 +209,34 @@ fn passphrase(cli: &Cli) -> Option<String> {
 }
 
 fn load_config(cli: &Cli) -> ModestyConfig {
-    let mut cfg = ModestyConfig::load_or_default(cli.config.as_deref());
+    // Resolve the data dir first: --data-dir flag > MODESTY_DATA_DIR env >
+    // <data-dir>/config.toml > default (~/.modesty). This is what makes a
+    // portable drive launcher work, since run.sh only sets MODESTY_DATA_DIR.
+    let data_dir_override = cli.data_dir.clone().or_else(|| {
+        std::env::var("MODESTY_DATA_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+    });
+
+    let config_path: Option<PathBuf> = cli.config.clone().or_else(|| {
+        data_dir_override.as_ref().map(|d| d.join("config.toml"))
+    });
+
+    let mut cfg = ModestyConfig::load_or_default(config_path.as_deref());
+
+    if let Some(d) = data_dir_override {
+        cfg.data_dir = d.to_string_lossy().to_string();
+    }
+
+    if let Some(b) = cli.base_url.clone().or_else(|| {
+        std::env::var("MODESTY_BASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    }) {
+        cfg.base_url = b;
+    }
+
     if let Some(cwd) = &cli.cwd {
         cfg.cwd = cwd.to_string_lossy().to_string();
     }
@@ -191,6 +245,19 @@ fn load_config(cli: &Cli) -> ModestyConfig {
     }
     if let Some(p) = &cli.persona {
         cfg.persona = Some(p.clone());
+    }
+    if let Some(m) = &cli.model {
+        let trimmed = m.trim();
+        if !trimmed.is_empty() {
+            cfg.model = trimmed.to_string();
+        }
+    }
+    if let Some(raw) = &cli.thinking {
+        if let Some(lvl) = ThinkingLevel::parse_str(raw) {
+            cfg.thinking_level = lvl;
+        } else {
+            eprintln!("warning: unknown --thinking '{raw}' (use off, low, medium, high, or max)");
+        }
     }
     cfg
 }
@@ -257,6 +324,105 @@ fn cmd_personas() -> Result<()> {
     }
     println!();
     println!("Select with: modesty --persona <name> ...");
+    Ok(())
+}
+
+/// Prepare a portable drive layout: copy the binary, create the data dir,
+/// write a launcher, and (optionally) a .desktop icon.
+///
+/// Layout produced:
+///   <dir>/modesty        (binary)
+///   <dir>/data/          (sessions, vault, memory, backups, plugins)
+///   <dir>/run.sh         (Linux/macOS launcher)
+///   <dir>/run.bat        (Windows launcher)
+///   <dir>/modesty.desktop (optional icon launcher)
+/// Best-effort chmod +x, Unix only. Windows ignores file modes so this is a no-op there.
+fn chmod_755(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+fn cmd_portable(dir: PathBuf, base_url: Option<&str>, desktop: bool) -> Result<()> {
+    std::fs::create_dir_all(&dir).context("failed to create portable target dir")?;
+    let dir = dir.canonicalize().context("failed to resolve portable target dir")?;
+
+    let data_dir = dir.join("data");
+    std::fs::create_dir_all(&data_dir).context("failed to create portable data dir")?;
+
+    // Copy the running binary so the drive is self-contained.
+    let exe = std::env::current_exe().context("failed to locate current modesty binary")?;
+    let bin_name = exe
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "modesty".to_string());
+    let dest_bin = dir.join(&bin_name);
+    std::fs::copy(&exe, &dest_bin).context("failed to copy modesty binary to drive")?;
+    chmod_755(&dest_bin);
+
+    // Write (or refresh) the drive config, baking in the tunnel URL if given.
+    let cfg_path = data_dir.join("config.toml");
+    if base_url.is_some() || !cfg_path.exists() {
+        let mut cfg = ModestyConfig::load_or_default(Some(&cfg_path));
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        if let Some(b) = base_url {
+            cfg.base_url = b.to_string();
+        }
+        cfg.save_to(&cfg_path).context("failed to write drive config")?;
+    }
+
+    // Launchers: run.sh for Unix, run.bat for Windows.
+    let run_sh = dir.join("run.sh");
+    std::fs::write(
+        &run_sh,
+        format!(
+            "#!/bin/sh\nDIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\nexport MODESTY_DATA_DIR=\"$DIR/data\"\nexec \"$DIR/{bin}\" \"$@\"\n",
+            bin = bin_name
+        ),
+    )
+    .context("failed to write run.sh launcher")?;
+    chmod_755(&run_sh);
+
+    let run_bat = dir.join("run.bat");
+    std::fs::write(
+        &run_bat,
+        format!(
+            "@echo off\r\nset \"MODESTY_DATA_DIR=%~dp0data\"\r\n\"%~dp0{bin}\" %*\r\n",
+            bin = bin_name
+        ),
+    )
+    .context("failed to write run.bat launcher")?;
+
+    if desktop {
+        let desktop_path = dir.join("modesty.desktop");
+        std::fs::write(
+            &desktop_path,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Modesty\nComment=Portable Modesty on a drive\nExec=\"{run_sh}\"\nTerminal=true\nCategories=Utility;\n",
+                run_sh = run_sh.display()
+            ),
+        )
+        .context("failed to write .desktop launcher")?;
+    }
+
+    println!("Portable Modesty ready:");
+    println!("  drive:    {}", dir.display());
+    println!("  binary:   {}", dest_bin.display());
+    println!("  data:     {}", data_dir.display());
+    println!("  launch:   {}", run_sh.display());
+    if desktop {
+        println!("  icon:     {}", dir.join("modesty.desktop").display());
+    }
+    println!();
+    println!("Plug the drive in, then double-click run.sh (Linux), run.bat (Windows),");
+    println!("or modesty.desktop (icon). The brain stays home; the drive holds local state.");
+    println!();
+    println!("Note: the drive carries a copy of the binary, so re-run `modesty portable`");
+    println!("after a rebuild to refresh it. The drive also holds the vault key,");
+    println!("so treat it as a small keyring. Set MODESTY_VAULT_PASSPHRASE to force");
+    println!("passphrase-only mode instead of master.key.");
     Ok(())
 }
 
@@ -428,6 +594,7 @@ async fn cmd_status(cli: &Cli) -> Result<()> {
     let tok_ok = cfg.load_kernel_token().is_some();
     println!("Modesty Status");
     println!("  endpoint:     {}", cfg.base_url);
+    println!("  model:        {} (thinking={})", cfg.model, cfg.thinking_level);
     println!("  tir_mode:     {}", cfg.tir_mode);
     println!(
         "  kernel_token: {}",
@@ -454,6 +621,25 @@ async fn cmd_status(cli: &Cli) -> Result<()> {
         let rsi = RsiStore::open(&rsi_path)?;
         let sc = rsi.scorecard(500)?;
         println!("\n{}", RsiStore::format_scorecard(&sc));
+    }
+    Ok(())
+}
+
+async fn cmd_models(cli: &Cli) -> Result<()> {
+    let cfg = load_config(cli);
+    let basalt = BasaltClient::new(&cfg);
+    let models = basalt.fetch_models(&cfg.model).await;
+    println!("Active model:    {}", cfg.model);
+    println!("Thinking level:  {} (options: off, low, medium, high, max)", cfg.thinking_level);
+    println!("\nAvailable models ({}):", models.len());
+    for m in models {
+        let mark = if m.id == cfg.model { "*" } else { " " };
+        let loaded = if m.loaded { " [loaded]" } else { "" };
+        let ctx = m
+            .max_model_len
+            .map(|c| format!(" ({}K ctx)", c / 1024))
+            .unwrap_or_default();
+        println!(" {mark} {:<24} {}{}{}", m.id, m.owned_by, ctx, loaded);
     }
     Ok(())
 }
@@ -585,6 +771,9 @@ fn main() -> Result<()> {
         Some(Command::Secret { action }) => return cmd_secret(&cli, action),
         Some(Command::Rsi { action }) => return cmd_rsi(&cli, action),
         Some(Command::Audit { limit }) => return cmd_audit(&cli, limit),
+        Some(Command::Portable { dir, base_url, desktop }) => {
+            return cmd_portable(dir, base_url.as_deref(), desktop);
+        }
         _ => {}
     }
 
@@ -592,11 +781,11 @@ fn main() -> Result<()> {
 
     match cli.command.clone() {
         None => current_thread_rt()?.block_on(async {
-            let (runtime, _dir) = build_runtime(&cli, true, false).await?;
+            let (runtime, _dir) = build_runtime(&cli, true, true).await?;
             run_tui(runtime, None).await
         }),
         Some(Command::Tui { session }) => current_thread_rt()?.block_on(async {
-            let (runtime, _dir) = build_runtime(&cli, true, false).await?;
+            let (runtime, _dir) = build_runtime(&cli, true, true).await?;
             run_tui(runtime, session).await
         }),
         Some(Command::Ask {
@@ -646,11 +835,12 @@ fn main() -> Result<()> {
             })
         }
         Some(Command::Status) => current_thread_rt()?.block_on(cmd_status(&cli)),
+        Some(Command::Models) => current_thread_rt()?.block_on(cmd_models(&cli)),
         Some(Command::Plugins) => current_thread_rt()?.block_on(async {
             let (runtime, _dir) = build_runtime(&cli, true, false).await?;
             cmd_plugins(&runtime).await
         }),
-        Some(Command::Personas | Command::Secret { .. } | Command::Rsi { .. } | Command::Audit { .. }) => {
+        Some(Command::Personas | Command::Secret { .. } | Command::Rsi { .. } | Command::Audit { .. } | Command::Portable { .. }) => {
             unreachable!()
         }
     }
