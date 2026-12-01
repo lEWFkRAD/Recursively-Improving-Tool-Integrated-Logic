@@ -1,0 +1,1239 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 42c288797..8376a456e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2047,7 +2047,7 @@ endif()
+ #     worse opt-out.  `cpu_require_expert_support()` therefore refuses at startup on a CPU without the
+ #     features, and the fallback exists for tests.
+ # speculation components that need no GPU.
+-add_library(spec STATIC src/spec/suffix_drafter.cpp src/spec/controller.cpp src/spec/draft_policy.cpp)
++add_library(spec STATIC src/spec/suffix_drafter.cpp src/spec/corpus_ngram.cpp src/spec/controller.cpp src/spec/draft_policy.cpp)
+ target_include_directories(spec PUBLIC include)
+ if(BUILD_TESTING)
+   add_executable(suffix_drafter_test tests/spec/suffix_drafter_test.cpp)
+diff --git a/include/basalt/spec/suffix_drafter.hpp b/include/basalt/spec/suffix_drafter.hpp
+index 5f0d8ec48..037327afc 100644
+--- a/include/basalt/spec/suffix_drafter.hpp
++++ b/include/basalt/spec/suffix_drafter.hpp
+@@ -16,6 +16,8 @@
+ #include <cstdint>
+ #include <vector>
+ 
++#include "basalt/spec/corpus_ngram.hpp"
++
+ namespace basalt::spec {
+ 
+ class SuffixDrafter {
+@@ -26,6 +28,11 @@ public:
+     explicit SuffixDrafter(int min_match = 3, int max_match = 32, size_t capacity_tokens = 1u << 19);
+ 
+     void reset();
++    /// Attach an optional read-only domain corpus n-gram table (non-owning; must outlive this drafter).
++    void set_corpus(const CorpusNgramTable* corpus, int guided_min_match = 6) {
++        corpus_ = corpus;
++        corpus_min_match_ = guided_min_match;
++    }
+     /// Synchronize the history to `tokens[0..n)`: extends incrementally if the current history is a prefix, else resets.
+     void sync(const int32_t* tokens, size_t n);
+     /// Add tokens to the history (the prompt, then every accepted token).
+@@ -33,12 +40,15 @@ public:
+     void append(int32_t token) { append(&token, 1); }
+ 
+     /// Write up to `max_k` proposed next tokens to `out`; returns how many (0 = no match of at least min_match).
+-    int propose(int max_k, int32_t* out);
++    /// When `hint_first >= 0` (e.g., neural drafter's top-1 draft token), multi-candidate lookup prefers
++    /// continuations starting with `hint_first`.
++    int propose(int max_k, int32_t* out, int32_t hint_first = -1);
+     /// Propose next tokens as if `extra[0..extra_n)` were appended to the history, without mutating the index.
+     int propose_after(const int32_t* extra, size_t extra_n, int max_k, int32_t* out, int* match_out = nullptr) const;
+ 
+     /// Length of the match behind the last proposal (0 if none).
+     int last_match() const { return last_match_; }
++    bool last_from_corpus() const { return last_from_corpus_; }
+     size_t size() const { return hist_.size(); }
+ 
+ private:
+@@ -64,6 +74,9 @@ private:
+     size_t max_cap_ = 1;
+     size_t used_[2] = {0, 0};   // the slots in use in table_ and long_
+     int last_match_ = 0;
++    bool last_from_corpus_ = false;
++    int corpus_min_match_ = 6;
++    const CorpusNgramTable* corpus_ = nullptr;
+ };
+ 
+ }  // namespace basalt::spec
+diff --git a/serve/config.py b/serve/config.py
+index 6fd1bd842..ff36f85ff 100644
+--- a/serve/config.py
++++ b/serve/config.py
+@@ -22,7 +22,7 @@ CONFIG_PATHS = ("model", "tokenizer", "image-dir")       # relative to the confi
+ ENTRY_OPTIONS = frozenset({"model", "alias"})
+ MODEL_OPTIONS = frozenset({
+     "gpu", "gpu-mode", "gpu-share", "vision", "parallel", "kv-pool", "idle-sleep", "idle-unload", "min-free-vram-mib", "fit-max-tokens",
+-    "grammar", "reasoning-effort", "reasoning-budget-tokens", "thinking-loop-tokens", "answer-room", "temperature", "top-p", "top-k", "min-p",
++    "grammar", "reasoning-effort", "reasoning-budget-tokens", "thinking-loop-tokens", "answer-room", "python-calc", "python-calc-max-calls", "temperature", "top-p", "top-k", "min-p",
+     "presence-penalty", "frequency-penalty", "repetition-penalty", "penalty-last-n", "seed", "video-max-tokens"})
+ GRAMMAR_DEFAULT = True                      # the `grammar` option when neither the file nor the command line sets it
+ 
+@@ -742,4 +742,25 @@ def build_parser() -> argparse.ArgumentParser:
+                     help="price per million new (cache-write) input tokens (default: same as --cost-in)")
+     ap.add_argument("--cost-cache-hit", type=cost_rate, default=None, metavar="USD",
+                     help="price per million reused (cache-hit) input tokens (default: same as --cost-in)")
++    ap.add_argument("--python-calc", choices=("off", "tag", "auto"), default="off",
++                    help="mid-thought sandboxed Python calculator (<calc>...</calc>): off (default), tag (execute "
++                         "when emitted without altering prompts), or auto (also hint requests that pass no tools)")
++    ap.add_argument("--python-calc-max-calls", type=int, default=8, metavar="N",
++                    help="maximum mid-thought <calc> executions per request (default 8)")
++    ap.add_argument("--tir-kernel-token-file", default=None, metavar="PATH",
++                    help="file holding the local-only Tier 1 TIR kernel token (chmod 0600); unset disables Tier 1")
++    ap.add_argument("--tir-local-mode", choices=("off", "kernel", "intercept", "both", "kernel_merge"), default="off",
++                    help="default Tier 1 TIR mode for authenticated loopback requests (default: off)")
++    ap.add_argument("--tir-worker-socket", default=None, metavar="PATH",
++                    help="Unix domain socket of an external tir_worker daemon (auto-spawns isolated worker if unset)")
++    ap.add_argument("--tir-allowed-root", action="append", dest="tir_allowed_roots", default=None, metavar="DIR",
++                    help="allowed read-only workspace root for Tier 1 TIR (repeatable; default /home/user)")
++    ap.add_argument("--tir-max-calls", type=int, default=16, metavar="N",
++                    help="maximum Tier 1 TIR executions per request (default 16)")
++    ap.add_argument("--tir-sidecar-url", default=None, metavar="URL",
++                    help="optional local reranker sidecar URL for kb_recall (e.g. http://127.0.0.1:8120)")
++    ap.add_argument("--tir-hindsight-url", default=None, metavar="URL",
++                    help="optional local Hindsight read-only recall API URL (e.g. http://127.0.0.1:9177)")
++    ap.add_argument("--tir-hindsight-bank", default="hermes", metavar="BANK",
++                    help="default Hindsight memory bank ID for kb_recall (default: hermes)")
+     return ap
+diff --git a/serve/handler.py b/serve/handler.py
+index b7eba84f8..55362ad91 100644
+--- a/serve/handler.py
++++ b/serve/handler.py
+@@ -32,10 +32,11 @@ from serve.api.openai import checked_return_progress, openai_chunks, openai_coll
+ from serve.api.responses import ResponsesError
+ from serve.prompt import CTX_SLACK, PromptText, primed
+ from serve.security import host_allowed, host_names_for, key_matches, origin_allowed, peer_of, remote_reason
++from serve.tir_kernel import build_tir_context
+ from serve.live import AnswerNowRefused
+ from serve.monitor import clear as clear_monitor, gather
+ from serve.router import Router
+-from serve.service import LOG_FIRST_LINES, LOG_MAX_LINES, QUEUE_BEAT_S, Service, _debug_req
++from serve.service import LOG_FIRST_LINES, LOG_MAX_LINES, QUEUE_BEAT_S, TIR_CTX_KEY, Service, _debug_req
+ from serve.api.structured import anthropic_format, check_format
+ from serve.util.text import stop_strings
+ from serve.util.ui_state import UIState, stream_state
+@@ -280,6 +281,18 @@ def make_handler(target: Service | Router):
+             why = "remote-only" if svc.image_sources.remote_only else remote_reason(self.client_address, self.headers)
+             return replace(svc.image_sources, local=not why, why=why, peer=peer_of(self.client_address))
+ 
++        def _attach_tir_ctx(self, req, messages):
++            """Compute per-request Tier 0/1 TIR context strictly from transport + headers (never JSON body)."""
++            if isinstance(req, dict):
++                req[TIR_CTX_KEY] = build_tir_context(
++                    self.client_address,
++                    self.headers,
++                    expected_token=getattr(self.svc, "tir_kernel_token", ""),
++                    policy=self.svc.tir_policy,
++                    default_mode=getattr(self.svc, "tir_local_mode", "both"),
++                    messages=messages,
++                )
++
+         def _client_cancel(self) -> threading.Event:
+             """The event set when this request's client hangs up, watched from the first call."""
+             if self.cancel is None:
+@@ -899,8 +912,9 @@ def make_handler(target: Service | Router):
+                 tools, req.get("tool_choice"), req.get("tools"), req.get("response_format")))
+             self.svc.reasoning_budget(req)                         # a bad value is a 400 before streaming
+             stop_strings(req)                                 # likewise a bad stop
++            self._attach_tir_ctx(req, messages)
+             ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
+-                                                 image_access=self._image_access())
++                                                 image_access=self._image_access(), req=req)
+             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
+             cancel = self._client_cancel()
+             chunks = primed(self.svc.monitor.capture(
+@@ -1081,9 +1095,10 @@ def make_handler(target: Service | Router):
+             self._open_live(responses_api.new_id("resp"), req)
+             self._take_turn(bool(req.get("stream")))
+             self.svc.load()
++            self._attach_tir_ctx(req, messages)
+             try:
+                 ids, thinking, max_new = self.svc.prepare(messages, tools, kw, req.get("max_output_tokens") or 0, force=force,
+-                                                     image_access=self._image_access())
++                                                     image_access=self._image_access(), req=req)
+             except ResponsesError:
+                 raise
+             except ValueError as e:                          # too long for the context, or an image without vision
+@@ -1386,8 +1401,9 @@ def make_handler(target: Service | Router):
+             self._open_live("msg_" + uuid.uuid4().hex[:24], req)
+             self._take_turn(bool(req.get("stream")))
+             self.svc.load()
++            self._attach_tir_ctx(req, messages)
+             ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
+-                                                 image_access=self._image_access())
++                                                 image_access=self._image_access(), req=req)
+             _debug_req("anthropic", req, messages, tools, max_new, thinking, len(ids))
+             cancel = self._client_cancel()
+             events = primed(self.svc.monitor.capture(
+diff --git a/serve/server.py b/serve/server.py
+index b6a8b09a6..ef973c12e 100644
+--- a/serve/server.py
++++ b/serve/server.py
+@@ -326,6 +326,25 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
+     svc.answer_room = a.answer_room
+     svc.reasoning_effort = a.reasoning_effort
+     svc.thinking_loop_tokens = a.thinking_loop_tokens
++    svc.python_calc = a.python_calc
++    svc.python_calc_max_calls = a.python_calc_max_calls
++    if getattr(a, "tir_kernel_token_file", None):
++        from serve.security import api_key_from_file
++        from serve.tir_policy import TirPolicy
++        from serve.tir_worker import TirWorkerClient
++        svc.tir_kernel_token = api_key_from_file(a.tir_kernel_token_file).strip()
++        svc.tir_local_mode = getattr(a, "tir_local_mode", "both")
++        svc.tir_max_calls = max(1, int(getattr(a, "tir_max_calls", 16) or 16))
++        roots = getattr(a, "tir_allowed_roots", None)
++        svc.tir_policy = TirPolicy.from_roots(roots) if roots else TirPolicy()
++        svc.tir_worker = TirWorkerClient(
++            socket_path=getattr(a, "tir_worker_socket", None),
++            auto_spawn=not bool(getattr(a, "tir_worker_socket", None)),
++            allowed_roots=tuple(str(r) for r in svc.tir_policy.allowed_roots),
++            sidecar_url=getattr(a, "tir_sidecar_url", None),
++            hindsight_url=getattr(a, "tir_hindsight_url", None),
++            hindsight_bank=getattr(a, "tir_hindsight_bank", "hermes") or "hermes",
++        )
+     svc.gpu_indices = gpus_in_play(cfg, engine_args(cfg) if not a.mock_engine else [])   # the cards /metrics reads
+     svc.gpu_index = svc.gpu_indices[0]
+     if multi:
+diff --git a/serve/service.py b/serve/service.py
+index b19af9e22..5bbb6f445 100644
+--- a/serve/service.py
++++ b/serve/service.py
+@@ -2,9 +2,11 @@
+ from __future__ import annotations
+ 
+ import collections
++import concurrent.futures
+ import contextlib
+ import ctypes
+ import inspect
++import json
+ import subprocess
+ import threading
+ import time
+@@ -30,6 +32,35 @@ from serve.config import more_samplers_on
+ from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, Channels as LogprobChannels, entry as logprob_entry
+ from serve.config import GRAMMAR_DEFAULT
+ from serve.monitor import Monitor
++from serve.calc import (
++    CALC_TOOL_SPEC,
++    CalcSession,
++    DEFAULT_MAX_CALLS,
++    INTERNAL_CALC_NAMES,
++    TAX_LOOKUP_TOOL_SPEC,
++    extract_calc_block,
++    extract_tool_calc_code,
++    format_calc_result,
++    format_inkling2_tool_result,
++    inject_calc_hint,
++)
++from serve.tax_lookup import tax_lookup as run_tax_lookup
++from serve.tir_kernel import (
++    FORK_RESERVE_SLOTS,
++    HERMES_INTERCEPT_CANDIDATES,
++    MAX_FORK_TASKS,
++    TIER1_CALC_TOOL_SPEC,
++    TIER1_CHILD_KERNEL_TOOL_SPECS,
++    TIER1_KERNEL_NAMES,
++    TIER1_KERNEL_TOOL_SPECS,
++    TirContext,
++    extract_prompt_context,
++    plan_tir_dispatch,
++)
++from serve.tir_policy import TirPolicy
++from serve import tir_senses
++
++TIR_CTX_KEY = "__basalt_tir_ctx__"
+ 
+ 
+ def meminfo_mib(field: str) -> int | None:
+@@ -181,6 +212,16 @@ class Service:
+         self.answer_room: str | int = "auto"             # answer reserve when thinking: "auto" or a fixed token count (0: none)
+         self.reasoning_effort: str | None = None         # effort for a request that names none (None: the template's)
+         self.thinking_loop_tokens = 256                  # one token repeated this often in the thinking ends it (0: off)
++        self.python_calc: str = "off"                    # mid-thought <calc>...</calc>: off | tag | auto
++        self.python_calc_max_calls: int = DEFAULT_MAX_CALLS
++        self.tir_kernel_token: str = ""                  # local-only Tier 1 TIR auth token (empty = disabled)
++        self.tir_local_mode: str = "both"                # off | kernel | intercept | both | kernel_merge
++        self.tir_max_calls: int = 16
++        self.tir_kv_rollback: bool = True                # auto-rewind failed speculative TIR branches in KV
++        self.tir_kv_fold: bool = True                    # auto-fold older TIR hops in KV on deep multi-hop turns
++        self.tir_kv_fold_trigger_tokens: int = 1200      # min older-hop token count before folding into digest
++        self.tir_policy: TirPolicy = TirPolicy()
++        self.tir_worker = None                           # optional isolated TirWorkerClient
+         self.anthropic_think_unasked = True               # "anthropic_thinking": "on_request" -> False
+         self.stop_ids = {t for s in self.dialect.stop_texts for t in tokenizer.encode(s, parse_special=True)}
+ 
+@@ -287,6 +328,32 @@ class Service:
+             return room
+         return budget
+ 
++    def calc_mode_for(self, req) -> str:
++        """Effective mid-thought Python calculator mode for `req`: 'off', 'tag', or 'auto'."""
++        val = req.get("python_calc") if isinstance(req, dict) else None
++        if val is None:
++            return self.python_calc
++        if val is False or val == "off":
++            return "off"
++        if val is True or val == "auto":
++            return "auto"
++        if val == "tag":
++            return "tag"
++        return self.python_calc
++
++    def calc_hint_enabled(self, req, tools, thinking: bool, *, has_media: bool = False) -> bool:
++        """Whether to inject the mid-thought `<calc>` hint into the prompt."""
++        if not thinking:
++            return False
++        req_val = req.get("python_calc") if isinstance(req, dict) else None
++        if req_val is False or req_val in ("off", "tag"):
++            return False
++        if req_val is True or req_val == "auto":
++            return True
++        # In server-level "auto", skip requests with client tools (preserves agent KV caches)
++        # and skip multimodal image/video requests (python_calc cannot access image pixels/PIL).
++        return self.python_calc == "auto" and not tools and not has_media
++
+     def _vision_down(self) -> bool:
+         return self.vision is not None and hasattr(self.vision, "alive") and not self.vision.alive()
+ 
+@@ -850,6 +917,18 @@ class Service:
+                     print(f"[server] warning: idle unload failed ({e})", flush=True)
+         threading.Thread(target=loop, daemon=True).start()
+ 
++    def _sense_stats(self) -> dict:
++        """Cheap live stats for the TIR senses (proprioception): decode rate and VRAM headroom."""
++        try:
++            rate = self._tok_s_mean()
++        except Exception:
++            rate = None
++        try:
++            free_mib = self.free_vram_mib()
++        except Exception:
++            free_mib = None
++        return {"decode_tok_s": rate, "free_vram_mib": free_mib}
++
+     def telemetry_extra(self) -> dict:
+         """This model's speeds, for the hardware sampler behind GET /metrics."""
+         return {"tok_s": self._tok_s(), "prefill_tok_s_mean": self._prefill_tok_s_mean(),
+@@ -1241,13 +1320,53 @@ class Service:
+         if not state.startswith("on"):
+             _refuse_images("this server cannot read video: " + state[4:].strip())
+ 
+-    def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None):
++    def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None, req=None):
+         """Return (ids, thinking, max_new); an unset or non-positive max_new means the rest of the context.
+         `force` (frontend.forced_call): the opening of the call the reply must make.  Without thinking it ends the
+         prompt; with thinking, run() writes it once the thinking is over.  `image_access`: what this request's
+         connection may name as an image; without one, the remote policy."""
+         self.embeddings.path = None
+         kwargs = self.thinking_kwargs(kwargs)
++        thinking = kwargs.get("enable_thinking", True) is not False
++        tir_ctx = (
++            req.get(TIR_CTX_KEY)
++            if isinstance(req, dict) and isinstance(req.get(TIR_CTX_KEY), TirContext)
++            else TirContext(prompt_text=extract_prompt_context(messages))
++        )
++        if isinstance(req, dict) and TIR_CTX_KEY not in req:
++            req[TIR_CTX_KEY] = tir_ctx
++        has_fmt = isinstance(req, dict) and bool(req.get("response_format"))
++        has_media = bool(media_of(messages))
++        tir_tools_added = False
++        if self.dialect.name == "inkling2" and thinking and not has_fmt and not has_media and tir_ctx.kernel_enabled and (not tools or tir_ctx.kernel_merge_enabled):
++            kernel_specs = TIER1_KERNEL_TOOL_SPECS if tir_ctx.fork_allowed else TIER1_CHILD_KERNEL_TOOL_SPECS
++            base_tools = list(tools or [])
++            existing = {
++                (t.get("function", {}).get("name") if t.get("type") == "function" else t.get("name"))
++                for t in base_tools if isinstance(t, dict)
++            }
++            merged = [s for s in (TIER1_CALC_TOOL_SPEC, TAX_LOOKUP_TOOL_SPEC, *kernel_specs) if s["name"] not in existing]
++            tools = [*merged, *base_tools]
++            tir_tools_added = bool(merged)
++        elif self.calc_hint_enabled(req, tools, thinking, has_media=has_media):
++            if self.dialect.name == "inkling2" and not has_fmt:
++                existing = {t.get("name") for t in (tools or []) if isinstance(t, dict)}
++                add = []
++                if "python_calc" not in existing:
++                    add.append(CALC_TOOL_SPEC)
++                if "tax_lookup" not in existing:
++                    add.append(TAX_LOOKUP_TOOL_SPEC)
++                if add:
++                    tools = list(tools or []) + add
++                    tir_tools_added = True
++            else:
++                messages = inject_calc_hint(messages)
++        if tir_tools_added and isinstance(req, dict):
++            cur_g = req.get(GRAMMAR_KEY)
++            if cur_g is None or (isinstance(cur_g, dict) and cur_g.get("kind") == "tools"):
++                req[GRAMMAR_KEY] = self.grammar_for(
++                    tools, req.get("tool_choice"), req.get("tools") or tools, req.get("response_format")
++                )
+         try:
+             return self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources)
+         except BaseException:
+@@ -1399,6 +1518,112 @@ class Service:
+             max_new = max(1, room)          # fit_max_tokens: shorten rather than 400
+         return ids, kwargs.get("enable_thinking", True) is not False, max_new
+ 
++    def _run_fork_think(
++        self,
++        tasks: list[str],
++        *,
++        max_tokens: int,
++        tir_ctx: TirContext,
++        cancel: threading.Event,
++        parent_session: str | None,
++    ) -> tuple[str, float]:
++        """Execute 2..6 independent Tier 1 sub-thoughts concurrently on spare GPU batch lanes.
++
++        Strictly reserves `FORK_RESERVE_SLOTS` slots for remote/cloud guests & incoming traffic.
++        Zero deadlock on both parallel (batch > 0) and single-slot/mock (batch == 0) engines.
++        """
++        t0 = time.perf_counter()
++        if not tir_ctx.fork_allowed:
++            return "ERROR: fork_think not authorized or max depth reached.", 0.0
++
++        stats = self.slot_stats()
++        par = bool(getattr(self.engine, "batch", 0))
++        spare = max(0, stats["total"] - stats["active"] - FORK_RESERVE_SLOTS) if par else 0
++        workers = min(len(tasks), max(1, spare), MAX_FORK_TASKS) if par else 1
++
++        sys_prompt = (
++            "You are a fast parallel Tier 1 TIR sub-lane on Onyx. "
++            "Use fs_inspect, sys_probe, kb_recall, or python_calc as needed to verify facts, "
++            "and answer with a crisp, exact, compact result (under 8 lines)."
++        )
++        child_ctx = TirContext(
++            tier1_authorized=True,
++            mode="kernel",
++            cwd=tir_ctx.cwd,
++            prompt_text="",
++            auth_reason="fork-child",
++            fork_depth=tir_ctx.fork_depth + 1,
++            kv_rollback=tir_ctx.kv_rollback,
++        )
++
++        def _exec_one(idx: int, task_text: str) -> tuple[int, str, float]:
++            ct0 = time.perf_counter()
++            if cancel.is_set():
++                return idx, "(cancelled)", 0.0
++            child_msgs = [
++                {"role": "system", "content": sys_prompt},
++                {"role": "user", "content": task_text},
++            ]
++            child_req = {
++                "model": self.model,
++                "temperature": 0.0,
++                "max_tokens": max_tokens,
++                TIR_CTX_KEY: child_ctx,
++            }
++            try:
++                child_ids, child_thinking, child_max = self.prepare(
++                    child_msgs, None, {}, max_tokens, req=child_req,
++                )
++                if par:
++                    parts: list[str] = []
++                    for kind, ev in self.run(
++                        child_ids,
++                        child_thinking,
++                        None,
++                        child_max,
++                        child_req,
++                        cancel,
++                        session=f"{parent_session or 'fork'}-f{idx}",
++                    ):
++                        if kind == "event" and ev.kind == "content":
++                            parts.append(ev.text)
++                    ans = "".join(parts).strip() or "(empty response)"
++                else:
++                    child_detok = Detokenizer(self.tok)
++                    child_parser = self.dialect.parser(child_thinking, None, stream_tools=True)
++                    parts = []
++                    for tid in self.engine.generate(child_ids, child_max, {"temperature": 0.0}, cancel):
++                        if tid is None:
++                            continue
++                        if tid in self.stop_ids:
++                            break
++                        for ev in child_parser.feed(child_detok.push(tid)):
++                            if ev.kind == "content":
++                                parts.append(ev.text)
++                    ans = "".join(parts).strip() or "(empty response)"
++            except Exception as e:
++                ans = f"ERROR: fork lane {idx + 1} failed: {type(e).__name__}: {e}"
++            return idx, ans[:1200], (time.perf_counter() - ct0) * 1000.0
++
++        results: dict[int, tuple[str, float]] = {}
++        if workers > 1:
++            with concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tir-fork") as pool:
++                futs = [pool.submit(_exec_one, i, t) for i, t in enumerate(tasks)]
++                for fut in concurrent.futures.as_completed(futs):
++                    i, ans, cms = fut.result()
++                    results[i] = (ans, cms)
++        else:
++            for i, t in enumerate(tasks):
++                _, ans, cms = _exec_one(i, t)
++                results[i] = (ans, cms)
++
++        total_ms = (time.perf_counter() - t0) * 1000.0
++        lines = [f"[fork_think: {len(tasks)} tasks across {workers} parallel GPU lane(s) in {total_ms:.0f}ms]"]
++        for i, t in enumerate(tasks):
++            ans, cms = results.get(i, ("(no result)", 0.0))
++            lines.append(f"\n### Lane {i + 1} ({cms:.0f}ms): {t[:100]}\n{ans}")
++        return "\n".join(lines), total_ms
++
+     def _note(self, n, evs, st=None, rate=None):
+         with self.status_lock:
+             s = self.status if st is None else st
+@@ -1510,7 +1735,16 @@ class Service:
+         if self.sampling_defaults:     # the request's own fields win
+             req_values = {k: v for k, v in (sampling or {}).items() if v is not None}
+             sampling = {**self.sampling_defaults, **req_values}
+-        parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
++        _tir_ctx0 = (
++            budget_req.get(TIR_CTX_KEY)
++            if isinstance(budget_req, dict) and isinstance(budget_req.get(TIR_CTX_KEY), TirContext)
++            else TirContext()
++        )
++        _native_calc0 = self.dialect.name == "inkling2" and (
++            self.calc_mode_for(budget_req) != "off" or _tir_ctx0.kernel_enabled or _tir_ctx0.intercept_enabled
++        )
++        parser_tools = tools if tools else ([{"name": "__tir__"}] if _native_calc0 else tools)
++        parser = self.dialect.parser(thinking, parser_tools, stream_tools=stream_tools)
+         detok, n, finish = Detokenizer(self.tok), 0, "length"
+         lp_channels = LogprobChannels(thinking) if (sampling or {}).get(LOGPROBS_KEY) is not None else None
+         thinking_n = 0                                 # tokens written while thinking
+@@ -1663,6 +1897,47 @@ class Service:
+                     pt_settled = False                  # the engine's PT line was applied to the total cap
+                     run_id, run_n = None, 0             # the token the thinking is repeating, and how often in a row
+                     reply_at = None                     # the prompt's token count where this reply's own tokens begin (once a pass continues it)
++                    calc_on = self.calc_mode_for(budget_req) != "off"
++                    calc_max = max(1, int(self.python_calc_max_calls or DEFAULT_MAX_CALLS))
++                    calc_calls = 0
++                    calc_buf = ""
++                    client_tool_names = {t.get("name") for t in (tools or []) if isinstance(t, dict) and t.get("name")}
++                    tir_ctx = (
++                        budget_req.get(TIR_CTX_KEY)
++                        if isinstance(budget_req, dict) and isinstance(budget_req.get(TIR_CTX_KEY), TirContext)
++                        else TirContext()
++                    )
++                    tir_max = max(calc_max, int(self.tir_max_calls or 16)) if tir_ctx.tier1_authorized else calc_max
++                    native_calc_on = self.dialect.name == "inkling2" and (
++                        calc_on or tir_ctx.kernel_enabled or tir_ctx.intercept_enabled
++                    )
++                    internal_buffer_names = (INTERNAL_CALC_NAMES | TIER1_KERNEL_NAMES) - client_tool_names
++                    intercept_buffer_names = (
++                        (HERMES_INTERCEPT_CANDIDATES & client_tool_names) if tir_ctx.intercept_enabled else frozenset()
++                    )
++                    candidate_buffer_names = internal_buffer_names | intercept_buffer_names
++                    buffered_calls: dict[str, list[Event]] = {}
++                    pending_calcs: list[tuple[dict, list[Event]]] = []
++                    pass_has_passthrough = False
++                    calc_limit_warned = False
++                    kv_rollbacks = 0
++                    kv_folds = 0
++                    sense = None
++                    try:
++                        sense = tir_senses.begin_turn(tir_ctx)
++                        if sense is not None:
++                            if (sampling or {}).get(LOGPROBS_KEY) is None:
++                                sampling = {**(sampling or {}), LOGPROBS_KEY: 5}
++                            if thinking and isinstance(prompt, list):
++                                prompt = prompt + self.tok.encode(sense.preamble(self._sense_stats()), parse_special=True)
++                            tir_senses.ensure_dream_watcher(lambda: self.last_request_at)
++                    except Exception:
++                        sense = None
++                    tir_base_prompt = prompt
++                    tir_hops: list[dict] = []
++                    shadow_session_id = f"req-{id(st)}-{int(time.time() * 1000)}"
++                    used_shadow = False
++                    calc_session: CalcSession | None = None
+                     for ev in opening:
+                         yield "event", ev
+                     while True:
+@@ -1678,11 +1953,15 @@ class Service:
+                             budget = self.answer_budget(budget_req, max_new, budget)
+                             budget_ready = True
+                         cap = max_new - n
++                        ctx_limit = int(getattr(self.engine, "max_context", 0) or 0)
++                        if ctx_limit > 0 and not isinstance(prompt, PromptText):
++                            cap = min(cap, max(1, ctx_limit - len(prompt) - CTX_SLACK))
+                         may_think = parser.state == "reasoning" or (
+                             self.dialect.thinks_in_blocks and parser.state == "between" and thought == 0 and not answered)
+-                        capped = bool(budget) and may_think and budget - thought < cap
++                        used_for_budget = max(thought, n) if calc_calls else thought
++                        capped = bool(budget) and may_think and budget - used_for_budget < cap
+                         if capped:
+-                            cap = max(1, budget - thought)
++                            cap = max(1, budget - used_for_budget)
+                         gen = self.engine.generate(prompt, cap, sampling, cancel, embeddings=emb,
+                                                    session=session, **more) if emb \
+                             else self.engine.generate(prompt, cap, sampling, cancel, session=session, **more)
+@@ -1690,11 +1969,18 @@ class Service:
+                         seg, wrap, leaving = [], False, False   # this pass's tokens; budget reached; consumer left
+                         over = False                    # the budget was reached in a pass it does not cap: stopping soon
+                         looped = False                  # the wrap is for a repeated token, not the budget
++                        sense_wrap = False              # the wrap is a heartbeat tick: splice a sense line and go on
++                        flinch = False                  # the wrap is a flinch reflex: rewind this speculative segment
+                         asked = False                   # the wrap is the client's answer now
+                         drained = False                 # the pass ran to the engine's DONE
+                         resumed = False                 # stopped for answer now, but not at a point to close: go on
+                         ended_thinking = False          # the turn ended inside the thinking
+                         opens = False                   # the thinking is over: write the forced call's opening
++                        calc_code = None                # mid-thought <calc>...</calc> snippet to run and inject
++                        native_calcs: list[dict] = []   # native Inkling2 Tier 0/1 TIR tool calls to run
++                        buffered_calls.clear()
++                        pending_calcs.clear()
++                        pass_has_passthrough = False
+                         try:
+                             # a held-back tool argument can leave the stream silent for long: ping after a quiet spell
+                             last_out = time.monotonic()
+@@ -1739,6 +2025,13 @@ class Service:
+                                     continue
+                                 n += 1
+                                 if t in self.stop_ids:
++                                    if native_calc_on and pending_calcs and not pass_has_passthrough and not calc_limit_warned:
++                                        raw_ids.append(t)
++                                        seg.append(t)
++                                        native_calcs = [plan for plan, _ in pending_calcs]
++                                        pending_calcs.clear()
++                                        buffered_calls.clear()
++                                        break
+                                     if (parser.state == "reasoning" and not closed_early and not parser.buf
+                                             and not detok.pending()):
+                                         n -= 1              # the end token is not part of the reply
+@@ -1764,6 +2057,58 @@ class Service:
+                                 tail = (tail + piece)[-2:]
+                                 state0 = parser.state
+                                 evs = cut(parser.feed(piece))
++                                if native_calc_on and evs:
++                                    visible_evs = []
++                                    for ev in evs:
++                                        if ev.kind == "tool_start":
++                                            if ev.call.name in candidate_buffer_names:
++                                                buffered_calls[ev.call.id] = [ev]
++                                                continue
++                                            # Non-interceptable client tool (e.g. patch/write_file): flush any queued
++                                            # client-owned calls from this pass so Hermes sees the whole batch in order.
++                                            pass_has_passthrough = True
++                                            if pending_calcs:
++                                                for p_plan, p_buf in pending_calcs:
++                                                    if p_plan.get("name") in client_tool_names:
++                                                        visible_evs.extend(p_buf)
++                                                pending_calcs.clear()
++                                            visible_evs.append(ev)
++                                            continue
++                                        if ev.kind in ("tool_args", "tool_delta") and ev.call.id in buffered_calls:
++                                            buffered_calls[ev.call.id].append(ev)
++                                            continue
++                                        if ev.kind == "tool_call" and ev.call.id in buffered_calls:
++                                            buf = buffered_calls.pop(ev.call.id)
++                                            buf.append(ev)
++                                            plan = plan_tir_dispatch(
++                                                ev.call.name,
++                                                ev.call.arguments,
++                                                tir_ctx=tir_ctx,
++                                                client_tool_names=client_tool_names,
++                                                policy=self.tir_policy,
++                                                calc_on=calc_on,
++                                            )
++                                            act = plan["action"]
++                                            if act == "refused_tier1":
++                                                print(
++                                                    f"[server] refused unauthorized Tier 1 TIR call {ev.call.name!r} "
++                                                    f"(auth={tir_ctx.auth_reason})",
++                                                    flush=True,
++                                                )
++                                                continue
++                                            if act == "pass_through" or (pass_has_passthrough and ev.call.name in client_tool_names):
++                                                pass_has_passthrough = True
++                                                if pending_calcs:
++                                                    for p_plan, p_buf in pending_calcs:
++                                                        if p_plan.get("name") in client_tool_names:
++                                                            visible_evs.extend(p_buf)
++                                                    pending_calcs.clear()
++                                                visible_evs.extend(buf)
++                                                continue
++                                            pending_calcs.append((plan, buf))
++                                            continue
++                                        visible_evs.append(ev)
++                                    evs = visible_evs
+                                 if not answered and any(ev.kind in ("content", "tool_start", "tool_call") for ev in evs):
+                                     answered = True
+                                 if lp_channels is not None:
+@@ -1792,14 +2137,26 @@ class Service:
+                                         and parser.state == "reasoning" and not parser.buf and not detok.pending()):
+                                     wrap = looped = True
+                                     break
++                                if sense is not None:
++                                    _lp = getattr(t, "lp", None)
++                                    sense.note_token(_lp[0] if _lp else None, parser.state == "reasoning")
++                                    if (parser.state == "reasoning" and not parser.buf and not detok.pending()
++                                            and not buffered_calls):
++                                        if sense.flinch_due(len(seg)):
++                                            flinch = True
++                                            break
++                                        if sense.tick_due():
++                                            sense_wrap = True
++                                            break
+                                 if one_call and any(ev.kind == "tool_call" for ev in evs):
+                                     finish = "stop"         # no second call after a forced one
+                                     break
+                                 if budget and parser.state == "reasoning":
+                                     thought += 1
++                                    used_budget = max(thought, n) if calc_calls else thought
+                                     # only at a clean point: no held tag or split character; a pass the budget caps
+                                     # drains to its own DONE/BDONE and wraps after it (below)
+-                                    if thought >= budget and not over and not parser.buf and not detok.pending() \
++                                    if used_budget >= budget and not over and not parser.buf and not detok.pending() \
+                                             and not (capped and n - n_pass0 >= cap):
+                                         if capped or soft is None or max_new - n < 2 * WRAP_SOFT_MAX:
+                                             wrap = True
+@@ -1808,9 +2165,21 @@ class Service:
+                                         # tokens it still writes are kept, so the next pass extends what it holds
+                                         soft.set()
+                                         over = True
+-                                    elif over and thought >= budget + WRAP_SOFT_MAX and not parser.buf and not detok.pending():
++                                    elif over and used_budget >= budget + WRAP_SOFT_MAX and not parser.buf and not detok.pending():
+                                         wrap = True     # the engine did not stop soon enough: the answer keeps its room
+                                         break
++                                if calc_on and parser.state == "reasoning" and calc_calls < calc_max:
++                                    for ev in evs:
++                                        if ev.kind == "reasoning":
++                                            calc_buf += ev.text
++                                    if "</calc>" in calc_buf and not parser.buf and not detok.pending():
++                                        found_code = extract_calc_block(calc_buf)
++                                        if found_code is not None:
++                                            calc_code = found_code
++                                            calc_buf = ""
++                                            break
++                                elif calc_buf and parser.state != "reasoning":
++                                    calc_buf = ""
+                                 if live is not None:
+                                     live.state = "thinking" if (
+                                         parser.state == "reasoning"
+@@ -1882,7 +2251,8 @@ class Service:
+                                 with self.status_lock:
+                                     st["prompt_ms"] = prompt_ms0
+                         if drained and capped and not wrap and n - n_pass0 >= cap and n < max_new and not cancel.is_set():
+-                            if parser.state == "reasoning" and thought >= budget and not parser.buf and not detok.pending():
++                            used_budget = max(thought, n) if calc_calls else thought
++                            if parser.state == "reasoning" and used_budget >= budget and not parser.buf and not detok.pending():
+                                 wrap = True             # the budget's last token: close the thinking
+                             else:                       # a split tag or character, or the thinking ended on it
+                                 resumed = True
+@@ -1892,10 +2262,259 @@ class Service:
+                                 asked = not over
+                             else:                       # a split tag or character, or the thinking ended meanwhile
+                                 resumed = True
+-                        if not (wrap or opens or ended_thinking or resumed) or cancel.is_set():
++                        if not (wrap or opens or ended_thinking or resumed or calc_code is not None or native_calcs or sense_wrap or flinch) or cancel.is_set():
+                             break
+-                        # budget reached or turn ended in thinking: close it and continue; the next prompt extends this
+-                        # one, so the engine keeps its prefix
++                        if native_calcs:
++                            tool_blocks = []
++                            note_lines = []
++                            executed_items: list[tuple[str, str, str]] = []  # (cname, summary, calc_out)
++                            for plan in native_calcs:
++                                act = plan["action"]
++                                cname = plan["name"]
++                                summary = plan.get("summary") or cname
++                                pain_shape = f"{cname}|{summary}"[:160] if sense is not None else None
++                                pain_refusal = sense.pain_refusal(pain_shape) if pain_shape else None
++                                if pain_refusal is not None:
++                                    calc_out, calc_ms = pain_refusal, 0.0
++                                    print(f"[server] pain: refused repeated failed shape {pain_shape!r}", flush=True)
++                                elif calc_calls < tir_max:
++                                    if act == "tier0_calc" and cname == "tax_lookup":
++                                        t_lk = time.perf_counter()
++                                        calc_out = json.dumps(run_tax_lookup(plan["code"]), ensure_ascii=False)
++                                        calc_ms = (time.perf_counter() - t_lk) * 1000.0
++                                    elif act in ("tier0_calc", "tier1_calc"):
++                                        if calc_session is None:
++                                            ws_sock = None
++                                            if tir_ctx.tier1_authorized and self.tir_worker is not None:
++                                                try:
++                                                    self.tir_worker.ensure_ready()
++                                                    ws_sock = str(self.tir_worker.socket_path)
++                                                except Exception:
++                                                    ws_sock = None
++                                            calc_session = CalcSession(
++                                                prompt_text=tir_ctx.prompt_text or None,
++                                                worker_socket=ws_sock,
++                                                cwd=tir_ctx.cwd,
++                                            )
++                                        calc_out, calc_ms = calc_session.run(plan["code"])
++                                    elif act == "tier1_worker":
++                                        if not tir_ctx.tier1_authorized or self.tir_worker is None:
++                                            calc_out = "ERROR: Tier 1 TIR worker is not authorized or unavailable."
++                                            calc_ms = 0.0
++                                        else:
++                                            wparams = dict(plan["params"])
++                                            if plan["method"] in ("sandbox_patch", "sandbox_test", "sandbox_diff", "sandbox_shell"):
++                                                wparams["session_id"] = shadow_session_id
++                                                used_shadow = True
++                                            rpc_timeout = 18.0 if plan["method"] == "sandbox_shell" else (12.0 if plan["method"] == "sandbox_test" else 3.0)
++                                            calc_out, calc_ms = self.tir_worker.call(
++                                                plan["method"],
++                                                wparams,
++                                                timeout_s=rpc_timeout,
++                                            )
++                                    elif act == "tier1_fork":
++                                        calc_out, calc_ms = self._run_fork_think(
++                                            plan["tasks"],
++                                            max_tokens=int(plan.get("max_tokens") or 768),
++                                            tir_ctx=tir_ctx,
++                                            cancel=cancel,
++                                            parent_session=session,
++                                        )
++                                    elif act == "tier1_error":
++                                        calc_out, calc_ms = str(plan.get("error") or "ERROR: TIR error"), 0.0
++                                    else:
++                                        calc_out, calc_ms = "ERROR: unsupported TIR action", 0.0
++                                    calc_calls += 1
++                                    preview = calc_out.replace("\n", " ")[:90]
++                                    print(f"[server] native TIR #{calc_calls} ({cname}): {preview!r} ({calc_ms:.1f}ms)", flush=True)
++                                else:
++                                    calc_out = "ERROR: maximum TIR calls reached. Provide your final answer or hand off now."
++                                    calc_ms = 0.0
++                                    calc_limit_warned = True
++                                    print(f"[server] native TIR limit reached ({tir_max}), nudging completion", flush=True)
++                                executed_items.append((cname, summary, calc_out))
++                                if sense is not None and calc_out.startswith("ERROR:"):
++                                    sense.pain_register(pain_shape, calc_out)
++                                    tir_senses.note_event("tir_error", f"{cname}: {calc_out[:90]}")
++                                tool_blocks.append(format_inkling2_tool_result(cname, calc_out))
++                                tag = f"[{cname}]" if act == "tier0_calc" else f"[tir:{cname}]"
++                                note_lines.append(f"\n{tag} {summary} => {calc_out[:240]} ({calc_ms:.1f}ms)\n")
++
++                            # Automatic Live KV Rollback: if every TIR call in this speculative pass failed
++                            # AND the failed branch burned >=32 tokens, rewind prompt to before `seg` and
++                            # inject a compact 1-line tombstone so dead ends never rot the KV cache.
++                            all_failed = (
++                                bool(executed_items)
++                                and all(o.startswith("ERROR:") for _, _, o in executed_items)
++                                and all(cn not in ("sandbox_test", "sandbox_shell") for cn, _, _ in executed_items)
++                            )
++                            do_rollback = (
++                                self.tir_kv_rollback
++                                and tir_ctx.kv_rollback
++                                and not calc_limit_warned
++                                and kv_rollbacks < 4
++                                and all_failed
++                                and len(seg) >= 32
++                            )
++                            base_len = len(prompt.ids()) if isinstance(prompt, PromptText) else len(prompt)
++                            if do_rollback:
++                                kv_rollbacks += 1
++                                tir_senses.note_event("kv_rollback", f"{executed_items[0][0]} reclaimed {len(seg)} tok")
++                                tomb_blocks = [
++                                    format_inkling2_tool_result(
++                                        cn,
++                                        f"[KV-ROLLBACK] Previous attempt ({sm}) failed: {co[:220]}. "
++                                        f"Rewound {len(seg)} failed tokens; try a different approach.",
++                                    )
++                                    for cn, sm, co in executed_items
++                                ]
++                                extra = self.tok.encode("".join(tomb_blocks) + (sense.maybe_sense(self._sense_stats()) if sense is not None else ""), parse_special=True)
++                                ctx_limit = int(getattr(self.engine, "max_context", 0) or 0)
++                                if (ctx_limit > 0 and base_len + len(extra) + CTX_SLACK >= ctx_limit) or max_new - n < 16:
++                                    break
++                                n = max(0, n - len(seg))
++                                raw_ids.extend(extra)
++                                note_lines.append(
++                                    f"\n[tir:kv-rollback] reclaimed {len(seg)} failed tokens after "
++                                    f"{executed_items[0][0]} error (rollback #{kv_rollbacks})\n"
++                                )
++                                print(
++                                    f"[server] KV rollback #{kv_rollbacks}: reclaimed {len(seg)} tok after {executed_items[0][0]} error",
++                                    flush=True,
++                                )
++                                for line in note_lines:
++                                    yield "event", Event("reasoning", line)
++                                detok = Detokenizer(self.tok)
++                                parser = self.dialect.parser(thinking, parser_tools, stream_tools=True)
++                                tail = ""
++                                # Rewind: drop `seg` from the live KV sequence, keep only `prompt + tombstone`!
++                                prompt = prompt + extra
++                                reply_at = base_len if reply_at is None else reply_at
++                                sampling = {**(sampling or {}), REPLY_KEY: reply_at}
++                                tir_hops.append({
++                                    "seg": [],
++                                    "extra": list(extra),
++                                    "summary": f"rollback({executed_items[0][0]})",
++                                    "preview": executed_items[0][2].replace("\n", " ")[:140],
++                                    "tokens": len(extra),
++                                })
++                                continue
++
++                            sense_text = sense.maybe_sense(self._sense_stats()) if sense is not None else ""
++                            extra = self.tok.encode("".join(tool_blocks) + sense_text, parse_special=True)
++                            if sense_text:
++                                note_lines.append(sense_text)
++                            ctx_limit = int(getattr(self.engine, "max_context", 0) or 0)
++                            if (ctx_limit > 0 and base_len + len(seg) + len(extra) + CTX_SLACK >= ctx_limit) or max_new - n < 16:
++                                break
++                            raw_ids.extend(extra)
++                            for line in note_lines:
++                                yield "event", Event("reasoning", line)
++                            detok = Detokenizer(self.tok)
++                            parser = self.dialect.parser(thinking, parser_tools, stream_tools=True)
++                            tail = ""
++                            prompt = prompt + seg + extra
++                            reply_at = base_len if reply_at is None else reply_at
++                            sampling = {**(sampling or {}), REPLY_KEY: reply_at}
++                            hop_summary = "; ".join(f"{cn}:{sm[:45]}" for cn, sm, _ in executed_items)
++                            hop_preview = "; ".join(co.replace("\n", " ")[:140] for _, _, co in executed_items)
++                            tir_hops.append({
++                                "seg": list(seg),
++                                "extra": list(extra),
++                                "summary": hop_summary,
++                                "preview": hop_preview,
++                                "tokens": len(seg) + len(extra),
++                            })
++                            # In-KV Context Folding: on deep multi-hop TIR turns (>=4 hops), compress older hops
++                            # (keeping the 2 most recent hops verbatim) into a compact digest to save KV & prevent compaction.
++                            if (
++                                self.tir_kv_fold
++                                and tir_ctx.kv_rollback
++                                and not calc_limit_warned
++                                and kv_folds < 2
++                                and len(tir_hops) >= 4
++                            ):
++                                older = tir_hops[:-2]
++                                recent = tir_hops[-2:]
++                                older_toks = sum(h["tokens"] for h in older)
++                                if older_toks >= self.tir_kv_fold_trigger_tokens:
++                                    fold_lines = [
++                                        f"- Hop {idx + 1} ({h['summary']}): {h['preview']}"
++                                        for idx, h in enumerate(older)
++                                    ]
++                                    fold_body = (
++                                        f"[KV-FOLDED {len(older)} earlier TIR hops ({older_toks} tok -> compact digest); "
++                                        f"most recent 2 hops kept verbatim]\n" + "\n".join(fold_lines)
++                                    )
++                                    fold_extra = self.tok.encode(
++                                        format_inkling2_tool_result("tir_kv_fold", fold_body),
++                                        parse_special=True,
++                                    )
++                                    if len(fold_extra) + 32 < older_toks:
++                                        recent_toks: list[int] = []
++                                        for h in recent:
++                                            recent_toks.extend(h["seg"])
++                                            recent_toks.extend(h["extra"])
++                                        saved_toks = older_toks - len(fold_extra)
++                                        prompt = tir_base_prompt + fold_extra + recent_toks
++                                        tir_hops = [
++                                            {
++                                                "seg": [],
++                                                "extra": list(fold_extra),
++                                                "summary": f"folded({len(older)} hops)",
++                                                "preview": fold_body.replace("\n", " ")[:140],
++                                                "tokens": len(fold_extra),
++                                            }
++                                        ] + recent
++                                        kv_folds += 1
++                                        yield "event", Event(
++                                            "reasoning",
++                                            f"\n[tir:kv-fold] compressed {len(older)} older TIR hops ({older_toks} -> {len(fold_extra)} tok, saved {saved_toks} tok)\n",
++                                        )
++                                        print(
++                                            f"[server] KV fold #{kv_folds}: compressed {len(older)} older TIR hops ({older_toks} -> {len(fold_extra)} tok, saved {saved_toks} tok)",
++                                            flush=True,
++                                        )
++                            continue
++                        if flinch and not cancel.is_set():
++                            mean_lp = sense.lp_mean()
++                            flinch_txt = sense.flinch_text(len(seg))
++                            sense.note_flinch()
++                            extra = self.tok.encode(flinch_txt, parse_special=True)
++                            base_len = len(prompt.ids()) if isinstance(prompt, PromptText) else len(prompt)
++                            ctx_limit = int(getattr(self.engine, "max_context", 0) or 0)
++                            if (ctx_limit > 0 and base_len + len(extra) + CTX_SLACK >= ctx_limit) or max_new - n < 16:
++                                break
++                            n = max(0, n - len(seg))
++                            raw_ids.extend(extra)
++                            yield "event", Event("reasoning", flinch_txt)
++                            print(f"[server] FLINCH #{sense.flinches}: rewound {len(seg)} tok (mean lp {mean_lp:.2f})", flush=True)
++                            tir_senses.note_event("flinch", f"rewound {len(seg)} tok at mean lp {mean_lp:.2f}")
++                            detok = Detokenizer(self.tok)
++                            parser = self.dialect.parser(thinking, parser_tools, stream_tools=True)
++                            tail = ""
++                            prompt = prompt + extra
++                            reply_at = base_len if reply_at is None else reply_at
++                            sampling = {**(sampling or {}), REPLY_KEY: reply_at}
++                            continue
++                        if sense_wrap and not cancel.is_set():
++                            sense_text = sense.maybe_sense(self._sense_stats(), force=True)
++                            extra = self.tok.encode(sense_text, parse_special=True)
++                            if max_new - n - len(extra) < 1:
++                                break
++                            raw_ids.extend(extra)
++                            if sense_text:
++                                yield "event", Event("reasoning", sense_text)
++                            detok = Detokenizer(self.tok)
++                            parser = self.dialect.parser(thinking, parser_tools, stream_tools=True)
++                            tail = ""
++                            base_len = len(prompt.ids()) if isinstance(prompt, PromptText) else len(prompt)
++                            prompt = prompt + seg + extra
++                            reply_at = base_len if reply_at is None else reply_at
++                            sampling = {**(sampling or {}), REPLY_KEY: reply_at}
++                            continue
++                        # budget reached, mid-thought calc, or turn ended in thinking: inject tokens and continue;
++                        # the next prompt extends this one, so the engine keeps its prefix
+                         forced_here = bool(force) and (ended_thinking or wrap)
+                         close_n = 0
+                         if ended_thinking:
+@@ -1914,6 +2533,7 @@ class Service:
+                             print("[server] the model ended while thinking, closing it for an answer", flush=True)
+                         elif wrap:
+                             budget = None
++                            calc_limit_warned = True    # no more internal calc loops after thinking budget is spent
+                             close = self.dialect.reasoning_close if looped or asked else \
+                                 (self.dialect.reasoning_wrap_up or self.dialect.reasoning_close)
+                             def closing(text):
+@@ -1933,6 +2553,16 @@ class Service:
+                                 print(f"[server] thinking repeated one token {run_n} times, ending it", flush=True)
+                             else:
+                                 print(f"[server] thinking budget reached ({thought} tokens), wrapping up", flush=True)
++                        elif calc_code is not None:
++                            if calc_session is None:
++                                calc_session = CalcSession()
++                            calc_out, calc_ms = calc_session.run(calc_code)
++                            calc_calls += 1
++                            preview = calc_out.replace("\n", " ")[:90]
++                            print(f"[server] mid-thought calc #{calc_calls}: {preview!r} ({calc_ms:.0f}ms)", flush=True)
++                            extra = self.tok.encode(format_calc_result(calc_out), parse_special=True)
++                            if max_new - n - len(extra) < 1:
++                                break                   # no room for calc result: "length"
+                         elif resumed:
+                             extra = []
+                         else:
+@@ -1951,7 +2581,10 @@ class Service:
+                         for t in extra:
+                             n += 1
+                             raw_ids.append(t)
+-                            thinking_n += parser.state == "reasoning"
++                            if parser.state == "reasoning":
++                                thinking_n += 1
++                                if budget:
++                                    thought += 1
+                             state0 = parser.state
+                             evs = cut(parser.feed(detok.push(t)))
+                             if not answered and any(ev.kind in ("content", "tool_start", "tool_call") for ev in evs):
+@@ -2007,6 +2640,13 @@ class Service:
+                     finish = "disconnect"
+                     raise
+                 finally:
++                    if calc_session is not None:
++                        calc_session.close()
++                    if used_shadow and self.tir_worker is not None:
++                        try:
++                            self.tir_worker.call("shadow_cleanup", {"session_id": shadow_session_id}, timeout_s=2.0)
++                        except Exception:
++                            pass
+                     # settle status and history under the fifo, before the next request sets its own
+                     with self.status_lock:
+                         if st.get("busy"):
+diff --git a/src/program/serve/batch_round.cpp b/src/program/serve/batch_round.cpp
+index 7646d1bc9..583134232 100644
+--- a/src/program/serve/batch_round.cpp
++++ b/src/program/serve/batch_round.cpp
+@@ -63,7 +63,8 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
+     w.from_sfx = false;
+     w.match = 0;
+     if (sl.sfx && most >= 2) {   // a lookup proposal, as in the solo loop
+-        const int k = sl.sfx->propose(most - 1, sl.sbuf);
++        const int32_t hint_first = sl.n_dr > 0 ? sl.dr[0] : -1;
++        const int k = sl.sfx->propose(most - 1, sl.sbuf, hint_first);
+         w.match = sl.sfx->last_match();
+         if (k > 0 && (sl.n_dr == 0 || sl.sbuf[0] == sl.dr[0])) {
+             const basalt::spec::DraftPolicy::Pick pk = own > 0 ? bpolicy->choose(w.T, k, w.match)
+diff --git a/src/program/serve/session_engine.cpp b/src/program/serve/session_engine.cpp
+index e52aacb91..10720c7f4 100644
+--- a/src/program/serve/session_engine.cpp
++++ b/src/program/serve/session_engine.cpp
+@@ -13,11 +13,13 @@
+ #include "basalt/program/conv_cache.hpp"
+ #include "basalt/program/probe_rates.hpp"
+ #include "basalt/protocol.hpp"
++#include "basalt/spec/corpus_ngram.hpp"
+ #include "basalt/spec/draft_policy.hpp"
+ #include "basalt/vision/ffmpeg_api.hpp"
+ #include "basalt/vision/video.hpp"
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <iterator>
+ #include <limits>
+ #include <sstream>
+@@ -52,7 +54,23 @@ public:
+         // one policy for the solo windows and one for the batch windows, whose rounds cost differently
+         policy.emplace(session().max_window());
+         bpolicy.emplace(session().max_window());
+-        if (lookup_on()) sfx.emplace(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
++        if (const char* env_ng = std::getenv("BASALT_NGRAM_TABLE"); env_ng != nullptr && env_ng[0] != '\0') {
++            std::string nerr;
++            if (!corpus_ngram.open(env_ng, nerr)) {
++                basalt::log::warn("basalt serve", "corpus ngram table off: %s", nerr.c_str());
++            } else {
++                basalt::log::info("basalt serve",
++                                  "corpus ngram table: %s (%llu tokens, short=%llu, long=%llu, %.2f MiB mmap)",
++                                  env_ng, (unsigned long long) corpus_ngram.n_tokens(),
++                                  (unsigned long long) corpus_ngram.short_cap(),
++                                  (unsigned long long) corpus_ngram.long_cap(),
++                                  (double) corpus_ngram.mapped_bytes() / (1024.0 * 1024.0));
++            }
++        }
++        if (lookup_on()) {
++            sfx.emplace(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
++            if (corpus_ngram.is_open()) sfx->set_corpus(&corpus_ngram);
++        }
+         if (o.batch > 0) {
+             bs.resize((size_t) o.batch);
+             slot_sampling.resize((size_t) o.batch);
+@@ -684,6 +702,7 @@ public:
+     std::optional<basalt::spec::DraftPolicy> policy;
+     /// Prompt lookup (--suffix-draft) for a model whose sessions take copied drafts: the solo request's history.
+     bool lookup_on() const { return o.suffix_draft > 0 && sessions_[0]->copy_drafts(); }
++    basalt::spec::CorpusNgramTable corpus_ngram;
+     std::optional<basalt::spec::SuffixDrafter> sfx;
+     /// --draft-log FILE, opened once.
+     FILE* draft_log() {
+@@ -764,7 +783,8 @@ public:
+         if (!rt_.sfx || first_window || ppl != nullptr) return;
+         const int most = (int) std::min<int64_t>(max_window(), most_rows());
+         if (most < 2) return;
+-        const int k = rt_.sfx->propose(most - 1, sbuf_.data());
++        const int32_t hint_first = n_draft_ > 0 ? drafts_[0] : -1;
++        const int k = rt_.sfx->propose(most - 1, sbuf_.data(), hint_first);
+         sfx_match = rt_.sfx->last_match();
+         const bool allow_override = sfx_match >= basalt::spec::SuffixDrafter::LONG_ORDER && (n_draft_ == 0 || conf_[0] < 0.85f);
+         if (k <= 0 || (n_draft_ > 0 && sbuf_[0] != drafts_[0] && !allow_override)) return;
+@@ -960,9 +980,11 @@ private:
+     // a slot's prompt lookup history: the conversation, then the token its first window feeds
+     void slot_init(BSlot& sl) override {
+         if (!rt_.lookup_on()) return;
+-        if (!sl.sfx)
++        if (!sl.sfx) {
+             sl.sfx = std::make_unique<basalt::spec::SuffixDrafter>(std::max(1, runtime_.o.suffix_draft), 64,
+                                                                    (size_t) runtime_.o.max_context + 4096);
++            if (rt_.corpus_ngram.is_open()) sl.sfx->set_corpus(&rt_.corpus_ngram);
++        }
+         sl.sfx->sync(runtime_.live.data(), runtime_.live.size());
+         sl.sfx->append(x);
+     }
+diff --git a/src/spec/suffix_drafter.cpp b/src/spec/suffix_drafter.cpp
+index ff4e3e214..801aeeb44 100644
+--- a/src/spec/suffix_drafter.cpp
++++ b/src/spec/suffix_drafter.cpp
+@@ -31,6 +31,7 @@ void SuffixDrafter::reset() {
+     dirty_.clear();
+     used_[0] = used_[1] = 0;
+     last_match_ = 0;
++    last_from_corpus_ = false;
+ }
+ 
+ void SuffixDrafter::grow() {
+@@ -104,33 +105,72 @@ void SuffixDrafter::push(Slot* s, size_t end) {
+     if (s->n < WAYS) ++s->n;
+ }
+ 
+-int SuffixDrafter::propose(int max_k, int32_t* out) {
++int SuffixDrafter::propose(int max_k, int32_t* out, int32_t hint_first) {
+     last_match_ = 0;
++    last_from_corpus_ = false;
+     const size_t n = hist_.size();
+-    if (n < 4 || max_k <= 0) return 0;
++    if (n < 3 || max_k <= 0) return 0;
+     const size_t cur = n - 1;
+-    // The trigram slot holds only the newest repeats of a common trigram; the long slot keeps the repeats of the last
+-    // LONG_ORDER tokens, so an older source of a quoted stretch survives there. Longest match wins, the long slot's first.
+-    const Slot* slots[2] = {n >= (size_t) LONG_ORDER ? find_slot(long_, long_key_at(cur), false) : nullptr,
+-                            find_slot(table_, key_at(cur), false)};
+-    size_t best_end = 0;
+-    int best_len = 0;
+-    for (const Slot* s : slots) {
+-        if (s == nullptr) continue;
+-        for (int w = 0; w < s->n; ++w) {
+-            const size_t p = s->pos[w];
+-            if (p >= cur) continue;                         // the current suffix itself
+-            int len = 0;
+-            while (len < max_match_ && len <= (int) p && hist_[p - len] == hist_[cur - len]) ++len;
+-            if (len > best_len) { best_len = len; best_end = p; }   // most recent first, so ties keep the newer
++
++    int in_k = 0;
++    int in_match = 0;
++    bool in_hint_ok = false;
++
++    if (n >= 4) {
++        // The trigram slot holds only the newest repeats of a common trigram; the long slot keeps the repeats of the last
++        // LONG_ORDER tokens, so an older source of a quoted stretch survives there. Longest match wins, the long slot's first.
++        const Slot* slots[2] = {n >= (size_t) LONG_ORDER ? find_slot(long_, long_key_at(cur), false) : nullptr,
++                                find_slot(table_, key_at(cur), false)};
++        size_t best_end = 0;
++        int best_len = 0;
++        size_t hint_end = 0;
++        int hint_len = 0;
++        for (const Slot* s : slots) {
++            if (s == nullptr) continue;
++            for (int w = 0; w < s->n; ++w) {
++                const size_t p = s->pos[w];
++                if (p >= cur) continue;                         // the current suffix itself
++                int len = 0;
++                while (len < max_match_ && len <= (int) p && hist_[p - len] == hist_[cur - len]) ++len;
++                if (len > best_len) { best_len = len; best_end = p; }   // most recent first, so ties keep the newer
++                if (hint_first >= 0 && hist_[p + 1] == hint_first && len > hint_len) {
++                    hint_len = len;
++                    hint_end = p;
++                }
++            }
++        }
++        const bool use_hint = (hint_first >= 0 && hint_len >= min_match_);
++        const int chosen_len = use_hint ? hint_len : best_len;
++        const size_t chosen_end = use_hint ? hint_end : best_end;
++        if (chosen_len >= min_match_) {
++            in_match = chosen_len;
++            in_hint_ok = (hint_first < 0) || use_hint;
++            // The continuation may run into the current suffix (periodic text); reading history up to `cur` is valid.
++            for (size_t q = chosen_end + 1; q <= cur && in_k < max_k; ++q) out[in_k++] = hist_[q];
+         }
+     }
+-    if (best_len < min_match_) return 0;
+-    last_match_ = best_len;
+-    int k = 0;
+-    // The continuation may run into the current suffix (periodic text); reading history up to `cur` is valid.
+-    for (size_t q = best_end + 1; q <= cur && k < max_k; ++q) out[k++] = hist_[q];
+-    return k;
++
++    if (corpus_ != nullptr && corpus_->is_open()) {
++        std::vector<int32_t> cbuf((size_t) max_k);
++        int cmatch = 0;
++        const int corpus_min = (hint_first >= 0) ? std::max(min_match_, corpus_min_match_) : min_match_;
++        const int ck = corpus_->propose(hist_.data(), n, max_k, cbuf.data(), cmatch, hint_first, corpus_min, max_match_);
++        if (ck > 0) {
++            const bool take_corpus = (in_k == 0) || !in_hint_ok || (cmatch >= in_match + 2);
++            if (take_corpus) {
++                for (int i = 0; i < ck; ++i) out[i] = cbuf[(size_t) i];
++                last_match_ = cmatch;
++                last_from_corpus_ = true;
++                return ck;
++            }
++        }
++    }
++
++    if (in_k > 0) {
++        last_match_ = in_match;
++        return in_k;
++    }
++    return 0;
+ }
+ 
+ const SuffixDrafter::Slot* SuffixDrafter::find_slot_ro(const std::vector<Slot>& table, uint64_t key) const {
