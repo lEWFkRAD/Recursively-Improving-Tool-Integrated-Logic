@@ -16,10 +16,10 @@ import sys
 import time
 from pathlib import Path
 
-ALL_TASKS_JSON = Path("/home/jeffrey-watts/modesty-bench/swebench_lite_all.json")
-SYMPY_REPO = Path("/home/jeffrey-watts/modesty-bench/swebench/sympy")
-WORK_ROOT = Path("/home/jeffrey-watts/modesty-bench/swebench/work")
-MODESTY_BIN = Path("/home/jeffrey-watts/modesty/target/release/modesty")
+ALL_TASKS_JSON = Path.home() / "modesty-bench" / "swebench_lite_all.json"
+SYMPY_REPO = Path.home() / "modesty-bench" / "swebench" / "sympy"
+WORK_ROOT = Path.home() / "modesty-bench" / "swebench" / "work"
+MODESTY_BIN = Path(__file__).resolve().parent.parent / "target" / "release" / "modesty"
 
 DEFAULT_IDS = [
     "sympy__sympy-24909",
@@ -202,7 +202,7 @@ def evaluate_task(task: dict, timeout_s: int = 240) -> dict:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ids", default=",".join(DEFAULT_IDS))
-    ap.add_argument("--out-json", default="/home/jeffrey-watts/modesty/reports/bench_20261130_swebench_lite.json")
+    ap.add_argument("--out-json", default=str(Path(__file__).resolve().parent.parent / "reports" / "swebench_lite.json"))
     args = ap.parse_args()
 
     wanted = [x.strip() for x in args.ids.split(",") if x.strip()]

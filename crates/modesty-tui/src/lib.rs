@@ -200,13 +200,10 @@ pub async fn run_tui(
     let (ui_tx, mut ui_rx) = tokio::sync::mpsc::channel::<CtEvent>(128);
     std::thread::spawn(move || loop {
         if let Ok(ev) = event::read() {
-            match ev {
-                CtEvent::Key(_) | CtEvent::Mouse(_) | CtEvent::Resize(_, _) => {
-                    if ui_tx.blocking_send(ev).is_err() {
-                        break;
-                    }
-                }
-                _ => {}
+            if matches!(ev, CtEvent::Key(_) | CtEvent::Mouse(_) | CtEvent::Resize(_, _))
+                && ui_tx.blocking_send(ev).is_err()
+            {
+                break;
             }
         }
     });
@@ -720,11 +717,7 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
     } else {
         state.basalt.as_ref().map(|b| b.ctx).unwrap_or(0)
     };
-    let kv_pct = if kv_total > 0 {
-        (state.kv_used * 100 / kv_total) as u32
-    } else {
-        0
-    };
+    let kv_pct = (state.kv_used * 100).checked_div(kv_total).unwrap_or(0) as u32;
 
     let mut items: Vec<ListItem> = vec![
         ListItem::from(Line::from(vec![

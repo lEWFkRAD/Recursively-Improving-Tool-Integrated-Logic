@@ -136,8 +136,9 @@ impl McpStdioClient {
         self.stdin.write_all(line.as_bytes()).await?;
         self.stdin.flush().await?;
 
+        let mut buf = String::with_capacity(256);
         loop {
-            let mut buf = String::new();
+            buf.clear();
             let n = self.stdout.read_line(&mut buf).await?;
             if n == 0 {
                 return Err(anyhow!("plugin '{}' stdout closed", self.plugin_name));
@@ -339,7 +340,7 @@ impl McpHttpClient {
 // ---------------------------------------------------------------------------
 
 pub enum McpClient {
-    Stdio(McpStdioClient),
+    Stdio(Box<McpStdioClient>),
     Http(McpHttpClient),
 }
 
@@ -432,49 +433,81 @@ impl PluginRegistry {
     pub async fn start_all(&mut self, vault: &SecretVault) -> Vec<(String, Result<usize, String>)> {
         let mut results = Vec::new();
         let manifests = self.manifests.clone();
+        // Resolve secrets up front (fast, in-memory) and spawn enabled plugins concurrently
+        let mut join_set = tokio::task::JoinSet::new();
         for manifest in manifests {
             if !manifest.enabled {
                 results.push((manifest.name.clone(), Err("disabled".to_string())));
                 continue;
             }
-            let result = self.start_one(&manifest, vault).await;
-            results.push((manifest.name.clone(), result));
+            let prep = match manifest.transport {
+                PluginTransport::Stdio => vault
+                    .resolve_env_map(&manifest.env, &manifest.secret_scopes)
+                    .map(|env| (manifest.clone(), env))
+                    .map_err(|e| e.to_string()),
+                PluginTransport::Http => vault
+                    .resolve_env_map(&manifest.headers, &manifest.secret_scopes)
+                    .map(|hdrs| (manifest.clone(), hdrs))
+                    .map_err(|e| e.to_string()),
+            };
+            match prep {
+                Err(err) => results.push((manifest.name, Err(err))),
+                Ok((m, resolved)) => {
+                    join_set.spawn(async move {
+                        let name = m.name.clone();
+                        let res = Self::connect_one(&m, &resolved).await;
+                        (name, res)
+                    });
+                }
+            }
+        }
+        while let Some(joined) = join_set.join_next().await {
+            if let Ok((name, res)) = joined {
+                match res {
+                    Ok((client, tools)) => {
+                        let count = tools.len();
+                        self.tools.retain(|t| t.plugin != name);
+                        self.tools.extend(tools);
+                        self.clients.insert(name.clone(), client);
+                        results.push((name, Ok(count)));
+                    }
+                    Err(err) => results.push((name, Err(err))),
+                }
+            }
         }
         results
     }
 
-    async fn start_one(&mut self, manifest: &PluginManifest, vault: &SecretVault) -> Result<usize, String> {
-        let client = match manifest.transport {
+    async fn connect_one(
+        manifest: &PluginManifest,
+        resolved: &BTreeMap<String, String>,
+    ) -> Result<(McpClient, Vec<PluginToolDef>), String> {
+        let mut client = match manifest.transport {
             PluginTransport::Stdio => {
-                let resolved = vault
-                    .resolve_env_map(&manifest.env, &manifest.secret_scopes)
-                    .map_err(|e| e.to_string())?;
-                let client = McpStdioClient::spawn(manifest, &resolved)
+                let client = McpStdioClient::spawn(manifest, resolved)
                     .await
                     .map_err(|e| e.to_string())?;
-                McpClient::Stdio(client)
+                McpClient::Stdio(Box::new(client))
             }
             PluginTransport::Http => {
-                let url = manifest.url.clone().ok_or_else(|| "missing url for http plugin".to_string())?;
-                let resolved = vault
-                    .resolve_env_map(&manifest.headers, &manifest.secret_scopes)
-                    .map_err(|e| e.to_string())?;
-                McpClient::Http(McpHttpClient::new(manifest.name.clone(), url, resolved))
+                let url = manifest
+                    .url
+                    .clone()
+                    .ok_or_else(|| "missing url for http plugin".to_string())?;
+                McpClient::Http(McpHttpClient::new(manifest.name.clone(), url, resolved.clone()))
             }
         };
-
-        let mut client = client;
         client.initialize().await.map_err(|e| e.to_string())?;
         let tools = client.list_tools().await.map_err(|e| e.to_string())?;
-        let count = tools.len();
-        self.tools.retain(|t| t.plugin != manifest.name);
-        self.tools.extend(tools);
-        self.clients.insert(manifest.name.clone(), client);
-        Ok(count)
+        Ok((client, tools))
     }
 
     pub fn list_tools(&self) -> Vec<PluginToolDef> {
         self.tools.clone()
+    }
+
+    pub fn tool_count(&self) -> usize {
+        self.tools.len()
     }
 
     pub fn list_manifests(&self) -> Vec<PluginManifest> {

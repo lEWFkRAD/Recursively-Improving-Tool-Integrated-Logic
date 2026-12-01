@@ -3,13 +3,14 @@
 //! Basalt TIR v4 (`kernel_merge`), SSE streaming, TIR event parsing,
 //! SQLite+FTS5 session store, and after-effects / plugins / RSI orchestration.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
 use futures_util::StreamExt;
-use regex::Regex;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -20,8 +21,8 @@ use modesty_effects::{
     AuditLog, EffectDecision, EffectEngine, EffectOutcome, EffectPolicy, EffectRequest,
     PendingApproval,
 };
-use modesty_plugins::{PluginManifest, PluginRegistry};
-use modesty_rsi::{RsiScorecard, RsiStore, TirHopRecord, TurnTrace};
+use modesty_plugins::PluginRegistry;
+use modesty_rsi::{RsiStore, TirHopRecord, TurnTrace};
 use modesty_secrets::{SecretRedactor, SecretVault};
 
 pub mod personas;
@@ -74,7 +75,7 @@ Use native TIR tools (`fs_inspect`, `kb_recall`, `sys_probe`, `fork_think`, `pyt
 `sandbox_shell`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`) for reading, recall, and isolated verification — native TIR hops run inside a single GPU turn and cost zero outer tool rounds. \
 For large logs or datasets (>500 lines), multi-file inspections, or shell checks, batch related commands into ONE `sandbox_shell`, `exec`, or `python_calc` call instead of firing many separate tiny `grep`/`sed`/`cat` tool rounds. \
 Emit Modesty's outer after-effect tools (`edit_file`, `apply_verified_diff`, `write_file`, `exec`, `self_rebuild`) for real-world mutations or host shell execution. Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifying existing files to stay fast and token-efficient. \
-SELF-MODIFICATION: Your own harness source code is in `/home/jeffrey-watts/modesty` (read `/home/jeffrey-watts/modesty/SELF_MAP.md` first). \
+SELF-MODIFICATION: Your own harness source code lives in `~/modesty` (or `$MODESTY_REPO_DIR`; read `SELF_MAP.md` first). \
 When asked to modify your own UI, TUI, tools, gateways, or behavior, inspect the relevant files, apply your edits cleanly, and call `self_rebuild` — it runs syntax/type checks, `cargo test --offline`, `cargo build --release --offline`, creates a git checkpoint commit, and performs a health-checked service restart with automatic binary rollback if anything fails. Never weaken hard-deny safety patterns, secret redaction, or append-only audit triggers.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -267,6 +268,39 @@ impl Default for TirEventParser {
     }
 }
 
+fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    let nb = needle.as_bytes();
+    if nb.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(nb.len())
+        .any(|w| w.eq_ignore_ascii_case(nb))
+}
+
+fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    let pb = prefix.as_bytes();
+    haystack
+        .as_bytes()
+        .get(..pb.len())
+        .is_some_and(|w| w.eq_ignore_ascii_case(pb))
+}
+
+fn parse_u64_after_keyword<'a>(s: &'a str, kw: &str) -> Option<(u64, &'a str)> {
+    let pos = s.find(kw)?;
+    let rest = s[pos + kw.len()..].trim_start();
+    let end = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if end == 0 {
+        return None;
+    }
+    let val = rest[..end].parse::<u64>().ok()?;
+    Some((val, &rest[end..]))
+}
+
 impl TirEventParser {
     pub fn new() -> Self {
         Self {
@@ -276,12 +310,25 @@ impl TirEventParser {
     }
 
     pub fn feed_reasoning(&mut self, chunk: &str) -> Vec<StreamEvent> {
-        self.buf.push_str(chunk);
         let mut events = Vec::new();
-        while let Some(pos) = self.buf.find('\n') {
-            let line = self.buf[..pos].to_string();
-            self.buf.drain(..=pos);
-            self.process_line(&line, &mut events);
+        if self.buf.is_empty() && !chunk.contains('\n') {
+            self.buf.push_str(chunk);
+            return events;
+        }
+        let mut combined = std::mem::take(&mut self.buf);
+        combined.push_str(chunk);
+        let mut start = 0;
+        while let Some(rel) = combined[start..].find('\n') {
+            let line = &combined[start..start + rel];
+            self.process_line(line, &mut events);
+            start += rel + 1;
+        }
+        if start < combined.len() {
+            if start == 0 {
+                self.buf = combined;
+            } else {
+                self.buf.push_str(&combined[start..]);
+            }
         }
         events
     }
@@ -331,21 +378,44 @@ impl TirEventParser {
         trimmed.ends_with("ms)") && trimmed.rfind('(').is_some()
     }
 
-    fn parse_hop_block(line: &str) -> Option<StreamEvent> {
-        let hop_re = Regex::new(
-            r"^\[(?:tir:)?(?P<tool>[a-zA-Z0-9_\-]+)\]\s*(?P<summary>.+?)\s*=>\s*(?P<out>.+?)\s*\((?P<ms>[0-9.]+)\s*ms\)\s*$",
-        )
-        .ok()?;
-        let caps = hop_re.captures(line.trim())?;
-        let tool = caps.name("tool")?.as_str().to_string();
-        let summary = caps.name("summary")?.as_str().trim().to_string();
-        let out = caps.name("out")?.as_str().trim().to_string();
-        let ms: f64 = caps.name("ms")?.as_str().parse().unwrap_or(0.0);
-        let ok = !out.to_lowercase().contains("error:") && !out.to_lowercase().starts_with("fail");
+    /// Zero-regex parser for: `[tir:<tool>] <summary> => <out> (<ms>ms)` (or `[<tool>] ...`).
+    fn parse_hop_block(raw: &str) -> Option<StreamEvent> {
+        let line = raw.trim();
+        let after_open = line.strip_prefix('[')?;
+        let close = after_open.find(']')?;
+        let tag = &after_open[..close];
+        let tool = tag.strip_prefix("tir:").unwrap_or(tag);
+        if tool.is_empty()
+            || !tool
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return None;
+        }
+
+        let rest = after_open[close + 1..].trim();
+        let before_ms_close = rest.strip_suffix("ms)")?;
+        let lparen = before_ms_close.rfind('(')?;
+        let ms_str = before_ms_close[lparen + 1..].trim();
+        if ms_str.is_empty() || !ms_str.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            return None;
+        }
+        let ms: f64 = ms_str.parse().unwrap_or(0.0);
+
+        let body = before_ms_close[..lparen].trim();
+        let (summary_raw, out_raw) = body.split_once("=>")?;
+        let summary = summary_raw.trim();
+        let out = out_raw.trim();
+        if summary.is_empty() || out.is_empty() {
+            return None;
+        }
+
+        let ok = !contains_ignore_ascii_case(out, "error:")
+            && !starts_with_ignore_ascii_case(out, "fail");
         let preview: String = out.chars().take(200).collect();
         Some(StreamEvent::TirHop {
-            tool,
-            summary,
+            tool: tool.to_string(),
+            summary: summary.to_string(),
             output_preview: preview,
             latency_ms: ms,
             ok,
@@ -360,13 +430,16 @@ impl TirEventParser {
 
         // KV rollback: [tir:kv-rollback] reclaimed <N> failed tokens after <tool> error
         if let Some(rest) = line.strip_prefix("[tir:kv-rollback]") {
-            let re = Regex::new(r"reclaimed\s+(\d+)\s+failed\s+tokens\s+after\s+(.+?)\s+error").ok()?;
-            if let Some(caps) = re.captures(rest) {
-                let tokens: u64 = caps.get(1)?.as_str().parse().ok()?;
-                let tool = caps.get(2)?.as_str().trim().to_string();
+            let (tokens, after_num) = parse_u64_after_keyword(rest, "reclaimed")?;
+            let after_phrase = after_num.trim_start().strip_prefix("failed")?.trim_start();
+            let after_tokens = after_phrase.strip_prefix("tokens")?.trim_start();
+            let after_after = after_tokens.strip_prefix("after")?.trim_start();
+            let err_pos = after_after.rfind("error")?;
+            let tool = after_after[..err_pos].trim();
+            if !tool.is_empty() {
                 return Some(StreamEvent::KvRollback {
                     tokens_reclaimed: tokens,
-                    tool,
+                    tool: tool.to_string(),
                 });
             }
             return None;
@@ -374,20 +447,24 @@ impl TirEventParser {
 
         // KV fold: compressed <H> older TIR hops ... saved <N> tok
         if line.contains("compressed") && line.contains("saved") {
-            let h_re = Regex::new(r"compressed\s+(\d+)\s+older").ok()?;
-            let s_re = Regex::new(r"saved\s+(\d+)\s*tok").ok()?;
-            if let (Some(h), Some(s)) = (h_re.captures(line), s_re.captures(line)) {
-                let hops: u32 = h.get(1)?.as_str().parse().ok()?;
-                let saved: u64 = s.get(1)?.as_str().parse().ok()?;
-                return Some(StreamEvent::KvFold {
-                    hops_compressed: hops,
-                    tokens_saved: saved,
-                });
+            let (hops, after_h) = parse_u64_after_keyword(line, "compressed")?;
+            if after_h.trim_start().starts_with("older") {
+                let (saved, after_s) = parse_u64_after_keyword(after_h, "saved")?;
+                if after_s.trim_start().starts_with("tok") {
+                    return Some(StreamEvent::KvFold {
+                        hops_compressed: hops as u32,
+                        tokens_saved: saved,
+                    });
+                }
             }
             return None;
         }
 
-        Self::parse_hop_block(line)
+        if line.starts_with('[') {
+            Self::parse_hop_block(line)
+        } else {
+            None
+        }
     }
 }
 
@@ -446,6 +523,13 @@ impl SessionStore {
     }
 
     fn init_schema(conn: &Connection) -> Result<()> {
+        let _ = conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA cache_size = -8000;",
+        );
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
@@ -465,6 +549,8 @@ impl SessionStore {
                 created_at TEXT NOT NULL,
                 FOREIGN KEY(session_id) REFERENCES sessions(id)
             );
+            CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id, id);
+            CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions(updated_at DESC);
             CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
                 content,
                 content='messages',
@@ -482,56 +568,73 @@ impl SessionStore {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().await;
-        conn.execute(
+        let mut stmt = conn.prepare_cached(
             "INSERT INTO sessions(id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
-            params![id, title, now],
         )?;
+        stmt.execute(params![id, title, now])?;
         Ok(id)
     }
 
     pub async fn append_message(&self, session_id: &str, msg: &ChatMessage) -> Result<()> {
-        let conn = self.conn.lock().await;
-        conn.execute(
-            "INSERT INTO messages(session_id, role, content, reasoning_content, tool_call_id, name, tool_calls, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
+        let now = Utc::now().to_rfc3339();
+        let tool_calls_str = msg.tool_calls.as_ref().map(|v| v.to_string());
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction()?;
+        {
+            let mut ins = tx.prepare_cached(
+                "INSERT INTO messages(session_id, role, content, reasoning_content, tool_call_id, name, tool_calls, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            ins.execute(params![
                 session_id,
                 msg.role,
                 msg.content,
                 msg.reasoning_content,
                 msg.tool_call_id,
                 msg.name,
-                msg.tool_calls.as_ref().map(|v| v.to_string()),
-                Utc::now().to_rfc3339(),
-            ],
-        )?;
-        conn.execute(
-            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
-            params![Utc::now().to_rfc3339(), session_id],
-        )?;
-        // Auto-title session from the first user prompt
+                tool_calls_str,
+                now,
+            ])?;
+        }
+        {
+            let mut upd = tx.prepare_cached("UPDATE sessions SET updated_at = ?1 WHERE id = ?2")?;
+            upd.execute(params![now, session_id])?;
+        }
+        // Auto-title session from the first user prompt (single bounded allocation)
         if msg.role == "user" {
-            let cleaned: String = msg
-                .content
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(44)
-                .collect();
+            let mut cleaned = String::with_capacity(48);
+            let mut chars_taken = 0usize;
+            for word in msg.content.split_whitespace() {
+                if chars_taken >= 44 {
+                    break;
+                }
+                if !cleaned.is_empty() {
+                    cleaned.push(' ');
+                    chars_taken += 1;
+                }
+                for ch in word.chars() {
+                    if chars_taken >= 44 {
+                        break;
+                    }
+                    cleaned.push(ch);
+                    chars_taken += 1;
+                }
+            }
             if !cleaned.is_empty() {
-                let _ = conn.execute(
+                if let Ok(mut title_stmt) = tx.prepare_cached(
                     "UPDATE sessions SET title = ?1 WHERE id = ?2 AND (title = '' OR title = 'New session')",
-                    params![cleaned, session_id],
-                );
+                ) {
+                    let _ = title_stmt.execute(params![cleaned, session_id]);
+                }
             }
         }
+        tx.commit()?;
         Ok(())
     }
 
     pub async fn get_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>> {
         let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT role, content, reasoning_content, tool_call_id, name, tool_calls FROM messages
              WHERE session_id = ?1 ORDER BY id ASC",
         )?;
@@ -555,7 +658,7 @@ impl SessionStore {
 
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
         let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT s.id, s.title, s.updated_at, COUNT(m.id)
              FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
              GROUP BY s.id ORDER BY s.updated_at DESC",
@@ -577,7 +680,7 @@ impl SessionStore {
 
     pub async fn search(&self, query: &str) -> Result<Vec<SessionSummary>> {
         let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT DISTINCT s.id, s.title, s.updated_at, COUNT(m.id)
              FROM sessions s
              JOIN messages m ON m.session_id = s.id
@@ -684,9 +787,93 @@ pub struct TurnCompletion {
 // Basalt client
 // ---------------------------------------------------------------------------
 
+#[derive(Serialize)]
+struct StreamOptionsPayload {
+    include_usage: bool,
+}
+
+#[derive(Serialize)]
+struct ChatCompletionPayload<'a> {
+    model: &'a str,
+    messages: &'a [ChatMessage],
+    tools: &'a [Value],
+    stream: bool,
+    stream_options: StreamOptionsPayload,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_budget_tokens: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct SsePromptTokenDetails {
+    cached_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct SseCompletionTokenDetails {
+    reasoning_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct SseUsage {
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    cached_prompt_tokens: Option<u64>,
+    reasoning_tokens: Option<u64>,
+    prompt_tokens_details: Option<SsePromptTokenDetails>,
+    completion_tokens_details: Option<SseCompletionTokenDetails>,
+}
+
+#[derive(Deserialize)]
+struct SseFunctionDelta<'a> {
+    #[serde(borrow, default)]
+    name: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    arguments: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct SseToolCallDelta<'a> {
+    index: Option<usize>,
+    #[serde(borrow, default)]
+    id: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    function: Option<SseFunctionDelta<'a>>,
+}
+
+#[derive(Deserialize)]
+struct SseDelta<'a> {
+    #[serde(borrow, default)]
+    reasoning_content: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    reasoning: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    content: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    tool_calls: Option<Vec<SseToolCallDelta<'a>>>,
+}
+
+#[derive(Deserialize)]
+struct SseChoice<'a> {
+    #[serde(borrow, default)]
+    delta: Option<SseDelta<'a>>,
+}
+
+#[derive(Deserialize)]
+struct SseChunk<'a> {
+    #[serde(default)]
+    usage: Option<SseUsage>,
+    #[serde(borrow, default)]
+    choices: Option<Vec<SseChoice<'a>>>,
+}
+
 pub struct BasaltClient {
     config: ModestyConfig,
     http: reqwest::Client,
+    status_url: String,
+    chat_url: String,
+    status_cache: std::sync::Mutex<Option<(Instant, BasaltStatus)>>,
 }
 
 impl BasaltClient {
@@ -702,21 +889,40 @@ impl BasaltClient {
                 headers.insert(reqwest::header::AUTHORIZATION, v);
             }
         }
+        if let Ok(v) = reqwest::header::HeaderValue::from_str(&config.tir_mode) {
+            headers.insert("X-Basalt-TIR", v);
+        }
+        if let Ok(v) = reqwest::header::HeaderValue::from_str(&config.cwd) {
+            headers.insert("X-Basalt-Cwd", v);
+        }
         let http = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(10))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(4)
             .default_headers(headers)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let base = config.base_url.trim_end_matches('/');
         Self {
+            status_url: format!("{base}/status"),
+            chat_url: format!("{base}/chat/completions"),
             config: config.clone(),
             http,
+            status_cache: std::sync::Mutex::new(None),
         }
     }
 
     pub async fn fetch_status(&self) -> BasaltStatus {
-        let url = format!("{}/status", self.config.base_url.trim_end_matches('/'));
+        const STATUS_TTL: Duration = Duration::from_millis(1500);
+        if let Ok(guard) = self.status_cache.lock() {
+            if let Some((ts, ref cached)) = *guard {
+                if ts.elapsed() < STATUS_TTL {
+                    return cached.clone();
+                }
+            }
+        }
         let mut status = BasaltStatus::default();
-        match self.http.get(&url).send().await {
+        match self.http.get(&self.status_url).send().await {
             Ok(resp) if resp.status().is_success() => {
                 status.reachable = true;
                 if let Ok(v) = resp.json::<Value>().await {
@@ -752,6 +958,9 @@ impl BasaltClient {
                 status.reachable = false;
             }
         }
+        if let Ok(mut guard) = self.status_cache.lock() {
+            *guard = Some((Instant::now(), status.clone()));
+        }
         status
     }
 
@@ -761,36 +970,27 @@ impl BasaltClient {
         tools: &[Value],
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnCompletion> {
-        let url = format!("{}/chat/completions", self.config.base_url.trim_end_matches('/'));
-        let mut body = json!({
-            "model": self.config.model,
-            "messages": messages,
-            "tools": tools,
-            "stream": true,
-            "stream_options": {"include_usage": true},
-        });
-        if let Some(obj) = body.as_object_mut() {
-            if self.config.max_tokens > 0 {
-                obj.insert("max_tokens".to_string(), json!(self.config.max_tokens));
-            }
-            if self.config.reasoning_budget_tokens > 0 {
-                obj.insert(
-                    "reasoning_budget_tokens".to_string(),
-                    json!(self.config.reasoning_budget_tokens),
-                );
-            }
-        }
+        let payload = ChatCompletionPayload {
+            model: &self.config.model,
+            messages,
+            tools,
+            stream: true,
+            stream_options: StreamOptionsPayload {
+                include_usage: true,
+            },
+            max_tokens: (self.config.max_tokens > 0).then_some(self.config.max_tokens),
+            reasoning_budget_tokens: (self.config.reasoning_budget_tokens > 0)
+                .then_some(self.config.reasoning_budget_tokens),
+        };
 
-        let mut req = self.http.post(&url).json(&body);
-        req = req
-            .header("X-Basalt-TIR", &self.config.tir_mode)
-            .header("X-Basalt-Cwd", &self.config.cwd);
-        if let Some(token) = self.config.load_kernel_token() {
-            req = req.header("X-Basalt-Kernel-Token", token);
-        }
-
-        let t_start = std::time::Instant::now();
-        let resp = req.send().await.context("basalt request failed")?;
+        let t_start = Instant::now();
+        let resp = self
+            .http
+            .post(&self.chat_url)
+            .json(&payload)
+            .send()
+            .await
+            .context("basalt request failed")?;
         if !resp.status().is_success() {
             let msg = format!("basalt returned {}", resp.status());
             let _ = tx.send(StreamEvent::Error { message: msg.clone() });
@@ -812,102 +1012,127 @@ impl BasaltClient {
         let mut reasoning_tokens = 0u64;
         let mut tc_acc: std::collections::BTreeMap<usize, ToolCall> = std::collections::BTreeMap::new();
         let mut tc_last_progress: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
-        let mut line_buf = String::new();
+        let mut line_buf = String::with_capacity(4096);
 
         while let Some(chunk) = stream.next().await {
             let chunk = chunk?;
-            let text = String::from_utf8_lossy(&chunk);
-            line_buf.push_str(&text);
-            while let Some(pos) = line_buf.find('\n') {
-                let line = line_buf[..pos].to_string();
-                line_buf.drain(..=pos);
-                let line = line.trim();
-                if line.is_empty() || !line.starts_with("data:") {
+            match std::str::from_utf8(&chunk) {
+                Ok(s) => line_buf.push_str(s),
+                Err(_) => line_buf.push_str(&String::from_utf8_lossy(&chunk)),
+            }
+            let mut start = 0usize;
+            while let Some(rel) = line_buf[start..].find('\n') {
+                let raw_line = &line_buf[start..start + rel];
+                start += rel + 1;
+                let line = raw_line.trim();
+                let Some(rest) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let data = rest.trim();
+                if data.is_empty() || data == "[DONE]" {
                     continue;
                 }
-                let data = line.trim_start_matches("data:").trim();
-                if data == "[DONE]" {
-                    continue;
-                }
-                if let Ok(v) = serde_json::from_str::<Value>(data) {
-                    if let Some(u) = v.get("usage") {
-                        if let Some(pt) = u.get("prompt_tokens").and_then(|x| x.as_u64()) {
+                if let Ok(parsed) = serde_json::from_str::<SseChunk<'_>>(data) {
+                    if let Some(u) = parsed.usage {
+                        if let Some(pt) = u.prompt_tokens {
                             prompt_tokens = pt;
                         }
-                        if let Some(ct) = u.get("completion_tokens").and_then(|x| x.as_u64()) {
+                        if let Some(ct) = u.completion_tokens {
                             completion_tokens = ct;
                         }
                         if let Some(cached) = u
-                            .pointer("/prompt_tokens_details/cached_tokens")
-                            .or_else(|| u.get("cached_prompt_tokens"))
-                            .and_then(|x| x.as_u64())
+                            .prompt_tokens_details
+                            .and_then(|d| d.cached_tokens)
+                            .or(u.cached_prompt_tokens)
                         {
                             cached_prompt_tokens = cached;
                         }
                         if let Some(rtok) = u
-                            .pointer("/completion_tokens_details/reasoning_tokens")
-                            .or_else(|| u.get("reasoning_tokens"))
-                            .and_then(|x| x.as_u64())
+                            .completion_tokens_details
+                            .and_then(|d| d.reasoning_tokens)
+                            .or(u.reasoning_tokens)
                         {
                             reasoning_tokens = rtok;
                         }
                     }
-                    let delta = v.pointer("/choices/0/delta");
-                    if let Some(d) = delta {
-                        if let Some(r) = d
-                            .get("reasoning_content")
-                            .or_else(|| d.get("reasoning"))
-                            .and_then(|x| x.as_str())
-                        {
-                            reasoning.push_str(r);
-                            let _ = tx.send(StreamEvent::ReasoningDelta { text: r.to_string() });
-                            for ev in parser.feed_reasoning(r) {
-                                self.dispatch_parsed(ev, &tx, &mut tir_hops, &mut kv_rollbacks, &mut kv_tokens_reclaimed, &mut kv_folds, &mut kv_tokens_saved);
+                    if let Some(d) = parsed
+                        .choices
+                        .and_then(|mut c| if c.is_empty() { None } else { Some(c.swap_remove(0)) })
+                        .and_then(|c| c.delta)
+                    {
+                        if let Some(r) = d.reasoning_content.or(d.reasoning) {
+                            if !r.is_empty() {
+                                reasoning.push_str(&r);
+                                for ev in parser.feed_reasoning(&r) {
+                                    self.dispatch_parsed(
+                                        ev,
+                                        &tx,
+                                        &mut tir_hops,
+                                        &mut kv_rollbacks,
+                                        &mut kv_tokens_reclaimed,
+                                        &mut kv_folds,
+                                        &mut kv_tokens_saved,
+                                    );
+                                }
+                                let _ = tx.send(StreamEvent::ReasoningDelta {
+                                    text: r.into_owned(),
+                                });
                             }
                         }
-                        if let Some(c) = d.get("content").and_then(|x| x.as_str()) {
-                            content.push_str(c);
-                            let _ = tx.send(StreamEvent::ContentDelta { text: c.to_string() });
+                        if let Some(c) = d.content {
+                            if !c.is_empty() {
+                                content.push_str(&c);
+                                let _ = tx.send(StreamEvent::ContentDelta {
+                                    text: c.into_owned(),
+                                });
+                            }
                         }
-                        if let Some(arr) = d.get("tool_calls").and_then(|x| x.as_array()) {
-                            for (fallback_idx, item) in arr.iter().enumerate() {
-                                let idx = item.get("index").and_then(|x| x.as_u64()).map(|n| n as usize).unwrap_or(fallback_idx);
+                        if let Some(arr) = d.tool_calls {
+                            for (fallback_idx, item) in arr.into_iter().enumerate() {
+                                let idx = item.index.unwrap_or(fallback_idx);
                                 let entry = tc_acc.entry(idx).or_insert_with(|| ToolCall {
                                     id: String::new(),
                                     name: String::new(),
                                     arguments: String::new(),
                                 });
-                                if let Some(id) = item.get("id").and_then(|x| x.as_str()) {
+                                if let Some(id) = item.id {
                                     if !id.is_empty() {
-                                        entry.id = id.to_string();
+                                        entry.id = id.into_owned();
                                     }
                                 }
-                                if let Some(name) = item.pointer("/function/name").and_then(|x| x.as_str()) {
-                                    let was_empty = entry.name.is_empty();
-                                    entry.name.push_str(name);
-                                    if was_empty && !entry.name.is_empty() {
-                                        tc_last_progress.insert(idx, 0);
-                                        let _ = tx.send(StreamEvent::ToolCallProgress {
-                                            tool: entry.name.clone(),
-                                            bytes: 0,
-                                        });
+                                if let Some(func) = item.function {
+                                    if let Some(name) = func.name {
+                                        let was_empty = entry.name.is_empty();
+                                        entry.name.push_str(&name);
+                                        if was_empty && !entry.name.is_empty() {
+                                            tc_last_progress.insert(idx, 0);
+                                            let _ = tx.send(StreamEvent::ToolCallProgress {
+                                                tool: entry.name.clone(),
+                                                bytes: 0,
+                                            });
+                                        }
                                     }
-                                }
-                                if let Some(args) = item.pointer("/function/arguments").and_then(|x| x.as_str()) {
-                                    entry.arguments.push_str(args);
-                                    let last = *tc_last_progress.get(&idx).unwrap_or(&0);
-                                    if !entry.name.is_empty() && entry.arguments.len().saturating_sub(last) >= 256 {
-                                        tc_last_progress.insert(idx, entry.arguments.len());
-                                        let _ = tx.send(StreamEvent::ToolCallProgress {
-                                            tool: entry.name.clone(),
-                                            bytes: entry.arguments.len(),
-                                        });
+                                    if let Some(args) = func.arguments {
+                                        entry.arguments.push_str(&args);
+                                        let last = *tc_last_progress.get(&idx).unwrap_or(&0);
+                                        if !entry.name.is_empty()
+                                            && entry.arguments.len().saturating_sub(last) >= 256
+                                        {
+                                            tc_last_progress.insert(idx, entry.arguments.len());
+                                            let _ = tx.send(StreamEvent::ToolCallProgress {
+                                                tool: entry.name.clone(),
+                                                bytes: entry.arguments.len(),
+                                            });
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+            }
+            if start > 0 {
+                line_buf.drain(..start);
             }
         }
 
@@ -951,6 +1176,7 @@ impl BasaltClient {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn dispatch_parsed(
         &self,
         ev: StreamEvent,
@@ -1029,7 +1255,9 @@ pub struct HindsightClient {
 impl HindsightClient {
     pub fn new(config: &ModestyConfig) -> Self {
         let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(12))
+            .timeout(Duration::from_secs(12))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(2)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
@@ -1189,7 +1417,9 @@ pub struct ModestyRuntime {
     pub effects: Arc<EffectEngine>,
     pub rsi: Arc<RsiStore>,
     pub vault: Arc<RwLock<SecretVault>>,
+    pub redactor: Arc<std::sync::RwLock<SecretRedactor>>,
     pub plugins: Arc<Mutex<PluginRegistry>>,
+    vault_mtime: Mutex<Option<SystemTime>>,
 }
 
 impl ModestyRuntime {
@@ -1198,20 +1428,28 @@ impl ModestyRuntime {
         std::fs::create_dir_all(&data_dir)?;
         let store = SessionStore::open(&data_dir.join("sessions.db"))?;
         let audit = Arc::new(
-            AuditLog::open(&data_dir.join("audit.db"))
+            AuditLog::open(data_dir.join("audit.db"))
                 .unwrap_or_else(|_| AuditLog::in_memory().expect("audit in-memory")),
         );
         let redactor = Arc::new(std::sync::RwLock::new(vault.redactor()));
         let backup_root = Some(data_dir.join("backups"));
-        let effects = EffectEngine::new(config.policy.clone(), audit, redactor, backup_root);
+        let effects = EffectEngine::new(
+            config.policy.clone(),
+            audit,
+            redactor.clone(),
+            backup_root,
+        );
         if config.auto_approve {
             effects.set_auto_approve(true);
         }
-        let rsi = RsiStore::open(&data_dir.join("rsi.db"))
+        let rsi = RsiStore::open(data_dir.join("rsi.db"))
             .unwrap_or_else(|_| RsiStore::in_memory().expect("rsi in-memory"));
         let plugins = PluginRegistry::new();
         let initial_prompt = config.effective_system_prompt();
         let hindsight = HindsightClient::new(&config);
+        let initial_vault_mtime = std::fs::metadata(data_dir.join("vault.enc"))
+            .ok()
+            .and_then(|m| m.modified().ok());
         let runtime = Arc::new(Self {
             basalt: BasaltClient::new(&config),
             hindsight,
@@ -1221,9 +1459,30 @@ impl ModestyRuntime {
             effects: Arc::new(effects),
             rsi: Arc::new(rsi),
             vault: Arc::new(RwLock::new(vault)),
+            redactor,
             plugins: Arc::new(Mutex::new(plugins)),
+            vault_mtime: Mutex::new(initial_vault_mtime),
         });
         Ok(runtime)
+    }
+
+    pub fn scrub(&self, text: &str) -> String {
+        if let Ok(r) = self.redactor.read() {
+            r.scrub(text)
+        } else {
+            text.to_string()
+        }
+    }
+
+    pub async fn sync_redactor(&self) {
+        let fresh = self.vault.read().await.redactor();
+        if let Ok(mut guard) = self.redactor.write() {
+            *guard = fresh;
+        }
+        let mtime = std::fs::metadata(self.data_dir_path().join("vault.enc"))
+            .ok()
+            .and_then(|m| m.modified().ok());
+        *self.vault_mtime.lock().await = mtime;
     }
 
     pub fn data_dir_path(&self) -> PathBuf {
@@ -1283,7 +1542,7 @@ impl ModestyRuntime {
         sections.push(format!(
             "## Memory & Device Integrations\n\
              - Hindsight long-term memory is active on `{}` (bank `{}`): use Basalt native `kb_recall` or `hindsight_recall` / `hindsight_reflect` to look up past facts, and `hindsight_retain` or `memory_update` to save durable facts.\n\
-             - If `mcp__kindle-pages__*` tools are available, you can read, patch, and publish rich monochrome e-ink HTML pages and Art Studio images directly to Jeff's Kindle Scribe Live Page.",
+             - Any configured `mcp__*` plugin tools are exposed directly as outer tools.",
             self.hindsight.base_url, self.hindsight.bank
         ));
         sections.join("\n\n")
@@ -1298,189 +1557,212 @@ impl ModestyRuntime {
 
     pub async fn reload_vault_from_disk(&self) {
         let dir = ModestyConfig::expand_path(&self.config.data_dir);
+        let current_mtime = std::fs::metadata(dir.join("vault.enc"))
+            .ok()
+            .and_then(|m| m.modified().ok());
+        {
+            let cached = self.vault_mtime.lock().await;
+            if current_mtime.is_some() && *cached == current_mtime {
+                return;
+            }
+        }
         if let Ok(fresh) = SecretVault::open_or_create_auto(&dir, None) {
-            let mut guard = self.vault.write().await;
-            *guard = fresh;
+            let fresh_redactor = fresh.redactor();
+            {
+                let mut guard = self.vault.write().await;
+                *guard = fresh;
+            }
+            if let Ok(mut rg) = self.redactor.write() {
+                *rg = fresh_redactor;
+            }
+            *self.vault_mtime.lock().await = current_mtime;
         }
     }
 
-    pub fn builtin_tool_specs() -> Vec<Value> {
-        vec![
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "apply_verified_diff",
-                    "description": "Apply a unified diff (ideally from Basalt TIR sandbox_diff with VERIFIED PASS) to the real workspace.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "repo_dir": {"type": "string", "description": "Workspace repo directory"},
-                            "diff": {"type": "string", "description": "Unified diff text"},
-                            "verified_badge": {"type": "boolean", "description": "True only if verified by TIR sandbox_test"}
-                        },
-                        "required": ["repo_dir", "diff"]
-                    }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "write_file",
-                    "description": "Create or overwrite an entire file in the real workspace. For modifying existing files, prefer `edit_file`.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "path": {"type": "string"},
-                            "content": {"type": "string"}
-                        },
-                        "required": ["path", "content"]
-                    }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "edit_file",
-                    "description": "Surgical search-and-replace inside an existing file (replaces first exact occurrence of old_str with new_str). Much faster and more token-efficient than write_file.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "path": {"type": "string"},
-                            "old_str": {"type": "string", "description": "Exact existing snippet to replace"},
-                            "new_str": {"type": "string", "description": "Replacement text"}
-                        },
-                        "required": ["path", "old_str", "new_str"]
-                    }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "read_file",
-                    "description": "Read a file or line range (transparently accelerated in-GPU by Basalt TIR when inside the workspace).",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "path": {"type": "string"},
-                            "offset": {"type": "integer", "description": "1-based start line"},
-                            "limit": {"type": "integer", "description": "Max lines to read"}
-                        },
-                        "required": ["path"]
-                    }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "search_files",
-                    "description": "Search workspace files by regex pattern or filename glob (transparently accelerated in-GPU by Basalt TIR).",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "pattern": {"type": "string"},
-                            "path": {"type": "string"},
-                            "glob": {"type": "string"},
-                            "target": {"type": "string", "enum": ["content", "files"]},
-                            "ignore_case": {"type": "boolean"}
+    pub fn builtin_tool_specs_ref() -> &'static [Value] {
+        static SPECS: OnceLock<Vec<Value>> = OnceLock::new();
+        SPECS.get_or_init(|| {
+            vec![
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "apply_verified_diff",
+                        "description": "Apply a unified diff (ideally from Basalt TIR sandbox_diff with VERIFIED PASS) to the real workspace.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "repo_dir": {"type": "string", "description": "Workspace repo directory"},
+                                "diff": {"type": "string", "description": "Unified diff text"},
+                                "verified_badge": {"type": "boolean", "description": "True only if verified by TIR sandbox_test"}
+                            },
+                            "required": ["repo_dir", "diff"]
                         }
                     }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "terminal",
-                    "description": "Run a shell command in the workspace. Read-only commands (ls, find, cat, head, tail, rg, grep, git status/diff/log) are transparently intercepted in-GPU by Basalt TIR; mutating commands and tests run in the workspace.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "command": {"type": "string"},
-                            "workdir": {"type": "string"},
-                            "cwd": {"type": "string"},
-                            "timeout_secs": {"type": "integer"}
-                        },
-                        "required": ["command"]
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "description": "Create or overwrite an entire file in the real workspace. For modifying existing files, prefer `edit_file`.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string"},
+                                "content": {"type": "string"}
+                            },
+                            "required": ["path", "content"]
+                        }
                     }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "self_rebuild",
-                    "description": "Verify, test (node --check + cargo test --offline), compile release binary, commit git checkpoint, and optionally hot-reload Modesty's own harness (/home/jeffrey-watts/modesty) with automatic rollback if health check fails.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "commit_message": {"type": "string", "description": "Short git commit message describing the self-modification"},
-                            "restart": {"type": "boolean", "description": "Restart modesty.service after verified build (with auto-rollback on health failure)"},
-                            "ui_only": {"type": "boolean", "description": "Set true when only desktop/renderer/* files changed to skip Rust recompile"}
-                        },
-                        "required": ["commit_message"]
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "edit_file",
+                        "description": "Surgical search-and-replace inside an existing file (replaces first exact occurrence of old_str with new_str). Much faster and more token-efficient than write_file.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string"},
+                                "old_str": {"type": "string", "description": "Exact existing snippet to replace"},
+                                "new_str": {"type": "string", "description": "Replacement text"}
+                            },
+                            "required": ["path", "old_str", "new_str"]
+                        }
                     }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "memory_update",
-                    "description": "Update Modesty's durable local memory files (~/.modesty/MEMORY.md, USER.md, or SOUL.md). Use append for adding a new fact or replace to rewrite cleanly. Never write raw secrets or API keys.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "file": {"type": "string", "enum": ["MEMORY.md", "USER.md", "SOUL.md"]},
-                            "mode": {"type": "string", "enum": ["append", "replace"]},
-                            "content": {"type": "string", "description": "Text to append or full replacement content"}
-                        },
-                        "required": ["file", "mode", "content"]
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "read_file",
+                        "description": "Read a file or line range (transparently accelerated in-GPU by Basalt TIR when inside the workspace).",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string"},
+                                "offset": {"type": "integer", "description": "1-based start line"},
+                                "limit": {"type": "integer", "description": "Max lines to read"}
+                            },
+                            "required": ["path"]
+                        }
                     }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "hindsight_recall",
-                    "description": "Search long-term memories in Hindsight (shared across Hermes and Modesty).",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "query": {"type": "string"},
-                            "budget": {"type": "string", "enum": ["low", "mid", "high"]}
-                        },
-                        "required": ["query"]
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "search_files",
+                        "description": "Search workspace files by regex pattern or filename glob (transparently accelerated in-GPU by Basalt TIR).",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "pattern": {"type": "string"},
+                                "path": {"type": "string"},
+                                "glob": {"type": "string"},
+                                "target": {"type": "string", "enum": ["content", "files"]},
+                                "ignore_case": {"type": "boolean"}
+                            }
+                        }
                     }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "hindsight_retain",
-                    "description": "Store an important fact, decision, or preference into Hindsight long-term memory.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "content": {"type": "string"},
-                            "context": {"type": "string"}
-                        },
-                        "required": ["content"]
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "terminal",
+                        "description": "Run a shell command in the workspace. Read-only commands (ls, find, cat, head, tail, rg, grep, git status/diff/log) are transparently intercepted in-GPU by Basalt TIR; mutating commands and tests run in the workspace.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "command": {"type": "string"},
+                                "workdir": {"type": "string"},
+                                "cwd": {"type": "string"},
+                                "timeout_secs": {"type": "integer"}
+                            },
+                            "required": ["command"]
+                        }
                     }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "hindsight_reflect",
-                    "description": "Synthesize a reasoned answer from Hindsight long-term memories.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "query": {"type": "string"},
-                            "budget": {"type": "string", "enum": ["low", "mid", "high"]}
-                        },
-                        "required": ["query"]
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "self_rebuild",
+                        "description": "Verify, test (node --check + cargo test --offline), compile release binary, commit git checkpoint, and optionally hot-reload Modesty's own harness (~/modesty or $MODESTY_REPO_DIR) with automatic rollback if health check fails.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "commit_message": {"type": "string", "description": "Short git commit message describing the self-modification"},
+                                "restart": {"type": "boolean", "description": "Restart modesty.service after verified build (with auto-rollback on health failure)"},
+                                "ui_only": {"type": "boolean", "description": "Set true when only desktop/renderer/* files changed to skip Rust recompile"}
+                            },
+                            "required": ["commit_message"]
+                        }
                     }
-                }
-            }),
-        ]
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "memory_update",
+                        "description": "Update Modesty's durable local memory files (~/.modesty/MEMORY.md, USER.md, or SOUL.md). Use append for adding a new fact or replace to rewrite cleanly. Never write raw secrets or API keys.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "file": {"type": "string", "enum": ["MEMORY.md", "USER.md", "SOUL.md"]},
+                                "mode": {"type": "string", "enum": ["append", "replace"]},
+                                "content": {"type": "string", "description": "Text to append or full replacement content"}
+                            },
+                            "required": ["file", "mode", "content"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "hindsight_recall",
+                        "description": "Search long-term memories in Hindsight (shared across Hermes and Modesty).",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "query": {"type": "string"},
+                                "budget": {"type": "string", "enum": ["low", "mid", "high"]}
+                            },
+                            "required": ["query"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "hindsight_retain",
+                        "description": "Store an important fact, decision, or preference into Hindsight long-term memory.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "content": {"type": "string"},
+                                "context": {"type": "string"}
+                            },
+                            "required": ["content"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "hindsight_reflect",
+                        "description": "Synthesize a reasoned answer from Hindsight long-term memories.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "query": {"type": "string"},
+                                "budget": {"type": "string", "enum": ["low", "mid", "high"]}
+                            },
+                            "required": ["query"]
+                        }
+                    }
+                }),
+            ]
+        })
+    }
+
+    pub fn builtin_tool_specs() -> Vec<Value> {
+        Self::builtin_tool_specs_ref().to_vec()
     }
 
     pub async fn all_tool_specs(&self) -> Vec<Value> {
@@ -1488,6 +1770,20 @@ impl ModestyRuntime {
         let plugins = self.plugins.lock().await;
         specs.extend(plugins.openai_tool_specs());
         specs
+    }
+
+    async fn all_tool_specs_cow(&self) -> Cow<'static, [Value]> {
+        let plugin_specs = {
+            let plugins = self.plugins.lock().await;
+            plugins.openai_tool_specs()
+        };
+        if plugin_specs.is_empty() {
+            Cow::Borrowed(Self::builtin_tool_specs_ref())
+        } else {
+            let mut specs = Self::builtin_tool_specs_ref().to_vec();
+            specs.extend(plugin_specs);
+            Cow::Owned(specs)
+        }
     }
 
     fn tool_call_to_effect(&self, tc: &ToolCall) -> EffectRequest {
@@ -1591,10 +1887,9 @@ impl ModestyRuntime {
     ) -> EffectOutcome {
         if let EffectRequest::PluginTool { plugin, tool, args } = req {
             let mut reg = self.plugins.lock().await;
-            let redactor = self.vault.read().await.redactor();
             match reg.call_tool(plugin, tool, args.clone()).await {
                 Ok(out) => {
-                    let scrubbed = redactor.scrub(&out);
+                    let scrubbed = self.scrub(&out);
                     return EffectOutcome {
                         ok: true,
                         status: "ok".to_string(),
@@ -1606,7 +1901,7 @@ impl ModestyRuntime {
                     return EffectOutcome {
                         ok: false,
                         status: "error".to_string(),
-                        output: redactor.scrub(&e.to_string()),
+                        output: self.scrub(&e.to_string()),
                         audit_id: Uuid::new_v4().to_string(),
                     };
                 }
@@ -1669,10 +1964,23 @@ impl ModestyRuntime {
         force_auto: bool,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
-        let tools = self.all_tool_specs().await;
+        let tools = self.all_tool_specs_cow().await;
         // Freeze the system prompt once per user turn so mid-turn file/memory edits
         // never mutate the prefix and invalidate Basalt's GPU KV prefix cache.
         let frozen_sys_prompt = self.compose_system_prompt().await;
+        let mut history = self.sessions.get_messages(session_id).await?;
+        fold_completed_turns_history(&mut history);
+        let mut messages = Vec::with_capacity(history.len() + 16);
+        messages.push(ChatMessage {
+            role: "system".to_string(),
+            content: frozen_sys_prompt,
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+        });
+        messages.extend(history);
+
         let mut all_tir_hops: Vec<TirHopRecord> = Vec::new();
         let mut total_prompt_tokens = 0u64;
         let mut total_completion_tokens = 0u64;
@@ -1693,17 +2001,7 @@ impl ModestyRuntime {
         let mut pending_tir_nudge: Option<String> = None;
 
         for round in 0..max_rounds {
-            let mut messages = vec![ChatMessage {
-                role: "system".to_string(),
-                content: frozen_sys_prompt.clone(),
-                reasoning_content: None,
-                tool_call_id: None,
-                name: None,
-                tool_calls: None,
-            }];
-            let mut history = self.sessions.get_messages(session_id).await?;
-            fold_completed_turns_history(&mut history);
-            messages.extend(history);
+            let base_len = messages.len();
             if let Some(nudge) = pending_tir_nudge.take() {
                 messages.push(ChatMessage {
                     role: "user".to_string(),
@@ -1726,6 +2024,9 @@ impl ModestyRuntime {
             }
 
             let completion = self.basalt.stream_chat(&messages, &tools, tx.clone()).await?;
+            // Strip any ephemeral per-round harness nudge before appending persistent turn messages
+            messages.truncate(base_len);
+
             total_prompt_tokens += completion.prompt_tokens;
             total_completion_tokens += completion.completion_tokens;
             total_cached_prompt_tokens += completion.cached_prompt_tokens;
@@ -1734,7 +2035,7 @@ impl ModestyRuntime {
             total_kv_reclaimed += completion.kv_tokens_reclaimed;
             total_kv_folds += completion.kv_folds;
             total_kv_saved += completion.kv_tokens_saved;
-            all_tir_hops.extend(completion.tir_hops.clone());
+            all_tir_hops.extend(completion.tir_hops.iter().cloned());
             if completion.decode_tok_s > 0.0 {
                 last_decode_tok_s = completion.decode_tok_s;
             }
@@ -1759,6 +2060,7 @@ impl ModestyRuntime {
                 },
             };
             self.sessions.append_message(session_id, &assistant).await?;
+            messages.push(assistant);
 
             if completion.tool_calls.is_empty() {
                 let hit_tir_cap = completion.reasoning.contains("maximum TIR calls reached")
@@ -1796,9 +2098,7 @@ impl ModestyRuntime {
                 },
             }
 
-            let futs = completion.tool_calls.iter().map(|tc| {
-                let tc = tc.clone();
-                let sid = session_id.to_string();
+            let futs = completion.tool_calls.into_iter().map(|tc| {
                 async move {
                     if let Some(outcome) = self.try_execute_memory_tool(&tc).await {
                         return ToolExecResult::Executed {
@@ -1814,7 +2114,9 @@ impl ModestyRuntime {
                     };
                     match decision {
                         EffectDecision::Auto => {
-                            let outcome = self.execute_effect_with_plugins(&sid, &eff, "auto").await;
+                            let outcome = self
+                                .execute_effect_with_plugins(session_id, &eff, "auto")
+                                .await;
                             let verified_diff = matches!(
                                 eff,
                                 EffectRequest::ApplyVerifiedDiff { verified_badge: true, .. }
@@ -1827,7 +2129,7 @@ impl ModestyRuntime {
                         }
                         EffectDecision::Confirm => {
                             let approval = self.effects.queue_approval_for_tool(
-                                &sid,
+                                session_id,
                                 eff,
                                 Some(tc.id.clone()),
                                 Some(tc.name.clone()),
@@ -1836,7 +2138,7 @@ impl ModestyRuntime {
                         }
                         EffectDecision::Deny => {
                             let outcome = self.effects.record_denied(
-                                &sid,
+                                session_id,
                                 &eff,
                                 "denied by Modesty effect policy",
                             );
@@ -1872,6 +2174,7 @@ impl ModestyRuntime {
                             tool_calls: None,
                         };
                         self.sessions.append_message(session_id, &tool_msg).await?;
+                        messages.push(tool_msg);
                     }
                     ToolExecResult::Denied { tc, outcome } => {
                         let _ = tx.send(StreamEvent::ToolExecuted {
@@ -1887,6 +2190,7 @@ impl ModestyRuntime {
                             tool_calls: None,
                         };
                         self.sessions.append_message(session_id, &tool_msg).await?;
+                        messages.push(tool_msg);
                     }
                     ToolExecResult::Pending { approval } => {
                         let _ = tx.send(StreamEvent::ToolCallPending { approval });
@@ -1906,17 +2210,6 @@ impl ModestyRuntime {
         // Guaranteed final summary turn if we reached max_tool_rounds right after a tool call
         // so the user never sees a silent mid-task stop.
         if hit_round_cap {
-            let mut messages = vec![ChatMessage {
-                role: "system".to_string(),
-                content: frozen_sys_prompt,
-                reasoning_content: None,
-                tool_call_id: None,
-                name: None,
-                tool_calls: None,
-            }];
-            let mut history = self.sessions.get_messages(session_id).await?;
-            fold_completed_turns_history(&mut history);
-            messages.extend(history);
             messages.push(ChatMessage {
                 role: "user".to_string(),
                 content: format!(
@@ -1954,7 +2247,6 @@ impl ModestyRuntime {
             }
         }
 
-        let redactor = self.vault.read().await.redactor();
         let mut trace = TurnTrace {
             id: Uuid::new_v4().to_string(),
             ts: Utc::now().to_rfc3339(),
@@ -1979,15 +2271,20 @@ impl ModestyRuntime {
         };
         trace.anomaly_tags = modesty_rsi::classify_anomalies(&trace);
 
-        self.rsi.record_turn(&trace, &redactor)?;
+        let redactor_snap = self
+            .redactor
+            .read()
+            .map(|r| r.clone())
+            .unwrap_or_else(|_| SecretRedactor::default_patterns());
+        self.rsi.record_turn(&trace, &redactor_snap)?;
         // Non-blocking async retain of completed turn to Hindsight (scrubbed of secrets).
         if self.hindsight.auto_retain
             && !final_content.trim().is_empty()
             && prompt_label != "[continued after approval]"
             && prompt_label.len() >= 8
         {
-            let scrubbed_user = redactor.scrub(prompt_label);
-            let scrubbed_asst = redactor.scrub(&final_content);
+            let scrubbed_user = redactor_snap.scrub(prompt_label);
+            let scrubbed_asst = redactor_snap.scrub(&final_content);
             let clipped_user: String = scrubbed_user.chars().take(1200).collect();
             let clipped_asst: String = scrubbed_asst.chars().take(1800).collect();
             let summary = format!("User: {clipped_user}\nModesty: {clipped_asst}");
@@ -2004,8 +2301,19 @@ impl ModestyRuntime {
     }
 
     async fn try_execute_memory_tool(&self, tc: &ToolCall) -> Option<EffectOutcome> {
+        // Fast bail-out for non-memory tools without parsing JSON arguments twice
+        if !matches!(
+            tc.name.as_str(),
+            "read_file"
+                | "search_files"
+                | "memory_update"
+                | "hindsight_recall"
+                | "hindsight_retain"
+                | "hindsight_reflect"
+        ) {
+            return None;
+        }
         let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
-        let redactor = self.vault.read().await.redactor();
         match tc.name.as_str() {
             "read_file" => {
                 let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
@@ -2016,19 +2324,23 @@ impl ModestyRuntime {
                 };
                 let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
                 let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(200).clamp(1, 500) as usize;
-                match std::fs::read_to_string(&full_path) {
+                let read_res = tokio::task::spawn_blocking(move || std::fs::read_to_string(&full_path))
+                    .await
+                    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+                match read_res {
                     Ok(content) => {
-                        let lines: Vec<String> = content
-                            .lines()
-                            .enumerate()
-                            .skip(offset - 1)
-                            .take(limit)
-                            .map(|(i, l)| format!("{:>4}| {}", i + 1, l))
-                            .collect();
+                        let mut out_buf = String::new();
+                        for (i, l) in content.lines().enumerate().skip(offset - 1).take(limit) {
+                            if !out_buf.is_empty() {
+                                out_buf.push('\n');
+                            }
+                            use std::fmt::Write;
+                            let _ = write!(&mut out_buf, "{:>4}| {}", i + 1, l);
+                        }
                         Some(EffectOutcome {
                             ok: true,
                             status: "ok".to_string(),
-                            output: redactor.scrub(&lines.join("\n")),
+                            output: self.scrub(&out_buf),
                             audit_id: Uuid::new_v4().to_string(),
                         })
                     }
@@ -2052,13 +2364,14 @@ impl ModestyRuntime {
                 let glob_arg = args.get("glob").and_then(|v| v.as_str());
                 let out = if target == "files" || (pattern.is_empty() && glob_arg.is_some()) {
                     let g = glob_arg.unwrap_or(if pattern.is_empty() { "*" } else { pattern });
-                    std::process::Command::new("find")
+                    tokio::process::Command::new("find")
                         .arg(&full_path)
                         .arg("-maxdepth").arg("5")
                         .arg("-name").arg(g)
                         .output()
+                        .await
                 } else {
-                    let mut cmd = std::process::Command::new("grep");
+                    let mut cmd = tokio::process::Command::new("grep");
                     cmd.arg("-rn");
                     if args.get("ignore_case").and_then(|v| v.as_bool()).unwrap_or(false) {
                         cmd.arg("-i");
@@ -2066,7 +2379,7 @@ impl ModestyRuntime {
                     if let Some(g) = glob_arg {
                         cmd.arg(format!("--include={}", g));
                     }
-                    cmd.arg(pattern).arg(&full_path).output()
+                    cmd.arg(pattern).arg(&full_path).output().await
                 };
                 match out {
                     Ok(o) => {
@@ -2075,7 +2388,7 @@ impl ModestyRuntime {
                         Some(EffectOutcome {
                             ok: true,
                             status: "ok".to_string(),
-                            output: redactor.scrub(&clipped),
+                            output: self.scrub(&clipped),
                             audit_id: Uuid::new_v4().to_string(),
                         })
                     }
@@ -2091,7 +2404,7 @@ impl ModestyRuntime {
                 let file = args.get("file").and_then(|v| v.as_str()).unwrap_or("MEMORY.md");
                 let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("append");
                 let raw_content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                let clean = redactor.scrub(raw_content);
+                let clean = self.scrub(raw_content);
                 let next_body = if mode == "replace" {
                     clean
                 } else {
@@ -2124,7 +2437,7 @@ impl ModestyRuntime {
                     Ok(out) => Some(EffectOutcome {
                         ok: true,
                         status: "ok".to_string(),
-                        output: redactor.scrub(&out),
+                        output: self.scrub(&out),
                         audit_id: Uuid::new_v4().to_string(),
                     }),
                     Err(e) => Some(EffectOutcome {
@@ -2138,7 +2451,7 @@ impl ModestyRuntime {
             "hindsight_retain" => {
                 let raw = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
                 let ctx = args.get("context").and_then(|v| v.as_str());
-                let clean = redactor.scrub(raw);
+                let clean = self.scrub(raw);
                 match self.hindsight.retain(&clean, ctx, None).await {
                     Ok(out) => Some(EffectOutcome {
                         ok: true,
@@ -2161,7 +2474,7 @@ impl ModestyRuntime {
                     Ok(out) => Some(EffectOutcome {
                         ok: true,
                         status: "ok".to_string(),
-                        output: redactor.scrub(&out),
+                        output: self.scrub(&out),
                         audit_id: Uuid::new_v4().to_string(),
                     }),
                     Err(e) => Some(EffectOutcome {

@@ -5,7 +5,6 @@ use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -198,9 +197,14 @@ impl EffectPolicy {
             }
             EffectRequest::WriteFile { .. } | EffectRequest::EditFile { .. } => self.write_file,
             EffectRequest::ExecCommand { command, .. } => {
-                let lower = command.to_lowercase();
+                let cmd_bytes = command.as_bytes();
                 for pat in &self.deny_command_patterns {
-                    if lower.contains(&pat.to_lowercase()) {
+                    let pb = pat.as_bytes();
+                    if !pb.is_empty()
+                        && cmd_bytes
+                            .windows(pb.len())
+                            .any(|w| w.eq_ignore_ascii_case(pb))
+                    {
                         return EffectDecision::Deny;
                     }
                 }
@@ -261,6 +265,13 @@ pub struct AuditLog {
 
 impl AuditLog {
     fn init(conn: Connection) -> Result<Self> {
+        let _ = conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA cache_size = -4000;",
+        );
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS audit_log (
                 id TEXT PRIMARY KEY,
@@ -272,6 +283,7 @@ impl AuditLog {
                 ok INTEGER NOT NULL,
                 output_preview TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts DESC, id DESC);
             CREATE TRIGGER IF NOT EXISTS audit_log_no_update
             BEFORE UPDATE ON audit_log
             BEGIN
@@ -300,26 +312,26 @@ impl AuditLog {
 
     pub fn record(&self, rec: &AuditRecord) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute(
+        let mut stmt = conn.prepare_cached(
             "INSERT INTO audit_log (id, ts, session_id, kind, summary, decision, ok, output_preview)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                rec.id,
-                rec.ts,
-                rec.session_id,
-                rec.kind,
-                rec.summary,
-                rec.decision,
-                rec.ok as i64,
-                rec.output_preview
-            ],
         )?;
+        stmt.execute(params![
+            rec.id,
+            rec.ts,
+            rec.session_id,
+            rec.kind,
+            rec.summary,
+            rec.decision,
+            rec.ok as i64,
+            rec.output_preview
+        ])?;
         Ok(())
     }
 
     pub fn recent(&self, limit: usize) -> Result<Vec<AuditRecord>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, ts, session_id, kind, summary, decision, ok, output_preview
              FROM audit_log ORDER BY ts DESC, id DESC LIMIT ?1",
         )?;
@@ -354,7 +366,6 @@ struct Hunk {
 
 struct FileDiff {
     path: PathBuf,
-    is_new: bool,
     is_deleted: bool,
     hunks: Vec<Hunk>,
 }
@@ -398,7 +409,6 @@ fn parse_diff(diff: &str) -> Result<Vec<FileDiff>> {
             }
             cur = Some(FileDiff {
                 path: PathBuf::new(),
-                is_new: false,
                 is_deleted: false,
                 hunks: Vec::new(),
             });
@@ -434,7 +444,7 @@ fn parse_diff(diff: &str) -> Result<Vec<FileDiff>> {
             }
         }
     }
-    if let Some(mut f) = cur.take() {
+    if let Some(f) = cur.take() {
         // For new files, --- is /dev/null and path comes from +++; already set.
         // For deleted files, path comes from --- line.
         if f.is_deleted && f.path.as_os_str().is_empty() {
@@ -528,11 +538,9 @@ fn apply_hunks_to_content(original: &str, hunks: &[Hunk]) -> Result<String> {
                 if idx < lines.len() {
                     idx += 1;
                 }
-            } else if body_line.starts_with(' ') || body_line.is_empty() {
-                if idx < lines.len() {
-                    new_lines.push(lines[idx].clone());
-                    idx += 1;
-                }
+            } else if (body_line.starts_with(' ') || body_line.is_empty()) && idx < lines.len() {
+                new_lines.push(lines[idx].clone());
+                idx += 1;
             }
         }
         // splice: replace from target region
@@ -567,7 +575,6 @@ pub fn apply_unified_diff(
         path: PathBuf,
         original: Option<String>,
         new_content: String,
-        is_new: bool,
     }
     let mut planned: Vec<Planned> = Vec::new();
     for f in &files {
@@ -577,13 +584,11 @@ pub fn apply_unified_diff(
         } else {
             None
         };
-        let is_new = original.is_none();
         let new_content = apply_hunks_to_content(original.as_deref().unwrap_or(""), &f.hunks)?;
         planned.push(Planned {
             path: full,
             original,
             new_content,
-            is_new,
         });
     }
 
@@ -728,13 +733,13 @@ impl EffectEngine {
         self.pending.lock().unwrap().clone()
     }
 
+    pub fn pending_count(&self) -> usize {
+        self.pending.lock().unwrap().len()
+    }
+
     pub fn take_pending(&self, id: &str) -> Option<PendingApproval> {
         let mut g = self.pending.lock().unwrap();
-        if let Some(pos) = g.iter().position(|p| p.id == id) {
-            Some(g.remove(pos))
-        } else {
-            None
-        }
+        g.iter().position(|p| p.id == id).map(|pos| g.remove(pos))
     }
 
     fn redact(&self, s: &str) -> String {
@@ -745,9 +750,16 @@ impl EffectEngine {
         }
     }
 
-    fn audit(&self, session_id: &str, req: &EffectRequest, decision: &str, ok: bool, output: &str) -> String {
+    fn audit_redacted(
+        &self,
+        session_id: &str,
+        req: &EffectRequest,
+        decision: &str,
+        ok: bool,
+        redacted_output: &str,
+    ) -> String {
         let id = Uuid::new_v4().to_string();
-        let preview: String = output.chars().take(500).collect();
+        let preview: String = redacted_output.chars().take(500).collect();
         let rec = AuditRecord {
             id: id.clone(),
             ts: Utc::now().to_rfc3339(),
@@ -756,7 +768,7 @@ impl EffectEngine {
             summary: self.redact(&req.summary()),
             decision: decision.to_string(),
             ok,
-            output_preview: self.redact(&preview),
+            output_preview: preview,
         };
         let _ = self.audit.record(&rec);
         id
@@ -773,11 +785,12 @@ impl EffectEngine {
             Ok(out) => (true, out),
             Err(e) => (false, e.to_string()),
         };
-        let audit_id = self.audit(session_id, req, decision_label, ok, &output);
+        let scrubbed = self.redact(&output);
+        let audit_id = self.audit_redacted(session_id, req, decision_label, ok, &scrubbed);
         EffectOutcome {
             ok,
             status: if ok { "ok".to_string() } else { "error".to_string() },
-            output: self.redact(&output),
+            output: scrubbed,
             audit_id,
         }
     }
@@ -883,8 +896,15 @@ impl EffectEngine {
                 restart,
                 ui_only,
             } => {
-                let script = "/home/jeffrey-watts/modesty/scripts/self_rebuild.sh";
-                let mut cmd = tokio::process::Command::new(script);
+                let repo_dir = std::env::var("MODESTY_REPO_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|_| {
+                        std::env::var("HOME")
+                            .map(|h| PathBuf::from(h).join("modesty"))
+                            .unwrap_or_else(|_| PathBuf::from("."))
+                    });
+                let script = repo_dir.join("scripts/self_rebuild.sh");
+                let mut cmd = tokio::process::Command::new(&script);
                 cmd.arg(commit_message)
                     .arg(if *restart { "true" } else { "false" })
                     .arg(if *ui_only { "true" } else { "false" });
@@ -910,11 +930,12 @@ impl EffectEngine {
     }
 
     pub fn record_denied(&self, session_id: &str, req: &EffectRequest, reason: &str) -> EffectOutcome {
-        let audit_id = self.audit(session_id, req, "denied", false, reason);
+        let scrubbed = self.redact(reason);
+        let audit_id = self.audit_redacted(session_id, req, "denied", false, &scrubbed);
         EffectOutcome {
             ok: false,
             status: "denied".to_string(),
-            output: self.redact(reason),
+            output: scrubbed,
             audit_id,
         }
     }

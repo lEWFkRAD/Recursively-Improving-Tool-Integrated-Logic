@@ -12,7 +12,6 @@ tokio.workspace = true
 rusqlite.workspace = true
 chrono.workspace = true
 uuid.workspace = true
-sha2.workspace = true
 modesty-secrets = { path = "../modesty-secrets" }
 
 [dev-dependencies]

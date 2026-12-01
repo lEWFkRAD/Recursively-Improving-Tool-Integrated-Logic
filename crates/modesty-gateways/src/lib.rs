@@ -309,8 +309,8 @@ async fn api_personas() -> Json<Value> {
 
 async fn api_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     let basalt: BasaltStatus = rt.basalt.fetch_status().await;
-    let pending = rt.effects.list_pending().len();
-    let plugins = rt.plugins.lock().await.list_tools().len();
+    let pending = rt.effects.pending_count();
+    let plugins = rt.plugins.lock().await.tool_count();
     let auto_approve = rt.effects.is_auto_approve();
     Json(json!({
         "basalt": basalt,
@@ -319,6 +319,27 @@ async fn api_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
         "auto_approve": auto_approve,
         "persona": rt.config.persona,
     }))
+}
+
+fn read_git_short_rev(repo_dir: &str) -> String {
+    let git_dir = std::path::Path::new(repo_dir).join(".git");
+    let Ok(head) = std::fs::read_to_string(git_dir.join("HEAD")) else {
+        return "dev".to_string();
+    };
+    let head = head.trim();
+    let sha = if let Some(ref_path) = head.strip_prefix("ref: ") {
+        std::fs::read_to_string(git_dir.join(ref_path.trim()))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    } else {
+        head.to_string()
+    };
+    if sha.len() >= 7 {
+        sha[..7].to_string()
+    } else {
+        "dev".to_string()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -344,13 +365,12 @@ async fn api_get_settings(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> 
     cfg.policy = rt.effects.policy();
     cfg.auto_approve = rt.effects.is_auto_approve();
     let cfg_path = cfg.config_file_path();
-    let git_rev = tokio::process::Command::new("git")
-        .args(["-C", "/home/jeffrey-watts/modesty", "rev-parse", "--short", "HEAD"])
-        .output()
-        .await
-        .ok()
-        .and_then(|o| if o.status.success() { Some(String::from_utf8_lossy(&o.stdout).trim().to_string()) } else { None })
-        .unwrap_or_else(|| "dev".to_string());
+    let repo_dir = std::env::var("MODESTY_REPO_DIR").unwrap_or_else(|_| {
+        std::env::var("HOME")
+            .map(|h| format!("{h}/modesty"))
+            .unwrap_or_else(|_| ".".to_string())
+    });
+    let git_rev = read_git_short_rev(&repo_dir);
     Json(json!({
         "config": cfg,
         "default_system_prompt": ModestyConfig::default_system_prompt(),
@@ -670,6 +690,7 @@ async fn api_secrets_set(
         .await
         .set(scope, name, &req.value)
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    rt.sync_redactor().await;
     Ok(Json(json!({"ok": true, "handle": format!("secret://{scope}/{name}")})))
 }
 
@@ -683,6 +704,7 @@ async fn api_secrets_delete(
         .await
         .remove(&scope, &name)
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    rt.sync_redactor().await;
     Ok(Json(json!({"ok": true, "removed": removed})))
 }
 
@@ -1059,6 +1081,7 @@ async fn api_configure_telegram(
             .get_unscoped("telegram", "bot_token")
             .map(|s| s.to_string())
     };
+    rt.sync_redactor().await;
 
     {
         let mut g = gw_state().lock().await;
@@ -1132,6 +1155,7 @@ async fn api_configure_discord(
             .get_unscoped("discord", "bot_token")
             .map(|s| s.to_string())
     };
+    rt.sync_redactor().await;
 
     let mut g = gw_state().lock().await;
     if let Some(old) = g.discord.take() {
@@ -1160,25 +1184,28 @@ async fn api_configure_sms(
     State(rt): State<Arc<ModestyRuntime>>,
     Json(req): Json<SmsConfigReq>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let mut vault = rt.vault.write().await;
-    if !req.account_sid.trim().is_empty() {
+    {
+        let mut vault = rt.vault.write().await;
+        if !req.account_sid.trim().is_empty() {
+            vault
+                .set("sms", "account_sid", req.account_sid.trim())
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
+        if !req.auth_token.trim().is_empty() {
+            vault
+                .set("sms", "auth_token", req.auth_token.trim())
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
+        if !req.from_number.trim().is_empty() {
+            vault
+                .set("sms", "from_number", req.from_number.trim())
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
         vault
-            .set("sms", "account_sid", req.account_sid.trim())
+            .set("sms", "allowed_from", req.allowed_from.trim())
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
-    if !req.auth_token.trim().is_empty() {
-        vault
-            .set("sms", "auth_token", req.auth_token.trim())
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    }
-    if !req.from_number.trim().is_empty() {
-        vault
-            .set("sms", "from_number", req.from_number.trim())
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    }
-    vault
-        .set("sms", "allowed_from", req.allowed_from.trim())
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    rt.sync_redactor().await;
     Ok(Json(json!({"ok": true, "webhook_path": "/api/sms/twilio"})))
 }
 
@@ -1297,7 +1324,6 @@ pub async fn run_discord_gateway(
         .send()
         .await
         .ok()
-        .and_then(|r| Some(r))
         .map(|r| async move { r.json::<Value>().await.ok() });
     let bot_user_id: String = match self_id {
         Some(fut) => fut
@@ -1563,7 +1589,7 @@ pub async fn run_telegram_gateway(
     }
 
     let mut offset: Option<i64> = None;
-    let mut chat_sessions: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
+    let mut chat_sessions: std::collections::HashMap<(i64, i64), String> = std::collections::HashMap::new();
     info!("Telegram gateway started ({} allowed chats)", allowed_chat_ids.len());
 
     loop {
@@ -1619,7 +1645,7 @@ pub async fn run_telegram_gateway(
     }
 }
 
-async fn send_telegram(client: &reqwest::Client, base: &str, chat_id: i64, text: &str, keyboard: Option<Value>) {
+async fn send_telegram(client: &reqwest::Client, base: &str, chat_id: i64, text: &str, keyboard: Option<Value>, thread_id: Option<i64>) {
     // Chunk messages to stay safely under Telegram's 4096-char limit
     let chars: Vec<char> = text.chars().collect();
     let chunk_size = 3900;
@@ -1633,6 +1659,9 @@ async fn send_telegram(client: &reqwest::Client, base: &str, chat_id: i64, text:
             chars[start..end].iter().collect()
         };
         let mut payload = json!({"chat_id": chat_id, "text": piece});
+        if let Some(tid) = thread_id {
+            payload["message_thread_id"] = json!(tid);
+        }
         if idx + 1 == total_chunks {
             if let Some(kb) = &keyboard {
                 payload["reply_markup"] = kb.clone();
@@ -1662,12 +1691,13 @@ async fn handle_telegram_update(
     base: &str,
     runtime: &Arc<ModestyRuntime>,
     allowed: &[i64],
-    chat_sessions: &mut std::collections::HashMap<i64, String>,
+    chat_sessions: &mut std::collections::HashMap<(i64, i64), String>,
     upd: &Value,
 ) {
     // Callback query (inline button press)
     if let Some(cq) = upd["callback_query"].as_object() {
         let chat_id = cq["message"]["chat"]["id"].as_i64().unwrap_or(0);
+        let thread_id = cq["message"]["message_thread_id"].as_i64();
         let data = cq["data"].as_str().unwrap_or("").to_string();
         let _ = client.post(format!("{base}/answerCallbackQuery"))
             .json(&json!({"callback_query_id": cq["id"]})).send().await;
@@ -1701,13 +1731,13 @@ async fn handle_telegram_update(
                 let next_ap = runtime.effects.list_pending().into_iter().next();
                 if let Some(ap) = next_ap {
                     let msg = format!("{body}\n\n⚠️ Next approval required:\n{}", ap.summary);
-                    send_telegram(client, base, chat_id, &msg, Some(approval_keyboard(&ap))).await;
+                    send_telegram(client, base, chat_id, &msg, Some(approval_keyboard(&ap)), thread_id).await;
                 } else {
-                    send_telegram(client, base, chat_id, &body, None).await;
+                    send_telegram(client, base, chat_id, &body, None, thread_id).await;
                 }
             }
             Err(e) => {
-                send_telegram(client, base, chat_id, &format!("⚠️ Approval failed: {e}"), None).await;
+                send_telegram(client, base, chat_id, &format!("⚠️ Approval failed: {e}"), None, thread_id).await;
             }
         }
         return;
@@ -1715,12 +1745,13 @@ async fn handle_telegram_update(
 
     let msg = &upd["message"];
     let chat_id = msg["chat"]["id"].as_i64().unwrap_or(0);
+    let thread_id = msg["message_thread_id"].as_i64();
     if chat_id == 0 { return; }
     let text = msg["text"].as_str().unwrap_or("").trim().to_string();
     if text.is_empty() { return; }
 
     if text.starts_with("/id") {
-        send_telegram(client, base, chat_id, &format!("Your Telegram chat_id is: {chat_id}"), None).await;
+        send_telegram(client, base, chat_id, &format!("Your Telegram chat_id is: {chat_id}"), None, thread_id).await;
         return;
     }
     if !allowed.is_empty() && !allowed.contains(&chat_id) {
@@ -1730,17 +1761,17 @@ async fn handle_telegram_update(
 
     if text.starts_with("/good") || text.starts_with("/bad") {
         let fb = if text.starts_with("/good") { "good" } else { "bad" };
-        if let Some(sid) = chat_sessions.get(&chat_id) {
+        if let Some(sid) = chat_sessions.get(&(chat_id, thread_id.unwrap_or(0))) {
             let _ = runtime.rsi.set_latest_feedback(sid, fb);
-            send_telegram(client, base, chat_id, &format!("Thanks — recorded '{fb}'."), None).await;
+            send_telegram(client, base, chat_id, &format!("Thanks — recorded '{fb}'."), None, thread_id).await;
         } else {
-            send_telegram(client, base, chat_id, "No active session to attach feedback to.", None).await;
+            send_telegram(client, base, chat_id, "No active session to attach feedback to.", None, thread_id).await;
         }
         return;
     }
     if text.starts_with("/rsi") {
         let card = runtime.rsi.scorecard(500).unwrap_or_default();
-        send_telegram(client, base, chat_id, &modesty_rsi::format_scorecard(&card), None).await;
+        send_telegram(client, base, chat_id, &modesty_rsi::format_scorecard(&card), None, thread_id).await;
         return;
     }
     if text.starts_with("/threads") || text.starts_with("/sessions") {
@@ -1755,22 +1786,22 @@ async fn handle_telegram_update(
                 msg.push_str(&format!("\n• {} — {} ({} msgs)", s.id, s.title, s.message_count));
             }
         }
-        send_telegram(client, base, chat_id, &msg, None).await;
+        send_telegram(client, base, chat_id, &msg, None, thread_id).await;
         return;
     }
     if text.starts_with("/new") {
         let id = runtime.create_session().await;
-        chat_sessions.insert(chat_id, id.clone());
-        send_telegram(client, base, chat_id, &format!("🆕 New session: {id}"), None).await;
+        chat_sessions.insert((chat_id, thread_id.unwrap_or(0)), id.clone());
+        send_telegram(client, base, chat_id, &format!("🆕 New session: {id}"), None, thread_id).await;
         return;
     }
 
     // Regular message: run one turn
-    let sid = match chat_sessions.get(&chat_id).cloned() {
+    let sid = match chat_sessions.get(&(chat_id, thread_id.unwrap_or(0))).cloned() {
         Some(id) => id,
         None => {
             let id = runtime.create_session().await;
-            chat_sessions.insert(chat_id, id.clone());
+            chat_sessions.insert((chat_id, thread_id.unwrap_or(0)), id.clone());
             id
         }
     };
@@ -1801,13 +1832,13 @@ async fn handle_telegram_update(
                 trace.decode_tok_s
             );
             if let Some(ap) = pending_for_sid {
-                send_telegram(client, base, chat_id, &format!("{reply}{footer}"), Some(approval_keyboard(&ap))).await;
+                send_telegram(client, base, chat_id, &format!("{reply}{footer}"), Some(approval_keyboard(&ap)), thread_id).await;
             } else {
-                send_telegram(client, base, chat_id, &format!("{reply}{footer}"), None).await;
+                send_telegram(client, base, chat_id, &format!("{reply}{footer}"), None, thread_id).await;
             }
         }
         Err(e) => {
-            send_telegram(client, base, chat_id, &format!("⚠️ Error: {e}"), None).await;
+            send_telegram(client, base, chat_id, &format!("⚠️ Error: {e}"), None, thread_id).await;
         }
     }
 }

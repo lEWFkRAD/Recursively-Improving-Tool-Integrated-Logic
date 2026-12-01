@@ -1,5 +1,6 @@
 //! Modesty secrets vault: encrypted, scope-aware secret storage.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -7,7 +8,6 @@ use argon2::Argon2;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chacha20poly1305::{aead::{Aead, KeyInit}, XChaCha20Poly1305, XNonce};
 use rand::RngCore;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -285,42 +285,165 @@ impl SecretVault {
 #[derive(Debug, Clone)]
 pub struct SecretRedactor {
     literals: Vec<String>,
-    patterns: Vec<Regex>,
 }
 
 impl SecretRedactor {
     pub fn new(literals: Vec<String>) -> Self {
-        Self { literals, patterns: Self::default_pattern_regexes() }
+        let literals = literals.into_iter().filter(|l| l.len() >= 6).collect();
+        Self { literals }
     }
 
     pub fn default_patterns() -> Self {
-        Self { literals: Vec::new(), patterns: Self::default_pattern_regexes() }
-    }
-
-    fn default_pattern_regexes() -> Vec<Regex> {
-        [
-            r"sk-[A-Za-z0-9_\-]{16,}",
-            r"ghp_[A-Za-z0-9]{20,}",
-            r"xox[baprs]-[A-Za-z0-9\-]{10,}",
-            r"Bearer\s+[A-Za-z0-9._\-]{16,}",
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
-        ]
-        .iter()
-        .map(|p| Regex::new(p).expect("valid pattern"))
-        .collect()
+        Self {
+            literals: Vec::new(),
+        }
     }
 
     pub fn scrub(&self, text: &str) -> String {
-        let mut out = text.to_string();
+        self.scrub_cow(text).into_owned()
+    }
+
+    /// Zero-allocation fast path when neither vault literals nor built-in secret patterns match.
+    pub fn scrub_cow<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        let mut cur: Cow<'a, str> = Cow::Borrowed(text);
         for lit in &self.literals {
-            if lit.len() >= 6 {
-                out = out.replace(lit, "[REDACTED]");
+            if cur.contains(lit.as_str()) {
+                cur = Cow::Owned(cur.replace(lit.as_str(), "[REDACTED]"));
             }
         }
-        for re in &self.patterns {
-            out = re.replace_all(&out, "[REDACTED]").to_string();
+        match scrub_builtin_patterns(&cur) {
+            Cow::Borrowed(_) => cur,
+            Cow::Owned(s) => Cow::Owned(s),
         }
-        out
+    }
+}
+
+/// Match `-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`
+/// starting at byte index `pos` in `s`. Returns end byte index if matched.
+fn match_pem_private_key(s: &str, pos: usize) -> Option<usize> {
+    let rest = s.get(pos..)?.strip_prefix("-----BEGIN ")?;
+    let pk_idx = rest.find("PRIVATE KEY-----")?;
+    if !rest[..pk_idx]
+        .bytes()
+        .all(|b| b.is_ascii_uppercase() || b == b' ')
+    {
+        return None;
+    }
+    let header_len = "-----BEGIN ".len() + pk_idx + "PRIVATE KEY-----".len();
+    let after_header = &rest[pk_idx + "PRIVATE KEY-----".len()..];
+    // Non-greedy scan for the earliest valid `-----END [A-Z ]*PRIVATE KEY-----`
+    let mut search_offset = 0;
+    while let Some(rel) = after_header[search_offset..].find("-----END ") {
+        let end_start = search_offset + rel;
+        let tail = &after_header[end_start + "-----END ".len()..];
+        if let Some(end_pk) = tail.find("PRIVATE KEY-----") {
+            if tail[..end_pk]
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b == b' ')
+            {
+                let total = header_len
+                    + end_start
+                    + "-----END ".len()
+                    + end_pk
+                    + "PRIVATE KEY-----".len();
+                return Some(pos + total);
+            }
+        }
+        search_offset = end_start + "-----END ".len();
+    }
+    None
+}
+
+/// Single-pass zero-regex scanner for built-in secret token patterns:
+/// - `sk-[A-Za-z0-9_\-]{16,}`
+/// - `ghp_[A-Za-z0-9]{20,}`
+/// - `xox[baprs]-[A-Za-z0-9\-]{10,}`
+/// - `Bearer\s+[A-Za-z0-9._\-]{16,}`
+/// - `-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`
+fn match_pattern_at(s: &str, bytes: &[u8], i: usize) -> Option<usize> {
+    match bytes[i] {
+        b's' if bytes[i..].starts_with(b"sk-") => {
+            let mut j = i + 3;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'-')
+            {
+                j += 1;
+            }
+            if j - (i + 3) >= 16 { Some(j) } else { None }
+        }
+        b'g' if bytes[i..].starts_with(b"ghp_") => {
+            let mut j = i + 4;
+            while j < bytes.len() && bytes[j].is_ascii_alphanumeric() {
+                j += 1;
+            }
+            if j - (i + 4) >= 20 { Some(j) } else { None }
+        }
+        b'x' if bytes.len() >= i + 5
+            && bytes[i..].starts_with(b"xox")
+            && matches!(bytes[i + 3], b'b' | b'a' | b'p' | b'r' | b's')
+            && bytes[i + 4] == b'-' =>
+        {
+            let mut j = i + 5;
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-') {
+                j += 1;
+            }
+            if j - (i + 5) >= 10 { Some(j) } else { None }
+        }
+        b'B' if bytes[i..].starts_with(b"Bearer") => {
+            let after = s.get(i + 6..)?;
+            let mut ws_len = 0usize;
+            for ch in after.chars() {
+                if ch.is_whitespace() {
+                    ws_len += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if ws_len == 0 {
+                return None;
+            }
+            let tok_start = i + 6 + ws_len;
+            let mut j = tok_start;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_alphanumeric()
+                    || bytes[j] == b'.'
+                    || bytes[j] == b'_'
+                    || bytes[j] == b'-')
+            {
+                j += 1;
+            }
+            if j - tok_start >= 16 { Some(j) } else { None }
+        }
+        b'-' if bytes[i..].starts_with(b"-----BEGIN ") => match_pem_private_key(s, i),
+        _ => None,
+    }
+}
+
+fn scrub_builtin_patterns(s: &str) -> Cow<'_, str> {
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut last_copy = 0;
+    let mut out: Option<String> = None;
+
+    while i < len {
+        if let Some(end) = match_pattern_at(s, bytes, i) {
+            let buf = out.get_or_insert_with(|| String::with_capacity(len));
+            buf.push_str(&s[last_copy..i]);
+            buf.push_str("[REDACTED]");
+            last_copy = end;
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&s[last_copy..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(s),
     }
 }
 
@@ -393,5 +516,25 @@ mod tests {
         assert!(!out.contains("my-unique-value-123"));
         assert!(!out.contains("sk-ABCDEFGHIJKLMNOPQRSTUVWX"));
         assert!(out.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn redactor_scrubs_all_builtin_patterns_and_utf8() {
+        let r = SecretRedactor::default_patterns();
+        // Clean UTF-8 text returns Borrowed (zero allocation)
+        let clean = "hello ⚡ world — no secrets here (sk-short)";
+        assert!(matches!(r.scrub_cow(clean), Cow::Borrowed(_)));
+
+        let ghp = "ghp_1234567890abcdefghij";
+        let xox = "xoxb-1234567890-abcdef";
+        let bearer = "Bearer   eyJhbGciOiJIUzI1NiJ9.payload";
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----";
+        let combined = format!("⚡ {ghp} | {xox} | {bearer} | {pem} | tail");
+        let out = r.scrub(&combined);
+        assert!(!out.contains(ghp));
+        assert!(!out.contains(xox));
+        assert!(!out.contains("eyJhbGciOiJIUzI1NiJ9"));
+        assert!(!out.contains("MIIEpAIBAAKCAQEA"));
+        assert_eq!(out, "⚡ [REDACTED] | [REDACTED] | [REDACTED] | [REDACTED] | tail");
     }
 }

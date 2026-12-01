@@ -13,8 +13,10 @@ async fn end_to_end_secrets_redaction_and_rsi() {
     let raw_secret = "sk-modesty-super-secret-value-987654";
     vault.set("demo", "api_key", raw_secret).unwrap();
 
-    let mut cfg = ModestyConfig::default();
-    cfg.data_dir = dir.path().to_string_lossy().to_string();
+    let cfg = ModestyConfig {
+        data_dir: dir.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
     let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
     let sid = rt.create_session().await;
@@ -76,8 +78,10 @@ async fn verified_diff_auto_and_approval_flow() {
 
     let diff = "--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,3 @@\n alpha\n-beta\n+BETA_PATCHED\n gamma\n";
 
-    let mut cfg = ModestyConfig::default();
-    cfg.data_dir = dir.path().join("state").to_string_lossy().to_string();
+    let mut cfg = ModestyConfig {
+        data_dir: dir.path().join("state").to_string_lossy().to_string(),
+        ..Default::default()
+    };
     cfg.policy.allowed_workspaces = vec![dir.path().to_string_lossy().to_string()];
     let vault = SecretVault::in_memory();
     let rt = ModestyRuntime::init(cfg, vault).unwrap();
@@ -129,8 +133,10 @@ async fn tir_parser_and_session_fts() {
     assert!(evs.iter().any(|e| matches!(e, StreamEvent::KvRollback { tokens_reclaimed: 230, .. })));
 
     let dir = tempdir().unwrap();
-    let mut cfg = ModestyConfig::default();
-    cfg.data_dir = dir.path().to_string_lossy().to_string();
+    let cfg = ModestyConfig {
+        data_dir: dir.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
     let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
 
     let sid = rt.create_session().await;

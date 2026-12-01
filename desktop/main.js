@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, shell } = require('electron');
 const { spawn } = require('child_process');
 const http = require('http');
 const os = require('os');
@@ -14,7 +14,7 @@ let backendProc = null;
 
 function pingBackend(url) {
   return new Promise((resolve) => {
-    const req = http.get(`${url}/api/status`, { timeout: 1200 }, (res) => {
+    const req = http.get(`${url}/api/health`, { timeout: 800 }, (res) => {
       res.resume();
       resolve(res.statusCode === 200);
     });
@@ -45,8 +45,8 @@ async function ensureBackend() {
     backendProc = null;
   });
 
-  for (let i = 0; i < 30; i++) {
-    await new Promise((r) => setTimeout(r, 200));
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 75));
     if (await pingBackend(API_BASE)) return true;
   }
   return false;
@@ -54,13 +54,13 @@ async function ensureBackend() {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1320,
+    width: 1340,
     height: 860,
-    minWidth: 960,
-    minHeight: 640,
-    title: 'Modesty — Inkling-2-Mini · Basalt TIR v4',
+    minWidth: 920,
+    minHeight: 620,
+    title: 'Modesty',
     icon: path.join(__dirname, 'icon.png'),
-    backgroundColor: '#060608',
+    backgroundColor: '#161311',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -71,6 +71,31 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+
+  // Native right-click menu for Cut/Copy/Paste/Select All/Open Link
+  mainWindow.webContents.on('context-menu', (_event, params) => {
+    const template = [];
+    const hasSelection = !!(params.selectionText && params.selectionText.trim());
+    if (params.isEditable) {
+      template.push({ label: 'Cut', role: 'cut' });
+      template.push({ label: 'Copy', role: 'copy' });
+      template.push({ label: 'Paste', role: 'paste' });
+      template.push({ type: 'separator' });
+      template.push({ label: 'Select All', role: 'selectAll' });
+    } else if (hasSelection) {
+      template.push({ label: 'Copy', role: 'copy' });
+    }
+    if (params.linkURL) {
+      if (template.length) template.push({ type: 'separator' });
+      template.push({
+        label: 'Open Link',
+        click: () => shell.openExternal(params.linkURL),
+      });
+    }
+    if (template.length) {
+      Menu.buildFromTemplate(template).popup();
+    }
+  });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);

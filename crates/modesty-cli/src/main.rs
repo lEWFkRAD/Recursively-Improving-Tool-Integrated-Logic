@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -5,12 +6,72 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use modesty_core::{ModestyConfig, ModestyRuntime, StreamEvent};
+use modesty_core::{BasaltClient, ModestyConfig, ModestyRuntime, StreamEvent};
+use modesty_effects::AuditLog;
 use modesty_gateways::{run_telegram_gateway, serve_web};
 use modesty_plugins::PluginRegistry;
 use modesty_rsi::{RsiStore, RsiTrainConfig};
 use modesty_secrets::SecretVault;
 use modesty_tui::run_tui;
+
+// Lightweight zero-dependency stderr subscriber (replaces tracing-subscriber + regex/matchers)
+struct StderrLogger {
+    max_level: tracing::Level,
+}
+
+struct FieldFmt(String);
+
+impl tracing::field::Visit for FieldFmt {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            let _ = write!(&mut self.0, "{value:?}");
+        } else {
+            let _ = write!(&mut self.0, " {}={value:?}", field.name());
+        }
+    }
+}
+
+impl tracing::Subscriber for StderrLogger {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() <= self.max_level
+    }
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if !self.enabled(event.metadata()) {
+            return;
+        }
+        let mut msg = FieldFmt(String::new());
+        event.record(&mut msg);
+        let _ = writeln!(
+            io::stderr(),
+            "[{} {}] {}",
+            event.metadata().level(),
+            event.metadata().target(),
+            msg.0
+        );
+    }
+    fn enter(&self, _span: &tracing::span::Id) {}
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+fn init_logging() {
+    let max_level = match std::env::var("RUST_LOG")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        s if s.contains("trace") => tracing::Level::TRACE,
+        s if s.contains("debug") => tracing::Level::DEBUG,
+        s if s.contains("info") => tracing::Level::INFO,
+        s if s.contains("error") => tracing::Level::ERROR,
+        _ => tracing::Level::WARN,
+    };
+    let _ = tracing::subscriber::set_global_default(StderrLogger { max_level });
+}
 
 #[derive(Parser)]
 #[command(
@@ -53,6 +114,9 @@ enum Command {
         session: Option<String>,
         #[arg(long)]
         show_thinking: bool,
+        /// Skip spawning MCP plugin subprocesses for fastest one-shot turns
+        #[arg(long)]
+        no_plugins: bool,
     },
     /// Start the embedded Web UI + HTTP/SSE API (+ optional Telegram gateway)
     Serve {
@@ -131,7 +195,11 @@ fn load_config(cli: &Cli) -> ModestyConfig {
     cfg
 }
 
-async fn build_runtime(cli: &Cli) -> Result<(Arc<ModestyRuntime>, PathBuf)> {
+async fn build_runtime(
+    cli: &Cli,
+    load_plugins: bool,
+    plugins_in_background: bool,
+) -> Result<(Arc<ModestyRuntime>, PathBuf)> {
     let cfg = load_config(cli);
     let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
     std::fs::create_dir_all(&data_dir).context("failed to create modesty data dir")?;
@@ -141,20 +209,39 @@ async fn build_runtime(cli: &Cli) -> Result<(Arc<ModestyRuntime>, PathBuf)> {
     let runtime = ModestyRuntime::init(cfg, vault).context("failed to initialize runtime")?;
 
     // Auto-load plugins from <data_dir>/plugins
-    let plugins_dir = data_dir.join("plugins");
-    if plugins_dir.exists() {
-        let manifests = PluginRegistry::load_manifests_from_dir(&plugins_dir)
-            .context("failed to load plugin manifests")?;
-        if !manifests.is_empty() {
-            let mut reg = runtime.plugins.lock().await;
-            for m in manifests {
-                reg.register_manifest(m);
-            }
-            let vault_guard = runtime.vault.read().await;
-            let results = reg.start_all(&vault_guard).await;
-            for (name, res) in results {
-                if let Err(err) = res {
-                    tracing::warn!("plugin '{}' failed to start: {}", name, err);
+    if load_plugins {
+        let plugins_dir = data_dir.join("plugins");
+        if plugins_dir.exists() {
+            let manifests = PluginRegistry::load_manifests_from_dir(&plugins_dir)
+                .context("failed to load plugin manifests")?;
+            if !manifests.is_empty() {
+                {
+                    let mut reg = runtime.plugins.lock().await;
+                    for m in manifests {
+                        reg.register_manifest(m);
+                    }
+                }
+                if plugins_in_background {
+                    let rt_bg = runtime.clone();
+                    tokio::spawn(async move {
+                        let mut reg = rt_bg.plugins.lock().await;
+                        let vault_guard = rt_bg.vault.read().await;
+                        let results = reg.start_all(&vault_guard).await;
+                        for (name, res) in results {
+                            if let Err(err) = res {
+                                tracing::warn!("plugin '{}' failed to start: {}", name, err);
+                            }
+                        }
+                    });
+                } else {
+                    let mut reg = runtime.plugins.lock().await;
+                    let vault_guard = runtime.vault.read().await;
+                    let results = reg.start_all(&vault_guard).await;
+                    for (name, res) in results {
+                        if let Err(err) = res {
+                            tracing::warn!("plugin '{}' failed to start: {}", name, err);
+                        }
+                    }
                 }
             }
         }
@@ -178,8 +265,9 @@ async fn cmd_ask(
     prompt: Vec<String>,
     session: Option<String>,
     show_thinking: bool,
+    no_plugins: bool,
 ) -> Result<()> {
-    let (runtime, _dir) = build_runtime(cli).await?;
+    let (runtime, _dir) = build_runtime(cli, !no_plugins, false).await?;
     let sid = match session {
         Some(id) if !id.is_empty() => id,
         _ => runtime.create_session().await,
@@ -332,12 +420,15 @@ async fn cmd_ask(
     Ok(())
 }
 
-async fn cmd_status(runtime: &Arc<ModestyRuntime>) -> Result<()> {
-    let st = runtime.basalt.fetch_status().await;
-    let tok_ok = runtime.config.load_kernel_token().is_some();
+async fn cmd_status(cli: &Cli) -> Result<()> {
+    let cfg = load_config(cli);
+    let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
+    let basalt = BasaltClient::new(&cfg);
+    let st = basalt.fetch_status().await;
+    let tok_ok = cfg.load_kernel_token().is_some();
     println!("Modesty Status");
-    println!("  endpoint:     {}", runtime.config.base_url);
-    println!("  tir_mode:     {}", runtime.config.tir_mode);
+    println!("  endpoint:     {}", cfg.base_url);
+    println!("  tir_mode:     {}", cfg.tir_mode);
     println!(
         "  kernel_token: {}",
         if tok_ok { "loaded" } else { "missing" }
@@ -354,12 +445,16 @@ async fn cmd_status(runtime: &Arc<ModestyRuntime>) -> Result<()> {
     } else {
         println!("  basalt:       unreachable");
     }
-    let plugins = runtime.plugins.lock().await.list_tools().len();
-    let pending = runtime.effects.list_pending().len();
-    println!("  plugins:      {} active MCP tool(s)", plugins);
-    println!("  pending:      {} approval(s)", pending);
-    let sc = runtime.rsi.scorecard(500)?;
-    println!("\n{}", RsiStore::format_scorecard(&sc));
+    let manifests = PluginRegistry::load_manifests_from_dir(data_dir.join("plugins"))
+        .unwrap_or_default();
+    let enabled = manifests.iter().filter(|m| m.enabled).count();
+    println!("  plugins:      {} configured plugin(s)", enabled);
+    let rsi_path = data_dir.join("rsi.db");
+    if rsi_path.exists() {
+        let rsi = RsiStore::open(&rsi_path)?;
+        let sc = rsi.scorecard(500)?;
+        println!("\n{}", RsiStore::format_scorecard(&sc));
+    }
     Ok(())
 }
 
@@ -429,8 +524,16 @@ fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_audit(runtime: &Arc<ModestyRuntime>, limit: usize) -> Result<()> {
-    let rows = runtime.effects.audit_recent(limit)?;
+fn cmd_audit(cli: &Cli, limit: usize) -> Result<()> {
+    let cfg = load_config(cli);
+    let dir = ModestyConfig::expand_path(&cfg.data_dir);
+    let audit_path = dir.join("audit.db");
+    if !audit_path.exists() {
+        println!("(no audit records yet)");
+        return Ok(());
+    }
+    let audit = AuditLog::open(&audit_path).context("failed to open audit log")?;
+    let rows = audit.recent(limit)?;
     if rows.is_empty() {
         println!("(no audit records yet)");
     } else {
@@ -466,81 +569,89 @@ async fn cmd_plugins(runtime: &Arc<ModestyRuntime>) -> Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let _ = tracing_subscriber::fmt::Subscriber::builder()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
-        )
-        .try_init();
+fn current_thread_rt() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("failed to build async runtime")
+}
 
+fn main() -> Result<()> {
     let cli = Cli::parse();
 
+    // Pure synchronous subcommands: zero Tokio threads, zero TLS/plugin overhead
     match cli.command.clone() {
-        None => {
-            let (runtime, _dir) = build_runtime(&cli).await?;
-            run_tui(runtime, None).await?;
-        }
-        Some(Command::Tui { session }) => {
-            let (runtime, _dir) = build_runtime(&cli).await?;
-            run_tui(runtime, session).await?;
-        }
+        Some(Command::Personas) => return cmd_personas(),
+        Some(Command::Secret { action }) => return cmd_secret(&cli, action),
+        Some(Command::Rsi { action }) => return cmd_rsi(&cli, action),
+        Some(Command::Audit { limit }) => return cmd_audit(&cli, limit),
+        _ => {}
+    }
+
+    init_logging();
+
+    match cli.command.clone() {
+        None => current_thread_rt()?.block_on(async {
+            let (runtime, _dir) = build_runtime(&cli, true, false).await?;
+            run_tui(runtime, None).await
+        }),
+        Some(Command::Tui { session }) => current_thread_rt()?.block_on(async {
+            let (runtime, _dir) = build_runtime(&cli, true, false).await?;
+            run_tui(runtime, session).await
+        }),
         Some(Command::Ask {
             prompt,
             session,
             show_thinking,
-        }) => {
-            cmd_ask(&cli, prompt, session, show_thinking).await?;
-        }
+            no_plugins,
+        }) => current_thread_rt()?.block_on(cmd_ask(
+            &cli,
+            prompt,
+            session,
+            show_thinking,
+            no_plugins,
+        )),
         Some(Command::Serve { bind, telegram }) => {
-            let (runtime, _dir) = build_runtime(&cli).await?;
-            let bind_addr = bind.unwrap_or_else(|| runtime.config.bind_addr.clone());
-            if telegram {
-                let token = {
-                    let v = runtime.vault.read().await;
-                    v.get_unscoped("telegram", "bot_token")
-                        .map(|s| s.to_string())
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .context("failed to build server runtime")?;
+            rt.block_on(async {
+                // Start MCP plugins in background so HTTP binds and passes health check immediately
+                let (runtime, _dir) = build_runtime(&cli, true, true).await?;
+                let bind_addr = bind.unwrap_or_else(|| runtime.config.bind_addr.clone());
+                if telegram {
+                    let token = {
+                        let v = runtime.vault.read().await;
+                        v.get_unscoped("telegram", "bot_token")
+                            .map(|s| s.to_string())
+                    }
+                    .or_else(|| std::env::var("TELEGRAM_BOT_TOKEN").ok());
+                    if let Some(tok) = token {
+                        let rt_tg = runtime.clone();
+                        let allowed = runtime.config.telegram_allowed_chat_ids.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = run_telegram_gateway(rt_tg, tok, allowed).await {
+                                tracing::error!("telegram gateway stopped: {e}");
+                            }
+                        });
+                    } else {
+                        eprintln!(
+                            "warning: no telegram bot token (set via `modesty secret set telegram bot_token ...` or TELEGRAM_BOT_TOKEN)"
+                        );
+                    }
                 }
-                .or_else(|| std::env::var("TELEGRAM_BOT_TOKEN").ok());
-                if let Some(tok) = token {
-                    let rt_tg = runtime.clone();
-                    let allowed = runtime.config.telegram_allowed_chat_ids.clone();
-                    tokio::spawn(async move {
-                        if let Err(e) = run_telegram_gateway(rt_tg, tok, allowed).await {
-                            tracing::error!("telegram gateway stopped: {e}");
-                        }
-                    });
-                } else {
-                    eprintln!(
-                        "warning: no telegram bot token (set via `modesty secret set telegram bot_token ...` or TELEGRAM_BOT_TOKEN)"
-                    );
-                }
-            }
-            serve_web(runtime, &bind_addr).await?;
+                serve_web(runtime, &bind_addr).await
+            })
         }
-        Some(Command::Status) => {
-            let (runtime, _dir) = build_runtime(&cli).await?;
-            cmd_status(&runtime).await?;
-        }
-        Some(Command::Secret { action }) => {
-            cmd_secret(&cli, action)?;
-        }
-        Some(Command::Rsi { action }) => {
-            cmd_rsi(&cli, action)?;
-        }
-        Some(Command::Audit { limit }) => {
-            let (runtime, _dir) = build_runtime(&cli).await?;
-            cmd_audit(&runtime, limit).await?;
-        }
-        Some(Command::Plugins) => {
-            let (runtime, _dir) = build_runtime(&cli).await?;
-            cmd_plugins(&runtime).await?;
-        }
-        Some(Command::Personas) => {
-            cmd_personas()?;
+        Some(Command::Status) => current_thread_rt()?.block_on(cmd_status(&cli)),
+        Some(Command::Plugins) => current_thread_rt()?.block_on(async {
+            let (runtime, _dir) = build_runtime(&cli, true, false).await?;
+            cmd_plugins(&runtime).await
+        }),
+        Some(Command::Personas | Command::Secret { .. } | Command::Rsi { .. } | Command::Audit { .. }) => {
+            unreachable!()
         }
     }
-
-    Ok(())
 }

@@ -360,10 +360,11 @@ async function consumeModestySse(sessionId, response, signal, state) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
+    let start = 0;
     let idx;
-    while ((idx = buffer.indexOf("\n\n")) !== -1) {
-      const rawEvent = buffer.slice(0, idx);
-      buffer = buffer.slice(idx + 2);
+    while ((idx = buffer.indexOf("\n\n", start)) !== -1) {
+      const rawEvent = buffer.slice(start, idx);
+      start = idx + 2;
       for (const line of rawEvent.split("\n")) {
         const trimmed = line.trim();
         if (!trimmed.startsWith("data:")) continue;
@@ -377,6 +378,9 @@ async function consumeModestySse(sessionId, response, signal, state) {
         }
         await handleEvent(parsed);
       }
+    }
+    if (start > 0) {
+      buffer = buffer.slice(start);
     }
   }
 }
@@ -483,13 +487,13 @@ async function handleRequest(msg) {
     }
 
     if (method === "session/new") {
-      await refreshStatus();
-      if (params._meta?.permission_mode) {
-        await syncAutoApprove(params._meta.permission_mode);
-      }
-      const res = await fetch(`${MODESTY_API}/api/sessions`, {
-        method: "POST",
-      });
+      const [, , res] = await Promise.all([
+        refreshStatus(),
+        params._meta?.permission_mode
+          ? syncAutoApprove(params._meta.permission_mode)
+          : Promise.resolve(),
+        fetch(`${MODESTY_API}/api/sessions`, { method: "POST" }),
+      ]);
       if (!res.ok) {
         throw new Error(`Failed to create Modesty session (HTTP ${res.status})`);
       }
@@ -504,13 +508,13 @@ async function handleRequest(msg) {
     if (method === "session/load") {
       const sid = String(params.sessionId || "");
       if (!sid) throw new Error("Missing sessionId");
-      await refreshStatus();
-      if (params._meta?.permission_mode) {
-        await syncAutoApprove(params._meta.permission_mode);
-      }
-      const res = await fetch(
-        `${MODESTY_API}/api/sessions/${encodeURIComponent(sid)}/messages`,
-      );
+      const [, , res] = await Promise.all([
+        refreshStatus(),
+        params._meta?.permission_mode
+          ? syncAutoApprove(params._meta.permission_mode)
+          : Promise.resolve(),
+        fetch(`${MODESTY_API}/api/sessions/${encodeURIComponent(sid)}/messages`),
+      ]);
       const msgs = res.ok ? await res.json() : [];
       if (Array.isArray(msgs)) {
         for (const m of msgs) {

@@ -2,16 +2,20 @@ const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 
 let API = 'http://127.0.0.1:8790';
-let HOME_DIR = '/home/jeffrey-watts';
+let HOME_DIR = '';
 let currentSession = null;
 let busy = false;
+let activeAbort = null;
 let frameSeq = 0;
+
+const VALID_THEMES = ['fireside', 'obsidian', 'matcha', 'twilight', 'daylight'];
 
 const VIEW_TITLES = {
   chat: 'Chat',
+  memory: 'Memory & Identity',
   gateways: 'Gateways',
   approvals: 'Approvals',
-  rsi: 'RSI Loop',
+  rsi: 'Active RSI Loop',
   audit: 'Audit Log',
   plugins: 'Vault & MCP',
   settings: 'Settings',
@@ -32,10 +36,12 @@ function resolveAssetSrc(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
   if (/^(https?:|data:image\/|file:\/\/)/i.test(s)) return s;
-  if (s.startsWith('~/')) return 'file://' + encodeURI(HOME_DIR + s.slice(1));
+  if (s.startsWith('~/') && HOME_DIR) return 'file://' + encodeURI(HOME_DIR + s.slice(1));
   if (s.startsWith('/')) return 'file://' + encodeURI(s);
   return s;
 }
+
+/* ── Sandboxed HTML/SVG Preview & Markdown Renderer ─────────────────────── */
 
 function buildSandboxedSrcdoc(htmlCode, frameId, isSvg) {
   const resizeScript = `<script>
@@ -50,13 +56,13 @@ function buildSandboxedSrcdoc(htmlCode, frameId, isSvg) {
     new ResizeObserver(send).observe(document.documentElement);
   }
   setTimeout(send, 60);
-  setTimeout(send, 260);
+  setTimeout(send, 240);
 })();
 <` + `/script>`;
 
   const trimmed = String(htmlCode || '').trim();
   if (isSvg && !/^<!doctype|<html/i.test(trimmed)) {
-    return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:14px;background:#0d1117;color:#eceff4;display:flex;justify-content:center;align-items:center;font-family:Inter,system-ui,sans-serif;}svg{max-width:100%;height:auto;}</style></head><body>${trimmed}${resizeScript}</body></html>`;
+    return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:14px;background:#161311;color:#efe6dd;display:flex;justify-content:center;align-items:center;font-family:Inter,system-ui,sans-serif;}svg{max-width:100%;height:auto;}</style></head><body>${trimmed}${resizeScript}</body></html>`;
   }
   if (/^<!doctype|<html/i.test(trimmed)) {
     if (/<\/body>/i.test(trimmed)) {
@@ -64,14 +70,14 @@ function buildSandboxedSrcdoc(htmlCode, frameId, isSvg) {
     }
     return trimmed + resizeScript;
   }
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:16px;background:#0d1117;color:#eceff4;font-family:Inter,-apple-system,Segoe UI,sans-serif;line-height:1.55;}a{color:#7aa2f7;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid rgba(255,255,255,.12);padding:6px 10px;text-align:left;}img,svg,canvas{max-width:100%;height:auto;}</style></head><body>${trimmed}${resizeScript}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:16px;background:#161311;color:#efe6dd;font-family:Inter,-apple-system,Segoe UI,sans-serif;line-height:1.55;}a{color:#e09b52;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid rgba(255,255,255,.12);padding:6px 10px;text-align:left;}img,svg,canvas{max-width:100%;height:auto;}</style></head><body>${trimmed}${resizeScript}</body></html>`;
 }
 
 function renderHtmlCard(lang, code, streaming) {
   const id = 'html_' + (++frameSeq) + '_' + Math.random().toString(36).slice(2, 6);
   const label = lang.toLowerCase() === 'svg' ? 'SVG Preview' : 'HTML Preview';
   if (streaming) {
-    return `<div class="html-card"><div class="html-head"><div class="html-head-left"><span class="html-pill">${label}</span><span class="html-streaming">streaming…</span></div></div><pre class="html-source-pre"><code>${escHtml(code)}</code></pre></div>`;
+    return `<div class="html-card"><div class="html-head"><div class="html-head-left"><span class="html-pill">${label}</span><span class="muted">streaming…</span></div></div><pre class="html-source-pre"><code>${escHtml(code)}</code></pre></div>`;
   }
   const srcdoc = buildSandboxedSrcdoc(code, id, lang.toLowerCase() === 'svg');
   return `<div class="html-card" data-html-card="${id}">
@@ -109,7 +115,6 @@ function highlightCode(code, lang) {
     tokens.push(`<span class="tok-${cls}">${match}</span>`);
     return `\u0000TOK${idx}\u0000`;
   };
-  // Stash comments & strings first so keywords inside them are untouched
   if (['python', 'py', 'bash', 'sh', 'toml'].includes(l)) {
     s = s.replace(/(#[^\n]*)/g, (m) => stash('com', m));
   } else if (['rust', 'rs', 'js', 'javascript', 'ts', 'typescript', 'css'].includes(l)) {
@@ -136,7 +141,6 @@ function renderMarkdown(raw, streaming = false) {
     text = text.replace(/(<svg[\s\S]*?<\/svg>)/gi, '\n```svg\n$1\n```\n');
   }
 
-  // Handle unclosed trailing fence while streaming
   let trailingFenceHtml = '';
   const openFenceMatch = streaming ? text.match(/```([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*)$/) : null;
   if (openFenceMatch && (text.match(/```/g) || []).length % 2 === 1) {
@@ -153,8 +157,7 @@ function renderMarkdown(raw, streaming = false) {
   const parts = text.split(/```([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)```/g);
   let html = '';
   for (let i = 0; i < parts.length; i += 3) {
-    const prose = parts[i] || '';
-    html += renderProse(prose);
+    html += renderProse(parts[i] || '');
     if (i + 2 < parts.length) {
       const lang = (parts[i + 1] || 'text').trim();
       const langLow = lang.toLowerCase();
@@ -192,17 +195,14 @@ function renderProse(text) {
   while (i < lines.length) {
     const line = lines[i].trimEnd();
     const trimmed = line.trim();
-
     if (!trimmed) { i++; continue; }
 
-    // Horizontal rule
     if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
       out += '<hr />';
       i++;
       continue;
     }
 
-    // Headings H1-H4
     const hMatch = trimmed.match(/^(#{1,4})\s+(.*)$/);
     if (hMatch) {
       const lvl = hMatch[1].length;
@@ -211,7 +211,6 @@ function renderProse(text) {
       continue;
     }
 
-    // Markdown table block
     if (
       trimmed.startsWith('|') &&
       i + 1 < lines.length &&
@@ -237,7 +236,6 @@ function renderProse(text) {
       continue;
     }
 
-    // Standalone image ![alt](src)
     const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
     if (imgMatch) {
       const alt = imgMatch[1] || 'Image';
@@ -247,7 +245,6 @@ function renderProse(text) {
       continue;
     }
 
-    // Multi-line blockquote
     if (/^>\s?/.test(trimmed)) {
       const bqLines = [];
       while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
@@ -258,7 +255,6 @@ function renderProse(text) {
       continue;
     }
 
-    // Unordered or ordered list (with nested sub-items & continuation lines)
     const listMatch = line.match(/^(\s*)(?:([-*•])|(\d+)[.)])\s+(.*)$/);
     if (listMatch) {
       const tag = listMatch[3] ? 'ol' : 'ul';
@@ -273,7 +269,6 @@ function renderProse(text) {
         if (indent < baseIndent || (indent === baseIndent && curTag !== tag)) break;
 
         if (indent > baseIndent) {
-          // Nested sub-list
           const subLines = [];
           while (i < lines.length) {
             const sl = lines[i].trimEnd();
@@ -295,11 +290,9 @@ function renderProse(text) {
 
         let itemBody = m[4];
         i++;
-        // Gather indented continuation lines belonging to this list item
         while (i < lines.length) {
           const nxt = lines[i].trimEnd();
-          if (!nxt.trim()) break;
-          if (/^\s*(?:[-*•]|\d+[.)])\s+/.test(nxt)) break;
+          if (!nxt.trim() || /^\s*(?:[-*•]|\d+[.)])\s+/.test(nxt)) break;
           if (/^\s{2,}/.test(nxt)) {
             itemBody += ' ' + nxt.trim();
             i++;
@@ -307,7 +300,6 @@ function renderProse(text) {
             break;
           }
         }
-        // Task checklist support: [x] / [ ]
         const cb = itemBody.match(/^\[([ xX])\]\s+(.*)$/);
         if (cb) {
           const checked = cb[1].toLowerCase() === 'x';
@@ -320,7 +312,6 @@ function renderProse(text) {
       continue;
     }
 
-    // Standard multi-line paragraph (merges consecutive prose lines cleanly!)
     const paraLines = [];
     while (i < lines.length) {
       const cur = lines[i].trimEnd();
@@ -336,7 +327,6 @@ function renderProse(text) {
 
 function inlineMd(s) {
   let e = escHtml(s);
-  // 1. Stash inline code spans first so *, _, ~ inside code are never touched
   const codeSlots = [];
   e = e.replace(/`([^`\n]+)`/g, (_m, inner) => {
     const idx = codeSlots.length;
@@ -344,13 +334,11 @@ function inlineMd(s) {
     return `\u0000CODE${idx}\u0000`;
   });
 
-  // 2. Inline markdown images ![alt](src)
   e = e.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m, alt, rawSrc) => {
     const src = resolveAssetSrc(rawSrc);
     return `<img class="inline-img inline-img-sm" src="${escAttr(src)}" alt="${escAttr(alt)}" data-fullsrc="${escAttr(src)}" data-caption="${escAttr(alt)}" loading="lazy" />`;
   });
 
-  // 3. Markdown links [label](url)
   e = e.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label, rawUrl) => {
     const cleanUrl = rawUrl.replace(/&amp;/g, '&');
     const isLocalHtml = /\.(html?|svg)$/i.test(cleanUrl) && !/^https?:\/\//i.test(cleanUrl);
@@ -360,24 +348,23 @@ function inlineMd(s) {
     return `<a class="md-link" href="#" data-open-path="${escAttr(cleanUrl)}">${label}</a>${previewBtn}`;
   });
 
-  // 4. Bold-italic, bold, safe italic (won't corrupt math like 2 * 3 * 4), strikethrough
   e = e.replace(/\*\*\*([^\s*](?:[^*]*[^\s*])?)\*\*\*/g, '<strong><em>$1</em></strong>');
   e = e.replace(/\*\*([^\s*](?:[^*]*[^\s*])?)\*\*/g, '<strong>$1</strong>');
   e = e.replace(/(^|[\s([{"'])_([^\s_](?:[^_]*[^\s_])?)_(?=[\s)\]}.,!?;:'"]|$)/g, '$1<em>$2</em>');
   e = e.replace(/(^|[\s([{"'])\*([^\s*](?:[^*]*[^\s*])?)\*(?=[\s)\]}.,!?;:'"]|$)/g, '$1<em>$2</em>');
   e = e.replace(/~~([^~]+)~~/g, '<del>$1</del>');
 
-  // 5. Restore stashed inline code spans
   return e.replace(/\u0000CODE(\d+)\u0000/g, (_m, i) => codeSlots[Number(i)]);
 }
+
+/* ── Global Event Delegation (Iframe Resize, Lightbox, Copy, Shortcuts) ─── */
 
 window.addEventListener('message', (ev) => {
   const d = ev.data;
   if (!d || !d.__modestyFrameId || !d.height) return;
   const iframe = document.getElementById('frame_' + d.__modestyFrameId);
   if (!iframe || iframe.dataset.expanded === '1') return;
-  const h = Math.max(120, Math.min(760, Number(d.height) + 16));
-  iframe.style.height = h + 'px';
+  iframe.style.height = Math.max(120, Math.min(720, Number(d.height) + 16)) + 'px';
 });
 
 function openLightbox(src, caption) {
@@ -386,14 +373,13 @@ function openLightbox(src, caption) {
     lb = document.createElement('div');
     lb.id = 'modesty-lightbox';
     lb.className = 'lightbox';
-    lb.innerHTML = `<div class="lightbox-inner"><img id="lb-img" alt="" /><div class="lightbox-bar"><span id="lb-cap"></span><div class="lightbox-btns"><button id="lb-open" class="ghost-btn">Open External</button><button id="lb-close" class="ghost-btn">Close</button></div></div></div>`;
+    lb.innerHTML = `<div class="lightbox-inner"><img id="lb-img" alt="" /><div class="lightbox-bar"><span id="lb-cap"></span><div class="lightbox-btns"><button id="lb-open" class="btn-ghost">Open External</button><button id="lb-close" class="btn-ghost">Close</button></div></div></div>`;
     lb.addEventListener('click', (e) => {
       if (e.target === lb || e.target.id === 'lb-close') lb.classList.remove('open');
     });
     document.body.appendChild(lb);
   }
-  const img = lb.querySelector('#lb-img');
-  img.src = src;
+  lb.querySelector('#lb-img').src = src;
   lb.querySelector('#lb-cap').textContent = caption || src;
   lb.querySelector('#lb-open').onclick = () => window.modestyDesktop?.openPath?.(src);
   lb.classList.add('open');
@@ -401,7 +387,27 @@ function openLightbox(src, caption) {
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    document.getElementById('modesty-lightbox')?.classList.remove('open');
+    const lb = document.getElementById('modesty-lightbox');
+    if (lb?.classList.contains('open')) {
+      lb.classList.remove('open');
+    } else if (busy && activeAbort) {
+      activeAbort.abort();
+    }
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey) {
+    const k = e.key.toLowerCase();
+    if (k === 'n') {
+      e.preventDefault();
+      createNewChat();
+    } else if (k === 'k') {
+      e.preventDefault();
+      $('#sidebar')?.classList.remove('collapsed');
+      $('#session-search')?.focus();
+    } else if (k === 'b') {
+      e.preventDefault();
+      toggleSidebar();
+    }
   }
 });
 
@@ -435,7 +441,7 @@ document.addEventListener('click', async (ev) => {
     if (iframe) {
       const expanded = iframe.dataset.expanded === '1';
       iframe.dataset.expanded = expanded ? '0' : '1';
-      iframe.style.height = expanded ? '420px' : '82vh';
+      iframe.style.height = expanded ? '360px' : '80vh';
       expBtn.textContent = expanded ? 'Expand' : 'Collapse';
     }
     return;
@@ -465,194 +471,40 @@ document.addEventListener('click', async (ev) => {
   }
 });
 
-async function init() {
-  if (window.modestyDesktop?.getConfig) {
-    const cfg = await window.modestyDesktop.getConfig();
-    if (cfg?.apiBase) API = cfg.apiBase;
-    if (cfg?.homeDir) HOME_DIR = cfg.homeDir;
-  }
-
-  $$('.nav-item').forEach((b) => {
-    b.onclick = () => switchView(b.dataset.view);
-  });
-
-  $$('.starter').forEach((b) => {
-    b.onclick = () => {
-      $('#msg').value = b.dataset.prompt;
-      send();
-    };
-  });
-
-  $('#new-session').onclick = async () => {
-    const r = await fetch(`${API}/api/sessions`, { method: 'POST' });
-    const d = await r.json();
-    currentSession = d.id;
-    resetChatView();
-    switchView('chat');
-    await refreshSessions();
-  };
-
-  const ta = $('#msg');
-  ta.addEventListener('input', () => {
-    ta.style.height = 'auto';
-    ta.style.height = Math.min(ta.scrollHeight, 160) + 'px';
-  });
-  ta.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      send();
-    }
-  });
-  $('#send').onclick = send;
-
-  $('#refresh-approvals').onclick = loadApprovals;
-  $('#refresh-rsi').onclick = loadRsi;
-  $('#refresh-audit').onclick = loadAudit;
-  $('#refresh-plugins').onclick = loadPluginsAndVault;
-  $('#refresh-settings').onclick = loadSettings;
-  $('#rsi-export-btn').onclick = exportRsi;
-  $('#sec-save').onclick = saveSecretHandle;
-
-  $('#set-save-model').onclick = saveModelSettings;
-  $('#set-reset-prompt').onclick = () => {
-    if (defaultSystemPrompt) $('#set-system-prompt').value = defaultSystemPrompt;
-  };
-  $('#set-save-policy').onclick = savePolicySettings;
-  $('#set-open-data').onclick = () => window.modestyDesktop?.openPath?.('~/.modesty');
-  $('#set-open-repo').onclick = () => window.modestyDesktop?.openPath?.('~/modesty');
-  $('#set-open-reports').onclick = () => window.modestyDesktop?.openPath?.('~/modesty/reports');
-
-  // Local appearance & reading preferences
-  const savedFont = localStorage.getItem('modesty_font_size') || '15px';
-  const savedWidth = localStorage.getItem('modesty_col_width') || '920px';
-  const savedLiveTir = localStorage.getItem('modesty_live_tir') !== '0';
-  const savedDefTrace = localStorage.getItem('modesty_default_trace') === '1';
-  applyReadingPrefs(savedFont, savedWidth, savedLiveTir, savedDefTrace);
-
-  $('#set-font-size').value = savedFont;
-  $('#set-col-width').value = savedWidth;
-  $('#set-live-tir').checked = savedLiveTir;
-  $('#set-default-trace').checked = savedDefTrace;
-  $('#show-thinking').checked = savedDefTrace;
-
-  $('#set-font-size').onchange = () => {
-    localStorage.setItem('modesty_font_size', $('#set-font-size').value);
-    applyReadingPrefs($('#set-font-size').value, $('#set-col-width').value, $('#set-live-tir').checked, $('#set-default-trace').checked);
-  };
-  $('#set-col-width').onchange = () => {
-    localStorage.setItem('modesty_col_width', $('#set-col-width').value);
-    applyReadingPrefs($('#set-font-size').value, $('#set-col-width').value, $('#set-live-tir').checked, $('#set-default-trace').checked);
-  };
-  $('#set-live-tir').onchange = () => {
-    localStorage.setItem('modesty_live_tir', $('#set-live-tir').checked ? '1' : '0');
-    liveTirEnabled = $('#set-live-tir').checked;
-  };
-  $('#set-default-trace').onchange = () => {
-    localStorage.setItem('modesty_default_trace', $('#set-default-trace').checked ? '1' : '0');
-    $('#show-thinking').checked = $('#set-default-trace').checked;
-  };
-  $$('[data-pick-theme]').forEach((card) => {
-    card.onclick = () => {
-      const t = card.dataset.pickTheme;
-      applyTheme(t);
-      localStorage.setItem('modesty_theme', t);
-      if ($('#theme-select')) $('#theme-select').value = t;
-    };
-  });
-
-  $('#auto-exec-btn').onclick = async () => {
-    const next = !autoApproveEnabled;
-    await setAutoApprove(next);
-  };
-
-  const themeSel = $('#theme-select');
-  if (themeSel) {
-    const rawTheme = localStorage.getItem('modesty_theme') || 'tactical';
-    const savedTheme = ['tactical', 'fireside', 'matcha', 'twilight'].includes(rawTheme)
-      ? rawTheme
-      : 'tactical';
-    applyTheme(savedTheme);
-    themeSel.value = savedTheme;
-    themeSel.onchange = () => {
-      applyTheme(themeSel.value);
-      localStorage.setItem('modesty_theme', themeSel.value);
-    };
-  }
-
-  const sbToggle = $('#sidebar-toggle');
-  const sidebar = $('#sidebar');
-  if (sbToggle && sidebar) {
-    if (localStorage.getItem('modesty_sidebar_collapsed') === '1') {
-      sidebar.classList.add('collapsed');
-    }
-    sbToggle.onclick = () => {
-      const collapsed = sidebar.classList.toggle('collapsed');
-      localStorage.setItem('modesty_sidebar_collapsed', collapsed ? '1' : '0');
-    };
-  }
-
-  let searchTimer = null;
-  $('#session-search').addEventListener('input', () => {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => refreshSessions(), 180);
-  });
-
-  $('#tg-save').onclick = () => saveTelegram(true);
-  $('#tg-stop').onclick = () => saveTelegram(false);
-  $('#dc-save').onclick = () => saveDiscord(true);
-  $('#dc-stop').onclick = () => saveDiscord(false);
-  $('#sms-save').onclick = saveSms;
-
-  await Promise.all([pollStatus(), refreshSessions(), loadGateways(), loadRsi()]);
-  setInterval(pollStatus, 3000);
-}
-
-function resetChatView() {
-  const empty = $('#empty-state');
-  const chat = $('#chat');
-  chat.innerHTML = '';
-  if (empty) {
-    empty.classList.remove('hidden');
-    chat.appendChild(empty);
-  }
-}
-
-function switchView(name) {
-  $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
-  $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
-  $('#header-title').textContent = VIEW_TITLES[name] || 'Modesty';
-  if (name === 'gateways') loadGateways();
-  if (name === 'approvals') loadApprovals();
-  if (name === 'rsi') loadRsi();
-  if (name === 'audit') loadAudit();
-  if (name === 'plugins') loadPluginsAndVault();
-  if (name === 'settings') loadSettings();
-}
+/* ── App State & Initialization ─────────────────────────────────────────── */
 
 let pendingCount = 0;
 let autoApproveEnabled = false;
 let liveTirEnabled = true;
 let defaultSystemPrompt = '';
 
+function toggleSidebar() {
+  const sidebar = $('#sidebar');
+  if (!sidebar) return;
+  const collapsed = sidebar.classList.toggle('collapsed');
+  localStorage.setItem('modesty_sidebar_collapsed', collapsed ? '1' : '0');
+}
+
 function applyTheme(name) {
-  const valid = ['tactical', 'fireside', 'matcha', 'twilight'];
-  const t = valid.includes(name) ? name : 'tactical';
+  const t = VALID_THEMES.includes(name) ? name : 'fireside';
+  document.documentElement.dataset.theme = t;
   document.body.dataset.theme = t;
-  $$('[data-pick-theme]').forEach((c) => c.classList.toggle('active', c.dataset.pickTheme === t));
+  $$('[data-pick-theme]').forEach((el) => el.classList.toggle('active', el.dataset.pickTheme === t));
 }
 
 function applyReadingPrefs(fontSize, colWidth, liveTir, defaultTrace) {
   document.documentElement.style.setProperty('--chat-font-size', fontSize || '15px');
-  document.documentElement.style.setProperty('--chat-max-width', colWidth || '920px');
+  document.documentElement.style.setProperty('--chat-max-width', colWidth || '820px');
   liveTirEnabled = liveTir !== false;
-  if (defaultTrace) $('#show-thinking').checked = true;
+  if ($('#show-thinking')) $('#show-thinking').checked = Boolean(defaultTrace);
 }
 
 function renderAutoExecBtn() {
   const btn = $('#auto-exec-btn');
-  if (!btn) return;
+  const lbl = $('#auto-exec-label');
+  if (!btn || !lbl) return;
   btn.classList.toggle('on', autoApproveEnabled);
-  btn.textContent = autoApproveEnabled ? 'Auto: On' : 'Auto: Off';
+  lbl.textContent = autoApproveEnabled ? 'Auto' : 'Confirm';
 }
 
 async function setAutoApprove(enabled) {
@@ -668,26 +520,80 @@ async function setAutoApprove(enabled) {
   } catch {}
 }
 
+function setStreamingUi(isStreaming) {
+  busy = isStreaming;
+  const sendBtn = $('#send');
+  if (sendBtn) {
+    sendBtn.classList.toggle('streaming', isStreaming);
+    sendBtn.title = isStreaming ? 'Stop generating (Esc)' : 'Send (Enter)';
+  }
+  $('#send-ico')?.classList.toggle('hidden', isStreaming);
+  $('#stop-ico')?.classList.toggle('hidden', !isStreaming);
+  updateSysState();
+}
+
 function updateSysState() {
   const mode = pendingCount > 0 ? 'alert' : busy ? 'busy' : 'normal';
   document.body.dataset.sysState = mode;
   const cond = $('#condition-pill');
-  if (mode === 'alert') {
-    if (cond) cond.textContent = `Approval (${pendingCount})`;
-  } else if (mode === 'busy') {
-    if (cond) cond.textContent = 'Working…';
-  } else {
-    if (cond) cond.textContent = 'Ready';
+  if (!cond) return;
+  if (mode === 'alert') cond.textContent = `Approval (${pendingCount})`;
+  else if (mode === 'busy') cond.textContent = 'Thinking…';
+  else cond.textContent = 'Ready';
+}
+
+async function createNewChat() {
+  try {
+    const r = await fetch(`${API}/api/sessions`, { method: 'POST' });
+    const d = await r.json();
+    currentSession = d.id;
+  } catch {
+    currentSession = null;
+  }
+  resetChatView();
+  switchView('chat');
+  $('#header-title').textContent = 'New chat';
+  await refreshSessions();
+  $('#msg')?.focus();
+}
+
+function resetChatView() {
+  const empty = $('#empty-state');
+  const chat = $('#chat');
+  chat.innerHTML = '';
+  if (empty) {
+    empty.classList.remove('hidden');
+    chat.appendChild(empty);
   }
 }
+
+function switchView(name) {
+  $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
+  $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
+  if (name !== 'chat' || !currentSession) {
+    $('#header-title').textContent = VIEW_TITLES[name] || 'Modesty';
+  }
+  if (name === 'memory') loadMemory();
+  if (name === 'gateways') loadGateways();
+  if (name === 'approvals') loadApprovals();
+  if (name === 'rsi') loadRsi();
+  if (name === 'audit') loadAudit();
+  if (name === 'plugins') loadPluginsAndVault();
+  if (name === 'settings') loadSettings();
+}
+
+/* ── Status & Sessions ──────────────────────────────────────────────────── */
 
 async function pollStatus() {
   try {
     const r = await fetch(`${API}/api/status`);
     const d = await r.json();
     const b = d.basalt || {};
-    $('#conn-dot').classList.toggle('online', Boolean(b.reachable));
-    $('#model-label').textContent = b.model || 'inkling2-mini';
+    const model = b.model || 'inkling2-mini';
+    $('#conn-dot')?.classList.toggle('online', Boolean(b.reachable));
+    $('#model-label').textContent = model;
+    if ($('#empty-model-name')) $('#empty-model-name').textContent = model;
+    if ($('#composer-model-text')) $('#composer-model-text').textContent = `${model} · TIR v4`;
     $('#temp-label').textContent = b.temp_c ? `${Math.round(b.temp_c)}°C` : '—°C';
     $('#ctx-label').textContent = b.ctx ? `${Math.round(b.ctx / 1024)}K` : '—';
     $('#plugins-chip').textContent = `${d.plugins || 0} MCP`;
@@ -697,20 +603,19 @@ async function pollStatus() {
     const pct = total > 0 ? Math.min(100, (used / total) * 100) : 0;
     $('#vram-label').textContent = total > 0
       ? `${(used / 1024).toFixed(1)} / ${(total / 1024).toFixed(1)} GiB`
-      : 'OFFLINE';
+      : (b.reachable ? 'Online' : 'Offline');
     $('#vram-fill').style.width = `${pct.toFixed(1)}%`;
 
-    const n = d.pending_approvals || 0;
-    pendingCount = n;
+    pendingCount = d.pending_approvals || 0;
     autoApproveEnabled = Boolean(d.auto_approve);
     renderAutoExecBtn();
     const badge = $('#approval-count');
-    badge.textContent = n;
-    badge.classList.toggle('hidden', n === 0);
+    badge.textContent = pendingCount;
+    badge.classList.toggle('hidden', pendingCount === 0);
     updateSysState();
   } catch {
-    $('#conn-dot').classList.remove('online');
-    $('#vram-label').textContent = 'OFFLINE';
+    $('#conn-dot')?.classList.remove('online');
+    $('#vram-label').textContent = 'Offline';
   }
 }
 
@@ -724,35 +629,95 @@ async function refreshSessions() {
     el.innerHTML = '';
     for (const s of list) {
       const cnt = s.message_count || 0;
+      const rawTitle = (s.title || '').trim();
+      const label = (!rawTitle || rawTitle === 'New session') ? 'New chat' : rawTitle;
       const item = document.createElement('div');
       item.className = 'session-item'
         + (s.id === currentSession ? ' active' : '')
         + (cnt === 0 ? ' empty-sess' : '');
-      item.innerHTML = `<span class="session-title"></span><span class="session-cnt">${cnt}</span>`;
-      const rawTitle = (s.title || '').trim();
-      const label = (!rawTitle || rawTitle === 'New session')
-        ? `LOG-${s.id.slice(0, 6).toUpperCase()}`
-        : rawTitle;
-      item.querySelector('.session-title').textContent = label;
-      item.onclick = () => selectSession(s.id);
+
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'session-title';
+      titleSpan.textContent = label;
+      titleSpan.title = label;
+
+      const actions = document.createElement('div');
+      actions.className = 'session-actions';
+
+      const renBtn = document.createElement('button');
+      renBtn.className = 'sess-act-btn';
+      renBtn.title = 'Rename thread';
+      renBtn.textContent = '✎';
+      renBtn.onclick = async (ev) => {
+        ev.stopPropagation();
+        const next = window.prompt('Rename thread:', label);
+        if (next && next.trim()) {
+          await fetch(`${API}/api/sessions/${encodeURIComponent(s.id)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: next.trim() }),
+          });
+          if (s.id === currentSession) $('#header-title').textContent = next.trim();
+          refreshSessions();
+        }
+      };
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'sess-act-btn del';
+      delBtn.title = 'Delete thread';
+      delBtn.textContent = '×';
+      delBtn.onclick = async (ev) => {
+        ev.stopPropagation();
+        await fetch(`${API}/api/sessions/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+        if (s.id === currentSession) {
+          currentSession = null;
+          resetChatView();
+          $('#header-title').textContent = 'Chat';
+        }
+        refreshSessions();
+      };
+
+      actions.appendChild(renBtn);
+      actions.appendChild(delBtn);
+      item.appendChild(titleSpan);
+      item.appendChild(actions);
+      item.onclick = () => selectSession(s.id, label);
       el.appendChild(item);
     }
   } catch {}
 }
 
-async function selectSession(id) {
+async function selectSession(id, label) {
   currentSession = id;
   switchView('chat');
+  if (label) $('#header-title').textContent = label;
   await refreshSessions();
-  const r = await fetch(`${API}/api/sessions/${id}/messages`);
+  const r = await fetch(`${API}/api/sessions/${encodeURIComponent(id)}/messages`);
   const msgs = await r.json();
   const chat = $('#chat');
   chat.innerHTML = '';
+  let rendered = 0;
   for (const m of msgs) {
     if (m.role === 'system' || m.role === 'tool') continue;
-    if (m.role === 'assistant' && !(m.content || '').trim()) continue;
-    addMessage(m.role === 'user' ? 'user' : 'assistant', m.content || '');
+    const body = (m.content || '').trim();
+    const reasoning = (m.reasoning_content || '').trim();
+    if (m.role === 'assistant' && !body && !reasoning) continue;
+    const row = addMessage(m.role === 'user' ? 'user' : 'assistant', m.content || '');
+    if (m.role === 'assistant' && reasoning) {
+      const panel = createReasoningPanel(false);
+      panel.setComplete(reasoning, 0, null);
+      row.insertBefore(panel.el, row.querySelector('.bubble'));
+    }
+    rendered++;
   }
+  if (rendered === 0) resetChatView();
+}
+
+/* ── Chat UI Components (ReasoningPanel, TIR Pills, Approvals) ──────────── */
+
+function scrollChat() {
+  const sc = $('#chat-scroll');
+  if (sc) sc.scrollTop = sc.scrollHeight;
 }
 
 function addMessage(role, content) {
@@ -761,17 +726,13 @@ function addMessage(role, content) {
   const chat = $('#chat');
   const row = document.createElement('div');
   row.className = `msg-row ${role}`;
-  const tag = document.createElement('div');
-  tag.className = 'msg-tag';
-  tag.textContent = role === 'user' ? 'You' : 'Modesty';
-  row.appendChild(tag);
   const bubble = document.createElement('div');
   bubble.className = 'bubble' + (role === 'assistant' ? ' md' : '');
   if (role === 'assistant') {
     if (!content) {
       bubble.classList.add('hidden');
     } else {
-      bubble.innerHTML = renderMarkdown(content);
+      bubble.innerHTML = renderMarkdown(content, false);
     }
   } else {
     bubble.textContent = content;
@@ -782,71 +743,77 @@ function addMessage(role, content) {
   return row;
 }
 
-function scrollChat() {
-  const sc = $('#chat-scroll');
-  sc.scrollTop = sc.scrollHeight;
+function createReasoningPanel(autoOpen) {
+  const el = document.createElement('div');
+  el.className = 'reasoning-panel thinking' + (autoOpen ? ' open' : '');
+  const head = document.createElement('button');
+  head.className = 'reasoning-head';
+  head.type = 'button';
+  head.innerHTML = `<span class="reason-pulse"></span><span class="reason-label">Thinking…</span><span class="reason-chev">▸</span>`;
+  const body = document.createElement('div');
+  body.className = 'reasoning-body';
+  let userToggled = false;
+  head.onclick = () => {
+    userToggled = true;
+    el.classList.toggle('open');
+  };
+  el.appendChild(head);
+  el.appendChild(body);
+  const labelEl = head.querySelector('.reason-label');
+
+  return {
+    el,
+    append(chunk) {
+      body.textContent += chunk;
+      body.scrollTop = body.scrollHeight;
+    },
+    setLabel(text) {
+      labelEl.textContent = text;
+    },
+    setComplete(fullText, hopCount, elapsedSec) {
+      el.classList.remove('thinking');
+      if (fullText != null) body.textContent = fullText;
+      const parts = [];
+      if (elapsedSec != null) parts.push(`Thought for ${elapsedSec}s`);
+      else parts.push('Reasoning');
+      if (hopCount > 0) parts.push(`${hopCount} TIR hop${hopCount === 1 ? '' : 's'}`);
+      labelEl.textContent = parts.join(' · ');
+      if (!userToggled) el.classList.remove('open');
+    },
+  };
 }
 
-function ensureTirTray(row) {
-  let tray = row.querySelector('.tir-tray');
-  if (!tray) {
-    tray = document.createElement('div');
-    tray.className = 'tir-tray';
-    const btn = document.createElement('button');
-    btn.className = 'tir-summary-btn';
-    btn.onclick = () => tray.classList.toggle('open');
-    const details = document.createElement('div');
-    details.className = 'tir-details';
-    tray.appendChild(btn);
-    tray.appendChild(details);
-    tray._hops = 0;
-    tray._ms = 0;
-    tray._rb = 0;
-    row.insertBefore(tray, row.firstChild);
+function ensureTirBar(row) {
+  let bar = row.querySelector('.tir-pills-bar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.className = 'tir-pills-bar';
+    row.insertBefore(bar, row.querySelector('.bubble'));
   }
-  return tray;
-}
-
-function updateTraySummary(tray) {
-  const btn = tray.querySelector('.tir-summary-btn');
-  const rb = tray._rb ? ` · ${tray._rb} rollback` : '';
-  btn.textContent = `⚡ ${tray._hops} TIR hop${tray._hops === 1 ? '' : 's'} (${tray._ms.toFixed(1)}ms)${rb} ▾`;
+  return bar;
 }
 
 async function consumeSseStream(res, onToolExecuted) {
-  let row = addMessage('assistant', '');
-  let thinkingEl = null;
+  const row = addMessage('assistant', '');
+  const showThinking = Boolean($('#show-thinking')?.checked);
+  const reasoning = createReasoningPanel(showThinking);
+  row.insertBefore(reasoning.el, row.querySelector('.bubble'));
+
   let rawMarkdown = '';
+  let rawReasoning = '';
   let hopCount = 0;
   let hopMs = 0;
-  const ensureRow = () => {
-    if (!row) row = addMessage('assistant', '');
-    return row;
-  };
-
-  // Live in-flight activity / TIR background status bar (prevents "frozen" look)
-  const liveBox = document.createElement('div');
-  liveBox.className = 'live-activity' + (liveTirEnabled ? '' : ' hidden');
-  liveBox.innerHTML = `<div class="live-head"><span class="live-pulse"></span><span class="live-status">Connecting to Basalt TIR…</span><span class="live-elapsed">0.0s</span></div><div class="live-feed"></div>`;
-  row.insertBefore(liveBox, row.querySelector('.bubble'));
-  const liveStatus = liveBox.querySelector('.live-status');
-  const liveElapsed = liveBox.querySelector('.live-elapsed');
-  const liveFeed = liveBox.querySelector('.live-feed');
+  let collapsedOnContent = false;
   const startedAt = performance.now();
+
   const elapsedTimer = setInterval(() => {
-    liveElapsed.textContent = ((performance.now() - startedAt) / 1000).toFixed(1) + 's';
-  }, 100);
-  const pushLiveLine = (text, cls = '') => {
-    const line = document.createElement('div');
-    line.className = 'live-line' + (cls ? ' ' + cls : '');
-    line.textContent = text;
-    liveFeed.appendChild(line);
-    while (liveFeed.children.length > 5) liveFeed.removeChild(liveFeed.firstChild);
-    liveFeed.scrollTop = liveFeed.scrollHeight;
-    scrollChat();
-  };
-  let lastReasonPreview = '';
-  // Batch streaming Markdown + DOM updates to <=25fps (~40ms) to prevent O(N^2) DOM churn at 350+ tok/s
+    const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+    const hopStr = hopCount > 0 ? ` · ${hopCount} TIR (${hopMs.toFixed(0)}ms)` : '';
+    if (!rawMarkdown) {
+      reasoning.setLabel(`Thinking · ${sec}s${hopStr}`);
+    }
+  }, 150);
+
   let renderDirty = false;
   let lastRenderTs = 0;
   let renderTimer = null;
@@ -854,7 +821,7 @@ async function consumeSseStream(res, onToolExecuted) {
     renderDirty = false;
     if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
     if (!rawMarkdown) return;
-    const bub = ensureRow().querySelector('.bubble');
+    const bub = row.querySelector('.bubble');
     bub.classList.remove('hidden');
     bub.innerHTML = renderMarkdown(rawMarkdown, streaming);
     lastRenderTs = performance.now();
@@ -863,12 +830,12 @@ async function consumeSseStream(res, onToolExecuted) {
   const scheduleMarkdownRender = () => {
     renderDirty = true;
     const since = performance.now() - lastRenderTs;
-    if (since >= 40) {
+    if (since >= 36) {
       flushMarkdown(true);
     } else if (!renderTimer) {
       renderTimer = setTimeout(() => {
         if (renderDirty) flushMarkdown(true);
-      }, 40 - since);
+      }, 36 - since);
     }
   };
 
@@ -881,10 +848,11 @@ async function consumeSseStream(res, onToolExecuted) {
       const { done, value } = await reader.read();
       if (done) break;
       buf += dec.decode(value, { stream: true });
-      const frames = buf.split('\n\n');
-      buf = frames.pop();
-
-      for (const frame of frames) {
+      let start = 0;
+      let idx;
+      while ((idx = buf.indexOf('\n\n', start)) !== -1) {
+        const frame = buf.slice(start, idx);
+        start = idx + 2;
         const line = frame.split('\n').find((l) => l.startsWith('data:'));
         if (!line) continue;
         let ev;
@@ -894,127 +862,140 @@ async function consumeSseStream(res, onToolExecuted) {
         if (kind === 'reasoning_delta') {
           const chunk = ev.text || '';
           if (chunk) {
-            lastReasonPreview = (lastReasonPreview + chunk).slice(-140);
-            const clean = lastReasonPreview.replace(/\s+/g, ' ').trim();
-            if (clean) {
-              liveStatus.textContent = hopCount > 0
-                ? `⚡ Reasoning (${hopCount} TIR · ${hopMs.toFixed(1)}ms) — ${clean.slice(-72)}`
-                : `◈ Reasoning — ${clean.slice(-80)}`;
-            }
-          }
-          if ($('#show-thinking').checked) {
-            const r = ensureRow();
-            if (!thinkingEl) {
-              thinkingEl = document.createElement('div');
-              thinkingEl.className = 'thinking-box';
-              r.insertBefore(thinkingEl, r.querySelector('.bubble'));
-            }
-            thinkingEl.textContent += chunk;
-            thinkingEl.scrollTop = thinkingEl.scrollHeight;
+            rawReasoning += chunk;
+            reasoning.append(chunk);
           }
         } else if (kind === 'content_delta') {
-          rawMarkdown += ev.text || '';
-          liveStatus.textContent = hopCount > 0
-            ? `✦ Streaming response (${hopCount} TIR · ${hopMs.toFixed(1)}ms)`
-            : '✦ Streaming response…';
-          scheduleMarkdownRender();
+          const chunk = ev.text || '';
+          if (chunk) {
+            if (!collapsedOnContent) {
+              collapsedOnContent = true;
+              const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+              reasoning.setComplete(null, hopCount, sec);
+            }
+            rawMarkdown += chunk;
+            scheduleMarkdownRender();
+          }
         } else if (kind === 'tool_call_progress') {
           const kb = (Number(ev.bytes || 0) / 1024).toFixed(1);
-          liveStatus.textContent = `✎ Drafting ${ev.tool || 'tool'} (${kb} KB)…`;
+          reasoning.setLabel(`Drafting ${ev.tool || 'tool'} (${kb} KB)…`);
         } else if (kind === 'tir_hop') {
           hopCount += 1;
-          hopMs += Number(ev.latency_ms || 0);
-          const tray = ensureTirTray(ensureRow());
-          tray._hops += 1;
-          tray._ms += Number(ev.latency_ms || 0);
-          updateTraySummary(tray);
-          const item = document.createElement('div');
-          item.className = 'tir-line';
-          item.innerHTML = `<span class="tir-ms">${Number(ev.latency_ms || 0).toFixed(1)}ms</span><span><strong>${escHtml(ev.tool || 'tir')}</strong> — ${escHtml(ev.summary || '')}</span>`;
-          tray.querySelector('.tir-details').appendChild(item);
-
-          const sumShort = String(ev.summary || '').replace(/\s+/g, ' ').slice(0, 96);
-          liveStatus.textContent = `⚡ TIR ${ev.tool || 'kernel'} (${Number(ev.latency_ms || 0).toFixed(1)}ms) · ${hopCount} hop${hopCount === 1 ? '' : 's'}`;
-          pushLiveLine(`⚡ [${Number(ev.latency_ms || 0).toFixed(1)}ms] ${ev.tool || 'tir'}: ${sumShort}`);
+          const ms = Number(ev.latency_ms || 0);
+          hopMs += ms;
+          if (liveTirEnabled) {
+            const bar = ensureTirBar(row);
+            const chip = document.createElement('span');
+            chip.className = 'tir-chip ' + (ev.ok === false ? 'err' : 'ok');
+            chip.title = `${ev.tool}: ${ev.summary || ''}`;
+            chip.innerHTML = `<span>⚡ ${escHtml(ev.tool || 'tir')}</span><span class="tir-chip-ms">${ms.toFixed(1)}ms</span>${ev.summary ? `<span class="tir-chip-sum">${escHtml(ev.summary)}</span>` : ''}`;
+            bar.appendChild(chip);
+          }
         } else if (kind === 'kv_rollback') {
-          const tray = ensureTirTray(ensureRow());
-          tray._rb += 1;
-          updateTraySummary(tray);
-          const item = document.createElement('div');
-          item.className = 'tir-line tir-rb';
-          item.textContent = `↩ KV rollback: reclaimed ${ev.tokens_reclaimed || 0} tok after ${ev.tool || 'error'}`;
-          tray.querySelector('.tir-details').appendChild(item);
-          pushLiveLine(`↩ KV rollback (-${ev.tokens_reclaimed || 0} tok after ${ev.tool || 'error'})`, 'warn');
+          if (liveTirEnabled) {
+            const bar = ensureTirBar(row);
+            const chip = document.createElement('span');
+            chip.className = 'tir-chip warn';
+            chip.textContent = `↩ KV rollback -${ev.tokens_reclaimed || 0} tok`;
+            bar.appendChild(chip);
+          }
         } else if (kind === 'kv_fold') {
-          const tray = ensureTirTray(ensureRow());
-          const item = document.createElement('div');
-          item.className = 'tir-line';
-          item.textContent = `⤓ KV fold: compressed ${ev.hops_compressed || 0} hops (-${ev.tokens_saved || 0} tok)`;
-          tray.querySelector('.tir-details').appendChild(item);
-          pushLiveLine(`⤓ KV fold (${ev.hops_compressed || 0} hops, -${ev.tokens_saved || 0} tok)`);
+          if (liveTirEnabled) {
+            const bar = ensureTirBar(row);
+            const chip = document.createElement('span');
+            chip.className = 'tir-chip ok';
+            chip.textContent = `⤓ KV fold -${ev.tokens_saved || 0} tok`;
+            bar.appendChild(chip);
+          }
         } else if (kind === 'tool_executed' && ev.outcome) {
-          pushLiveLine(`🔧 ${ev.tool} → ${ev.outcome.status}: ${String(ev.outcome.output || '').replace(/\s+/g, ' ').slice(0, 88)}`);
           if (onToolExecuted) {
             onToolExecuted(ev.tool, ev.outcome);
-          } else {
-            const tray = ensureTirTray(ensureRow());
-            const item = document.createElement('div');
-            item.className = 'tir-line';
-            item.textContent = `🔧 ${ev.tool}: [${ev.outcome.status}] ${(ev.outcome.output || '').slice(0, 160)}`;
-            tray.querySelector('.tir-details').appendChild(item);
+          } else if (liveTirEnabled) {
+            const bar = ensureTirBar(row);
+            const chip = document.createElement('span');
+            chip.className = 'tir-chip ' + (ev.outcome.ok ? 'ok' : 'err');
+            chip.title = (ev.outcome.output || '').slice(0, 400);
+            chip.textContent = `${ev.outcome.ok ? '✓' : '✗'} ${ev.tool}`;
+            bar.appendChild(chip);
           }
         } else if (kind === 'tool_call_pending' && ev.approval) {
-          liveStatus.textContent = `⚠ Waiting for approval (${ev.approval.request?.kind || 'effect'})`;
+          reasoning.setLabel(`Waiting for approval (${ev.approval.request?.kind || 'effect'})`);
           makeApprovalCard(ev.approval, $('#chat'));
           pollStatus();
         } else if (kind === 'error') {
           rawMarkdown += `\n\n> **Error:** ${ev.message || 'unknown'}`;
-          const bub = ensureRow().querySelector('.bubble');
-          bub.classList.remove('hidden');
-          bub.innerHTML = renderMarkdown(rawMarkdown, false);
+          flushMarkdown(false);
         } else if (kind === 'done' && ev.trace) {
           if (ev.trace.session_id) currentSession = ev.trace.session_id;
-          liveBox.remove();
-          if (row || rawMarkdown) {
-            const r = ensureRow();
-            if (rawMarkdown) {
-              flushMarkdown(false);
-            } else {
-              r.querySelector('.bubble').classList.add('hidden');
-            }
-            const foot = document.createElement('div');
-            foot.className = 'msg-footer';
-            foot.innerHTML = `<span>${ev.trace.tir_hops?.length || 0} TIR · ${(ev.trace.decode_tok_s || 0).toFixed(0)} tok/s · ${((performance.now() - startedAt) / 1000).toFixed(1)}s</span>`;
-            const up = document.createElement('button');
-            up.className = 'fb-btn';
-            up.textContent = '👍';
-            const down = document.createElement('button');
-            down.className = 'fb-btn';
-            down.textContent = '👎';
-            const sendFb = async (fb, btn) => {
-              await fetch(`${API}/api/rsi/feedback`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ session_id: currentSession, feedback: fb }),
-              });
-              btn.style.borderColor = fb === 'good' ? 'var(--green)' : 'var(--red)';
-              loadRsi();
-            };
-            up.onclick = () => sendFb('good', up);
-            down.onclick = () => sendFb('bad', down);
-            foot.appendChild(up);
-            foot.appendChild(down);
-            r.appendChild(foot);
+          const totalSec = ((performance.now() - startedAt) / 1000).toFixed(1);
+          if (!rawReasoning.trim() && hopCount === 0) {
+            reasoning.el.remove();
+          } else {
+            reasoning.setComplete(null, hopCount, totalSec);
           }
+          if (rawMarkdown) {
+            flushMarkdown(false);
+          }
+
+          const foot = document.createElement('div');
+          foot.className = 'msg-footer';
+          const tokS = Number(ev.trace.decode_tok_s || 0).toFixed(0);
+          const meta = document.createElement('span');
+          meta.className = 'meta-txt';
+          meta.textContent = `${ev.trace.tir_hops?.length || 0} TIR · ${tokS} tok/s · ${totalSec}s`;
+          foot.appendChild(meta);
+
+          if (rawMarkdown.trim()) {
+            const copyAns = document.createElement('button');
+            copyAns.className = 'fb-btn';
+            copyAns.title = 'Copy response';
+            copyAns.textContent = 'Copy';
+            copyAns.onclick = () => {
+              navigator.clipboard?.writeText(rawMarkdown);
+              copyAns.textContent = 'Copied';
+              setTimeout(() => { copyAns.textContent = 'Copy'; }, 1200);
+            };
+            foot.appendChild(copyAns);
+          }
+
+          const up = document.createElement('button');
+          up.className = 'fb-btn';
+          up.title = 'Good turn (RSI)';
+          up.textContent = '👍';
+          const down = document.createElement('button');
+          down.className = 'fb-btn';
+          down.title = 'Needs improvement (RSI)';
+          down.textContent = '👎';
+          const sendFb = async (fb, btn) => {
+            await fetch(`${API}/api/rsi/feedback`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ session_id: currentSession, feedback: fb }),
+            });
+            btn.style.borderColor = fb === 'good' ? 'var(--green)' : 'var(--red)';
+            loadRsi();
+          };
+          up.onclick = () => sendFb('good', up);
+          down.onclick = () => sendFb('bad', down);
+          foot.appendChild(up);
+          foot.appendChild(down);
+          row.appendChild(foot);
+
           await Promise.all([refreshSessions(), loadRsi(), pollStatus()]);
         }
       }
+      if (start > 0) buf = buf.slice(start);
     }
   } finally {
     clearInterval(elapsedTimer);
     if (renderTimer) clearTimeout(renderTimer);
     if (renderDirty && rawMarkdown) flushMarkdown(false);
-    if (liveBox.parentNode) liveBox.remove();
+    const totalSec = ((performance.now() - startedAt) / 1000).toFixed(1);
+    if (!rawReasoning.trim() && hopCount === 0 && reasoning.el.parentNode) {
+      reasoning.el.remove();
+    } else if (reasoning.el.classList.contains('thinking')) {
+      reasoning.setComplete(null, hopCount, totalSec);
+    }
   }
 }
 
@@ -1033,7 +1014,7 @@ function makeApprovalCard(ap, container) {
   ok.textContent = 'Approve';
   const okAuto = document.createElement('button');
   okAuto.className = 'btn-primary';
-  okAuto.textContent = 'Approve + Auto';
+  okAuto.textContent = 'Approve & Auto';
   const no = document.createElement('button');
   no.className = 'btn-deny';
   no.textContent = 'Deny';
@@ -1042,33 +1023,30 @@ function makeApprovalCard(ap, container) {
     ok.disabled = true;
     okAuto.disabled = true;
     no.disabled = true;
-    if (enableAuto) {
-      await setAutoApprove(true);
-    }
-    actions.textContent = approve
-      ? (enableAuto ? '⚡ Approved + Auto mode enabled — continuing…' : '⚡ Approved — executing & continuing…')
-      : '✗ Denied — notifying model…';
-    busy = true;
-    $('#send').disabled = true;
-    updateSysState();
+    if (enableAuto) await setAutoApprove(true);
+    actions.textContent = approve ? 'Executing & continuing…' : 'Denied — notifying model…';
+    activeAbort = new AbortController();
+    setStreamingUi(true);
     try {
       const r = await fetch(`${API}/api/approvals/${ap.id}/decide-stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ approve }),
+        signal: activeAbort.signal,
       });
       await consumeSseStream(r, (tool, outcome) => {
         const preview = (outcome.output || outcome.status || '').trim();
-        const clipped = preview.length > 260 ? preview.slice(0, 260) + '…' : preview;
+        const clipped = preview.length > 220 ? preview.slice(0, 220) + '…' : preview;
         actions.textContent = (approve ? `✓ Approved (${tool}: ${outcome.status})` : `✗ Denied (${tool})`)
           + (clipped ? ` — ${clipped}` : '');
       });
     } catch (err) {
-      actions.textContent = `⚠ Error continuing turn: ${err.message}`;
+      if (err.name !== 'AbortError') {
+        actions.textContent = `⚠ Error continuing turn: ${err.message}`;
+      }
     } finally {
-      busy = false;
-      $('#send').disabled = false;
-      updateSysState();
+      activeAbort = null;
+      setStreamingUi(false);
       pollStatus();
     }
   };
@@ -1086,14 +1064,16 @@ function makeApprovalCard(ap, container) {
 }
 
 async function send() {
-  if (busy) return;
+  if (busy) {
+    if (activeAbort) activeAbort.abort();
+    return;
+  }
   const input = $('#msg');
   const text = input.value.trim();
   if (!text) return;
   input.value = '';
   input.style.height = 'auto';
 
-  // Local slash command: /preview <path-to-html-or-image>
   if (text.startsWith('/preview ')) {
     const target = text.slice(9).trim();
     addMessage('user', text);
@@ -1111,29 +1091,70 @@ async function send() {
     return;
   }
 
-  busy = true;
-  $('#send').disabled = true;
-  updateSysState();
-
+  activeAbort = new AbortController();
+  setStreamingUi(true);
   addMessage('user', text);
+
   try {
     const res = await fetch(`${API}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ session_id: currentSession, message: text }),
+      signal: activeAbort.signal,
     });
     await consumeSseStream(res);
   } catch (err) {
-    addMessage('assistant', `> **Connection error:** ${err.message}`);
+    if (err.name !== 'AbortError') {
+      addMessage('assistant', `> **Connection error:** ${err.message}`);
+    }
   } finally {
-    busy = false;
-    $('#send').disabled = false;
-    updateSysState();
+    activeAbort = null;
+    setStreamingUi(false);
     input.focus();
   }
 }
 
-/* Gateways */
+/* ── Memory View ────────────────────────────────────────────────────────── */
+
+async function loadMemory() {
+  try {
+    const r = await fetch(`${API}/api/memory`);
+    const m = await r.json();
+    $('#mem-soul').value = m.soul || '';
+    $('#mem-user').value = m.user || '';
+    $('#mem-memory').value = m.memory || '';
+    const hs = $('#hindsight-state');
+    if (hs) {
+      const ok = Boolean(m.hindsight?.healthy);
+      hs.textContent = ok
+        ? `Hindsight: Live (${m.hindsight.bank || 'default'})`
+        : 'Hindsight: Offline';
+      hs.className = 'state-pill' + (ok ? ' live' : '');
+    }
+  } catch {}
+}
+
+async function saveMemory() {
+  const msg = $('#mem-msg');
+  msg.textContent = 'Saving…';
+  try {
+    const r = await fetch(`${API}/api/memory`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        soul: $('#mem-soul').value,
+        user: $('#mem-user').value,
+        memory: $('#mem-memory').value,
+      }),
+    });
+    msg.textContent = r.ok ? 'Saved to ~/.modesty/!' : `⚠ Save failed (${r.status})`;
+  } catch (err) {
+    msg.textContent = `⚠ ${err.message}`;
+  }
+}
+
+/* ── Gateways ───────────────────────────────────────────────────────────── */
+
 async function loadGateways() {
   try {
     const r = await fetch(`${API}/api/gateways`);
@@ -1143,18 +1164,18 @@ async function loadGateways() {
     const tgPill = $('#tg-state');
     const tgMsg = $('#tg-msg');
     if (g.telegram?.last_error) {
-      tgPill.textContent = 'ERROR';
+      tgPill.textContent = 'Error';
       tgPill.className = 'state-pill';
       if (tgMsg && !tgMsg.textContent) tgMsg.textContent = g.telegram.last_error;
     } else if (g.telegram?.running) {
-      tgPill.textContent = g.telegram.bot_username ? `LIVE (@${g.telegram.bot_username})` : 'LIVE';
+      tgPill.textContent = g.telegram.bot_username ? `Live (@${g.telegram.bot_username})` : 'Live';
       tgPill.className = 'state-pill live';
       active++;
     } else if (g.telegram?.configured) {
-      tgPill.textContent = 'SAVED (PAUSED)';
+      tgPill.textContent = 'Paused';
       tgPill.className = 'state-pill';
     } else {
-      tgPill.textContent = 'OFFLINE';
+      tgPill.textContent = 'Offline';
       tgPill.className = 'state-pill';
     }
     if (g.telegram?.allowed_chat_ids != null) $('#tg-chats').value = g.telegram.allowed_chat_ids;
@@ -1165,10 +1186,10 @@ async function loadGateways() {
       dcPill.className = 'state-pill live';
       active++;
     } else if (g.discord?.configured) {
-      dcPill.textContent = 'Saved (paused)';
+      dcPill.textContent = 'Paused';
       dcPill.className = 'state-pill';
     } else {
-      dcPill.textContent = 'Not configured';
+      dcPill.textContent = 'Offline';
       dcPill.className = 'state-pill';
     }
     if (g.discord?.channel_ids != null) $('#dc-channels').value = g.discord.channel_ids;
@@ -1194,7 +1215,7 @@ async function loadGateways() {
 
 async function saveTelegram(enable) {
   const msg = $('#tg-msg');
-  msg.textContent = enable ? 'Validating token with Telegram…' : 'Disconnecting…';
+  msg.textContent = enable ? 'Validating token…' : 'Disconnecting…';
   try {
     const r = await fetch(`${API}/api/gateways/telegram`, {
       method: 'POST',
@@ -1205,21 +1226,13 @@ async function saveTelegram(enable) {
         enable,
       }),
     });
-    const text = await r.text();
-    let d;
-    try { d = JSON.parse(text); } catch { d = { ok: false, error: text || `HTTP ${r.status}` }; }
+    const d = await r.json().catch(() => ({ ok: false }));
     $('#tg-token').value = '';
-    if (d.running) {
-      msg.textContent = d.bot_username
-        ? `Connected as @${d.bot_username}! Send /id to your bot if you want your chat_id.`
-        : 'Connected!';
-    } else if (!enable) {
-      msg.textContent = 'Disconnected';
-    } else {
-      msg.textContent = `⚠ ${d.error || 'Could not connect Telegram bot'}`;
-    }
+    msg.textContent = d.running
+      ? (d.bot_username ? `Connected as @${d.bot_username}` : 'Connected!')
+      : (!enable ? 'Disconnected' : `⚠ ${d.error || 'Connection failed'}`);
   } catch (err) {
-    msg.textContent = `⚠ Connection error: ${err.message}`;
+    msg.textContent = `⚠ ${err.message}`;
   }
   loadGateways();
 }
@@ -1227,19 +1240,23 @@ async function saveTelegram(enable) {
 async function saveDiscord(enable) {
   const msg = $('#dc-msg');
   msg.textContent = 'Saving…';
-  const r = await fetch(`${API}/api/gateways/discord`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      bot_token: $('#dc-token').value,
-      channel_ids: $('#dc-channels').value,
-      allowed_user_ids: $('#dc-users').value,
-      enable,
-    }),
-  });
-  const d = await r.json();
-  $('#dc-token').value = '';
-  msg.textContent = d.running ? 'Connected!' : (enable ? 'Saved (add token + channel IDs)' : 'Disconnected');
+  try {
+    const r = await fetch(`${API}/api/gateways/discord`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        bot_token: $('#dc-token').value,
+        channel_ids: $('#dc-channels').value,
+        allowed_user_ids: $('#dc-users').value,
+        enable,
+      }),
+    });
+    const d = await r.json();
+    $('#dc-token').value = '';
+    msg.textContent = d.running ? 'Connected!' : (enable ? 'Saved' : 'Disconnected');
+  } catch (err) {
+    msg.textContent = `⚠ ${err.message}`;
+  }
   loadGateways();
 }
 
@@ -1261,6 +1278,8 @@ async function saveSms() {
   loadGateways();
 }
 
+/* ── Approvals, RSI, Audit, Vault & Settings ────────────────────────────── */
+
 async function loadApprovals() {
   const el = $('#approvals-list');
   el.innerHTML = '';
@@ -1281,18 +1300,35 @@ async function loadRsi() {
     $('#rsi-body').innerHTML = `
       <div class="stat-grid">
         <div class="stat-card"><div class="k">Total Turns</div><div class="v">${sc.total_turns || 0}</div><div class="s">👍 ${sc.feedback_good || 0} · 👎 ${sc.feedback_bad || 0}</div></div>
-        <div class="stat-card"><div class="k">In-Loop TIR Hops</div><div class="v">${sc.total_tir_hops || 0}</div><div class="s">OK ${sc.tir_ok_hops || 0} · Err ${sc.tir_err_hops || 0}</div></div>
-        <div class="stat-card"><div class="k">Client Tools / Turn</div><div class="v">${Number(sc.mean_client_tools_per_turn || 0).toFixed(2)}</div><div class="s">Pre-TIR 9.9 · p90 ${sc.p90_client_tools_per_turn || 0} vs 21</div></div>
+        <div class="stat-card"><div class="k">TIR Efficiency</div><div class="v">${Number(sc.tir_efficiency_pct || 0).toFixed(1)}%</div><div class="s">${sc.total_tir_hops || 0} TIR hops (${sc.tir_ok_hops || 0} ok)</div></div>
+        <div class="stat-card"><div class="k">KV Cache Hit</div><div class="v">${Number(sc.kv_cache_hit_pct || 0).toFixed(1)}%</div><div class="s">${sc.total_kv_folds || 0} folds · ${sc.total_kv_rollbacks || 0} rollbacks</div></div>
         <div class="stat-card"><div class="k">Median Decode</div><div class="v">${Number(sc.median_decode_tok_s || 0).toFixed(0)} tok/s</div><div class="s">Verified diffs: ${sc.verified_diffs_applied || 0}</div></div>
-        <div class="stat-card"><div class="k">KV Rollbacks</div><div class="v">${sc.total_kv_rollbacks || 0}</div><div class="s">${sc.total_kv_tokens_reclaimed || 0} tok reclaimed</div></div>
-        <div class="stat-card"><div class="k">KV Folds</div><div class="v">${sc.total_kv_folds || 0}</div><div class="s">${sc.total_kv_tokens_saved || 0} tok saved</div></div>
+        <div class="stat-card"><div class="k">Client Tools / Turn</div><div class="v">${Number(sc.mean_client_tools_per_turn || 0).toFixed(2)}</div><div class="s">Pre-TIR 9.9 · p90 ${sc.p90_client_tools_per_turn || 0}</div></div>
+        <div class="stat-card"><div class="k">Anomalies Tagged</div><div class="v">${sc.anomalous_turns || 0}</div><div class="s">Prioritized for RSI export</div></div>
       </div>
       <div class="panel-card">
-        <div class="card-sub">Top In-Loop TIR Tools</div>
-        <div style="font-family:var(--mono);font-size:.86rem;">${escHtml(topTools)}</div>
+        <div class="card-sub">Top In-GPU TIR Tools</div>
+        <div style="font-family:var(--font-mono);font-size:12.5px;">${escHtml(topTools)}</div>
       </div>
     `;
   } catch {}
+}
+
+async function exportRsi() {
+  const out = $('#rsi-export-out');
+  out.classList.remove('hidden');
+  out.innerHTML = '<div class="card-sub">Exporting zero-PII traces…</div>';
+  try {
+    const r = await fetch(`${API}/api/rsi/export`, { method: 'POST' });
+    const d = await r.json();
+    out.innerHTML = `
+      <div class="card-head"><h3>Exported ${d.exported_traces || 0} Traces</h3><span class="state-pill live">Dry-Run Ready</span></div>
+      <div class="card-sub">Dataset: <code>${escHtml(d.dataset_path || '')}</code></div>
+      <div class="code-wrap"><div class="code-head"><span>Trainer Command</span><button class="copy-btn" data-copy="rsi_cmd_code">Copy</button></div><pre><code id="rsi_cmd_code">${escHtml(d.dry_run_command || '')}</code></pre></div>
+    `;
+  } catch (err) {
+    out.innerHTML = `<div class="card-sub">⚠ Export failed: ${escHtml(err.message)}</div>`;
+  }
 }
 
 async function loadAudit() {
@@ -1310,23 +1346,6 @@ async function loadAudit() {
     div.innerHTML = `<div class="audit-head"><span>[${escHtml(row.decision)}] ${escHtml(row.kind)} (${row.ok ? 'ok' : 'err'})</span><span class="muted">${escHtml(row.ts)}</span></div><div class="muted"></div>`;
     div.querySelectorAll('.muted')[1].textContent = row.summary;
     el.appendChild(div);
-  }
-}
-
-async function exportRsi() {
-  const out = $('#rsi-export-out');
-  out.classList.remove('hidden');
-  out.innerHTML = '<div class="card-sub">Exporting zero-PII traces…</div>';
-  try {
-    const r = await fetch(`${API}/api/rsi/export`, { method: 'POST' });
-    const d = await r.json();
-    out.innerHTML = `
-      <div class="card-head"><h3>RSI DATASET EXPORTED (${d.exported_traces || 0} TRACES)</h3><span class="state-pill live">DRY-RUN READY</span></div>
-      <div class="card-sub">Dataset: <code>${escHtml(d.dataset_path || '')}</code></div>
-      <div class="code-wrap"><div class="code-head"><span>Surgical MoE RSI Trainer Command</span><button class="copy-btn" data-copy="rsi_cmd_code">Copy</button></div><pre><code id="rsi_cmd_code">${escHtml(d.dry_run_command || '')}</code></pre></div>
-    `;
-  } catch (err) {
-    out.innerHTML = `<div class="card-sub">⚠ Export failed: ${escHtml(err.message)}</div>`;
   }
 }
 
@@ -1349,7 +1368,7 @@ async function loadPluginsAndVault() {
         span.textContent = h;
         const del = document.createElement('button');
         del.className = 'btn-ghost';
-        del.textContent = 'REVOKE';
+        del.textContent = 'Revoke';
         del.onclick = async () => {
           const rest = h.replace(/^secret:\/\//, '');
           const [scope, name] = rest.split('/');
@@ -1373,7 +1392,7 @@ async function loadPluginsAndVault() {
       for (const m of manifests) {
         const div = document.createElement('div');
         div.className = 'audit-row';
-        div.innerHTML = `<div class="audit-head"><span>${escHtml(m.name)}</span><span>${m.enabled ? 'ENABLED' : 'DISABLED'}</span></div><div class="muted">scopes: ${escHtml((m.secret_scopes || []).join(', ') || 'none')}</div>`;
+        div.innerHTML = `<div class="audit-head"><span>${escHtml(m.name)}</span><span>${m.enabled ? 'enabled' : 'disabled'}</span></div><div class="muted">scopes: ${escHtml((m.secret_scopes || []).join(', ') || 'none')}</div>`;
         pl.appendChild(div);
       }
       for (const t of tools) {
@@ -1399,23 +1418,20 @@ async function saveSecretHandle() {
         value: $('#sec-value').value,
       }),
     });
-    const text = await r.text();
-    let d;
-    try { d = JSON.parse(text); } catch { d = { ok: false, error: text }; }
+    const d = await r.json().catch(() => ({ ok: false }));
     if (d.ok) {
       $('#sec-value').value = '';
       msg.textContent = `Sealed ${d.handle}`;
       loadPluginsAndVault();
       loadGateways();
     } else {
-      msg.textContent = `⚠ ${d.error || text}`;
+      msg.textContent = `⚠ ${d.error || 'Failed'}`;
     }
   } catch (err) {
     msg.textContent = `⚠ ${err.message}`;
   }
 }
 
-/* Settings */
 async function loadSettings() {
   try {
     const r = await fetch(`${API}/api/settings`);
@@ -1425,12 +1441,13 @@ async function loadSettings() {
     defaultSystemPrompt = d.default_system_prompt || '';
 
     $('#set-git-rev').textContent = `git ${d.git_rev || 'dev'}`;
-    $('#set-cfg-path').textContent = `Config file: ${d.config_path || '~/.modesty/config.toml'}`;
+    $('#set-cfg-path').textContent = `Config: ${d.config_path || '~/.modesty/config.toml'}`;
     $('#set-base-url').value = cfg.base_url || '';
     $('#set-model').value = cfg.model || '';
     $('#set-tir-mode').value = cfg.tir_mode || 'kernel_merge';
     $('#set-cwd').value = cfg.cwd || '';
     $('#set-system-prompt').value = cfg.system_prompt || '';
+    if ($('#tir-chip')) $('#tir-chip').textContent = cfg.tir_mode || 'kernel_merge';
 
     $('#set-auto-approve').checked = Boolean(cfg.auto_approve);
     $('#set-auto-diff').checked = pol.auto_apply_verified_diff !== false;
@@ -1460,7 +1477,7 @@ async function saveModelSettings() {
     });
     const d = await r.json();
     msg.textContent = d.restart_needed
-      ? 'Saved to config.toml (restart modesty.service to apply endpoint/model changes)'
+      ? 'Saved (restart modesty service to apply endpoint/model changes)'
       : 'Saved & applied live!';
   } catch (err) {
     msg.textContent = `⚠ ${err.message}`;
@@ -1493,6 +1510,118 @@ async function savePolicySettings() {
   } catch (err) {
     msg.textContent = `⚠ ${err.message}`;
   }
+}
+
+/* ── Boot ───────────────────────────────────────────────────────────────── */
+
+async function init() {
+  if (window.modestyDesktop?.getConfig) {
+    const cfg = await window.modestyDesktop.getConfig();
+    if (cfg?.apiBase) API = cfg.apiBase;
+    if (cfg?.homeDir) HOME_DIR = cfg.homeDir;
+  }
+
+  $$('.nav-item').forEach((b) => { b.onclick = () => switchView(b.dataset.view); });
+  $$('.starter').forEach((b) => {
+    b.onclick = () => {
+      $('#msg').value = b.dataset.prompt;
+      send();
+    };
+  });
+
+  $('#new-session').onclick = createNewChat;
+  $('#top-new-chat').onclick = createNewChat;
+  $('#sidebar-toggle').onclick = toggleSidebar;
+  if (localStorage.getItem('modesty_sidebar_collapsed') === '1') {
+    $('#sidebar')?.classList.add('collapsed');
+  }
+
+  const ta = $('#msg');
+  ta.addEventListener('input', () => {
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(ta.scrollHeight, 180) + 'px';
+  });
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    }
+  });
+  $('#send').onclick = send;
+  $('#auto-exec-btn').onclick = () => setAutoApprove(!autoApproveEnabled);
+
+  // Theme selection (dots + settings cards)
+  const savedTheme = localStorage.getItem('modesty_theme') || 'fireside';
+  applyTheme(savedTheme);
+  $$('[data-pick-theme]').forEach((el) => {
+    el.onclick = () => {
+      const t = el.dataset.pickTheme;
+      applyTheme(t);
+      localStorage.setItem('modesty_theme', t);
+    };
+  });
+
+  // Reading preferences
+  const savedFont = localStorage.getItem('modesty_font_size') || '15px';
+  const savedWidth = localStorage.getItem('modesty_col_width') || '820px';
+  const savedLiveTir = localStorage.getItem('modesty_live_tir') !== '0';
+  const savedDefTrace = localStorage.getItem('modesty_default_trace') !== '0';
+  applyReadingPrefs(savedFont, savedWidth, savedLiveTir, savedDefTrace);
+
+  $('#set-font-size').value = savedFont;
+  $('#set-col-width').value = savedWidth;
+  $('#set-live-tir').checked = savedLiveTir;
+  $('#set-default-trace').checked = savedDefTrace;
+
+  $('#set-font-size').onchange = () => {
+    localStorage.setItem('modesty_font_size', $('#set-font-size').value);
+    applyReadingPrefs($('#set-font-size').value, $('#set-col-width').value, $('#set-live-tir').checked, $('#set-default-trace').checked);
+  };
+  $('#set-col-width').onchange = () => {
+    localStorage.setItem('modesty_col_width', $('#set-col-width').value);
+    applyReadingPrefs($('#set-font-size').value, $('#set-col-width').value, $('#set-live-tir').checked, $('#set-default-trace').checked);
+  };
+  $('#set-live-tir').onchange = () => {
+    localStorage.setItem('modesty_live_tir', $('#set-live-tir').checked ? '1' : '0');
+    liveTirEnabled = $('#set-live-tir').checked;
+  };
+  $('#set-default-trace').onchange = () => {
+    localStorage.setItem('modesty_default_trace', $('#set-default-trace').checked ? '1' : '0');
+    $('#show-thinking').checked = $('#set-default-trace').checked;
+  };
+
+  let searchTimer = null;
+  $('#session-search').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => refreshSessions(), 160);
+  });
+
+  $('#refresh-memory').onclick = loadMemory;
+  $('#save-memory').onclick = saveMemory;
+  $('#refresh-approvals').onclick = loadApprovals;
+  $('#refresh-rsi').onclick = loadRsi;
+  $('#refresh-audit').onclick = loadAudit;
+  $('#refresh-plugins').onclick = loadPluginsAndVault;
+  $('#refresh-settings').onclick = loadSettings;
+  $('#rsi-export-btn').onclick = exportRsi;
+  $('#sec-save').onclick = saveSecretHandle;
+
+  $('#set-save-model').onclick = saveModelSettings;
+  $('#set-reset-prompt').onclick = () => {
+    if (defaultSystemPrompt) $('#set-system-prompt').value = defaultSystemPrompt;
+  };
+  $('#set-save-policy').onclick = savePolicySettings;
+  $('#set-open-data').onclick = () => window.modestyDesktop?.openPath?.('~/.modesty');
+  $('#set-open-repo').onclick = () => window.modestyDesktop?.openPath?.('~/modesty');
+
+  $('#tg-save').onclick = () => saveTelegram(true);
+  $('#tg-stop').onclick = () => saveTelegram(false);
+  $('#dc-save').onclick = () => saveDiscord(true);
+  $('#dc-stop').onclick = () => saveDiscord(false);
+  $('#sms-save').onclick = saveSms;
+
+  await Promise.all([pollStatus(), refreshSessions(), loadGateways(), loadRsi()]);
+  setInterval(pollStatus, 3000);
 }
 
 init();
