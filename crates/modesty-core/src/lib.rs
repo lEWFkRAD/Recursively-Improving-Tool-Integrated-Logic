@@ -584,6 +584,56 @@ impl SessionStore {
         }
         Ok(out)
     }
+
+    pub async fn rename_session(&self, session_id: &str, title: &str) -> Result<bool> {
+        let cleaned = title.trim();
+        if cleaned.is_empty() {
+            return Ok(false);
+        }
+        let conn = self.conn.lock().await;
+        let n = conn.execute(
+            "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
+            params![cleaned, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub async fn delete_session(&self, session_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().await;
+        // Remove FTS rows for this session's messages cleanly before deleting messages
+        let _ = conn.execute(
+            "DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE session_id = ?1)",
+            params![session_id],
+        );
+        conn.execute("DELETE FROM messages WHERE session_id = ?1", params![session_id])?;
+        let n = conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
+        Ok(n > 0)
+    }
+}
+
+/// Harness-side "Outer KV-Fold": keeps the active user turn (from the last user message onward)
+/// completely verbatim (preserving reasoning_content + active tool outputs for Basalt KV prefix cache),
+/// while stripping older reasoning and folding stale >2KB tool outputs from completed prior turns.
+pub fn fold_completed_turns_history(history: &mut [ChatMessage]) {
+    const FOLD_THRESHOLD_BYTES: usize = 2048;
+    let Some(last_user_idx) = history.iter().rposition(|m| m.role == "user") else {
+        return;
+    };
+    for msg in &mut history[..last_user_idx] {
+        msg.reasoning_content = None;
+        if msg.role == "tool" && msg.content.len() > FOLD_THRESHOLD_BYTES {
+            let orig_len = msg.content.len();
+            let line_count = msg.content.lines().count();
+            let tool_name = msg.name.as_deref().unwrap_or("tool");
+            let head_end = msg.content.floor_char_boundary(320);
+            let tail_start = msg.content.ceil_char_boundary(orig_len.saturating_sub(200));
+            let head = &msg.content[..head_end];
+            let tail = &msg.content[tail_start..];
+            msg.content = format!(
+                "[folded prior tool output ({tool_name}): {orig_len} bytes, {line_count} lines]\n{head}\n...\n{tail}"
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -604,6 +654,8 @@ pub struct TurnCompletion {
     pub tool_calls: Vec<ToolCall>,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
+    pub cached_prompt_tokens: u64,
+    pub reasoning_tokens: u64,
     pub decode_tok_s: f64,
     pub tir_hops: Vec<TirHopRecord>,
     pub kv_rollbacks: u32,
@@ -729,6 +781,8 @@ impl BasaltClient {
         let mut kv_tokens_saved = 0u64;
         let mut prompt_tokens = 0u64;
         let mut completion_tokens = 0u64;
+        let mut cached_prompt_tokens = 0u64;
+        let mut reasoning_tokens = 0u64;
         let mut tc_acc: std::collections::BTreeMap<usize, ToolCall> = std::collections::BTreeMap::new();
         let mut tc_last_progress: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
         let mut line_buf = String::new();
@@ -755,6 +809,20 @@ impl BasaltClient {
                         }
                         if let Some(ct) = u.get("completion_tokens").and_then(|x| x.as_u64()) {
                             completion_tokens = ct;
+                        }
+                        if let Some(cached) = u
+                            .pointer("/prompt_tokens_details/cached_tokens")
+                            .or_else(|| u.get("cached_prompt_tokens"))
+                            .and_then(|x| x.as_u64())
+                        {
+                            cached_prompt_tokens = cached;
+                        }
+                        if let Some(rtok) = u
+                            .pointer("/completion_tokens_details/reasoning_tokens")
+                            .or_else(|| u.get("reasoning_tokens"))
+                            .and_then(|x| x.as_u64())
+                        {
+                            reasoning_tokens = rtok;
                         }
                     }
                     let delta = v.pointer("/choices/0/delta");
@@ -831,12 +899,22 @@ impl BasaltClient {
             0.0
         };
 
+        let final_reasoning_tokens = if reasoning_tokens > 0 {
+            reasoning_tokens
+        } else if !reasoning.is_empty() {
+            (reasoning.len() as u64).div_ceil(4)
+        } else {
+            0
+        };
+
         Ok(TurnCompletion {
             content,
             reasoning,
             tool_calls,
             prompt_tokens,
             completion_tokens,
+            cached_prompt_tokens,
+            reasoning_tokens: final_reasoning_tokens,
             decode_tok_s,
             tir_hops,
             kv_rollbacks,
@@ -1565,9 +1643,14 @@ impl ModestyRuntime {
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
         let tools = self.all_tool_specs().await;
+        // Freeze the system prompt once per user turn so mid-turn file/memory edits
+        // never mutate the prefix and invalidate Basalt's GPU KV prefix cache.
+        let frozen_sys_prompt = self.compose_system_prompt().await;
         let mut all_tir_hops: Vec<TirHopRecord> = Vec::new();
         let mut total_prompt_tokens = 0u64;
         let mut total_completion_tokens = 0u64;
+        let mut total_cached_prompt_tokens = 0u64;
+        let mut total_reasoning_tokens = 0u64;
         let mut total_kv_rollbacks = 0u32;
         let mut total_kv_reclaimed = 0u64;
         let mut total_kv_folds = 0u32;
@@ -1581,24 +1664,16 @@ impl ModestyRuntime {
         let mut hit_round_cap = false;
 
         for round in 0..max_rounds {
-            let sys_prompt = self.compose_system_prompt().await;
             let mut messages = vec![ChatMessage {
                 role: "system".to_string(),
-                content: sys_prompt,
+                content: frozen_sys_prompt.clone(),
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
                 tool_calls: None,
             }];
             let mut history = self.sessions.get_messages(session_id).await?;
-            // Preserve reasoning_content on all assistant turns since the last user message
-            // (required for Inkling-2-Mini interleaved TIR thinking + Basalt KV prefix cache),
-            // and strip reasoning_content from older completed turns to keep context compact.
-            if let Some(last_user_idx) = history.iter().rposition(|m| m.role == "user") {
-                for m in &mut history[..last_user_idx] {
-                    m.reasoning_content = None;
-                }
-            }
+            fold_completed_turns_history(&mut history);
             messages.extend(history);
             if round + 3 == max_rounds {
                 messages.push(ChatMessage {
@@ -1614,6 +1689,8 @@ impl ModestyRuntime {
             let completion = self.basalt.stream_chat(&messages, &tools, tx.clone()).await?;
             total_prompt_tokens += completion.prompt_tokens;
             total_completion_tokens += completion.completion_tokens;
+            total_cached_prompt_tokens += completion.cached_prompt_tokens;
+            total_reasoning_tokens += completion.reasoning_tokens;
             total_kv_rollbacks += completion.kv_rollbacks;
             total_kv_reclaimed += completion.kv_tokens_reclaimed;
             total_kv_folds += completion.kv_folds;
@@ -1648,34 +1725,84 @@ impl ModestyRuntime {
                 break;
             }
 
-            let mut paused_for_approval = false;
-            for tc in &completion.tool_calls {
-                total_client_tools += 1;
-                if let Some(outcome) = self.try_execute_memory_tool(tc).await {
-                    let _ = tx.send(StreamEvent::ToolExecuted {
-                        tool: tc.name.clone(),
-                        outcome: outcome.clone(),
-                    });
-                    let tool_msg = ChatMessage {
-                        role: "tool".to_string(),
-                        content: outcome.output,
-                        reasoning_content: None,
-                        tool_call_id: Some(tc.id.clone()),
-                        name: Some(tc.name.clone()),
-                        tool_calls: None,
+            // Execute independent outer tool calls concurrently via join_all while
+            // preserving exact original tool_call ordering for StreamEvents and SQLite.
+            enum ToolExecResult {
+                Executed {
+                    tc: ToolCall,
+                    outcome: EffectOutcome,
+                    verified_diff: bool,
+                },
+                Denied {
+                    tc: ToolCall,
+                    outcome: EffectOutcome,
+                },
+                Pending {
+                    approval: PendingApproval,
+                },
+            }
+
+            let futs = completion.tool_calls.iter().map(|tc| {
+                let tc = tc.clone();
+                let sid = session_id.to_string();
+                async move {
+                    if let Some(outcome) = self.try_execute_memory_tool(&tc).await {
+                        return ToolExecResult::Executed {
+                            tc,
+                            outcome,
+                            verified_diff: false,
+                        };
+                    }
+                    let eff = self.tool_call_to_effect(&tc);
+                    let decision = match self.effects.evaluate(&eff) {
+                        EffectDecision::Confirm if force_auto => EffectDecision::Auto,
+                        other => other,
                     };
-                    self.sessions.append_message(session_id, &tool_msg).await?;
-                    continue;
+                    match decision {
+                        EffectDecision::Auto => {
+                            let outcome = self.execute_effect_with_plugins(&sid, &eff, "auto").await;
+                            let verified_diff = matches!(
+                                eff,
+                                EffectRequest::ApplyVerifiedDiff { verified_badge: true, .. }
+                            ) && outcome.ok;
+                            ToolExecResult::Executed {
+                                tc,
+                                outcome,
+                                verified_diff,
+                            }
+                        }
+                        EffectDecision::Confirm => {
+                            let approval = self.effects.queue_approval_for_tool(
+                                &sid,
+                                eff,
+                                Some(tc.id.clone()),
+                                Some(tc.name.clone()),
+                            );
+                            ToolExecResult::Pending { approval }
+                        }
+                        EffectDecision::Deny => {
+                            let outcome = self.effects.record_denied(
+                                &sid,
+                                &eff,
+                                "denied by Modesty effect policy",
+                            );
+                            ToolExecResult::Denied { tc, outcome }
+                        }
+                    }
                 }
-                let eff = self.tool_call_to_effect(tc);
-                let decision = match self.effects.evaluate(&eff) {
-                    EffectDecision::Confirm if force_auto => EffectDecision::Auto,
-                    other => other,
-                };
-                match decision {
-                    EffectDecision::Auto => {
-                        let outcome = self.execute_effect_with_plugins(session_id, &eff, "auto").await;
-                        if matches!(eff, EffectRequest::ApplyVerifiedDiff { verified_badge: true, .. }) && outcome.ok {
+            });
+
+            let results = futures_util::future::join_all(futs).await;
+            total_client_tools += results.len() as u32;
+            let mut paused_for_approval = false;
+            for res in results {
+                match res {
+                    ToolExecResult::Executed {
+                        tc,
+                        outcome,
+                        verified_diff,
+                    } => {
+                        if verified_diff {
                             verified_diff_applied = true;
                         }
                         let _ = tx.send(StreamEvent::ToolExecuted {
@@ -1686,24 +1813,13 @@ impl ModestyRuntime {
                             role: "tool".to_string(),
                             content: outcome.output,
                             reasoning_content: None,
-                            tool_call_id: Some(tc.id.clone()),
-                            name: Some(tc.name.clone()),
+                            tool_call_id: Some(tc.id),
+                            name: Some(tc.name),
                             tool_calls: None,
                         };
                         self.sessions.append_message(session_id, &tool_msg).await?;
                     }
-                    EffectDecision::Confirm => {
-                        let pending = self.effects.queue_approval_for_tool(
-                            session_id,
-                            eff,
-                            Some(tc.id.clone()),
-                            Some(tc.name.clone()),
-                        );
-                        let _ = tx.send(StreamEvent::ToolCallPending { approval: pending });
-                        paused_for_approval = true;
-                    }
-                    EffectDecision::Deny => {
-                        let outcome = self.effects.record_denied(session_id, &eff, "denied by Modesty effect policy");
+                    ToolExecResult::Denied { tc, outcome } => {
                         let _ = tx.send(StreamEvent::ToolExecuted {
                             tool: tc.name.clone(),
                             outcome: outcome.clone(),
@@ -1712,11 +1828,15 @@ impl ModestyRuntime {
                             role: "tool".to_string(),
                             content: format!("DENIED: {}", outcome.output),
                             reasoning_content: None,
-                            tool_call_id: Some(tc.id.clone()),
-                            name: Some(tc.name.clone()),
+                            tool_call_id: Some(tc.id),
+                            name: Some(tc.name),
                             tool_calls: None,
                         };
                         self.sessions.append_message(session_id, &tool_msg).await?;
+                    }
+                    ToolExecResult::Pending { approval } => {
+                        let _ = tx.send(StreamEvent::ToolCallPending { approval });
+                        paused_for_approval = true;
                     }
                 }
             }
@@ -1732,21 +1852,16 @@ impl ModestyRuntime {
         // Guaranteed final summary turn if we reached max_tool_rounds right after a tool call
         // so the user never sees a silent mid-task stop.
         if hit_round_cap {
-            let sys_prompt = self.compose_system_prompt().await;
             let mut messages = vec![ChatMessage {
                 role: "system".to_string(),
-                content: sys_prompt,
+                content: frozen_sys_prompt,
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
                 tool_calls: None,
             }];
             let mut history = self.sessions.get_messages(session_id).await?;
-            if let Some(last_user_idx) = history.iter().rposition(|m| m.role == "user") {
-                for m in &mut history[..last_user_idx] {
-                    m.reasoning_content = None;
-                }
-            }
+            fold_completed_turns_history(&mut history);
             messages.extend(history);
             messages.push(ChatMessage {
                 role: "user".to_string(),
@@ -1761,6 +1876,8 @@ impl ModestyRuntime {
             if let Ok(wrap) = self.basalt.stream_chat(&messages, &[], tx.clone()).await {
                 total_prompt_tokens += wrap.prompt_tokens;
                 total_completion_tokens += wrap.completion_tokens;
+                total_cached_prompt_tokens += wrap.cached_prompt_tokens;
+                total_reasoning_tokens += wrap.reasoning_tokens;
                 if wrap.decode_tok_s > 0.0 {
                     last_decode_tok_s = wrap.decode_tok_s;
                 }
@@ -1784,7 +1901,7 @@ impl ModestyRuntime {
         }
 
         let redactor = self.vault.read().await.redactor();
-        let trace = TurnTrace {
+        let mut trace = TurnTrace {
             id: Uuid::new_v4().to_string(),
             ts: Utc::now().to_rfc3339(),
             session_id: session_id.to_string(),
@@ -1793,6 +1910,8 @@ impl ModestyRuntime {
             response_preview: final_content.chars().take(240).collect(),
             prompt_tokens: total_prompt_tokens,
             completion_tokens: total_completion_tokens,
+            cached_prompt_tokens: total_cached_prompt_tokens,
+            reasoning_tokens: total_reasoning_tokens,
             decode_tok_s: last_decode_tok_s,
             tir_hops: all_tir_hops,
             kv_rollbacks: total_kv_rollbacks,
@@ -1802,7 +1921,9 @@ impl ModestyRuntime {
             client_tool_calls: total_client_tools,
             verified_diff_applied,
             user_feedback: None,
+            anomaly_tags: Vec::new(),
         };
+        trace.anomaly_tags = modesty_rsi::classify_anomalies(&trace);
 
         self.rsi.record_turn(&trace, &redactor)?;
         // Non-blocking async retain of completed turn to Hindsight (scrubbed of secrets).
@@ -2161,6 +2282,78 @@ mod tests {
             serialized["reasoning_content"],
             "Step 1: inspect files via fs_inspect"
         );
+    }
+
+    #[tokio::test]
+    async fn session_rename_delete_and_outer_kv_fold() {
+        let store = SessionStore::in_memory().unwrap();
+        let sid = store.create_session("initial").await.unwrap();
+        assert!(store.rename_session(&sid, "renamed title").await.unwrap());
+        let list = store.list_sessions().await.unwrap();
+        assert_eq!(list[0].title, "renamed title");
+
+        let big_tool_out = "x".repeat(4000);
+        let mut history = vec![
+            ChatMessage {
+                role: "user".into(),
+                content: "turn 1".into(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+            },
+            ChatMessage {
+                role: "assistant".into(),
+                content: "".into(),
+                reasoning_content: Some("old reasoning".into()),
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+            },
+            ChatMessage {
+                role: "tool".into(),
+                content: big_tool_out.clone(),
+                reasoning_content: None,
+                tool_call_id: Some("c1".into()),
+                name: Some("terminal".into()),
+                tool_calls: None,
+            },
+            ChatMessage {
+                role: "user".into(),
+                content: "turn 2".into(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+            },
+            ChatMessage {
+                role: "assistant".into(),
+                content: "".into(),
+                reasoning_content: Some("active reasoning".into()),
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+            },
+            ChatMessage {
+                role: "tool".into(),
+                content: big_tool_out.clone(),
+                reasoning_content: None,
+                tool_call_id: Some("c2".into()),
+                name: Some("terminal".into()),
+                tool_calls: None,
+            },
+        ];
+        fold_completed_turns_history(&mut history);
+        // Prior turn folded & reasoning stripped
+        assert!(history[1].reasoning_content.is_none());
+        assert!(history[2].content.starts_with("[folded prior tool output (terminal): 4000 bytes"));
+        assert!(history[2].content.len() < 1000);
+        // Active turn preserved verbatim for Basalt KV prefix cache
+        assert_eq!(history[4].reasoning_content.as_deref(), Some("active reasoning"));
+        assert_eq!(history[5].content.len(), 4000);
+
+        assert!(store.delete_session(&sid).await.unwrap());
+        assert!(store.list_sessions().await.unwrap().is_empty());
     }
 
     #[test]

@@ -475,7 +475,7 @@ fn parse_diff(diff: &str) -> Result<Vec<FileDiff>> {
     Ok(fixed)
 }
 
-fn validate_path(p: &Path) -> Result<()> {
+fn validate_path(repo_dir: &Path, p: &Path) -> Result<()> {
     for comp in p.components() {
         if matches!(comp, std::path::Component::ParentDir) {
             return Err(anyhow!("path traversal not allowed: {:?}", p));
@@ -483,6 +483,29 @@ fn validate_path(p: &Path) -> Result<()> {
     }
     if p.is_absolute() {
         return Err(anyhow!("absolute path not allowed: {:?}", p));
+    }
+    let canon_repo = fs::canonicalize(repo_dir).context("canonicalizing repo_dir")?;
+    let target = repo_dir.join(p);
+    // Check either the target itself (if it exists) or its deepest existing ancestor
+    // to ensure no symlink inside repo_dir escapes outside canon_repo.
+    let mut probe = target.as_path();
+    loop {
+        if probe.exists() || fs::symlink_metadata(probe).is_ok() {
+            if let Ok(canon_probe) = fs::canonicalize(probe) {
+                if !canon_probe.starts_with(&canon_repo) {
+                    return Err(anyhow!(
+                        "symlink path escapes repo_dir: {:?} -> {:?}",
+                        p,
+                        canon_probe
+                    ));
+                }
+            }
+            break;
+        }
+        match probe.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => probe = parent,
+            _ => break,
+        }
     }
     Ok(())
 }
@@ -536,7 +559,7 @@ pub fn apply_unified_diff(
         if f.path.as_os_str().is_empty() {
             return Err(anyhow!("could not determine target path in diff"));
         }
-        validate_path(&f.path)?;
+        validate_path(repo_dir, &f.path)?;
     }
 
     // Compute new contents (validate all before writing)
@@ -1003,5 +1026,22 @@ mod tests {
         let out2 = eng.execute("s1", &e, "auto").await;
         assert!(out2.ok);
         assert!(out2.output.contains("hi"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_escape_rejected_by_apply_unified_diff() {
+        let outside = tempfile::tempdir().unwrap();
+        let secret_file = outside.path().join("outside.txt");
+        fs::write(&secret_file, "original\n").unwrap();
+
+        let repo = tempfile::tempdir().unwrap();
+        let link = repo.path().join("escape.txt");
+        std::os::unix::fs::symlink(&secret_file, &link).unwrap();
+
+        let diff = "--- a/escape.txt\n+++ b/escape.txt\n@@ -1,1 +1,1 @@\n-original\n+pwned\n";
+        let res = apply_unified_diff(repo.path(), diff, None);
+        assert!(res.is_err());
+        assert_eq!(fs::read_to_string(&secret_file).unwrap(), "original\n");
     }
 }

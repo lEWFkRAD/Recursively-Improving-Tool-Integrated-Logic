@@ -27,6 +27,8 @@ async fn end_to_end_secrets_redaction_and_rsi() {
         response_preview: format!("done with {raw_secret}"),
         prompt_tokens: 120,
         completion_tokens: 45,
+        cached_prompt_tokens: 80,
+        reasoning_tokens: 15,
         decode_tok_s: 340.0,
         tir_hops: vec![TirHopRecord {
             tool: "fs_inspect".to_string(),
@@ -41,6 +43,7 @@ async fn end_to_end_secrets_redaction_and_rsi() {
         client_tool_calls: 1,
         verified_diff_applied: true,
         user_feedback: None,
+        anomaly_tags: Vec::new(),
     };
 
     let redactor = rt.vault.read().await.redactor();

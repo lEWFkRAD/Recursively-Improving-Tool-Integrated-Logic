@@ -454,7 +454,14 @@ async function handleRequest(msg) {
     ) {
       const sid = String(params.sessionId || "");
       const title = String(params.title || "").trim();
-      if (sid && title) renamedTitles.set(sid, title);
+      if (sid && title) {
+        renamedTitles.set(sid, title);
+        await fetch(`${MODESTY_API}/api/sessions/${encodeURIComponent(sid)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title }),
+        }).catch(() => {});
+      }
       sendResult(id, { ok: true, title });
       return;
     }
@@ -465,7 +472,12 @@ async function handleRequest(msg) {
       method === "session/delete"
     ) {
       const sid = String(params.sessionId || "");
-      if (sid) deletedSessions.add(sid);
+      if (sid) {
+        deletedSessions.add(sid);
+        await fetch(`${MODESTY_API}/api/sessions/${encodeURIComponent(sid)}`, {
+          method: "DELETE",
+        }).catch(() => {});
+      }
       sendResult(id, { ok: true });
       return;
     }
