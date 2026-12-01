@@ -42,6 +42,8 @@ const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8787";
 const DEFAULT_HINDSIGHT_URL: &str = "http://127.0.0.1:9177";
 const DEFAULT_HINDSIGHT_BANK: &str = "hermes";
 const DEFAULT_MAX_TOOL_ROUNDS: usize = 80;
+const DEFAULT_MAX_TOKENS: u32 = 16384;
+const DEFAULT_REASONING_BUDGET_TOKENS: u32 = 12288;
 
 fn default_hindsight_url() -> String {
     DEFAULT_HINDSIGHT_URL.to_string()
@@ -55,15 +57,23 @@ fn default_max_tool_rounds() -> usize {
     DEFAULT_MAX_TOOL_ROUNDS
 }
 
+fn default_max_tokens() -> u32 {
+    DEFAULT_MAX_TOKENS
+}
+
+fn default_reasoning_budget_tokens() -> u32 {
+    DEFAULT_REASONING_BUDGET_TOKENS
+}
+
 fn default_true() -> bool {
     true
 }
 
 const SYSTEM_PROMPT: &str = "You are Modesty, a self-modifiable Rust + Electron agent harness running Inkling-2-Mini on Basalt TIR v4 with `kernel_merge`. \
 Use native TIR tools (`fs_inspect`, `kb_recall`, `sys_probe`, `fork_think`, `python_calc`, `tax_lookup`, \
-`sandbox_patch`, `sandbox_test`, `sandbox_diff`) for reading, recall, and verification of files under 500 lines — native TIR hops run inside a single GPU turn and cost zero outer tool rounds. \
-For large logs or datasets (>500 lines), multi-file inspections, or shell checks, batch related commands into ONE `exec` or `python_calc` call instead of firing many separate tiny `grep`/`sed`/`cat` tool rounds. \
-Emit Modesty's outer after-effect tools (`edit_file`, `apply_verified_diff`, `write_file`, `exec`, `self_rebuild`) for real-world mutations or shell execution. Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifying existing files to stay fast and token-efficient. \
+`sandbox_shell`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`) for reading, recall, and isolated verification — native TIR hops run inside a single GPU turn and cost zero outer tool rounds. \
+For large logs or datasets (>500 lines), multi-file inspections, or shell checks, batch related commands into ONE `sandbox_shell`, `exec`, or `python_calc` call instead of firing many separate tiny `grep`/`sed`/`cat` tool rounds. \
+Emit Modesty's outer after-effect tools (`edit_file`, `apply_verified_diff`, `write_file`, `exec`, `self_rebuild`) for real-world mutations or host shell execution. Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifying existing files to stay fast and token-efficient. \
 SELF-MODIFICATION: Your own harness source code is in `/home/jeffrey-watts/modesty` (read `/home/jeffrey-watts/modesty/SELF_MAP.md` first). \
 When asked to modify your own UI, TUI, tools, gateways, or behavior, inspect the relevant files, apply your edits cleanly, and call `self_rebuild` — it runs syntax/type checks, `cargo test --offline`, `cargo build --release --offline`, creates a git checkpoint commit, and performs a health-checked service restart with automatic binary rollback if anything fails. Never weaken hard-deny safety patterns, secret redaction, or append-only audit triggers.";
 
@@ -92,6 +102,10 @@ pub struct ModestyConfig {
     pub hindsight_auto_retain: bool,
     #[serde(default = "default_max_tool_rounds")]
     pub max_tool_rounds: usize,
+    #[serde(default = "default_max_tokens")]
+    pub max_tokens: u32,
+    #[serde(default = "default_reasoning_budget_tokens")]
+    pub reasoning_budget_tokens: u32,
 }
 
 impl Default for ModestyConfig {
@@ -116,6 +130,8 @@ impl Default for ModestyConfig {
             hindsight_bank: default_hindsight_bank(),
             hindsight_auto_retain: true,
             max_tool_rounds: default_max_tool_rounds(),
+            max_tokens: default_max_tokens(),
+            reasoning_budget_tokens: default_reasoning_budget_tokens(),
         }
     }
 }
@@ -746,13 +762,24 @@ impl BasaltClient {
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnCompletion> {
         let url = format!("{}/chat/completions", self.config.base_url.trim_end_matches('/'));
-        let body = json!({
+        let mut body = json!({
             "model": self.config.model,
             "messages": messages,
             "tools": tools,
             "stream": true,
             "stream_options": {"include_usage": true},
         });
+        if let Some(obj) = body.as_object_mut() {
+            if self.config.max_tokens > 0 {
+                obj.insert("max_tokens".to_string(), json!(self.config.max_tokens));
+            }
+            if self.config.reasoning_budget_tokens > 0 {
+                obj.insert(
+                    "reasoning_budget_tokens".to_string(),
+                    json!(self.config.reasoning_budget_tokens),
+                );
+            }
+        }
 
         let mut req = self.http.post(&url).json(&body);
         req = req
