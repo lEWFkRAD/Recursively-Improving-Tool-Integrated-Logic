@@ -32,7 +32,11 @@ pub const WEB_UI_HTML: &str = r#"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+<meta name='theme-color' content='#0d1117'/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Modesty"/>
 <title>Modesty</title>
 <style>
   :root { --bg:#0d1117; --panel:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --green:#3fb950; --red:#f85149; --amber:#d29922; }
@@ -130,6 +134,7 @@ pub const WEB_UI_HTML: &str = r#"<!DOCTYPE html>
 <script>
 const $ = s => document.querySelector(s);
 let currentSession = null;
+const API_PREFIX = location.pathname.startsWith('/modesty') ? '/modesty' : '';
 
 function toggleSidebar(force) {
   const sb = $('#sidebar'), scrim = $('#scrim');
@@ -142,7 +147,7 @@ $('#scrim').onclick = () => toggleSidebar(false);
 
 async function pollStatus() {
   try {
-    const r = await fetch('/api/status'); const d = await r.json();
+    const r = await fetch(API_PREFIX + '/api/status'); const d = await r.json();
     const b = d.basalt || {};
     $('#basalt-pill').textContent = 'model: ' + (b.model || 'unknown');
     $('#vram-pill').textContent = 'VRAM: ' + (b.vram_used_mib ?? '?') + '/' + (b.vram_total_mib ?? '?') + ' MiB';
@@ -155,7 +160,7 @@ async function pollStatus() {
 setInterval(pollStatus, 3000); pollStatus();
 
 async function loadSessions() {
-  const r = await fetch('/api/sessions'); const list = await r.json();
+  const r = await fetch(API_PREFIX + '/api/sessions'); const list = await r.json();
   const el = $('#sessions'); el.innerHTML = '';
   for (const s of list) {
     const d = document.createElement('div');
@@ -167,18 +172,18 @@ async function loadSessions() {
 }
 async function loadRsi() {
   try {
-    const r = await fetch('/api/rsi'); const d = await r.json();
+    const r = await fetch(API_PREFIX + '/api/rsi'); const d = await r.json();
     $('#rsi').textContent = `RSI: ${d.total_turns || 0} turns · ${d.total_tir_hops || 0} TIR hops · ${(d.median_decode_tok_s || 0).toFixed(0)} tok/s`;
   } catch(e) { $('#rsi').textContent = 'RSI: n/a'; }
 }
 async function refresh() { await loadSessions(); await loadRsi(); }
 $('#new-session').onclick = async () => {
-  const r = await fetch('/api/sessions', {method:'POST'}); const d = await r.json();
+  const r = await fetch(API_PREFIX + '/api/sessions', {method:'POST'}); const d = await r.json();
   currentSession = d.id; $('#chat').innerHTML = ''; toggleSidebar(false); await refresh();
 };
 async function selectSession(id) {
   currentSession = id; toggleSidebar(false); await refresh();
-  const r = await fetch('/api/sessions/' + id + '/messages'); const msgs = await r.json();
+  const r = await fetch(API_PREFIX + '/api/sessions/' + id + '/messages'); const msgs = await r.json();
   const chat = $('#chat'); chat.innerHTML = '';
   for (const m of msgs) {
     if (m.role === 'system') continue;
@@ -222,7 +227,7 @@ function addApproval(ap) {
   const ok = document.createElement('button'); ok.className = 'approve'; ok.textContent = 'Approve';
   const no = document.createElement('button'); no.className = 'deny'; no.textContent = 'Deny';
   const decide = async (approve) => {
-    const r = await fetch('/api/approvals/' + ap.id + '/decide', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({approve})});
+    const r = await fetch(API_PREFIX + '/api/approvals/' + ap.id + '/decide', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({approve})});
     const out = await r.json();
     card.textContent = (approve ? '✅ Approved: ' : '❌ Denied: ') + (out.output || out.status || '');
     refresh(); pollStatus();
@@ -241,14 +246,14 @@ function addFeedback(parent, sessionId) {
 }
 async function sendFeedback(sessionId, fb) {
   if (!sessionId) return;
-  await fetch('/api/rsi/feedback', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id: sessionId, feedback: fb})});
+  await fetch(API_PREFIX + '/api/rsi/feedback', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id: sessionId, feedback: fb})});
   loadRsi();
 }
 async function send() {
   const input = $('#msg'); const text = input.value.trim(); if (!text) return;
   input.value = '';
   addMessage('user', text, true);
-  const res = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id: currentSession, message: text})});
+  const res = await fetch(API_PREFIX + '/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id: currentSession, message: text})});
   const reader = res.body.getReader(); const dec = new TextDecoder();
   let buf = '';
   let assistantDiv = null;
