@@ -477,6 +477,9 @@ let pendingCount = 0;
 let autoApproveEnabled = false;
 let liveTirEnabled = true;
 let defaultSystemPrompt = '';
+let activeModel = 'inkling2-mini';
+let activeThinkingLevel = 'high';
+let availableModels = [];
 
 function toggleSidebar() {
   const sidebar = $('#sidebar');
@@ -584,16 +587,84 @@ function switchView(name) {
 
 /* ── Status & Sessions ──────────────────────────────────────────────────── */
 
+function renderModelAndThinking() {
+  const sel = $('#composer-model-select');
+  if (sel) {
+    const list = availableModels.length
+      ? availableModels
+      : [{ id: activeModel, loaded: true }];
+    const hasActive = list.some((m) => m.id === activeModel);
+    const items = hasActive ? list : [{ id: activeModel, loaded: false }, ...list];
+    sel.innerHTML = '';
+    for (const m of items) {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.loaded ? `${m.id} ●` : m.id;
+      sel.appendChild(opt);
+    }
+    sel.value = activeModel;
+  }
+  $$('#composer-think-seg .think-opt').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.think === activeThinkingLevel);
+  });
+  if ($('#model-label')) $('#model-label').textContent = activeModel;
+  if ($('#empty-model-name')) $('#empty-model-name').textContent = activeModel;
+  if ($('#set-model') && document.activeElement !== $('#set-model')) {
+    $('#set-model').value = activeModel;
+  }
+  if ($('#set-thinking-level')) {
+    $('#set-thinking-level').value = activeThinkingLevel;
+  }
+}
+
+async function loadModels() {
+  try {
+    const r = await fetch(`${API}/api/models`);
+    if (!r.ok) return;
+    const d = await r.json();
+    if (d.active_model) activeModel = d.active_model;
+    if (d.thinking_level) activeThinkingLevel = d.thinking_level;
+    if (Array.isArray(d.models)) availableModels = d.models;
+    renderModelAndThinking();
+  } catch {}
+}
+
+async function selectModelOrThinking(model, thinkingLevel) {
+  const payload = {};
+  if (model) {
+    activeModel = model;
+    payload.model = model;
+  }
+  if (thinkingLevel) {
+    activeThinkingLevel = thinkingLevel;
+    payload.thinking_level = thinkingLevel;
+  }
+  renderModelAndThinking();
+  try {
+    const r = await fetch(`${API}/api/model`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (r.ok) {
+      const d = await r.json();
+      if (d.active_model) activeModel = d.active_model;
+      if (d.thinking_level) activeThinkingLevel = d.thinking_level;
+      renderModelAndThinking();
+    }
+  } catch {}
+}
+
 async function pollStatus() {
   try {
     const r = await fetch(`${API}/api/status`);
     const d = await r.json();
     const b = d.basalt || {};
-    const model = b.model || 'inkling2-mini';
+    if (d.active_model) activeModel = d.active_model;
+    else if (b.model) activeModel = b.model;
+    if (d.thinking_level) activeThinkingLevel = d.thinking_level;
     $('#conn-dot')?.classList.toggle('online', Boolean(b.reachable));
-    $('#model-label').textContent = model;
-    if ($('#empty-model-name')) $('#empty-model-name').textContent = model;
-    if ($('#composer-model-text')) $('#composer-model-text').textContent = `${model} · TIR v4`;
+    renderModelAndThinking();
     $('#temp-label').textContent = b.temp_c ? `${Math.round(b.temp_c)}°C` : '—°C';
     $('#ctx-label').textContent = b.ctx ? `${Math.round(b.ctx / 1024)}K` : '—';
     $('#plugins-chip').textContent = `${d.plugins || 0} MCP`;
@@ -1099,7 +1170,12 @@ async function send() {
     const res = await fetch(`${API}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: currentSession, message: text }),
+      body: JSON.stringify({
+        session_id: currentSession,
+        message: text,
+        model: activeModel,
+        thinking_level: activeThinkingLevel,
+      }),
       signal: activeAbort.signal,
     });
     await consumeSseStream(res);
@@ -1450,6 +1526,7 @@ async function loadSettings() {
     $('#set-cfg-path').textContent = `Config: ${d.config_path || '~/.modesty/config.toml'}`;
     $('#set-base-url').value = cfg.base_url || '';
     $('#set-model').value = cfg.model || '';
+    if ($('#set-thinking-level')) $('#set-thinking-level').value = cfg.thinking_level || 'high';
     $('#set-tir-mode').value = cfg.tir_mode || 'kernel_merge';
     $('#set-cwd').value = cfg.cwd || '';
     $('#set-system-prompt').value = cfg.system_prompt || '';
@@ -1476,14 +1553,16 @@ async function saveModelSettings() {
       body: JSON.stringify({
         base_url: $('#set-base-url').value,
         model: $('#set-model').value,
+        thinking_level: $('#set-thinking-level')?.value || activeThinkingLevel,
         tir_mode: $('#set-tir-mode').value,
         cwd: $('#set-cwd').value,
         system_prompt: $('#set-system-prompt').value,
       }),
     });
     const d = await r.json();
+    await loadModels();
     msg.textContent = d.restart_needed
-      ? 'Saved (restart modesty service to apply endpoint/model changes)'
+      ? 'Saved (restart modesty service to apply endpoint/TIR changes)'
       : 'Saved & applied live!';
   } catch (err) {
     msg.textContent = `⚠ ${err.message}`;
@@ -1556,6 +1635,13 @@ async function init() {
   $('#send').onclick = send;
   $('#auto-exec-btn').onclick = () => setAutoApprove(!autoApproveEnabled);
 
+  $('#composer-model-select')?.addEventListener('change', (e) => {
+    selectModelOrThinking(e.target.value, null);
+  });
+  $$('#composer-think-seg .think-opt').forEach((btn) => {
+    btn.onclick = () => selectModelOrThinking(null, btn.dataset.think);
+  });
+
   // Theme selection (dots + settings cards)
   const savedTheme = localStorage.getItem('modesty_theme') || 'fireside';
   applyTheme(savedTheme);
@@ -1626,8 +1712,9 @@ async function init() {
   $('#dc-stop').onclick = () => saveDiscord(false);
   $('#sms-save').onclick = saveSms;
 
-  await Promise.all([pollStatus(), refreshSessions(), loadGateways(), loadRsi()]);
+  await Promise.all([pollStatus(), loadModels(), refreshSessions(), loadGateways(), loadRsi()]);
   setInterval(pollStatus, 3000);
+  setInterval(loadModels, 15000);
 }
 
 init();

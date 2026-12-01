@@ -78,10 +78,106 @@ Emit Modesty's outer after-effect tools (`edit_file`, `apply_verified_diff`, `wr
 SELF-MODIFICATION: Your own harness source code lives in `~/modesty` (or `$MODESTY_REPO_DIR`; read `SELF_MAP.md` first). \
 When asked to modify your own UI, TUI, tools, gateways, or behavior, inspect the relevant files, apply your edits cleanly, and call `self_rebuild` — it runs syntax/type checks, `cargo test --offline`, `cargo build --release --offline`, creates a git checkpoint commit, and performs a health-checked service restart with automatic binary rollback if anything fails. Never weaken hard-deny safety patterns, secret redaction, or append-only audit triggers.";
 
+/// Thinking / reasoning effort level sent to Basalt TIR v4 and OpenAI-compatible backends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingLevel {
+    Off,
+    Low,
+    Medium,
+    #[default]
+    High,
+    Max,
+}
+
+impl ThinkingLevel {
+    pub const ALL: &'static [ThinkingLevel] = &[
+        ThinkingLevel::Off,
+        ThinkingLevel::Low,
+        ThinkingLevel::Medium,
+        ThinkingLevel::High,
+        ThinkingLevel::Max,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThinkingLevel::Off => "off",
+            ThinkingLevel::Low => "low",
+            ThinkingLevel::Medium => "medium",
+            ThinkingLevel::High => "high",
+            ThinkingLevel::Max => "max",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "false" | "disabled" | "0" => Some(ThinkingLevel::Off),
+            "low" | "minimal" | "min" | "1" => Some(ThinkingLevel::Low),
+            "medium" | "med" | "mid" | "2" => Some(ThinkingLevel::Medium),
+            "high" | "default" | "auto" | "3" => Some(ThinkingLevel::High),
+            "max" | "xhigh" | "maximum" | "4" => Some(ThinkingLevel::Max),
+            _ => None,
+        }
+    }
+
+    /// Standard OpenAI / Basalt `reasoning_effort` string.
+    pub fn reasoning_effort(self) -> &'static str {
+        match self {
+            ThinkingLevel::Off => "none",
+            ThinkingLevel::Low => "low",
+            ThinkingLevel::Medium => "medium",
+            ThinkingLevel::High => "high",
+            ThinkingLevel::Max => "max",
+        }
+    }
+
+    /// llama.cpp / Basalt `reasoning_budget` flag (`0` = off, `-1` = unbounded for `max`).
+    pub fn reasoning_budget_flag(self) -> Option<i32> {
+        match self {
+            ThinkingLevel::Off => Some(0),
+            ThinkingLevel::Max => Some(-1),
+            _ => None,
+        }
+    }
+
+    /// Per-turn reasoning token cap (`None` when thinking is off or unbounded `max`).
+    pub fn budget_tokens(self, configured_cap: u32) -> Option<u32> {
+        match self {
+            ThinkingLevel::Off => None,
+            ThinkingLevel::Low => Some(2048),
+            ThinkingLevel::Medium => Some(6144),
+            ThinkingLevel::High => {
+                if configured_cap > 0 {
+                    Some(configured_cap)
+                } else {
+                    Some(DEFAULT_REASONING_BUDGET_TOKENS)
+                }
+            }
+            ThinkingLevel::Max => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ThinkingLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    pub owned_by: String,
+    pub max_model_len: Option<u64>,
+    pub loaded: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModestyConfig {
     pub base_url: String,
     pub model: String,
+    #[serde(default)]
+    pub thinking_level: ThinkingLevel,
     pub api_key: Option<String>,
     pub kernel_token_file: Option<String>,
     pub tir_mode: String,
@@ -114,6 +210,7 @@ impl Default for ModestyConfig {
         Self {
             base_url: DEFAULT_BASE_URL.to_string(),
             model: DEFAULT_MODEL.to_string(),
+            thinking_level: ThinkingLevel::default(),
             api_key: None,
             kernel_token_file: Some(DEFAULT_KERNEL_TOKEN_FILE.to_string()),
             tir_mode: DEFAULT_TIR_MODE.to_string(),
@@ -802,6 +899,10 @@ struct ChatCompletionPayload<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_budget: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_budget_tokens: Option<u32>,
 }
 
@@ -872,6 +973,7 @@ pub struct BasaltClient {
     config: ModestyConfig,
     http: reqwest::Client,
     status_url: String,
+    models_url: String,
     chat_url: String,
     status_cache: std::sync::Mutex<Option<(Instant, BasaltStatus)>>,
 }
@@ -905,11 +1007,69 @@ impl BasaltClient {
         let base = config.base_url.trim_end_matches('/');
         Self {
             status_url: format!("{base}/status"),
+            models_url: format!("{base}/models"),
             chat_url: format!("{base}/chat/completions"),
             config: config.clone(),
             http,
             status_cache: std::sync::Mutex::new(None),
         }
+    }
+
+    pub async fn fetch_models(&self, fallback_model: &str) -> Vec<ModelInfo> {
+        let status = self.fetch_status().await;
+        let loaded_id = if status.loaded {
+            Some(status.model.as_str())
+        } else {
+            None
+        };
+        let mut models = Vec::new();
+        if let Ok(resp) = self
+            .http
+            .get(&self.models_url)
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(v) = resp.json::<Value>().await {
+                    if let Some(arr) = v.get("data").and_then(|x| x.as_array()) {
+                        for item in arr {
+                            let Some(id) = item.get("id").and_then(|x| x.as_str()) else {
+                                continue;
+                            };
+                            let id = id.trim();
+                            if id.is_empty() {
+                                continue;
+                            }
+                            let owned_by = item
+                                .get("owned_by")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("basalt")
+                                .to_string();
+                            let max_model_len = item
+                                .get("max_model_len")
+                                .or_else(|| item.pointer("/meta/n_ctx"))
+                                .and_then(|x| x.as_u64());
+                            models.push(ModelInfo {
+                                id: id.to_string(),
+                                owned_by,
+                                max_model_len,
+                                loaded: loaded_id == Some(id),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if models.is_empty() && !fallback_model.trim().is_empty() {
+            models.push(ModelInfo {
+                id: fallback_model.to_string(),
+                owned_by: "configured".to_string(),
+                max_model_len: (status.ctx > 0).then_some(status.ctx),
+                loaded: loaded_id == Some(fallback_model),
+            });
+        }
+        models
     }
 
     pub async fn fetch_status(&self) -> BasaltStatus {
@@ -970,8 +1130,26 @@ impl BasaltClient {
         tools: &[Value],
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnCompletion> {
+        self.stream_chat_with(
+            &self.config.model,
+            self.config.thinking_level,
+            messages,
+            tools,
+            tx,
+        )
+        .await
+    }
+
+    pub async fn stream_chat_with(
+        &self,
+        model: &str,
+        thinking_level: ThinkingLevel,
+        messages: &[ChatMessage],
+        tools: &[Value],
+        tx: UnboundedSender<StreamEvent>,
+    ) -> Result<TurnCompletion> {
         let payload = ChatCompletionPayload {
-            model: &self.config.model,
+            model,
             messages,
             tools,
             stream: true,
@@ -979,8 +1157,10 @@ impl BasaltClient {
                 include_usage: true,
             },
             max_tokens: (self.config.max_tokens > 0).then_some(self.config.max_tokens),
-            reasoning_budget_tokens: (self.config.reasoning_budget_tokens > 0)
-                .then_some(self.config.reasoning_budget_tokens),
+            reasoning_effort: Some(thinking_level.reasoning_effort()),
+            reasoning_budget: thinking_level.reasoning_budget_flag(),
+            reasoning_budget_tokens: thinking_level
+                .budget_tokens(self.config.reasoning_budget_tokens),
         };
 
         let t_start = Instant::now();
@@ -1411,6 +1591,8 @@ impl HindsightClient {
 pub struct ModestyRuntime {
     pub config: ModestyConfig,
     pub live_system_prompt: RwLock<String>,
+    pub live_model: RwLock<String>,
+    pub live_thinking_level: RwLock<ThinkingLevel>,
     pub basalt: BasaltClient,
     pub hindsight: HindsightClient,
     pub sessions: Arc<SessionStore>,
@@ -1446,6 +1628,8 @@ impl ModestyRuntime {
             .unwrap_or_else(|_| RsiStore::in_memory().expect("rsi in-memory"));
         let plugins = PluginRegistry::new();
         let initial_prompt = config.effective_system_prompt();
+        let initial_model = config.model.clone();
+        let initial_thinking = config.thinking_level;
         let hindsight = HindsightClient::new(&config);
         let initial_vault_mtime = std::fs::metadata(data_dir.join("vault.enc"))
             .ok()
@@ -1454,6 +1638,8 @@ impl ModestyRuntime {
             basalt: BasaltClient::new(&config),
             hindsight,
             live_system_prompt: RwLock::new(initial_prompt),
+            live_model: RwLock::new(initial_model),
+            live_thinking_level: RwLock::new(initial_thinking),
             config,
             sessions: Arc::new(store),
             effects: Arc::new(effects),
@@ -1464,6 +1650,30 @@ impl ModestyRuntime {
             vault_mtime: Mutex::new(initial_vault_mtime),
         });
         Ok(runtime)
+    }
+
+    pub async fn active_model(&self) -> String {
+        self.live_model.read().await.clone()
+    }
+
+    pub async fn set_model(&self, model: &str) {
+        let trimmed = model.trim();
+        if !trimmed.is_empty() {
+            *self.live_model.write().await = trimmed.to_string();
+        }
+    }
+
+    pub async fn active_thinking_level(&self) -> ThinkingLevel {
+        *self.live_thinking_level.read().await
+    }
+
+    pub async fn set_thinking_level(&self, level: ThinkingLevel) {
+        *self.live_thinking_level.write().await = level;
+    }
+
+    pub async fn list_models(&self) -> Vec<ModelInfo> {
+        let cur = self.active_model().await;
+        self.basalt.fetch_models(&cur).await
     }
 
     pub fn scrub(&self, text: &str) -> String {
@@ -1965,6 +2175,8 @@ impl ModestyRuntime {
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
         let tools = self.all_tool_specs_cow().await;
+        let active_model = self.active_model().await;
+        let active_thinking = self.active_thinking_level().await;
         // Freeze the system prompt once per user turn so mid-turn file/memory edits
         // never mutate the prefix and invalidate Basalt's GPU KV prefix cache.
         let frozen_sys_prompt = self.compose_system_prompt().await;
@@ -2023,7 +2235,10 @@ impl ModestyRuntime {
                 });
             }
 
-            let completion = self.basalt.stream_chat(&messages, &tools, tx.clone()).await?;
+            let completion = self
+                .basalt
+                .stream_chat_with(&active_model, active_thinking, &messages, &tools, tx.clone())
+                .await?;
             // Strip any ephemeral per-round harness nudge before appending persistent turn messages
             messages.truncate(base_len);
 
@@ -2220,7 +2435,11 @@ impl ModestyRuntime {
                 name: None,
                 tool_calls: None,
             });
-            if let Ok(wrap) = self.basalt.stream_chat(&messages, &[], tx.clone()).await {
+            if let Ok(wrap) = self
+                .basalt
+                .stream_chat_with(&active_model, active_thinking, &messages, &[], tx.clone())
+                .await
+            {
                 total_prompt_tokens += wrap.prompt_tokens;
                 total_completion_tokens += wrap.completion_tokens;
                 total_cached_prompt_tokens += wrap.cached_prompt_tokens;
@@ -2251,7 +2470,7 @@ impl ModestyRuntime {
             id: Uuid::new_v4().to_string(),
             ts: Utc::now().to_rfc3339(),
             session_id: session_id.to_string(),
-            model: self.config.model.clone(),
+            model: active_model,
             prompt_preview: prompt_label.chars().take(240).collect(),
             response_preview: final_content.chars().take(240).collect(),
             prompt_tokens: total_prompt_tokens,
@@ -2583,6 +2802,26 @@ mod tests {
             }
             _ => panic!("expected TirHop"),
         }
+    }
+
+    #[test]
+    fn thinking_level_parsing_and_budgets() {
+        assert_eq!(ThinkingLevel::parse_str("off"), Some(ThinkingLevel::Off));
+        assert_eq!(ThinkingLevel::parse_str("none"), Some(ThinkingLevel::Off));
+        assert_eq!(ThinkingLevel::parse_str("low"), Some(ThinkingLevel::Low));
+        assert_eq!(ThinkingLevel::parse_str("med"), Some(ThinkingLevel::Medium));
+        assert_eq!(ThinkingLevel::parse_str("high"), Some(ThinkingLevel::High));
+        assert_eq!(ThinkingLevel::parse_str("max"), Some(ThinkingLevel::Max));
+        assert_eq!(ThinkingLevel::parse_str("bogus"), None);
+
+        assert_eq!(ThinkingLevel::Off.reasoning_effort(), "none");
+        assert_eq!(ThinkingLevel::Off.reasoning_budget_flag(), Some(0));
+        assert_eq!(ThinkingLevel::Off.budget_tokens(12288), None);
+        assert_eq!(ThinkingLevel::Low.budget_tokens(12288), Some(2048));
+        assert_eq!(ThinkingLevel::Medium.budget_tokens(12288), Some(6144));
+        assert_eq!(ThinkingLevel::High.budget_tokens(12288), Some(12288));
+        assert_eq!(ThinkingLevel::Max.reasoning_budget_flag(), Some(-1));
+        assert_eq!(ThinkingLevel::Max.budget_tokens(12288), None);
     }
 
     #[test]

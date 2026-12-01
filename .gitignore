@@ -4,6 +4,8 @@
 /desktop-grok/out/
 /desktop-grok/thirdparty/
 **/*.last-good
+**/__pycache__/
+*.pyc
 *.log
 *.tmp
 .DS_Store

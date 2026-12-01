@@ -166,13 +166,22 @@
             <textarea id="msg" rows="1" placeholder="Ask Modesty anything… (or /preview ~/file.html)"></textarea>
             <div class="composer-bar">
               <div class="composer-left">
-                <span class="composer-pill" id="composer-model-pill" title="Active model & TIR kernel">
+                <div class="composer-model-wrap" title="Switch active model (live)">
                   <span class="pill-spark">✦</span>
-                  <span id="composer-model-text">inkling2-mini · TIR v4</span>
-                </span>
-                <label class="composer-toggle" title="Expand live reasoning trace while generating">
+                  <select id="composer-model-select" class="composer-select" aria-label="Select model">
+                    <option value="inkling2-mini">inkling2-mini</option>
+                  </select>
+                </div>
+                <div class="think-seg" id="composer-think-seg" role="group" aria-label="Thinking level" title="Thinking / reasoning effort level">
+                  <button type="button" class="think-opt" data-think="off">Off</button>
+                  <button type="button" class="think-opt" data-think="low">Low</button>
+                  <button type="button" class="think-opt" data-think="medium">Med</button>
+                  <button type="button" class="think-opt active" data-think="high">High</button>
+                  <button type="button" class="think-opt" data-think="max">Max</button>
+                </div>
+                <label class="composer-toggle" title="Auto-expand reasoning trace while streaming">
                   <input type="checkbox" id="show-thinking" checked />
-                  <span>Thinking</span>
+                  <span>Show trace</span>
                 </label>
               </div>
               <div class="composer-right">
@@ -555,6 +564,16 @@
                 <label>
                   <span>Model ID</span>
                   <input type="text" id="set-model" placeholder="inkling2-mini" />
+                </label>
+                <label>
+                  <span>Thinking Level</span>
+                  <select id="set-thinking-level">
+                    <option value="off">Off (no reasoning)</option>
+                    <option value="low">Low (fast · 2K budget)</option>
+                    <option value="medium">Medium (balanced · 6K budget)</option>
+                    <option value="high">High (deep · 12K budget)</option>
+                    <option value="max">Max (unbounded)</option>
+                  </select>
                 </label>
                 <label>
                   <span>TIR Mode</span>

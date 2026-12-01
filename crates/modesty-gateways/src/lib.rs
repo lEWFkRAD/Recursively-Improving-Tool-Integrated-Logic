@@ -15,7 +15,7 @@ use axum::{
 };
 use modesty_core::{
     BasaltStatus, ChatMessage, MemorySnapshot, ModestyConfig, ModestyRuntime, SessionSummary,
-    StreamEvent,
+    StreamEvent, ThinkingLevel,
 };
 use modesty_effects::{AuditRecord, EffectDecision, EffectOutcome, EffectPolicy, PendingApproval};
 use modesty_rsi::{RsiScorecard, RsiTrainConfig};
@@ -250,6 +250,10 @@ refresh();
 struct ChatRequest {
     session_id: Option<String>,
     message: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    thinking_level: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -307,13 +311,67 @@ async fn api_personas() -> Json<Value> {
     Json(json!({"personas": personas}))
 }
 
+#[derive(Debug, Deserialize)]
+struct ModelSelectReq {
+    model: Option<String>,
+    thinking_level: Option<String>,
+}
+
+async fn api_models(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    let active_model = rt.active_model().await;
+    let thinking_level = rt.active_thinking_level().await;
+    let models = rt.list_models().await;
+    let thinking_levels: Vec<&'static str> = ThinkingLevel::ALL.iter().map(|l| l.as_str()).collect();
+    Json(json!({
+        "active_model": active_model,
+        "thinking_level": thinking_level,
+        "thinking_levels": thinking_levels,
+        "models": models,
+    }))
+}
+
+async fn api_set_model(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(req): Json<ModelSelectReq>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let mut cfg = ModestyConfig::load_or_default(Some(&rt.config.config_file_path()));
+    if let Some(m) = req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        rt.set_model(m).await;
+        cfg.model = m.to_string();
+    } else {
+        cfg.model = rt.active_model().await;
+    }
+    if let Some(raw_level) = req.thinking_level.as_deref() {
+        let level = ThinkingLevel::parse_str(raw_level).ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("invalid thinking_level '{raw_level}': use off, low, medium, high, or max"),
+            )
+        })?;
+        rt.set_thinking_level(level).await;
+        cfg.thinking_level = level;
+    } else {
+        cfg.thinking_level = rt.active_thinking_level().await;
+    }
+    let _ = cfg.save_to(&rt.config.config_file_path());
+    Ok(Json(json!({
+        "ok": true,
+        "active_model": rt.active_model().await,
+        "thinking_level": rt.active_thinking_level().await,
+    })))
+}
+
 async fn api_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     let basalt: BasaltStatus = rt.basalt.fetch_status().await;
     let pending = rt.effects.pending_count();
     let plugins = rt.plugins.lock().await.tool_count();
     let auto_approve = rt.effects.is_auto_approve();
+    let active_model = rt.active_model().await;
+    let thinking_level = rt.active_thinking_level().await;
     Json(json!({
         "basalt": basalt,
+        "active_model": active_model,
+        "thinking_level": thinking_level,
         "pending_approvals": pending,
         "plugins": plugins,
         "auto_approve": auto_approve,
@@ -346,6 +404,7 @@ fn read_git_short_rev(repo_dir: &str) -> String {
 struct SettingsUpdateReq {
     base_url: Option<String>,
     model: Option<String>,
+    thinking_level: Option<String>,
     tir_mode: Option<String>,
     cwd: Option<String>,
     system_prompt: Option<String>,
@@ -361,6 +420,8 @@ struct SettingsUpdateReq {
 
 async fn api_get_settings(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     let mut cfg = rt.config.clone();
+    cfg.model = rt.active_model().await;
+    cfg.thinking_level = rt.active_thinking_level().await;
     cfg.system_prompt = rt.live_system_prompt.read().await.clone();
     cfg.policy = rt.effects.policy();
     cfg.auto_approve = rt.effects.is_auto_approve();
@@ -391,8 +452,18 @@ async fn api_save_settings(
         cfg.base_url = v;
     }
     if let Some(v) = req.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        if v != rt.config.model { restart_needed = true; }
+        rt.set_model(&v).await;
         cfg.model = v;
+    } else {
+        cfg.model = rt.active_model().await;
+    }
+    if let Some(raw_level) = req.thinking_level.as_deref() {
+        if let Some(level) = ThinkingLevel::parse_str(raw_level) {
+            rt.set_thinking_level(level).await;
+            cfg.thinking_level = level;
+        }
+    } else {
+        cfg.thinking_level = rt.active_thinking_level().await;
     }
     if let Some(v) = req.tir_mode.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
         if v != rt.config.tir_mode { restart_needed = true; }
@@ -518,6 +589,8 @@ struct OpenAiChatReq {
     model: Option<String>,
     messages: Vec<OpenAiChatMessage>,
     user: Option<String>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
 }
 
 const OPENAI_SESSION_MAX_ENTRIES: usize = 256;
@@ -546,15 +619,23 @@ fn extract_openai_text(content: &Value) -> String {
     String::new()
 }
 
-/// OpenAI-compatible models list (used by fleet probes like Kindle Scribe bridge).
+/// OpenAI-compatible models list (proxies live backend models + active model).
 async fn api_openai_models(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    let models = rt.list_models().await;
+    let data: Vec<Value> = models
+        .into_iter()
+        .map(|m| {
+            json!({
+                "id": m.id,
+                "object": "model",
+                "owned_by": m.owned_by,
+                "max_model_len": m.max_model_len,
+            })
+        })
+        .collect();
     Json(json!({
         "object": "list",
-        "data": [{
-            "id": rt.config.model,
-            "object": "model",
-            "owned_by": "modesty",
-        }]
+        "data": data,
     }))
 }
 
@@ -609,6 +690,16 @@ async fn api_openai_chat_completions(
     };
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+    if let Some(m) = req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        rt.set_model(m).await;
+    }
+    if let Some(lvl) = req
+        .reasoning_effort
+        .as_deref()
+        .and_then(ThinkingLevel::parse_str)
+    {
+        rt.set_thinking_level(lvl).await;
+    }
     let trace = rt
         .run_turn_auto(&sid, trimmed, tx)
         .await
@@ -780,6 +871,12 @@ async fn api_chat(
     State(rt): State<Arc<ModestyRuntime>>,
     Json(body): Json<ChatRequest>,
 ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    if let Some(m) = body.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        rt.set_model(m).await;
+    }
+    if let Some(lvl) = body.thinking_level.as_deref().and_then(ThinkingLevel::parse_str) {
+        rt.set_thinking_level(lvl).await;
+    }
     let sid = match body.session_id {
         Some(id) if !id.is_empty() => id,
         _ => rt.create_session().await,
@@ -1535,6 +1632,8 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/", get(root))
         .route("/api/health", get(api_health))
         .route("/api/personas", get(api_personas))
+        .route("/api/models", get(api_models))
+        .route("/api/model", post(api_set_model))
         .route("/api/status", get(api_status))
         .route("/api/sessions", get(api_sessions).post(api_create_session))
         .route("/api/sessions/:id", patch(api_rename_session).delete(api_delete_session))
