@@ -8,7 +8,7 @@ let busy = false;
 let activeAbort = null;
 let frameSeq = 0;
 
-const VALID_THEMES = ['fireside', 'obsidian', 'matcha', 'twilight', 'daylight'];
+const VALID_THEMES = ['synthwave', 'fireside', 'obsidian', 'matcha', 'twilight', 'daylight'];
 
 const VIEW_TITLES = {
   chat: 'Chat',
@@ -489,7 +489,7 @@ function toggleSidebar() {
 }
 
 function applyTheme(name) {
-  const t = VALID_THEMES.includes(name) ? name : 'fireside';
+  const t = VALID_THEMES.includes(name) ? name : 'synthwave';
   document.documentElement.dataset.theme = t;
   document.body.dataset.theme = t;
   $$('[data-pick-theme]').forEach((el) => el.classList.toggle('active', el.dataset.pickTheme === t));
@@ -786,17 +786,102 @@ async function selectSession(id, label) {
 
 /* ── Chat UI Components (ReasoningPanel, TIR Pills, Approvals) ──────────── */
 
-function scrollChat() {
+function scrollChat(force = false) {
   const sc = $('#chat-scroll');
-  if (sc) sc.scrollTop = sc.scrollHeight;
+  if (!sc) return;
+  const distFromBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+  if (force || distFromBottom < 140) {
+    sc.scrollTop = sc.scrollHeight;
+  }
 }
 
-function addMessage(role, content) {
+/* ── Reactive Synthwave Hairline & Liquid-Ink DOM Prism Helpers ──────────── */
+
+let hairlineRippleTimer = null;
+function triggerHairlineRipple(ta) {
+  const hl = $('#composer-hairline');
+  if (!hl) return;
+  const pos = ta?.selectionStart ?? 0;
+  const lineStart = (ta?.value || '').lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
+  const col = Math.max(0, pos - lineStart);
+  const estCols = Math.max(24, Math.floor(((ta?.clientWidth || 680) - 16) / 8.2));
+  const pct = Math.max(4, Math.min(96, (col / estCols) * 100));
+  hl.style.setProperty('--ripple-x', `${pct.toFixed(1)}%`);
+  hl.classList.remove('ripple');
+  void hl.offsetWidth;
+  hl.classList.add('ripple');
+  clearTimeout(hairlineRippleTimer);
+  hairlineRippleTimer = setTimeout(() => hl.classList.remove('ripple'), 440);
+}
+
+let hairlineSweepTimer = null;
+function triggerHairlineSweep() {
+  const hl = $('#composer-hairline');
+  if (!hl) return;
+  hl.classList.remove('done-breath', 'send-sweep');
+  void hl.offsetWidth;
+  hl.classList.add('send-sweep');
+  clearTimeout(hairlineSweepTimer);
+  hairlineSweepTimer = setTimeout(() => hl.classList.remove('send-sweep'), 500);
+}
+
+let hairlineDoneTimer = null;
+function triggerHairlineDone() {
+  const hl = $('#composer-hairline');
+  if (!hl) return;
+  hl.classList.remove('send-sweep', 'done-breath');
+  void hl.offsetWidth;
+  hl.classList.add('done-breath');
+  clearTimeout(hairlineDoneTimer);
+  hairlineDoneTimer = setTimeout(() => hl.classList.remove('done-breath'), 680);
+}
+
+function decorateInkTip(bub, cooling = false) {
+  if (!bub) return;
+  const walker = document.createTreeWalker(bub, NodeFilter.SHOW_TEXT);
+  let lastInlineText = null;
+  let lastAnyText = null;
+  let node;
+  while ((node = walker.nextNode())) {
+    if (!node.nodeValue || !node.nodeValue.trim()) continue;
+    lastAnyText = node;
+    const parent = node.parentElement;
+    if (parent && !parent.closest('pre, code, button, .html-card, .code-wrap, script, style')) {
+      lastInlineText = node;
+    }
+  }
+
+  if (lastInlineText && lastInlineText === lastAnyText) {
+    const val = lastInlineText.nodeValue;
+    const trailLen = Math.min(28, val.length);
+    const splitAt = val.length - trailLen;
+    const frag = document.createDocumentFragment();
+    if (splitAt > 0) {
+      frag.appendChild(document.createTextNode(val.slice(0, splitAt)));
+    }
+    const wake = document.createElement('span');
+    wake.className = cooling ? 'ink-wake cooling' : 'ink-wake';
+    wake.textContent = val.slice(splitAt);
+    frag.appendChild(wake);
+    if (!cooling) {
+      const cur = document.createElement('span');
+      cur.className = 'ink-cursor';
+      frag.appendChild(cur);
+    }
+    lastInlineText.parentNode.replaceChild(frag, lastInlineText);
+  } else if (!cooling && lastAnyText && lastAnyText.parentElement) {
+    const cur = document.createElement('span');
+    cur.className = 'ink-cursor';
+    lastAnyText.parentElement.appendChild(cur);
+  }
+}
+
+function addMessage(role, content, animate = false) {
   const empty = $('#empty-state');
   if (empty) empty.classList.add('hidden');
   const chat = $('#chat');
   const row = document.createElement('div');
-  row.className = `msg-row ${role}`;
+  row.className = `msg-row ${role}` + (animate ? ' entering' : '');
   const bubble = document.createElement('div');
   bubble.className = 'bubble' + (role === 'assistant' ? ' md' : '');
   if (role === 'assistant') {
@@ -810,7 +895,10 @@ function addMessage(role, content) {
   }
   row.appendChild(bubble);
   chat.appendChild(row);
-  scrollChat();
+  scrollChat(animate || role === 'user');
+  if (animate) {
+    setTimeout(() => row.classList.remove('entering'), 620);
+  }
   return row;
 }
 
@@ -838,8 +926,12 @@ function createReasoningPanel(autoOpen) {
       body.textContent += chunk;
       body.scrollTop = body.scrollHeight;
     },
-    setLabel(text) {
-      labelEl.textContent = text;
+    setLabel(text, whisper = '') {
+      if (whisper) {
+        labelEl.innerHTML = `${escHtml(text)}<span class="reason-whisper">— ${escHtml(whisper)}</span>`;
+      } else {
+        labelEl.textContent = text;
+      }
     },
     setComplete(fullText, hopCount, elapsedSec) {
       el.classList.remove('thinking');
@@ -877,37 +969,87 @@ async function consumeSseStream(res, onToolExecuted) {
   let collapsedOnContent = false;
   const startedAt = performance.now();
 
+  const latestReasoningWhisper = () => {
+    if (!rawReasoning) return '';
+    const lines = rawReasoning.split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const s = lines[i].trim();
+      if (s) return s.length > 56 ? '…' + s.slice(-56) : s;
+    }
+    return '';
+  };
+
   const elapsedTimer = setInterval(() => {
     const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
     const hopStr = hopCount > 0 ? ` · ${hopCount} TIR (${hopMs.toFixed(0)}ms)` : '';
     if (!rawMarkdown) {
-      reasoning.setLabel(`Thinking · ${sec}s${hopStr}`);
+      reasoning.setLabel(`Thinking · ${sec}s${hopStr}`, latestReasoningWhisper());
     }
   }, 150);
 
-  let renderDirty = false;
-  let lastRenderTs = 0;
-  let renderTimer = null;
-  const flushMarkdown = (streaming) => {
-    renderDirty = false;
-    if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
+  let revealedPos = 0;
+  let revealVel = 60;
+  let lastFrameTs = performance.now();
+  let lastRenderedLen = 0;
+  let inkRaf = null;
+  let streamFinished = false;
+  let onRevealComplete = null;
+
+  const paintMarkdownFrame = (isStreaming, cooling = false) => {
     if (!rawMarkdown) return;
     const bub = row.querySelector('.bubble');
     bub.classList.remove('hidden');
-    bub.innerHTML = renderMarkdown(rawMarkdown, streaming);
-    lastRenderTs = performance.now();
+    const slice = isStreaming ? rawMarkdown.slice(0, Math.min(rawMarkdown.length, Math.floor(revealedPos))) : rawMarkdown;
+    if (!slice) return;
+    bub.innerHTML = renderMarkdown(slice, isStreaming);
+    decorateInkTip(bub, cooling);
     scrollChat();
   };
-  const scheduleMarkdownRender = () => {
-    renderDirty = true;
-    const since = performance.now() - lastRenderTs;
-    if (since >= 36) {
-      flushMarkdown(true);
-    } else if (!renderTimer) {
-      renderTimer = setTimeout(() => {
-        if (renderDirty) flushMarkdown(true);
-      }, 36 - since);
+
+  const stepInkLoop = (ts) => {
+    inkRaf = null;
+    const dt = Math.min(0.05, Math.max(0.008, (ts - lastFrameTs) / 1000));
+    lastFrameTs = ts;
+    const total = rawMarkdown.length;
+
+    if (revealedPos < total) {
+      const backlog = total - revealedPos;
+      const targetVel = Math.max(58, backlog * (streamFinished ? 18.0 : 11.5));
+      const blend = 1 - Math.exp(-dt * 14.0);
+      revealVel += (targetVel - revealVel) * blend;
+      revealedPos = Math.min(total, revealedPos + Math.max(1, revealVel * dt));
+
+      const curLen = Math.floor(revealedPos);
+      if (curLen !== lastRenderedLen) {
+        lastRenderedLen = curLen;
+        paintMarkdownFrame(true, false);
+      }
+      if (revealedPos < total) {
+        inkRaf = requestAnimationFrame(stepInkLoop);
+        return;
+      }
     }
+
+    if (streamFinished && onRevealComplete) {
+      const cb = onRevealComplete;
+      onRevealComplete = null;
+      cb();
+    }
+  };
+
+  const scheduleMarkdownRender = () => {
+    if (!inkRaf) {
+      lastFrameTs = performance.now();
+      inkRaf = requestAnimationFrame(stepInkLoop);
+    }
+  };
+
+  const flushMarkdown = (streaming) => {
+    if (inkRaf) { cancelAnimationFrame(inkRaf); inkRaf = null; }
+    if (!rawMarkdown) return;
+    revealedPos = rawMarkdown.length;
+    lastRenderedLen = rawMarkdown.length;
+    paintMarkdownFrame(streaming, !streaming);
   };
 
   const reader = res.body.getReader();
@@ -1005,8 +1147,16 @@ async function consumeSseStream(res, onToolExecuted) {
             reasoning.setComplete(null, hopCount, totalSec);
           }
           if (rawMarkdown) {
+            streamFinished = true;
+            if (revealedPos < rawMarkdown.length && rawMarkdown.length - revealedPos <= 160) {
+              await new Promise((resolve) => {
+                onRevealComplete = resolve;
+                scheduleMarkdownRender();
+              });
+            }
             flushMarkdown(false);
           }
+          triggerHairlineDone();
 
           const foot = document.createElement('div');
           foot.className = 'msg-footer';
@@ -1164,7 +1314,8 @@ async function send() {
 
   activeAbort = new AbortController();
   setStreamingUi(true);
-  addMessage('user', text);
+  triggerHairlineSweep();
+  addMessage('user', text, true);
 
   try {
     const res = await fetch(`${API}/api/chat`, {
@@ -1625,6 +1776,7 @@ async function init() {
   ta.addEventListener('input', () => {
     ta.style.height = 'auto';
     ta.style.height = Math.min(ta.scrollHeight, 180) + 'px';
+    triggerHairlineRipple(ta);
   });
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -1643,7 +1795,11 @@ async function init() {
   });
 
   // Theme selection (dots + settings cards)
-  const savedTheme = localStorage.getItem('modesty_theme') || 'fireside';
+  if (!localStorage.getItem('modesty_theme_synth_init')) {
+    localStorage.setItem('modesty_theme', 'synthwave');
+    localStorage.setItem('modesty_theme_synth_init', '1');
+  }
+  const savedTheme = localStorage.getItem('modesty_theme') || 'synthwave';
   applyTheme(savedTheme);
   $$('[data-pick-theme]').forEach((el) => {
     el.onclick = () => {

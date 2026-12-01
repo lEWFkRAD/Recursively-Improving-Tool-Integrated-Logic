@@ -17,6 +17,38 @@
 
 /* ── Theme Tokens ─────────────────────────────────────────────────────────── */
 
+body[data-theme="synthwave"],
+html[data-theme="synthwave"] {
+  color-scheme: dark;
+  --bg: #0c0a18;
+  --bg-sidebar: #080612;
+  --bg-elevated: rgba(20, 15, 38, 0.86);
+  --bg-input: rgba(18, 13, 35, 0.92);
+  --bg-hover: rgba(164, 158, 206, 0.08);
+  --bg-active: rgba(56, 242, 255, 0.13);
+  --user-bubble: rgba(28, 21, 56, 0.88);
+  --tool-bg: rgba(16, 12, 32, 0.82);
+  --code-bg: #090716;
+  --border: rgba(164, 158, 206, 0.12);
+  --border-strong: rgba(164, 158, 206, 0.24);
+  --text: #eef0fc;
+  --text-muted: rgba(210, 206, 242, 0.72);
+  --text-dim: rgba(164, 158, 206, 0.48);
+  --accent: #38f2ff;
+  --secondary: #ff3ea5;
+  --tir: #b278ff;
+  --accent-fg: #0c081a;
+  --accent-dim: rgba(56, 242, 255, 0.14);
+  --accent-border: rgba(56, 242, 255, 0.4);
+  --green: #42f5b9;
+  --green-dim: rgba(66, 245, 185, 0.14);
+  --amber: #ffc65c;
+  --red: #ff4c7c;
+  --red-dim: rgba(255, 76, 124, 0.16);
+  --shadow: 0 18px 48px rgba(4, 2, 14, 0.65), 0 0 0 1px rgba(56, 242, 255, 0.06);
+  --scroll-thumb: rgba(124, 102, 186, 0.42);
+}
+
 body[data-theme="fireside"],
 html[data-theme="fireside"] {
   color-scheme: dark;
@@ -35,6 +67,8 @@ html[data-theme="fireside"] {
   --text-muted: rgba(239, 230, 221, 0.7);
   --text-dim: rgba(239, 230, 221, 0.44);
   --accent: #e09b52;
+  --secondary: #eb765c;
+  --tir: #8abce6;
   --accent-fg: #191411;
   --accent-dim: rgba(224, 155, 82, 0.14);
   --accent-border: rgba(224, 155, 82, 0.36);
@@ -65,6 +99,8 @@ html[data-theme="obsidian"] {
   --text-muted: rgba(242, 242, 245, 0.68);
   --text-dim: rgba(242, 242, 245, 0.42);
   --accent: #f4f4f5;
+  --secondary: #93c5fd;
+  --tir: #93c5fd;
   --accent-fg: #0a0b0d;
   --accent-dim: rgba(255, 255, 255, 0.11);
   --accent-border: rgba(255, 255, 255, 0.28);
@@ -95,6 +131,8 @@ html[data-theme="matcha"] {
   --text-muted: rgba(230, 239, 233, 0.72);
   --text-dim: rgba(230, 239, 233, 0.45);
   --accent: #8cc29b;
+  --secondary: #dfc074;
+  --tir: #8ac9c6;
   --accent-fg: #121714;
   --accent-dim: rgba(140, 194, 155, 0.15);
   --accent-border: rgba(140, 194, 155, 0.36);
@@ -125,6 +163,8 @@ html[data-theme="twilight"] {
   --text-muted: rgba(236, 234, 246, 0.72);
   --text-dim: rgba(236, 234, 246, 0.45);
   --accent: #a699ed;
+  --secondary: #ec82c4;
+  --tir: #93c5fd;
   --accent-fg: #13121c;
   --accent-dim: rgba(166, 153, 237, 0.15);
   --accent-border: rgba(166, 153, 237, 0.38);
@@ -155,6 +195,8 @@ html[data-theme="daylight"] {
   --text-muted: rgba(27, 25, 23, 0.68);
   --text-dim: rgba(27, 25, 23, 0.44);
   --accent: #0f766e;
+  --secondary: #c026d3;
+  --tir: #6366f1;
   --accent-fg: #ffffff;
   --accent-dim: rgba(15, 118, 110, 0.1);
   --accent-border: rgba(15, 118, 110, 0.32);
@@ -1265,4 +1307,383 @@ body[data-sys-state="alert"] .condition-pill {
 @media (max-width: 820px) {
   .form-grid.two-col { grid-template-columns: 1fr; }
   .sidebar { position: fixed; z-index: 50; height: 100vh; box-shadow: var(--shadow); }
+}
+
+/* ==========================================================================
+   Synthwave Atmosphere, Liquid-Ink Prism Flow & Reactive Hairline Motion
+   ========================================================================== */
+
+body[data-theme="synthwave"] .workspace {
+  background:
+    radial-gradient(65% 42% at 50% -6%, rgba(56, 242, 255, 0.085), transparent 65%),
+    radial-gradient(50% 38% at 88% 108%, rgba(255, 62, 165, 0.075), transparent 62%),
+    radial-gradient(45% 32% at 12% 102%, rgba(178, 120, 255, 0.06), transparent 62%),
+    var(--bg);
+}
+
+body[data-theme="synthwave"] .topbar {
+  background: rgba(12, 10, 24, 0.72);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.brand-name {
+  background: linear-gradient(90deg, var(--accent), var(--tir), var(--secondary));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  letter-spacing: 0.01em;
+}
+
+.logo-mark {
+  box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 22%, transparent);
+  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.25s ease;
+}
+.logo-mark:hover {
+  transform: scale(1.06);
+  box-shadow: 0 0 22px color-mix(in srgb, var(--secondary) 32%, transparent);
+}
+
+.vram-fill {
+  background: linear-gradient(90deg, var(--accent), var(--tir), var(--secondary));
+}
+
+.send-btn {
+  background: linear-gradient(135deg, var(--accent), var(--secondary));
+  color: var(--accent-fg);
+  box-shadow: 0 4px 18px color-mix(in srgb, var(--accent) 32%, transparent);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, filter 0.18s ease;
+}
+.send-btn:hover {
+  transform: translateY(-1px) scale(1.06);
+  filter: brightness(1.08);
+  box-shadow: 0 6px 24px color-mix(in srgb, var(--secondary) 40%, transparent);
+}
+.send-btn.streaming {
+  background: linear-gradient(135deg, var(--red), var(--secondary));
+  box-shadow: 0 4px 18px color-mix(in srgb, var(--red) 42%, transparent);
+}
+
+/* Zen Synthwave Empty State */
+.empty-emblem {
+  width: 72px;
+  height: 72px;
+  border-radius: 22px;
+  background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--accent) 16%, transparent), color-mix(in srgb, var(--secondary) 8%, transparent) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  box-shadow:
+    0 0 32px color-mix(in srgb, var(--accent) 18%, transparent),
+    inset 0 0 20px color-mix(in srgb, var(--secondary) 10%, transparent);
+  animation: emblemFloat 5.2s ease-in-out infinite;
+}
+@keyframes emblemFloat {
+  0%, 100% {
+    transform: translateY(0px);
+    box-shadow:
+      0 0 28px color-mix(in srgb, var(--accent) 18%, transparent),
+      inset 0 0 18px color-mix(in srgb, var(--secondary) 10%, transparent);
+  }
+  50% {
+    transform: translateY(-3px);
+    box-shadow:
+      0 0 42px color-mix(in srgb, var(--accent) 30%, transparent),
+      0 0 18px color-mix(in srgb, var(--secondary) 20%, transparent),
+      inset 0 0 22px color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+}
+
+.empty-heading {
+  background: linear-gradient(90deg, var(--accent) 0%, var(--text) 45%, var(--secondary) 100%);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: headingShimmer 9s linear infinite;
+}
+@keyframes headingShimmer {
+  0% { background-position: 0% center; }
+  100% { background-position: 200% center; }
+}
+
+.synth-horizon {
+  width: min(320px, 72vw);
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: -4px 0 2px;
+}
+.synth-horizon::before,
+.synth-horizon::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+}
+.synth-horizon::before {
+  background: linear-gradient(90deg, transparent, var(--tir) 45%, var(--accent));
+}
+.synth-horizon::after {
+  background: linear-gradient(90deg, var(--secondary), var(--tir) 55%, transparent);
+}
+.horizon-core {
+  font-size: 11px;
+  color: var(--accent);
+  text-shadow: 0 0 12px var(--accent), 0 0 20px var(--secondary);
+  animation: horizonPulse 3.6s ease-in-out infinite;
+}
+@keyframes horizonPulse {
+  0%, 100% { opacity: 0.55; transform: scale(0.92); color: var(--accent); }
+  50% { opacity: 1; transform: scale(1.12); color: var(--secondary); }
+}
+
+.starter {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease, color 0.2s ease;
+}
+.starter:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+/* Editorial Prismatic Headings */
+.md h1, .md h2, .md h3 {
+  background: linear-gradient(90deg, var(--accent), var(--tir) 55%, var(--secondary));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  width: fit-content;
+}
+
+/* Kinetic User Message Laser-Sweep Arrival */
+.msg-row.user.entering {
+  animation: msgArrive 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes msgArrive {
+  from { opacity: 0; transform: translateY(7px) scale(0.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.msg-row.user .bubble {
+  position: relative;
+  overflow: hidden;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.msg-row.user.entering .bubble::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 15%,
+    color-mix(in srgb, var(--accent) 28%, transparent) 44%,
+    color-mix(in srgb, var(--secondary) 28%, transparent) 58%,
+    transparent 85%
+  );
+  transform: translateX(-115%);
+  animation: userLaserSweep 0.56s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  pointer-events: none;
+}
+@keyframes userLaserSweep {
+  0% { transform: translateX(-115%); opacity: 0.95; }
+  100% { transform: translateX(115%); opacity: 0; }
+}
+
+/* Liquid-Ink Chromatic Prism Wake & Breathing Cursor */
+.ink-wake {
+  background: linear-gradient(
+    90deg,
+    var(--text) 0%,
+    var(--tir) 30%,
+    var(--secondary) 64%,
+    var(--accent) 88%,
+    #ffffff 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 42%, transparent));
+  transition: filter 0.75s ease;
+}
+.ink-wake.cooling {
+  animation: inkPhosphorCool 0.85s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes inkPhosphorCool {
+  0% {
+    color: transparent;
+    filter: drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 42%, transparent));
+  }
+  100% {
+    color: var(--text);
+    filter: drop-shadow(0 0 0 transparent);
+  }
+}
+
+.ink-cursor {
+  display: inline-block;
+  width: 2.5px;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: -0.14em;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #ffffff, var(--accent) 45%, var(--secondary));
+  box-shadow:
+    0 0 8px var(--accent),
+    0 0 14px color-mix(in srgb, var(--secondary) 65%, transparent);
+  animation: inkCursorPulse 0.75s ease-in-out infinite;
+}
+@keyframes inkCursorPulse {
+  0%, 100% { opacity: 1; transform: scaleY(1); }
+  50% { opacity: 0.42; transform: scaleY(0.82); }
+}
+
+/* Ambient Reasoning Whisper Styling */
+.reasoning-panel {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
+}
+.reasoning-panel.thinking {
+  border-color: color-mix(in srgb, var(--tir) 38%, transparent);
+  box-shadow: 0 0 22px color-mix(in srgb, var(--tir) 12%, transparent);
+}
+.reasoning-panel.thinking .reason-pulse {
+  background: linear-gradient(135deg, var(--accent), var(--tir), var(--secondary));
+  box-shadow: 0 0 10px var(--tir);
+}
+.reason-whisper {
+  color: var(--text-dim);
+  font-style: italic;
+  font-weight: 400;
+  margin-left: 6px;
+}
+
+/* Reactive Synthwave Hairline Composer */
+.composer-card {
+  position: relative;
+  overflow: hidden;
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  transition: border-color 0.22s ease, box-shadow 0.25s ease, transform 0.22s ease;
+}
+.composer-card:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--secondary) 20%, transparent),
+    0 12px 36px color-mix(in srgb, var(--accent) 12%, transparent),
+    var(--shadow);
+}
+
+.composer-hairline {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent) 34%, transparent) 24%,
+    color-mix(in srgb, var(--tir) 36%, transparent) 52%,
+    color-mix(in srgb, var(--secondary) 34%, transparent) 78%,
+    transparent 100%
+  );
+  opacity: 0.55;
+  transition: opacity 0.28s ease;
+}
+.composer-card:focus-within .composer-hairline {
+  opacity: 0.9;
+}
+
+.composer-hairline::before,
+.composer-hairline::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Keystroke dual-chromatic radial light ripple */
+.composer-hairline.ripple::before {
+  background: radial-gradient(
+    110px 6px at var(--ripple-x, 22%) 50%,
+    #ffffff 0%,
+    var(--accent) 26%,
+    var(--secondary) 58%,
+    transparent 100%
+  );
+  animation: hairlineRipple 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes hairlineRipple {
+  0% { opacity: 1; transform: scaleX(0.65); }
+  100% { opacity: 0; transform: scaleX(1.35); }
+}
+
+/* Send kinetic plasma sweep */
+.composer-hairline.send-sweep::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--tir) 22%,
+    var(--secondary) 54%,
+    var(--accent) 80%,
+    #ffffff 94%,
+    transparent 100%
+  );
+  animation: hairlineSweep 0.48s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes hairlineSweep {
+  0% { opacity: 1; transform: translateX(-100%); }
+  100% { opacity: 0.1; transform: translateX(100%); }
+}
+
+/* Streaming continuous dual-aurora wave */
+body[data-sys-state="busy"] .composer-hairline {
+  opacity: 1;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--tir) 18%,
+    var(--accent) 40%,
+    #ffffff 50%,
+    var(--secondary) 64%,
+    var(--tir) 84%,
+    transparent 100%
+  );
+  background-size: 220% 100%;
+  animation: hairlineAurora 2.1s linear infinite;
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+@keyframes hairlineAurora {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* Completion hyper-mint breath */
+.composer-hairline.done-breath::after {
+  background: linear-gradient(90deg, transparent, var(--green) 35%, var(--accent) 65%, transparent);
+  animation: hairlineDone 0.65s ease-out forwards;
+}
+@keyframes hairlineDone {
+  0% { opacity: 0.95; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .empty-emblem,
+  .empty-heading,
+  .horizon-core,
+  .ink-cursor,
+  .msg-row.user.entering,
+  .msg-row.user.entering .bubble::after,
+  .composer-hairline,
+  .composer-hairline::before,
+  .composer-hairline::after {
+    animation: none !important;
+  }
 }

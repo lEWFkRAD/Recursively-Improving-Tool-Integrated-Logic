@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TIR &amp; RSI — How They Work Together</title>
+<style>
+  :root {
+    --ink: #2b2118; --ink-soft: #5c4b3a; --cream: #faf5ec; --card: #fffdf8;
+    --line: #e8ddcb; --accent: #c96f3b; --gold: #d9a441; --sage: #7a8b6f; --plum: #8a6fa8; --teal: #4e7a8a;
+    --shadow: 0 2px 10px rgba(43,33,24,.07), 0 12px 32px rgba(43,33,24,.06);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--cream); color: var(--ink); font-family: -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.55; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 36px 26px 80px; }
+  header.hero { text-align: center; padding: 30px 0 26px; border-bottom: 1px solid var(--line); margin-bottom: 30px; }
+  .eyebrow { text-transform: uppercase; letter-spacing: .18em; font-size: 11px; font-weight: 700; color: var(--accent); margin-bottom: 12px; }
+  h1 { font-family: Georgia, "Times New Roman", serif; font-size: 44px; font-weight: 700; line-height: 1.12; letter-spacing: -0.01em; }
+  h1 em { font-style: italic; color: var(--accent); }
+  .subtitle { margin-top: 14px; font-size: 16px; color: var(--ink-soft); max-width: 720px; margin-left: auto; margin-right: auto; }
+  .badge-row { margin-top: 18px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  .badge { background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 5px 14px; font-size: 12px; font-weight: 600; color: var(--ink-soft); }
+  h2 { font-family: Georgia, serif; font-size: 26px; font-weight: 700; margin: 40px 0 6px; letter-spacing: -0.01em; }
+  .h2-sub { color: var(--ink-soft); font-size: 14px; margin-bottom: 18px; }
+  .grid { display: grid; gap: 18px; }
+  .kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: 22px; }
+  .kpi { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px 16px; box-shadow: var(--shadow); }
+  .kpi .k-label { font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--ink-soft); font-weight: 700; }
+  .kpi .k-num { font-family: Georgia, serif; font-size: 32px; font-weight: 700; margin-top: 6px; color: var(--ink); }
+  .kpi .k-num small { font-size: 15px; color: var(--ink-soft); font-weight: 400; }
+  .kpi .k-note { font-size: 11px; color: var(--ink-soft); margin-top: 4px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 22px; box-shadow: var(--shadow); }
+  .card h3 { font-size: 15px; font-weight: 700; margin-bottom: 4px; }
+  .card .card-sub { font-size: 12px; color: var(--ink-soft); margin-bottom: 14px; }
+  .two { grid-template-columns: 1fr 1fr; }
+  @media (max-width: 900px) { .two { grid-template-columns: 1fr; } h1 { font-size: 32px; } }
+  .gauge-wrap { display: flex; flex-direction: column; align-items: center; }
+  .gauge { width: 240px; }
+  .gauge-num { font-family: Georgia, serif; font-size: 40px; font-weight: 700; fill: var(--ink); }
+  .gauge-sub { font-size: 11px; fill: var(--ink-soft); text-transform: uppercase; letter-spacing: .12em; }
+  .gauge-target { font-size: 10px; fill: var(--ink-soft); }
+  .hbar-row { display: flex; align-items: center; gap: 10px; margin-bottom: 7px; }
+  .hbar-label { width: 160px; font-size: 12px; font-weight: 600; color: var(--ink-soft); text-align: right; flex-shrink: 0; }
+  .hbar-track { flex: 1; background: #f1e9db; border-radius: 6px; height: 20px; overflow: hidden; }
+  .hbar-fill { height: 100%; border-radius: 6px; }
+  .hbar-val { width: 86px; font-size: 11px; color: var(--ink-soft); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+  .hist-svg, .day-svg { width: 100%; }
+  .hist-tick { font-size: 8px; fill: var(--ink-soft); }
+  .day-val { font-size: 13px; font-weight: 700; fill: var(--ink); }
+  .legend { display: flex; flex-direction: column; gap: 7px; margin-left: 14px; justify-content: center; }
+  .legend-item { font-size: 12px; color: var(--ink-soft); display: flex; align-items: center; gap: 7px; }
+  .legend-dot { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+  .legend-item b { color: var(--ink); }
+  .donut-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .donut { width: 190px; flex-shrink: 0; }
+  .donut-num { font-family: Georgia, serif; font-size: 30px; font-weight: 700; fill: var(--ink); }
+  .donut-sub { font-size: 10px; fill: var(--ink-soft); text-transform: uppercase; letter-spacing: .1em; }
+  .cmp-block { margin-bottom: 16px; }
+  .cmp-label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--ink-soft); margin-bottom: 6px; }
+  .cmp-row { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+  .cmp-tag { width: 58px; font-size: 10px; color: var(--ink-soft); font-weight: 700; text-transform: uppercase; }
+  .cmp-track { flex: 1; background: #f1e9db; border-radius: 6px; height: 18px; overflow: hidden; }
+  .cmp-fill { height: 100%; border-radius: 6px; }
+  .cmp-fill.pre { background: #c4b299; }
+  .cmp-fill.now { background: var(--sage); }
+  .cmp-val { width: 78px; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  table.data { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.data th { text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: .1em; color: var(--ink-soft); padding: 8px 10px; border-bottom: 2px solid var(--line); }
+  table.data td { padding: 8px 10px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  table.data tr:last-child td { border-bottom: none; }
+  .flow { display: flex; align-items: stretch; gap: 0; flex-wrap: wrap; }
+  .flow-node { background: #f4ecdf; border: 1.5px solid var(--line); border-radius: 14px; padding: 12px 14px; flex: 1; min-width: 130px; text-align: center; position: relative; }
+  .flow-node .f-title { font-size: 12px; font-weight: 700; color: var(--ink); }
+  .flow-node .f-sub { font-size: 10px; color: var(--ink-soft); margin-top: 3px; line-height: 1.4; }
+  .flow-arrow { display: flex; align-items: center; color: var(--accent); font-size: 20px; padding: 0 4px; font-weight: 700; }
+  .loop-back { text-align: center; margin-top: 10px; font-size: 11px; color: var(--accent); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+  .note { background: #fbf0e4; border: 1px solid #ecd9bf; border-radius: 12px; padding: 12px 16px; font-size: 12.5px; color: #6b4a2a; margin-top: 14px; }
+  footer { text-align: center; margin-top: 44px; font-size: 12px; color: var(--ink-soft); border-top: 1px solid var(--line); padding-top: 20px; }
+  .tag-pill { display: inline-block; background: #f4ecdf; border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; font-size: 10px; font-weight: 700; color: var(--ink-soft); margin: 2px 2px 2px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <div class="eyebrow">Modesty Harness · Basalt TIR v4 · Closed-Loop RSI</div>
+  <h1>How <em>TIR</em> and <em>RSI</em><br>work together</h1>
+  <p class="subtitle">TIR (Typed In-Kernel Reasoning) pushes cheap, deterministic work inside the model's execution path. RSI (Recursive Self-Improvement) watches every turn, grades it, and feeds the hard cases back into fine-tuning. Together they turn everyday chat into a measured training signal.</p>
+  <div class="badge-row">
+    <span class="badge">inkling2-mini · RSI-v7-TIR-s5</span>
+    <span class="badge">Basalt TIR v4 · kernel_merge</span>
+    <span class="badge">Active closed-loop · Experiment 7</span>
+    <span class="badge">Live: rsi.db · 500 turns</span>
+  </div>
+</header>
+
+<h2>The short version</h2>
+<p class="h2-sub" style="margin-bottom:18px">Two systems, one loop. TIR is the engine. RSI is the coach.</p>
+<div class="flow">
+  <div class="flow-node"><div class="f-title">User turn</div><div class="f-sub">Inkling reasons over the request</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-node"><div class="f-title">TIR kernel</div><div class="f-sub">fs_inspect · kb_recall · python_calc · sys_probe run in-kernel</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-node"><div class="f-title">Outer tools</div><div class="f-sub">terminal · edit_file · write_file · self_rebuild via join_all</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-node"><div class="f-title">RSI recorder</div><div class="f-sub">Every turn persisted to rsi.db</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-node"><div class="f-title">Auto-tagger</div><div class="f-sub">anomaly_tags: bypass bursts, retries, low tok/s, rollback spikes</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-node"><div class="f-title">Scorecard + export</div><div class="f-sub">KPIs, prioritized JSONL → run_rsi_v7_tir_kernel.py</div></div>
+</div>
+<div class="loop-back">↺ &nbsp;feedback loop: better checkpoint → better turns → richer training data</div>
+
+<h2>Live scorecard</h2>
+<p class="h2-sub">Computed live from <code>~/.modesty/rsi.db</code> · 500 turns · 153 sessions · 2026-11-30 → 2026-12-01</p>
+<div class="grid kpis">
+  <div class="kpi"><div class="k-label">TIR efficiency</div><div class="k-num">37.3<small>%</small></div><div class="k-note">hops ÷ (hops + client tools)</div></div>
+  <div class="kpi"><div class="k-label">TIR hops</div><div class="k-num">1,309</div><div class="k-note">1,224 ok · 85 errors</div></div>
+  <div class="kpi"><div class="k-label">KV cache hit</div><div class="k-num">62.2<small>%</small></div><div class="k-note">73,295,397 cached / 117,810,699 total</div></div>
+  <div class="kpi"><div class="k-label">Median decode</div><div class="k-num">255<small> tok/s</small></div><div class="k-note">across 499 timed turns</div></div>
+  <div class="kpi"><div class="k-label">Client tools / turn</div><div class="k-num">4.41</div><div class="k-note">pre-TIR baseline: 9.9</div></div>
+  <div class="kpi"><div class="k-label">Anomalous turns</div><div class="k-num">68</div><div class="k-note">13.6% of all turns</div></div>
+</div>
+
+<div class="grid two">
+  <div class="card">
+    <h3>TIR efficiency vs target</h3>
+    <div class="card-sub">Share of all tool operations handled in-kernel by TIR</div>
+    <div class="gauge-wrap"><svg viewBox="0 0 240 240" class="gauge">
+      <path d="M 30.0 140.0 A 90.0 90.0 0 0 1 210.0 140.0" fill="none" stroke="#e8ddcb" stroke-width="20" stroke-linecap="round"/>
+      <path d="M 30.0 140.0 A 90.0 90.0 0 0 1 84.9 57.1" fill="none" stroke="#c96f3b" stroke-width="20" stroke-linecap="round"/>
+      <line x1="172.9" y1="53.2" x2="172.9" y2="81.2" stroke="#2b2118" stroke-width="3"/>
+      <text x="120.0" y="135.0" text-anchor="middle" class="gauge-num">37.3%</text>
+      <text x="120.0" y="162.0" text-anchor="middle" class="gauge-sub">TIR efficiency</text>
+      <text x="172.90067270632255" y="47.2" text-anchor="middle" class="gauge-target">target 70%</text>
+    </svg></div>
+    <div class="note">Target for the next RSI checkpoint: <b>70%+</b>. Pre-TIR baseline efficiency was near 0% — every tool call crossed the kernel boundary.</div>
+  </div>
+  <div class="card">
+    <h3>TIR vs outer tools — daily split</h3>
+    <div class="card-sub">Turns recorded per day (hops + client tools)</div>
+    <svg viewBox="0 0 520 150" class="day-svg"><rect x="18.0" y="10.0" width="224.0" height="110.0" rx="6" fill="#d9a441"/><text x="130.0" y="4.0" text-anchor="middle" class="day-val">288</text><text x="130.0" y="140" text-anchor="middle" class="hist-tick">11-30</text><rect x="278.0" y="39.0" width="224.0" height="81.0" rx="6" fill="#d9a441"/><text x="390.0" y="33.0" text-anchor="middle" class="day-val">212</text><text x="390.0" y="140" text-anchor="middle" class="hist-tick">12-01</text></svg>
+    <div class="note">11-30: 288 turns · 339 TIR hops &nbsp;|&nbsp; 12-01: 212 turns · 970 TIR hops</div>
+  </div>
+</div>
+
+<h2>Where the work happens</h2>
+<p class="h2-sub">TIR tools run inside the Basalt TIR kernel. Everything else is an outer tool executed by the harness.</p>
+<div class="grid two">
+  <div class="card">
+    <h3>TIR tool usage</h3>
+    <div class="card-sub">Top in-kernel tools by hop count (avg latency shown)</div>
+    <div class="hbar-row">
+          <div class="hbar-label">fs_inspect</div>
+          <div class="hbar-track"><div class="hbar-fill" style="width:280px;background:#7a8b6f"></div></div>
+          <div class="hbar-val">324</div>
+        </div>
+<div class="hbar-row">
+          <div class="hbar-label">terminal</div>
+          <div class="hbar-track"><div class="hbar-fill" style="width:220px;background:#7a8b6f"></div></div>
+          <div class="hbar-val">255</div>
+        </div>
+<div class="hbar-row">
+          <div class="hbar-label">read_file</div>
+          <div class="hbar-track"><div class="hbar-fill" style="width:199px;background:#7a8b6f"></div></div>
+          <div class="hbar-val">230</div>
+        </div>
+<div class="hbar-row">
+          <div class="hbar-label">search_files</div>
+          <div class="hbar-track"><div class="hbar-fill" style="width:129px;background:#7a8b6f"></div></div>
+          <div class="hbar-val">149</div>
+        </div>
+<div class="hbar-row">
+          <div class="hbar-label">sys_probe</div>
+          <div class="hbar-track"><div class="hbar-fill" style="width:119px;background:#7a8b6f"></div></div>
+          <div class="hbar-val">138</div>
+        </div>
+<div class="hbar-row">
+          <div class="hbar-label">kb_recall</div>
+          <div class="hbar-track"><div class="hbar-fill" style="width:103px;background:#7a8b6f"></div></div>
+          <div class="hbar-val">119</div>
+        </div>
+<div class="hbar-row">
+          <div class="hbar-label">python_calc</div>
+          <div class="hbar-track"><div class="hbar-fill" style="width:36px;background:#7a8b6f"></div></div>
+          <div class="hbar-val">42</div>
+        </div>
+<div class="hbar-row">
+          <div class="hbar-label">sandbox_shell</div>
+          <div class="hbar-track"><div class="hbar-fill" style="width:14px;background:#7a8b6f"></div></div>
+          <div class="hbar-val">16</div>
+        </div>
+<div class="hbar-row">
+          <div class="hbar-label">fork_think</div>
+          <div class="hbar-track"><div class="hbar-fill" style="width:12px;background:#7a8b6f"></div></div>
+          <div class="hbar-val">14</div>
+        </div>
+<div class="hbar-row">
+          <div class="hbar-label">sandbox_test</div>
+          <div class="hbar-track"><div class="hbar-fill" style="width:5px;background:#7a8b6f"></div></div>
+          <div class="hbar-val">6</div>
+        </div>
+    <div style="margin-top:12px;font-size:11px;color:var(--ink-soft)">
+      <b>fs_inspect</b> 173.0ms · <b>terminal</b> 7.1ms · <b>read_file</b> 10.6ms · <b>search_files</b> 136.7ms · <b>sys_probe</b> 35.2ms
+    </div>
+  </div>
+  <div class="card">
+    <h3>Hops per turn — distribution</h3>
+    <div class="card-sub">How many TIR hops each turn triggers</div>
+    <svg viewBox="0 0 520 170" class="hist-svg"><rect x="2.0" y="10.0" width="13.9" height="140.0" rx="2" fill="#7a8b6f"/><text x="11.0" y="166" text-anchor="middle" class="hist-tick">0</text><rect x="19.9" y="132.2" width="13.9" height="17.8" rx="2" fill="#7a8b6f"/><rect x="37.9" y="140.1" width="13.9" height="9.9" rx="2" fill="#7a8b6f"/><text x="46.8" y="166" text-anchor="middle" class="hist-tick">2</text><rect x="55.8" y="141.7" width="13.9" height="8.3" rx="2" fill="#7a8b6f"/><rect x="73.7" y="144.6" width="13.9" height="5.4" rx="2" fill="#7a8b6f"/><text x="82.7" y="166" text-anchor="middle" class="hist-tick">4</text><rect x="91.7" y="146.7" width="13.9" height="3.3" rx="2" fill="#7a8b6f"/><rect x="109.6" y="145.9" width="13.9" height="4.1" rx="2" fill="#7a8b6f"/><text x="118.6" y="166" text-anchor="middle" class="hist-tick">6</text><rect x="127.5" y="147.5" width="13.9" height="2.5" rx="2" fill="#7a8b6f"/><rect x="145.4" y="149.2" width="13.9" height="0.8" rx="2" fill="#7a8b6f"/><text x="154.4" y="166" text-anchor="middle" class="hist-tick">9</text><rect x="163.4" y="147.9" width="13.9" height="2.1" rx="2" fill="#7a8b6f"/><rect x="181.3" y="148.8" width="13.9" height="1.2" rx="2" fill="#7a8b6f"/><text x="190.3" y="166" text-anchor="middle" class="hist-tick">13</text><rect x="199.2" y="148.8" width="13.9" height="1.2" rx="2" fill="#7a8b6f"/><rect x="217.2" y="148.8" width="13.9" height="1.2" rx="2" fill="#7a8b6f"/><text x="226.1" y="166" text-anchor="middle" class="hist-tick">15</text><rect x="235.1" y="149.2" width="13.9" height="0.8" rx="2" fill="#7a8b6f"/><rect x="253.0" y="147.9" width="13.9" height="2.1" rx="2" fill="#7a8b6f"/><text x="262.0" y="166" text-anchor="middle" class="hist-tick">17</text><rect x="271.0" y="149.6" width="13.9" height="0.4" rx="2" fill="#7a8b6f"/><rect x="288.9" y="149.6" width="13.9" height="0.4" rx="2" fill="#7a8b6f"/><text x="297.9" y="166" text-anchor="middle" class="hist-tick">19</text><rect x="306.8" y="149.6" width="13.9" height="0.4" rx="2" fill="#7a8b6f"/><rect x="324.8" y="149.6" width="13.9" height="0.4" rx="2" fill="#7a8b6f"/><text x="333.7" y="166" text-anchor="middle" class="hist-tick">21</text><rect x="342.7" y="149.6" width="13.9" height="0.4" rx="2" fill="#7a8b6f"/><rect x="360.6" y="149.6" width="13.9" height="0.4" rx="2" fill="#7a8b6f"/><text x="369.6" y="166" text-anchor="middle" class="hist-tick">24</text><rect x="378.6" y="149.6" width="13.9" height="0.4" rx="2" fill="#7a8b6f"/><rect x="396.5" y="149.6" width="13.9" height="0.4" rx="2" fill="#7a8b6f"/><text x="405.4" y="166" text-anchor="middle" class="hist-tick">30</text><rect x="414.4" y="149.6" width="13.9" height="0.4" rx="2" fill="#7a8b6f"/><rect x="432.3" y="149.6" width="13.9" height="0.4" rx="2" fill="#7a8b6f"/><text x="441.3" y="166" text-anchor="middle" class="hist-tick">36</text><rect x="450.3" y="149.6" width="13.9" height="0.4" rx="2" fill="#7a8b6f"/><rect x="468.2" y="149.6" width="13.9" height="0.4" rx="2" fill="#7a8b6f"/><text x="477.2" y="166" text-anchor="middle" class="hist-tick">46</text><rect x="486.1" y="149.6" width="13.9" height="0.4" rx="2" fill="#7a8b6f"/><rect x="504.1" y="149.6" width="13.9" height="0.4" rx="2" fill="#7a8b6f"/><text x="513.0" y="166" text-anchor="middle" class="hist-tick">235</text></svg>
+    <div class="note">339 of 500 turns (68%) made <b>zero</b> TIR hops — pure outer-tool or text turns. Best turn: 235 hops.</div>
+  </div>
+</div>
+
+<div class="grid two" style="margin-top:18px">
+  <div class="card">
+    <h3>Pre-TIR baseline vs now</h3>
+    <div class="card-sub">The measured effect of TIR on the harness</div>
+    <div class="cmp-block">
+          <div class="cmp-label">Mean tools / turn</div>
+          <div class="cmp-row"><span class="cmp-tag">pre-TIR</span><div class="cmp-track"><div class="cmp-fill pre" style="width:87.0%"></div></div><span class="cmp-val">9.9tools</span></div>
+          <div class="cmp-row"><span class="cmp-tag">now</span><div class="cmp-track"><div class="cmp-fill now" style="width:38.7%"></div></div><span class="cmp-val">4.41tools</span></div>
+        </div>
+<div class="cmp-block">
+          <div class="cmp-label">p90 tools / turn</div>
+          <div class="cmp-row"><span class="cmp-tag">pre-TIR</span><div class="cmp-track"><div class="cmp-fill pre" style="width:87.0%"></div></div><span class="cmp-val">21tools</span></div>
+          <div class="cmp-row"><span class="cmp-tag">now</span><div class="cmp-track"><div class="cmp-fill now" style="width:37.3%"></div></div><span class="cmp-val">9tools</span></div>
+        </div>
+<div class="cmp-block">
+          <div class="cmp-label">Bursts >=5</div>
+          <div class="cmp-row"><span class="cmp-tag">pre-TIR</span><div class="cmp-track"><div class="cmp-fill pre" style="width:87.0%"></div></div><span class="cmp-val">49.3%</span></div>
+          <div class="cmp-row"><span class="cmp-tag">now</span><div class="cmp-track"><div class="cmp-fill now" style="width:38.1%"></div></div><span class="cmp-val">21.6%</span></div>
+        </div>
+  </div>
+  <div class="card">
+    <h3>Anomaly tags</h3>
+    <div class="card-sub">Auto-tagged by <code>classify_anomalies</code> — the RSI diagnostic feed</div>
+    <div class="donut-wrap"><svg viewBox="0 0 200 200" class="donut"><path d="M 100.0 16.0 A 84.0 84.0 0 1 1 40.6 159.4 L 59.0 141.0 A 58.0 58.0 0 1 0 100.0 42.0 Z" fill="#c96f3b"/><path d="M 40.6 159.4 A 84.0 84.0 0 0 1 28.4 56.1 L 50.5 69.7 A 58.0 58.0 0 0 0 59.0 141.0 Z" fill="#d9a441"/><path d="M 28.4 56.1 A 84.0 84.0 0 0 1 67.9 22.4 L 77.8 46.4 A 58.0 58.0 0 0 0 50.5 69.7 Z" fill="#7a8b6f"/><path d="M 67.9 22.4 A 84.0 84.0 0 0 1 100.0 16.0 L 100.0 42.0 A 58.0 58.0 0 0 0 77.8 46.4 Z" fill="#8a6fa8"/><text x="100.0" y="96.0" text-anchor="middle" class="donut-num">80</text><text x="100.0" y="116.0" text-anchor="middle" class="donut-sub">tags</text></svg><div class="legend"><div class="legend-item"><span class="legend-dot" style="background:#c96f3b"></span>low_decode_tps <b>50</b></div><div class="legend-item"><span class="legend-dot" style="background:#d9a441"></span>tir_bypass_burst <b>17</b></div><div class="legend-item"><span class="legend-dot" style="background:#7a8b6f"></span>tir_error_retry <b>8</b></div><div class="legend-item"><span class="legend-dot" style="background:#8a6fa8"></span>kv_rollback_spike <b>5</b></div></div></div>
+    <div class="note">Tags surface turns where training should focus: bypass bursts, error retries, slow decode, rollback spikes.</div>
+  </div>
+</div>
+
+<h2>KV cache &amp; folding</h2>
+<div class="grid kpis">
+  <div class="kpi"><div class="k-label">KV folds</div><div class="k-num">479</div><div class="k-note">outer KV-fold of completed turns</div></div>
+  <div class="kpi"><div class="k-label">KV rollbacks</div><div class="k-num">44</div><div class="k-note">7,257 tokens reclaimed</div></div>
+  <div class="kpi"><div class="k-label">KV tokens saved</div><div class="k-num">1610.2<small>M</small></div><div class="k-note">one outlier row inflates this</div></div>
+  <div class="kpi"><div class="k-label">Cache hit rate</div><div class="k-num">62.2<small>%</small></div><div class="k-note">cached prompt tokens</div></div>
+</div>
+<div class="note">Data note: <code>kv_tokens_saved</code> is a median-of-zero metric — one Dec 1 row carries ~1.61B tokens, lifting the total from ~65K (Nov 30) to ~1.61B. Treat the raw total as a spike, not a steady-state rate.</div>
+
+<h2>RSI closed loop — the trainer pipeline</h2>
+<div class="card">
+  <div class="flow" style="margin-top:6px">
+    <div class="flow-node"><div class="f-title">rsi.db</div><div class="f-sub">500 turns + anomaly tags</div></div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-node"><div class="f-title">export_jsonl</div><div class="f-sub">negative-feedback + anomalous turns first</div></div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-node"><div class="f-title">run_rsi_v7_tir_kernel.py</div><div class="f-sub">offline fine-tune of Inkling</div></div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-node"><div class="f-title">New checkpoint</div><div class="f-sub">verified against 4 KPIs</div></div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-node"><div class="f-title">Better turns</div><div class="f-sub">more TIR hops, fewer bypasses</div></div>
+  </div>
+  <div class="loop-back">↺ &nbsp;the loop is what makes TIR measurable instead of just fast</div>
+  <div style="margin-top:18px;font-size:13px;color:var(--ink-soft)">
+    <p style="margin-bottom:8px"><b style="color:var(--ink)">The four objective KPIs</b> used to verify each new checkpoint:</p>
+    <span class="tag-pill">TIR Efficiency %</span>
+    <span class="tag-pill">Anomalous Turns</span>
+    <span class="tag-pill">KV Cache Hit %</span>
+    <span class="tag-pill">Median Decode tok/s</span>
+  </div>
+</div>
+
+<h2>Tool latency table</h2>
+<div class="card" style="padding:8px 14px">
+  <table class="data">
+    <thead><tr><th>Tool</th><th>Hops</th><th>Avg latency</th><th>Max latency</th></tr></thead>
+    <tbody>
+      <tr><td><b>fs_inspect</b></td><td>324</td><td>173.0 ms</td><td>3002.8 ms</td></tr><tr><td><b>terminal</b></td><td>255</td><td>7.1 ms</td><td>384.0 ms</td></tr><tr><td><b>read_file</b></td><td>230</td><td>10.6 ms</td><td>97.5 ms</td></tr><tr><td><b>search_files</b></td><td>149</td><td>136.7 ms</td><td>3003.2 ms</td></tr><tr><td><b>sys_probe</b></td><td>138</td><td>35.2 ms</td><td>2504.6 ms</td></tr><tr><td><b>kb_recall</b></td><td>119</td><td>483.2 ms</td><td>3003.6 ms</td></tr><tr><td><b>python_calc</b></td><td>42</td><td>40.2 ms</td><td>165.5 ms</td></tr><tr><td><b>sandbox_shell</b></td><td>16</td><td>39.7 ms</td><td>117.7 ms</td></tr><tr><td><b>fork_think</b></td><td>14</td><td>12752.9 ms</td><td>27549.4 ms</td></tr><tr><td><b>sandbox_test</b></td><td>6</td><td>25.4 ms</td><td>51.4 ms</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<footer>
+  Built from live <code>~/.modesty/rsi.db</code> · Modesty Harness · Basalt TIR v4 · Experiment 7 closed-loop RSI<br>
+  500 turns · 1,309 TIR hops · 2,205 client tool calls · 62.2% cache hit · 37.3% TIR efficiency
+</footer>
+
+</div>
+</body>
+</html>

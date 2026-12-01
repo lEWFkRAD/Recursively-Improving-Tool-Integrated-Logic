@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="fireside">
+<html lang="en" data-theme="synthwave">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Modesty</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body data-sys-state="normal" data-theme="fireside">
+<body data-sys-state="normal" data-theme="synthwave">
   <div class="app">
     <!-- SIDEBAR -->
     <aside class="sidebar" id="sidebar">
@@ -24,6 +24,7 @@
         </div>
 
         <div class="theme-dots" aria-label="Theme switcher">
+          <button class="theme-dot" data-pick-theme="synthwave" title="Synthwave (Neon Minimal)" style="background:linear-gradient(135deg,#38f2ff,#ff3ea5)"></button>
           <button class="theme-dot" data-pick-theme="fireside" title="Fireside (Warm Dark)" style="background:#e09b52"></button>
           <button class="theme-dot" data-pick-theme="obsidian" title="Obsidian (Grok Dark)" style="background:#e4e4e7"></button>
           <button class="theme-dot" data-pick-theme="matcha" title="Matcha (Deep Sage)" style="background:#8cc29b"></button>
@@ -127,13 +128,18 @@
           <div class="chat-column" id="chat">
             <div class="empty-state" id="empty-state">
               <div class="empty-emblem">
-                <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
-                  <polygon points="18,3 31,10.5 31,25.5 18,33 5,25.5 5,10.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
-                  <polygon points="18,10.5 25.5,23.5 10.5,23.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-                  <circle cx="18" cy="19" r="2" fill="currentColor"/>
+                <svg viewBox="0 0 256 256" width="44" height="44" fill="none" aria-hidden="true">
+                  <path d="M 106 85 L 101 55 L 117 69 L 128 45 L 139 69 L 155 55 L 150 85 Q 128 90 106 85 Z"
+                        stroke="#ffd25a" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z"
+                        stroke="#3af3ff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+                  <circle cx="104" cy="152" r="10.5" fill="#d7fdff"/>
+                  <circle cx="152" cy="152" r="10.5" fill="#d7fdff"/>
+                  <path d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z" fill="#ff3ea5"/>
                 </svg>
               </div>
               <h1 class="empty-heading">What shall we build?</h1>
+              <div class="synth-horizon" aria-hidden="true"><span class="horizon-core">◈</span></div>
               <p class="empty-sub">
                 Lightweight Rust agent harness running <strong id="empty-model-name">inkling2-mini</strong> on Basalt TIR v4 (<code id="tir-chip">kernel_merge</code>).
               </p>
@@ -163,6 +169,7 @@
         <!-- GROK-BOT FLOATING COMPOSER -->
         <div class="composer-dock">
           <div class="composer-card" id="composer-card">
+            <div class="composer-hairline" id="composer-hairline" aria-hidden="true"></div>
             <textarea id="msg" rows="1" placeholder="Ask Modesty anything… (or /preview ~/file.html)"></textarea>
             <div class="composer-bar">
               <div class="composer-left">
@@ -482,6 +489,11 @@
                 </div>
               </div>
               <div class="theme-grid">
+                <button class="theme-card" data-pick-theme="synthwave">
+                  <div class="theme-swatch"><span style="background:#0c0a18"></span><span style="background:#38f2ff"></span><span style="background:#ff3ea5"></span></div>
+                  <div class="theme-card-name">Synthwave</div>
+                  <div class="theme-card-sub">Midnight velvet, cyan &amp; laser pink</div>
+                </button>
                 <button class="theme-card" data-pick-theme="fireside">
                   <div class="theme-swatch"><span style="background:#1c1816"></span><span style="background:#e09b52"></span><span style="background:#8cc29b"></span></div>
                   <div class="theme-card-name">Fireside</div>

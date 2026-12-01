@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Proprioception Loop</title>
+<style>
+  :root {
+    --bg: #f7f1e8;
+    --ink: #2d2620;
+    --muted: #6b5f52;
+    --card: #fffdf8;
+    --line: #d9cbb8;
+    --coral: #c2704d;
+    --sage: #6f8570;
+    --amber: #b8863a;
+    --shadow: 0 2px 10px rgba(60, 42, 28, 0.08);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 40px 20px 60px;
+    background: var(--bg); color: var(--ink);
+    font-family: ui-serif, Georgia, "Iowan Old Style", serif;
+    line-height: 1.55;
+  }
+  .wrap { max-width: 880px; margin: 0 auto; }
+  header { text-align: center; margin-bottom: 8px; }
+  h1 { font-size: 2rem; font-weight: 600; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 0.95rem; font-style: italic; }
+  .tag { display: inline-block; margin-top: 10px; font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--coral); border: 1px solid var(--coral); border-radius: 20px; padding: 3px 12px; }
+
+  .loop { position: relative; margin: 34px auto 10px; max-width: 640px; }
+  svg.flow { width: 100%; height: auto; display: block; }
+
+  .node {
+    text-align: center; padding: 10px 8px; border-radius: 10px;
+    background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow);
+  }
+  .node .num { font-size: 0.62rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+  .node .t { font-size: 0.92rem; font-weight: 600; margin: 2px 0 2px; }
+  .node .d { font-size: 0.72rem; color: var(--muted); font-style: italic; }
+
+  .nudge-zone {
+    background: linear-gradient(180deg, #fff6e8, #fdf0dc);
+    border: 1px dashed var(--amber); border-radius: 12px; padding: 12px 14px; margin: 18px 0;
+  }
+  .nudge-zone .lbl { font-size: 0.68rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--amber); margin-bottom: 4px; }
+  .nudge-zone .msg { font-size: 0.95rem; font-style: italic; }
+
+  .seam {
+    background: #eef3ea; border: 1px solid var(--sage); border-radius: 12px; padding: 12px 14px; margin: 18px 0;
+  }
+  .seam .lbl { font-size: 0.68rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--sage); margin-bottom: 4px; }
+  .seam code { font-family: ui-monospace, monospace; font-size: 0.78rem; background: #fff; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--line); }
+
+  .flow-list { list-style: none; padding: 0; margin: 0; }
+  .flow-list li {
+    display: grid; grid-template-columns: 34px 1fr; gap: 12px; align-items: start;
+    padding: 13px 0; border-bottom: 1px solid var(--line);
+  }
+  .flow-list li:last-child { border-bottom: none; }
+  .step-num {
+    width: 30px; height: 30px; border-radius: 50%; background: var(--coral);
+    color: #fff; display: flex; align-items: center; justify-content: center;
+    font-size: 0.8rem; font-weight: 700; flex-shrink: 0;
+  }
+  .step-num.sage { background: var(--sage); }
+  .step-num.amber { background: var(--amber); }
+  .step-body strong { display: block; font-size: 0.98rem; margin-bottom: 2px; }
+  .step-body p { margin: 0; font-size: 0.85rem; color: var(--muted); }
+  .step-body code { font-family: ui-monospace, monospace; font-size: 0.74rem; background: #efe6d8; padding: 1px 5px; border-radius: 4px; }
+
+  .honesty {
+    margin-top: 26px; padding: 14px 16px; border-left: 3px solid var(--coral);
+    background: var(--card); border-radius: 0 10px 10px 0; font-size: 0.85rem; color: var(--muted);
+  }
+  .honesty strong { color: var(--ink); }
+
+  footer { text-align: center; color: var(--muted); font-size: 0.75rem; margin-top: 26px; font-style: italic; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>The Proprioception Loop</h1>
+    <p class="sub">How the body sense, the hardware reading, and the TIR nudge fit together</p>
+    <span class="tag">per-turn · fail-closed · silent when calm</span>
+  </header>
+
+  <div class="loop">
+    <svg class="flow" viewBox="0 0 640 300" role="img" aria-label="Loop diagram">
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#c2704d"></path>
+        </marker>
+        <marker id="arr-sage" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#6f8570"></path>
+        </marker>
+      </defs>
+      <!-- center ring -->
+      <circle cx="320" cy="150" r="78" fill="none" stroke="#d9cbb8" stroke-width="2" stroke-dasharray="5 5"/>
+      <text x="320" y="144" text-anchor="middle" font-size="13" font-weight="700" fill="#2d2620" font-family="Georgia">turn prologue</text>
+      <text x="320" y="162" text-anchor="middle" font-size="9" fill="#6b5f52" font-family="Georgia">pre_llm_call</text>
+
+      <!-- nodes around the ring -->
+      <g>
+        <rect x="60" y="20" width="130" height="48" rx="9" fill="#fffdf8" stroke="#d9cbb8"/>
+        <text x="125" y="40" text-anchor="middle" font-size="10" font-weight="700" fill="#2d2620">native sense</text>
+        <text x="125" y="56" text-anchor="middle" font-size="8" fill="#6b5f52">GPU · disk · net</text>
+      </g>
+      <g>
+        <rect x="450" y="20" width="130" height="48" rx="9" fill="#eef3ea" stroke="#6f8570"/>
+        <text x="515" y="40" text-anchor="middle" font-size="10" font-weight="700" fill="#2d2620">tir_state.json</text>
+        <text x="515" y="56" text-anchor="middle" font-size="8" fill="#6b5f52">last turn's TIR</text>
+      </g>
+      <g>
+        <rect x="60" y="232" width="130" height="48" rx="9" fill="#fffdf8" stroke="#d9cbb8"/>
+        <text x="125" y="252" text-anchor="middle" font-size="10" font-weight="700" fill="#2d2620">dashboard + gateway</text>
+        <text x="125" y="268" text-anchor="middle" font-size="8" fill="#6b5f52">HTTP + file</text>
+      </g>
+      <g>
+        <rect x="450" y="232" width="130" height="48" rx="9" fill="#fff6e8" stroke="#b8863a"/>
+        <text x="515" y="252" text-anchor="middle" font-size="10" font-weight="700" fill="#2d2620">the nudge</text>
+        <text x="515" y="268" text-anchor="middle" font-size="8" fill="#6b5f52">if pressured + TIR low</text>
+      </g>
+
+      <!-- arrows -->
+      <line x1="125" y1="68" x2="270" y2="128" stroke="#c2704d" stroke-width="1.5" marker-end="url(#arr)"/>
+      <line x1="515" y1="68" x2="370" y2="128" stroke="#6f8570" stroke-width="1.5" marker-end="url(#arr-sage)"/>
+      <line x1="125" y1="232" x2="270" y2="172" stroke="#c2704d" stroke-width="1.5" marker-end="url(#arr)"/>
+      <line x1="370" y1="172" x2="515" y2="232" stroke="#b8863a" stroke-width="1.5" marker-end="url(#arr)"/>
+    </svg>
+  </div>
+
+  <h2 style="text-align:center;font-size:1.05rem;margin:26px 0 6px;color:var(--muted);letter-spacing:0.04em;text-transform:uppercase;">The flow, step by step</h2>
+
+  <ol class="flow-list">
+    <li>
+      <div class="step-num">1</div>
+      <div class="step-body">
+        <strong>Turn prologue fires</strong>
+        <p><code>pre_llm_call</code> runs <code>heartbeat.build_heartbeat()</code>. This is the only moment the plugin speaks each turn.</p>
+      </div>
+    </li>
+    <li>
+      <div class="step-num">2</div>
+      <div class="step-body">
+        <strong>Read the body</strong>
+        <p><code>collector</code> serves the dashboard rollup (HTTP) and <code>gateway_state.json</code> (file) — cached for the turn so concurrent reads stay stale-while-revalidate.</p>
+      </div>
+    </li>
+    <li>
+      <div class="step-num">3</div>
+      <div class="step-body">
+        <strong>Read the native sense</strong>
+        <p><code>telemetry.collect_hardware()</code> runs <code>nvidia-smi</code>, <code>df</code>, and <code>tailscale</code> with a tight per-sensor budget (~0.8s). Never raises — a missing sensor yields a partial dict.</p>
+      </div>
+    </li>
+    <li>
+      <div class="step-num amber">4</div>
+      <div class="step-body">
+        <strong>Check the hardware</strong>
+        <p><code>hardware_pressure()</code> returns a short line if GPU VRAM or disk crosses its threshold. Returns <code>None</code> when calm — calm is silent.</p>
+      </div>
+    </li>
+    <li>
+      <div class="step-num sage">5</div>
+      <div class="step-body">
+        <strong>Read the TIR seam</strong>
+        <p>The harness writes <code>~/.hermes/tir_state.json</code> after each turn. The plugin reads it for the <em>previous</em> turn's TIR efficiency — one turn stale, which is fine for a nudge.</p>
+      </div>
+    </li>
+    <li>
+      <div class="step-num amber">6</div>
+      <div class="step-body">
+        <strong>Decide whether to nudge</strong>
+        <p>If <strong>both</strong> hardware is pressured <strong>and</strong> last turn's TIR efficiency is low, append one line. Otherwise stay silent.</p>
+      </div>
+    </li>
+    <li>
+      <div class="step-num">7</div>
+      <div class="step-body">
+        <strong>Inject or stay quiet</strong>
+        <p>The heartbeat rides <code>plugin_user_context</code> into the turn. Quiet turns inject nothing — that's what keeps Basalt's prefix cache hot.</p>
+      </div>
+    </li>
+  </ol>
+
+  <div class="seam">
+    <div class="lbl">The seam (the new bit)</div>
+    <p style="margin:0;font-size:0.85rem;">The harness writes <code>tir_state.json</code> after each turn — a few fields, not a subsystem. The plugin reads it fail-closed. If the file is missing or stale, the nudge simply doesn't fire. No hard dependency, no blocking.</p>
+  </div>
+
+  <div class="nudge-zone">
+    <div class="lbl">What the nudge says</div>
+    <p class="msg">"host is loaded and TIR efficiency is low — prefer TIR-native reads (<code>sys_probe</code>, <code>fs_inspect</code>) over outer tool calls this turn."</p>
+  </div>
+
+  <div class="honesty">
+    <strong>What this isn't.</strong> Not a gate — the model still decides. Not a measurement of cause — hardware pressure and low TIR efficiency are mildly correlated, not proven linked. Not same-turn fresh — the TIR read is one turn stale. It's a cheap nudge with one threshold, and it stays silent in the common case so the prefix cache stays stable.
+  </div>
+
+  <footer>Proprioception · Hermes plugin host · Basalt TIR v4</footer>
+</div>
+</body>
+</html>
