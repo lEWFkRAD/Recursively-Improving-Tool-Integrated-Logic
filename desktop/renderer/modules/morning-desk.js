@@ -416,28 +416,71 @@
       }
     }
 
+    function normalizeDeskData(raw) {
+      if (!raw || typeof raw !== 'object') {
+        return { latest_brief: null, harness_proposals: [], model_queue: [], drafter: {} };
+      }
+      const triage = raw.triage || {};
+      const rawProposals = raw.harness_proposals || triage.harness_proposals || raw.proposals || [];
+      const harness_proposals = rawProposals.map((p) => ({
+        ...p,
+        summary: p.summary || p.description || p.raw?.root_cause || '',
+        tests: p.tests || (p.raw?.signal_count ? `${p.raw.signal_count}× signal` : (p.status || 'pending')),
+      }));
+
+      const rawQueue = raw.model_queue || triage.model_queue || raw.frontier_queue || [];
+      const model_queue = rawQueue.map((q) => ({
+        ...q,
+        source: q.source || (Array.isArray(q.tags) && q.tags[0]) || q.raw?.signal || 'Frontier',
+        summary: q.summary || q.prompt_preview || q.raw?.prompt_preview || 'Anonymized frontier trajectory',
+      }));
+
+      const dq = raw.drafter || triage.drafter || raw.drafter_queue || {};
+      const drafter = {
+        ...dq,
+        decode_tok_s: dq.decode_tok_s ?? dq.avg_tok_s ?? dq.median_tok_s ?? null,
+        avg_dl: dq.avg_dl ?? dq.dl ?? null,
+        bng_hit_pct: dq.bng_hit_pct ?? dq.hit_rate_pct ?? (dq.low_speed_ratio != null ? (1 - Number(dq.low_speed_ratio)) * 100 : null),
+        bng_freshness: dq.bng_freshness || (dq.needs_bng_refresh ? 'Refresh recommended' : (dq.updated_at ? 'Fresh' : 'Not refreshed recently')),
+        reason: dq.reason || '',
+      };
+
+      let latest_brief = raw.latest_brief || null;
+      if (!latest_brief && (raw.staged_pack || (Array.isArray(raw.dream_entries) && raw.dream_entries.length))) {
+        const firstEntry = Array.isArray(raw.dream_entries) ? String(raw.dream_entries[0] || '') : '';
+        const lines = firstEntry.split('\n').map((l) => l.trim()).filter(Boolean);
+        const header = lines[0] ? lines[0].replace(/^#+\s*/, '') : 'Latest Dream Consolidation';
+        const bodyLine = lines[1] || 'Overnight dream consolidation logged.';
+        latest_brief = {
+          id: header,
+          date: header.replace(/^Dream\s+/i, ''),
+          summary: raw.staged_pack?.summary || bodyLine,
+          staged_pack: raw.staged_pack || null,
+          gates: raw.staged_pack?.gates || raw.gates || {},
+        };
+      }
+
+      return {
+        ...raw,
+        latest_brief,
+        harness_proposals,
+        model_queue,
+        drafter,
+      };
+    }
+
     async function loadMorningDesk() {
       try {
         const res = await host.apiFetch('/api/morning-desk');
         if (res.ok) {
-          deskData = await res.json();
+          deskData = normalizeDeskData(await res.json());
           loaded = true;
         } else if (!loaded) {
-          deskData = {
-            latest_brief: null,
-            harness_proposals: [],
-            model_queue: [],
-            drafter: {},
-          };
+          deskData = normalizeDeskData(null);
         }
       } catch {
         if (!loaded) {
-          deskData = {
-            latest_brief: null,
-            harness_proposals: [],
-            model_queue: [],
-            drafter: {},
-          };
+          deskData = normalizeDeskData(null);
         }
       }
       updateNavBadge();

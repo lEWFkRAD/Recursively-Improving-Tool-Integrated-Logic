@@ -15,7 +15,7 @@
     outline: 'Outline recording',
     'screen-only': 'Video-only recording',
     screen_only: 'Video-only recording',
-    offline: 'Offline',
+    offline: 'No recording',
   };
 
   const SPEEDS = [1, 2, 4];

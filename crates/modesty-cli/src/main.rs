@@ -6,7 +6,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use modesty_core::{BasaltClient, ModestyConfig, ModestyRuntime, StreamEvent, ThinkingLevel};
+use modesty_core::{
+    BasaltClient, ModestyConfig, ModestyRuntime, ScopesFile, StreamEvent, ThinkingLevel,
+};
 use modesty_effects::AuditLog;
 use modesty_gateways::serve_web;
 use modesty_plugins::PluginRegistry;
@@ -151,10 +153,17 @@ enum Command {
         #[command(subcommand)]
         action: RsiAction,
     },
-    /// Show recent append-only audit log entries
+    /// Show recent append-only audit log entries or verify the SHA-256 hash chain
     Audit {
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        #[command(subcommand)]
+        action: Option<AuditAction>,
+    },
+    /// Inspect Sovereign compartmented scopes (~/.modesty/scopes.toml)
+    Scope {
+        #[command(subcommand)]
+        action: ScopeAction,
     },
     /// List discovered plugin manifests and active MCP tools
     Plugins,
@@ -203,6 +212,35 @@ enum RsiAction {
         execute: bool,
         #[arg(long)]
         out_dir: Option<PathBuf>,
+    },
+    /// Run the Pillar 4 Co-Evolution Router to classify anomalies into Harness, RLVR, and Drafter queues
+    Triage {
+        /// Dry-run without writing proposal/queue files
+        #[arg(long)]
+        dry_run: bool,
+        /// Optional input JSONL trace export path
+        #[arg(long)]
+        input: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Subcommand)]
+enum AuditAction {
+    /// Verify the SHA-256 hash chain over ~/.modesty/audit.db
+    Verify {
+        /// Emit machine-readable JSON report
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Clone, Subcommand)]
+enum ScopeAction {
+    /// List configured scopes with isolation, Hindsight bank, and export flags
+    List {
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -714,14 +752,79 @@ fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
                 println!("winner: {}", serde_json::to_string_pretty(&w)?);
             }
         }
+        RsiAction::Triage { dry_run, input } => {
+            let repo_dir = std::env::var("MODESTY_REPO_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from("/home/jeffrey-watts/modesty"));
+            let mut script = repo_dir.join("scripts/coevolution_router.py");
+            if !script.exists() {
+                let fallback = PathBuf::from("/home/jeffrey-watts/modesty/scripts/coevolution_router.py");
+                if fallback.exists() {
+                    script = fallback;
+                }
+            }
+            if !script.exists() {
+                eprintln!(
+                    "Co-evolution router script not found at {}.",
+                    script.display()
+                );
+                std::process::exit(1);
+            }
+            let mut cmd = std::process::Command::new("python3");
+            cmd.arg(&script);
+            if dry_run {
+                cmd.arg("--dry-run");
+            }
+            if let Some(inp) = input {
+                cmd.arg("--input").arg(inp);
+            }
+            let status = cmd
+                .status()
+                .with_context(|| format!("failed to run {}", script.display()))?;
+            if !status.success() {
+                anyhow::bail!("coevolution_router.py exited with {}", status);
+            }
+        }
     }
     Ok(())
 }
 
-fn cmd_audit(cli: &Cli, limit: usize) -> Result<()> {
+fn cmd_audit(cli: &Cli, limit: usize, action: Option<AuditAction>) -> Result<()> {
     let cfg = load_config(cli);
     let dir = ModestyConfig::expand_path(&cfg.data_dir);
     let audit_path = dir.join("audit.db");
+    if let Some(AuditAction::Verify { json }) = action {
+        let report = if audit_path.exists() {
+            let audit = AuditLog::open(&audit_path).context("failed to open audit log")?;
+            audit.verify_chain()?
+        } else {
+            let audit = AuditLog::in_memory()?;
+            audit.verify_chain()?
+        };
+        if json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            println!("Audit Chain Verification");
+            println!("  status:          {}", if report.ok { "OK" } else { "TAMPERED / BROKEN" });
+            println!("  total_records:   {}", report.total);
+            println!("  verified_chain:  {}", report.verified);
+            println!("  legacy_unhashed: {}", report.legacy_unhashed);
+            println!("  head_hash:       {}", report.head_hash);
+            if let Some(rowid) = report.broken_rowid {
+                println!(
+                    "  broken_row:      rowid={} id={}",
+                    rowid,
+                    report.broken_id.as_deref().unwrap_or("?")
+                );
+            }
+            println!("  message:         {}", report.message);
+        }
+        if !report.ok {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     if !audit_path.exists() {
         println!("(no audit records yet)");
         return Ok(());
@@ -740,6 +843,41 @@ fn cmd_audit(cli: &Cli, limit: usize) -> Result<()> {
                 if r.ok { "ok" } else { "err" },
                 r.summary
             );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_scope(cli: &Cli, action: ScopeAction) -> Result<()> {
+    let cfg = load_config(cli);
+    let dir = ModestyConfig::expand_path(&cfg.data_dir);
+    let scopes = ScopesFile::load_or_default(&dir);
+    match action {
+        ScopeAction::List { json } => {
+            let list = scopes.list();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                println!(
+                    "{:<14} {:<20} {:<14} {:<16} ROOTS",
+                    "SCOPE", "HINDSIGHT_BANK", "NO_RSI_EXPORT", "ENCRYPT_MELANGE"
+                );
+                for s in list {
+                    let roots = if s.allowed_roots.is_empty() {
+                        "(none / default)".to_string()
+                    } else {
+                        s.allowed_roots.join(", ")
+                    };
+                    println!(
+                        "{:<14} {:<20} {:<14} {:<16} {}",
+                        s.name,
+                        s.hindsight_bank,
+                        s.no_rsi_export,
+                        s.encrypt_melange_timeline,
+                        roots
+                    );
+                }
+            }
         }
     }
     Ok(())
@@ -778,7 +916,8 @@ fn main() -> Result<()> {
         Some(Command::Personas) => return cmd_personas(),
         Some(Command::Secret { action }) => return cmd_secret(&cli, action),
         Some(Command::Rsi { action }) => return cmd_rsi(&cli, action),
-        Some(Command::Audit { limit }) => return cmd_audit(&cli, limit),
+        Some(Command::Audit { limit, action }) => return cmd_audit(&cli, limit, action),
+        Some(Command::Scope { action }) => return cmd_scope(&cli, action),
         Some(Command::Portable { dir, base_url, desktop, binary }) => {
             return cmd_portable(dir, base_url.as_deref(), desktop, binary.as_deref());
         }
@@ -840,8 +979,58 @@ fn main() -> Result<()> {
             let (runtime, _dir) = build_runtime(&cli, true, false).await?;
             cmd_plugins(&runtime).await
         }),
-        Some(Command::Personas | Command::Secret { .. } | Command::Rsi { .. } | Command::Audit { .. } | Command::Portable { .. }) => {
+        Some(
+            Command::Personas
+            | Command::Secret { .. }
+            | Command::Rsi { .. }
+            | Command::Audit { .. }
+            | Command::Scope { .. }
+            | Command::Portable { .. },
+        ) => {
             unreachable!()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn cli_parses_five_pillar_subcommands() {
+        let c1 = Cli::try_parse_from(["modesty", "audit", "verify", "--json"]).unwrap();
+        assert!(matches!(
+            c1.command,
+            Some(Command::Audit {
+                action: Some(AuditAction::Verify { json: true }),
+                ..
+            })
+        ));
+
+        let c2 = Cli::try_parse_from(["modesty", "scope", "list"]).unwrap();
+        assert!(matches!(
+            c2.command,
+            Some(Command::Scope {
+                action: ScopeAction::List { json: false }
+            })
+        ));
+
+        let c3 = Cli::try_parse_from(["modesty", "rsi", "triage", "--dry-run"]).unwrap();
+        assert!(matches!(
+            c3.command,
+            Some(Command::Rsi {
+                action: RsiAction::Triage { dry_run: true, .. }
+            })
+        ));
+
+        let c4 = Cli::try_parse_from(["modesty", "audit", "--limit", "5"]).unwrap();
+        assert!(matches!(
+            c4.command,
+            Some(Command::Audit {
+                limit: 5,
+                action: None
+            })
+        ));
     }
 }

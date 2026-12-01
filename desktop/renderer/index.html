@@ -41,8 +41,8 @@
 
       <div class="search-wrap">
         <svg class="search-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.7 10.7L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-        <input type="text" class="session-search" id="session-search" placeholder="Search or jump… (Ctrl+K)" />
-        <button type="button" class="search-kbd-btn" id="omnibox-trigger" title="Open Universal Omnibox (Ctrl+K)">⌘K</button>
+        <input type="text" class="session-search" id="session-search" placeholder="Search or jump…" />
+        <button type="button" class="search-kbd-btn" id="omnibox-trigger" title="Open Universal Omnibox (Ctrl+K)">Ctrl K</button>
       </div>
 
       <div class="sessions-wrap">
@@ -118,7 +118,7 @@
           <div class="popover-anchor" id="scope-control-wrap">
             <button type="button" class="scope-pill" id="scope-pill" data-scope="code" aria-haspopup="true" aria-expanded="false" title="Switch workspace scope (Ctrl+G)">
               <span class="scope-pill-dot"></span>
-              <span id="scope-pill-icon">⌘</span>
+              <span id="scope-pill-icon" class="scope-pill-icon"></span>
               <span id="scope-pill-label">Code</span>
               <span class="scope-caret">▾</span>
             </button>
@@ -179,14 +179,10 @@
 
                 <div class="empty-state" id="empty-state">
                   <div class="empty-emblem">
-                    <svg viewBox="0 0 256 256" width="44" height="44" fill="none" aria-hidden="true">
-                      <path d="M 106 85 L 101 55 L 117 69 L 128 45 L 139 69 L 155 55 L 150 85 Q 128 90 106 85 Z"
-                            stroke="#ffd25a" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
-                      <path d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z"
-                            stroke="#3af3ff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
-                      <circle cx="104" cy="152" r="10.5" fill="#d7fdff"/>
-                      <circle cx="152" cy="152" r="10.5" fill="#d7fdff"/>
-                      <path d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z" fill="#ff3ea5"/>
+                    <svg viewBox="0 0 36 36" width="32" height="32" fill="none" aria-hidden="true">
+                      <polygon points="18,3 31,10.5 31,25.5 18,33 5,25.5 5,10.5" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
+                      <polygon points="18,10.5 25.5,23.5 10.5,23.5" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                      <circle cx="18" cy="19.2" r="2.1" fill="currentColor"/>
                     </svg>
                   </div>
                   <h1 class="empty-heading">What shall we build?</h1>
@@ -224,9 +220,12 @@
 
               <div class="composer-card" id="composer-card">
                 <div class="composer-hairline" id="composer-hairline" aria-hidden="true"></div>
-                <textarea id="msg" rows="1" placeholder="Ask Modesty anything… (or /preview ~/file.html, /speculate …)"></textarea>
+                <div class="attach-tray hidden" id="attach-tray" aria-label="Pending attachments"></div>
+                <textarea id="msg" rows="1" placeholder="Ask Modesty anything… (drop or paste files &amp; images)"></textarea>
                 <div class="composer-bar">
                   <div class="composer-left">
+                    <input type="file" id="file-picker" multiple class="hidden" />
+                    <button type="button" class="attach-btn" id="attach-btn" title="Attach images or files" aria-label="Attach images or files">+</button>
                     <div class="composer-model-wrap" title="Switch active model (live)">
                       <span class="pill-spark">✦</span>
                       <select id="composer-model-select" class="composer-select" aria-label="Select model">
@@ -246,7 +245,8 @@
                     </div>
                     <label class="composer-toggle" title="Auto-expand reasoning trace while streaming">
                       <input type="checkbox" id="show-thinking" checked />
-                      <span>Show trace</span>
+                      <span class="toggle-dot" aria-hidden="true"></span>
+                      <span>Trace</span>
                     </label>
                   </div>
                   <div class="composer-right">
@@ -276,7 +276,12 @@
               <button type="button" class="split-tab" data-split-tab="inside" role="tab">Look inside</button>
               <button type="button" class="split-tab" data-split-tab="provenance" role="tab">Where it came from</button>
             </div>
-            <div class="split-body" id="split-inspector-body"></div>
+            <div class="split-body" id="split-inspector-body">
+              <div class="split-empty">
+                <div class="split-empty-title">Ready to inspect</div>
+                <div>Select a verified diff, <code>/preview</code> artifact, Sentinel case, or Melange step to inspect it side-by-side here.</div>
+              </div>
+            </div>
           </aside>
         </div>
 
@@ -306,7 +311,7 @@
                 <option value="Original">Original</option>
               </select>
               <button type="button" class="mel-pill offline" id="mel-seal-btn" title="Check recording integrity">○ Offline</button>
-              <span class="mel-fidelity-badge" id="mel-fidelity-badge" data-fidelity="offline">Offline</span>
+              <span class="mel-fidelity-badge" id="mel-fidelity-badge" data-fidelity="offline">No recording</span>
               <button type="button" class="icon-btn-xs" id="mel-close-btn" title="Hide recording bar (Ctrl+R)" aria-label="Close">×</button>
             </div>
           </div>

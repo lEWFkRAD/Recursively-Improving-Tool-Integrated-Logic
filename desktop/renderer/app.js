@@ -640,8 +640,54 @@ function renderProse(text) {
   return out;
 }
 
+const INLINE_HTML_TAGS = new Set([
+  'b', 'strong', 'em', 'i', 'u', 's', 'del', 'mark', 'small',
+  'sub', 'sup', 'code', 'span', 'kbd', 'abbr', 'q'
+]);
+
+function allowInlineHtml(s) {
+  // Pull whitelisted inline tags out before escaping so they survive as real HTML.
+  const slots = [];
+  const withSlots = String(s).replace(
+    /<\/?([a-zA-Z][a-zA-Z0-9]*)(?:\s[^>]*)?>/g,
+    (match, tag) => {
+      const t = tag.toLowerCase();
+      if (!INLINE_HTML_TAGS.has(t)) return match;
+      // Strip any attributes except a safe style/class on span/mark.
+      const isClose = match.startsWith('</');
+      let safe = isClose ? `</${t}>` : `<${t}>`;
+      if (!isClose && (t === 'span' || t === 'mark')) {
+        const styleMatch = match.match(/style="([^"]*)"/i);
+        const clsMatch = match.match(/class="([^"]*)"/i);
+        const safeStyle = styleMatch ? safeStyleAttr(styleMatch[1]) : '';
+        const safeCls = clsMatch ? clsMatch[1].replace(/[^a-zA-Z0-9_ -]/g, '').trim() : '';
+        const attrs = [];
+        if (safeStyle) attrs.push(`style="${safeStyle}"`);
+        if (safeCls) attrs.push(`class="${safeCls}"`);
+        safe = attrs.length ? `<${t} ${attrs.join(' ')}>` : `<${t}>`;
+      }
+      slots.push(safe);
+      return `\u0000HTML${slots.length - 1}\u0000`;
+    }
+  );
+  const escaped = escHtml(withSlots);
+  return escaped.replace(/\u0000HTML(\d+)\u0000/g, (_m, i) => slots[Number(i)]);
+}
+
+function safeStyleAttr(style) {
+  // Only allow color/background/font-weight/text-decoration/opacity.
+  return String(style)
+    .split(';')
+    .map((decl) => decl.trim())
+    .filter((decl) => /^(color|background|background-color|font-weight|font-style|text-decoration|opacity|border-radius|padding|margin)\s*:/i.test(decl))
+    .map((decl) => decl.replace(/[^a-zA-Z0-9\s:;#%.,()_-]/g, ''))
+    .filter(Boolean)
+    .join('; ')
+    .slice(0, 200);
+}
+
 function inlineMd(s) {
-  let e = escHtml(s);
+  let e = allowInlineHtml(s);
   const codeSlots = [];
   e = e.replace(/`([^`\n]+)`/g, (_m, inner) => {
     const idx = codeSlots.length;
@@ -1166,8 +1212,10 @@ async function selectSession(id, label) {
     if (m.role === 'system' || m.role === 'tool') continue;
     const body = (m.content || '').trim();
     const reasoning = (m.reasoning_content || '').trim();
+    const imgs = Array.isArray(m.images) ? m.images : [];
     if (m.role === 'assistant' && !body && !reasoning) continue;
-    const row = addMessage(m.role === 'user' ? 'user' : 'assistant', m.content || '');
+    const atts = imgs.map((url, idx) => ({ kind: 'image', name: `image-${idx + 1}`, dataUrl: url }));
+    const row = addMessage(m.role === 'user' ? 'user' : 'assistant', m.content || '', false, atts);
     if (m.role === 'assistant' && reasoning) {
       const panel = createReasoningPanel(false);
       panel.setComplete(reasoning, 0, null);
@@ -1271,7 +1319,98 @@ function decorateInkTip(bub, cooling = false) {
   }
 }
 
-function addMessage(role, content, animate = false) {
+let pendingAttachments = [];
+function fmtAttachSize(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1048576).toFixed(1)} MB`;
+}
+function readFileDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || ''));
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+}
+async function compressImageAttachment(file, dataUrl) {
+  if (file.size <= 1200000 || file.type === 'image/gif') {
+    return { dataUrl, mime: file.type || 'image/png' };
+  }
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = dataUrl;
+    });
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    return { dataUrl: canvas.toDataURL('image/jpeg', 0.86), mime: 'image/jpeg' };
+  } catch {
+    return { dataUrl, mime: file.type || 'image/png' };
+  }
+}
+function renderAttachTray() {
+  const tray = $('#attach-tray');
+  if (!tray) return;
+  tray.innerHTML = '';
+  tray.classList.toggle('hidden', pendingAttachments.length === 0);
+  pendingAttachments.forEach((a, idx) => {
+    const remove = () => { pendingAttachments.splice(idx, 1); renderAttachTray(); };
+    if (a.kind === 'image') {
+      const box = document.createElement('div');
+      box.className = 'att-thumb';
+      const img = document.createElement('img');
+      img.src = a.dataUrl;
+      img.alt = a.name;
+      img.onclick = () => openLightbox?.(a.dataUrl, a.name);
+      const x = document.createElement('button');
+      x.className = 'att-x';
+      x.type = 'button';
+      x.textContent = '×';
+      x.onclick = remove;
+      box.appendChild(img);
+      box.appendChild(x);
+      tray.appendChild(box);
+    } else {
+      const chip = document.createElement('div');
+      chip.className = 'att-file';
+      chip.innerHTML = `<span>📎</span><span class="att-name">${escHtml(a.name)}</span><span class="att-size">${escHtml(a.sizeLabel)}</span>`;
+      const x = document.createElement('button');
+      x.className = 'att-x';
+      x.type = 'button';
+      x.textContent = '×';
+      x.onclick = remove;
+      chip.appendChild(x);
+      tray.appendChild(chip);
+    }
+  });
+}
+async function ingestDroppedOrPickedFiles(fileList) {
+  const list = Array.from(fileList || []);
+  for (const file of list) {
+    if (pendingAttachments.length >= 8) break;
+    if (file.size > 20 * 1024 * 1024) continue;
+    try {
+      const rawUrl = await readFileDataUrl(file);
+      const isImg = (file.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
+      if (isImg) {
+        const { dataUrl, mime } = await compressImageAttachment(file, rawUrl);
+        pendingAttachments.push({ kind: 'image', name: file.name || 'image.png', mime, dataUrl, sizeLabel: fmtAttachSize(file.size) });
+      } else {
+        pendingAttachments.push({ kind: 'file', name: file.name || 'file.bin', mime: file.type || 'application/octet-stream', dataUrl: rawUrl, sizeLabel: fmtAttachSize(file.size) });
+      }
+    } catch {}
+  }
+  renderAttachTray();
+}
+
+function addMessage(role, content, animate = false, attachments = []) {
   const empty = $('#empty-state');
   if (empty) empty.classList.add('hidden');
   const chat = $('#chat');
@@ -1279,14 +1418,36 @@ function addMessage(role, content, animate = false) {
   row.className = `msg-row ${role}` + (animate ? ' entering' : '');
   const bubble = document.createElement('div');
   bubble.className = 'bubble' + (role === 'assistant' ? ' md' : '');
+  if (attachments && attachments.length) {
+    const attBox = document.createElement('div');
+    attBox.className = 'msg-attachments';
+    for (const a of attachments) {
+      if (a.kind === 'image' && a.dataUrl) {
+        const img = document.createElement('img');
+        img.className = 'msg-att-img';
+        img.src = a.dataUrl;
+        img.alt = a.name || 'image';
+        img.onclick = () => openLightbox?.(a.dataUrl, a.name || 'image');
+        attBox.appendChild(img);
+      } else {
+        const chip = document.createElement('span');
+        chip.className = 'msg-att-chip';
+        chip.textContent = `📎 ${a.name || 'file'}${a.sizeLabel ? ` · ${a.sizeLabel}` : ''}`;
+        attBox.appendChild(chip);
+      }
+    }
+    bubble.appendChild(attBox);
+  }
   if (role === 'assistant') {
-    if (!content) {
+    if (!content && !(attachments && attachments.length)) {
       bubble.classList.add('hidden');
-    } else {
+    } else if (content) {
       bubble.innerHTML = renderMarkdown(content, false);
     }
-  } else {
-    bubble.textContent = content;
+  } else if (content) {
+    const txt = document.createElement('div');
+    txt.textContent = content;
+    bubble.appendChild(txt);
   }
   row.appendChild(bubble);
   chat.appendChild(row);
@@ -1623,7 +1784,6 @@ async function consumeSseStream(res, onToolExecuted) {
     }
   } finally {
     clearInterval(elapsedTimer);
-    if (reasoningRaf) cancelAnimationFrame(reasoningRaf);
     if (inkRaf) cancelAnimationFrame(inkRaf);
     if (rawMarkdown && lastRenderedLen < rawMarkdown.length) flushMarkdown(false);
     const totalSec = ((performance.now() - startedAt) / 1000).toFixed(1);
@@ -1706,9 +1866,12 @@ async function send() {
   }
   const input = $('#msg');
   const text = input.value.trim();
-  if (!text) return;
+  const atts = pendingAttachments.slice();
+  if (!text && atts.length === 0) return;
   input.value = '';
   input.style.height = 'auto';
+  pendingAttachments = [];
+  renderAttachTray();
 
   if (text.startsWith('/preview ')) {
     const target = text.slice(9).trim();
@@ -1764,7 +1927,12 @@ async function send() {
   activeAbort = new AbortController();
   setStreamingUi(true);
   triggerHairlineSweep();
-  addMessage('user', text, true);
+  addMessage('user', text, true, atts);
+
+  const payloadImages = atts.filter((a) => a.kind === 'image').map((a) => a.dataUrl);
+  const payloadFiles = atts
+    .filter((a) => a.kind === 'file')
+    .map((a) => ({ name: a.name, mime: a.mime, data: a.dataUrl }));
 
   try {
     const res = await apiFetch('/api/chat', {
@@ -1776,6 +1944,8 @@ async function send() {
         model: activeModel,
         thinking_level: activeThinkingLevel,
         scope: window.StudioModules?.ScopeFrame?.getActive?.()?.name || 'code',
+        images: payloadImages,
+        files: payloadFiles,
       }),
       signal: activeAbort.signal,
     });
@@ -2293,6 +2463,46 @@ async function init() {
     }
   });
   $('#send').onclick = send;
+  $('#attach-btn')?.addEventListener('click', () => $('#file-picker')?.click());
+  $('#file-picker')?.addEventListener('change', (e) => {
+    if (e.target.files?.length) ingestDroppedOrPickedFiles(e.target.files);
+    e.target.value = '';
+  });
+  ta.addEventListener('paste', (e) => {
+    const files = e.clipboardData?.files;
+    if (files && files.length) {
+      e.preventDefault();
+      ingestDroppedOrPickedFiles(files);
+    }
+  });
+  let dropDepth = 0;
+  let dropVeilEl = null;
+  const ensureDropVeil = () => {
+    if (!dropVeilEl) {
+      dropVeilEl = document.createElement('div');
+      dropVeilEl.className = 'drop-veil hidden';
+      dropVeilEl.innerHTML = '<span>✦ Drop images or files to attach</span>';
+      document.body.appendChild(dropVeilEl);
+    }
+    return dropVeilEl;
+  };
+  window.addEventListener('dragenter', (e) => {
+    if (Array.from(e.dataTransfer?.types || []).includes('Files')) {
+      dropDepth++;
+      ensureDropVeil().classList.remove('hidden');
+    }
+  });
+  window.addEventListener('dragleave', () => {
+    dropDepth = Math.max(0, dropDepth - 1);
+    if (dropDepth === 0 && dropVeilEl) dropVeilEl.classList.add('hidden');
+  });
+  window.addEventListener('dragover', (e) => { e.preventDefault(); });
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropDepth = 0;
+    if (dropVeilEl) dropVeilEl.classList.add('hidden');
+    if (e.dataTransfer?.files?.length) ingestDroppedOrPickedFiles(e.dataTransfer.files);
+  });
   $('#auto-exec-btn').onclick = () => setAutoApprove(!autoApproveEnabled);
 
   $('#composer-model-select')?.addEventListener('change', (e) => {

@@ -3558,16 +3558,29 @@ impl ModestyRuntime {
         user_text: &str,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
+        self.run_turn_with_images(session_id, user_text, None, tx).await
+    }
+
+    pub async fn run_turn_with_images(
+        &self,
+        session_id: &str,
+        user_text: &str,
+        images: Option<Vec<String>>,
+        tx: UnboundedSender<StreamEvent>,
+    ) -> Result<TurnTrace> {
+        let images_filtered = images.filter(|v| !v.is_empty());
         let user_msg = ChatMessage {
             role: "user".to_string(),
             content: user_text.to_string(),
             reasoning_content: None,
             tool_call_id: None,
             name: None,
-            tool_calls: None, images: None,
+            tool_calls: None,
+            images: images_filtered.clone(),
         };
         self.sessions.append_message(session_id, &user_msg).await?;
-        self.run_rounds(session_id, user_text, false, tx, None).await
+        self.run_rounds(session_id, user_text, false, tx, images_filtered)
+            .await
     }
 
     /// Run a turn with per-turn auto-approval enabled (e.g. for Telegram).

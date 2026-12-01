@@ -29,40 +29,86 @@ use tokio::sync::Mutex as TokioMutex;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
-/// Self-contained Synthwave mobile-first single-page Web UI (zero CDN/build step).
+/// Self-contained Synthwave mobile-first single-page PWA Web UI (zero CDN/build step).
 pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="synthwave">
 <head>
 <meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover"/>
 <meta name="theme-color" content="#080612"/>
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Modesty"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
+<link rel="icon" type="image/svg+xml" href="/icon.svg"/>
 <title>Modesty</title>
 <style>
-  :root {
-    --bg:#0c0a18; --bg-deep:#080612; --panel:rgba(18,13,35,.86); --panel-2:rgba(26,20,50,.88);
+  :root, html[data-theme="synthwave"] {
+    --bg:#0c0a18; --bg-deep:#080612; --panel:rgba(18,13,35,.88); --panel-2:rgba(26,20,50,.9);
     --border:rgba(164,158,206,.13); --border-strong:rgba(164,158,206,.24);
-    --text:#eef0fc; --muted:rgba(210,206,242,.72); --dim:rgba(164,158,206,.48);
+    --text:#eef0fc; --muted:rgba(210,206,242,.74); --dim:rgba(164,158,206,.5);
     --accent:#38f2ff; --secondary:#ff3ea5; --tir:#b278ff;
     --green:#42f5b9; --red:#ff4c7c; --amber:#ffc65c;
-    --user-bg:linear-gradient(135deg, rgba(30,22,62,.92), rgba(20,16,44,.92));
-    --code-bg:#070512;
+    --user-bg:linear-gradient(135deg, rgba(30,22,62,.94), rgba(20,16,44,.94));
+    --code-bg:#070512; --code-fg:#7ef9ff;
     --shadow:0 14px 40px rgba(4,2,14,.62);
+    --glow-a:rgba(56,242,255,.09); --glow-b:rgba(255,62,165,.085); --glow-c:rgba(178,120,255,.07);
     --font:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Roboto,sans-serif;
     --mono:'JetBrains Mono','Fira Code',ui-monospace,SFMono-Regular,Menlo,monospace;
   }
+  html[data-theme="twilight"] {
+    --bg:#161522; --bg-deep:#100f1a; --panel:rgba(28,26,42,.9); --panel-2:rgba(38,35,56,.92);
+    --border:rgba(220,216,248,.11); --border-strong:rgba(220,216,248,.22);
+    --text:#eceaf6; --muted:rgba(236,234,246,.72); --dim:rgba(236,234,246,.46);
+    --accent:#a699ed; --secondary:#ec82c4; --tir:#93c5fd;
+    --green:#89d4bc; --red:#eb727e; --amber:#e6be78;
+    --user-bg:linear-gradient(135deg, rgba(44,40,68,.94), rgba(32,29,52,.94));
+    --code-bg:#0e0d17; --code-fg:#c4b5fd;
+    --glow-a:rgba(166,153,237,.08); --glow-b:rgba(236,130,196,.065); --glow-c:rgba(147,197,253,.05);
+  }
+  html[data-theme="fireside"] {
+    --bg:#1a1614; --bg-deep:#13100e; --panel:rgba(34,28,24,.92); --panel-2:rgba(44,37,32,.92);
+    --border:rgba(242,228,212,.1); --border-strong:rgba(242,228,212,.2);
+    --text:#efe6dd; --muted:rgba(239,230,221,.72); --dim:rgba(239,230,221,.46);
+    --accent:#e09b52; --secondary:#eb765c; --tir:#8abce6;
+    --green:#7cc496; --red:#e86b66; --amber:#eab367;
+    --user-bg:linear-gradient(135deg, rgba(50,40,33,.94), rgba(38,31,26,.94));
+    --code-bg:#110e0d; --code-fg:#e2b86b;
+    --glow-a:rgba(224,155,82,.07); --glow-b:rgba(235,118,92,.05); --glow-c:rgba(138,188,230,.04);
+  }
+  html[data-theme="matcha"] {
+    --bg:#141b17; --bg-deep:#0f1511; --panel:rgba(24,33,28,.92); --panel-2:rgba(32,44,38,.92);
+    --border:rgba(224,240,230,.1); --border-strong:rgba(224,240,230,.2);
+    --text:#e6efe9; --muted:rgba(230,239,233,.72); --dim:rgba(230,239,233,.46);
+    --accent:#8cc29b; --secondary:#dfc074; --tir:#8ac9c6;
+    --green:#8cc29b; --red:#e67474; --amber:#dfc074;
+    --user-bg:linear-gradient(135deg, rgba(35,48,41,.94), rgba(26,36,31,.94));
+    --code-bg:#0d1310; --code-fg:#b4debf;
+    --glow-a:rgba(140,194,155,.075); --glow-b:rgba(223,192,116,.05); --glow-c:rgba(138,201,198,.04);
+  }
+  html[data-theme="obsidian"] {
+    --bg:#0e0f12; --bg-deep:#090a0c; --panel:rgba(22,23,28,.92); --panel-2:rgba(30,32,39,.92);
+    --border:rgba(255,255,255,.09); --border-strong:rgba(255,255,255,.2);
+    --text:#f2f2f5; --muted:rgba(242,242,245,.7); --dim:rgba(242,242,245,.44);
+    --accent:#f4f4f5; --secondary:#93c5fd; --tir:#93c5fd;
+    --green:#4ade80; --red:#f87171; --amber:#fbbf24;
+    --user-bg:linear-gradient(135deg, rgba(34,36,44,.94), rgba(24,26,32,.94));
+    --code-bg:#08090b; --code-fg:#93c5fd;
+    --glow-a:rgba(255,255,255,.04); --glow-b:rgba(147,197,253,.04); --glow-c:rgba(147,197,253,.03);
+  }
+
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-  html, body { height:100%; margin:0; padding:0; }
+  html, body { height:100%; width:100%; margin:0; padding:0; overflow:hidden; overscroll-behavior:none; }
   body {
+    position:fixed; left:0; right:0; top:var(--vvt, 0px); height:var(--vvh, 100dvh); width:100%;
     font-family:var(--font);
     background:
-      radial-gradient(75% 42% at 50% -6%, rgba(56,242,255,.09), transparent 65%),
-      radial-gradient(58% 36% at 92% 106%, rgba(255,62,165,.085), transparent 62%),
-      radial-gradient(50% 34% at 8% 100%, rgba(178,120,255,.07), transparent 62%),
+      radial-gradient(75% 42% at 50% -6%, var(--glow-a), transparent 65%),
+      radial-gradient(58% 36% at 92% 106%, var(--glow-b), transparent 62%),
+      radial-gradient(50% 34% at 8% 100%, var(--glow-c), transparent 62%),
       var(--bg);
-    color:var(--text); display:flex; height:100dvh; overflow:hidden;
+    color:var(--text); display:flex; overflow:hidden;
     -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
   }
   ::-webkit-scrollbar { width:6px; height:6px; }
@@ -71,7 +117,7 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
 
   /* Sidebar Drawer */
   #sidebar {
-    width:276px; background:linear-gradient(180deg, rgba(12,9,26,.96) 0%, rgba(8,6,18,.98) 100%);
+    width:282px; background:linear-gradient(180deg, var(--panel) 0%, var(--bg-deep) 100%);
     border-right:1px solid var(--border); display:flex; flex-direction:column; flex-shrink:0;
     backdrop-filter:blur(22px); -webkit-backdrop-filter:blur(22px);
     padding-top:env(safe-area-inset-top);
@@ -83,8 +129,7 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   .brand-emblem {
     width:28px; height:28px; border-radius:9px; display:grid; place-items:center; flex-shrink:0;
     background:radial-gradient(circle, rgba(56,242,255,.16), rgba(255,62,165,.08));
-    border:1px solid rgba(56,242,255,.32);
-    box-shadow:0 0 14px rgba(56,242,255,.2);
+    border:1px solid rgba(56,242,255,.32); box-shadow:0 0 14px rgba(56,242,255,.2);
   }
   .brand-word {
     background:linear-gradient(90deg, var(--accent), var(--tir), var(--secondary));
@@ -100,25 +145,34 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     margin:2px 14px 12px; padding:11px 14px; font-size:.84rem; font-weight:650;
     background:linear-gradient(135deg, var(--accent) 0%, var(--secondary) 100%);
     color:#0b0718; border:none; border-radius:12px; cursor:pointer;
-    box-shadow:0 4px 18px rgba(56,242,255,.26);
-    transition:transform .18s cubic-bezier(.22,1,.36,1), box-shadow .18s ease, filter .18s ease;
+    box-shadow:0 4px 18px color-mix(in srgb, var(--accent) 28%, transparent);
+    transition:transform .18s cubic-bezier(.22,1,.36,1), filter .18s ease;
   }
-  #new-session:hover { transform:translateY(-1px); filter:brightness(1.07); box-shadow:0 6px 24px rgba(255,62,165,.32); }
-  #new-session:active { transform:scale(.98); }
+  #new-session:active { transform:scale(.97); }
 
   #sessions { flex:1; overflow-y:auto; padding:0 10px 10px; overscroll-behavior:contain; }
   .session {
-    padding:11px 12px; cursor:pointer; border-radius:11px; margin-bottom:4px;
+    display:flex; align-items:center; gap:6px;
+    padding:9px 10px; cursor:pointer; border-radius:11px; margin-bottom:4px;
     font-size:.84rem; color:var(--muted); border:1px solid transparent;
     transition:background .16s ease, color .16s ease, border-color .16s ease;
-    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
   }
   .session:hover { background:rgba(164,158,206,.09); color:var(--text); }
   .session.active {
-    background:rgba(56,242,255,.1); color:var(--text);
-    border-color:rgba(56,242,255,.28);
+    background:color-mix(in srgb, var(--accent) 12%, transparent); color:var(--text);
+    border-color:color-mix(in srgb, var(--accent) 32%, transparent);
     box-shadow:inset 2.5px 0 0 var(--accent);
   }
+  .session-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .sess-act {
+    border:none; background:transparent; color:var(--dim); cursor:pointer;
+    width:26px; height:26px; border-radius:7px; display:grid; place-items:center;
+    font-size:.78rem; padding:0; flex-shrink:0; opacity:.72;
+    transition:background .14s ease, color .14s ease, opacity .14s ease;
+  }
+  .sess-act:hover { background:rgba(255,255,255,.08); color:var(--text); opacity:1; }
+  .sess-act.del:hover { color:var(--red); }
+
   #sidebar .footer {
     padding:12px 16px calc(12px + env(safe-area-inset-bottom));
     border-top:1px solid var(--border);
@@ -126,33 +180,58 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   #rsi { font-size:.7rem; color:var(--dim); line-height:1.5; font-family:var(--mono); }
 
   /* Main Workspace */
-  #main { flex:1; display:flex; flex-direction:column; min-width:0; position:relative; }
+  #main { flex:1; display:flex; flex-direction:column; min-width:0; height:100%; min-height:0; position:relative; }
   #statusbar {
     display:flex; gap:7px; align-items:center;
-    padding:calc(10px + env(safe-area-inset-top)) 16px 10px;
+    padding:calc(10px + env(safe-area-inset-top)) 14px 10px;
     border-bottom:1px solid var(--border);
-    background:rgba(12,10,24,.72); backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px);
+    background:color-mix(in srgb, var(--bg) 74%, transparent);
+    backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px);
     overflow-x:auto; scrollbar-width:none; flex-shrink:0;
   }
   #statusbar::-webkit-scrollbar { display:none; }
   .pill {
-    background:rgba(20,15,38,.78); border:1px solid var(--border); border-radius:999px;
-    padding:4px 11px; font-size:.7rem; color:var(--muted); font-family:var(--mono);
+    background:var(--panel); border:1px solid var(--border); border-radius:999px;
+    padding:5px 11px; font-size:.7rem; color:var(--muted); font-family:var(--mono);
     display:inline-flex; align-items:center; gap:6px; white-space:nowrap; flex-shrink:0;
   }
-  .pill.ok { border-color:rgba(56,242,255,.32); color:var(--accent); }
+  .pill.btn { cursor:pointer; transition:border-color .16s ease, color .16s ease, transform .12s ease; }
+  .pill.btn:active { transform:scale(.96); }
+  .pill.ok { border-color:color-mix(in srgb, var(--accent) 36%, transparent); color:var(--accent); }
+  .pill.auto-on { border-color:color-mix(in srgb, var(--amber) 45%, transparent); color:var(--amber); }
   .pill .dot { width:6px; height:6px; border-radius:50%; background:var(--green); box-shadow:0 0 8px var(--green); }
+  #ctrl-btn {
+    margin-left:auto; width:34px; height:34px; border-radius:10px; flex-shrink:0;
+    background:var(--panel); color:var(--muted); border:1px solid var(--border);
+    display:grid; place-items:center; cursor:pointer; font-size:.95rem;
+    transition:border-color .16s ease, color .16s ease;
+  }
+  #ctrl-btn:hover { border-color:var(--accent); color:var(--accent); }
 
   /* Chat Canvas */
   #chat {
-    flex:1; overflow-y:auto; padding:22px 18px 18px;
+    flex:1; min-height:0; overflow-y:auto; padding:20px 16px 16px;
     display:flex; flex-direction:column; gap:16px;
-    overscroll-behavior:contain;
+    overscroll-behavior:contain; -webkit-overflow-scrolling:touch;
   }
   .chat-inner {
     width:100%; max-width:780px; margin:0 auto;
     display:flex; flex-direction:column; gap:16px;
   }
+
+  /* Jump to Latest Floating Pill */
+  #jump-bottom {
+    position:absolute; right:18px; bottom:86px; z-index:20;
+    width:38px; height:38px; border-radius:999px;
+    border:1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    background:var(--panel-2); color:var(--accent); font-size:1rem; font-weight:700;
+    display:grid; place-items:center; cursor:pointer;
+    box-shadow:0 8px 24px rgba(0,0,0,.55), 0 0 14px color-mix(in srgb, var(--accent) 22%, transparent);
+    backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+    opacity:0; transform:translateY(10px) scale(.9); pointer-events:none;
+    transition:opacity .2s ease, transform .2s cubic-bezier(.22,1,.36,1);
+  }
+  #jump-bottom.show { opacity:1; transform:none; pointer-events:auto; }
 
   /* Zen Synthwave Empty State */
   .empty-hint {
@@ -163,14 +242,14 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   @keyframes fade-in { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
   .empty-emblem {
     width:68px; height:68px; border-radius:20px; display:grid; place-items:center;
-    background:radial-gradient(circle at 50% 45%, rgba(56,242,255,.16), rgba(255,62,165,.08) 72%, transparent);
-    border:1px solid rgba(56,242,255,.34);
-    box-shadow:0 0 32px rgba(56,242,255,.18), inset 0 0 18px rgba(255,62,165,.1);
+    background:radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--accent) 16%, transparent), color-mix(in srgb, var(--secondary) 8%, transparent) 72%, transparent);
+    border:1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+    box-shadow:0 0 32px color-mix(in srgb, var(--accent) 18%, transparent);
     animation:emblemFloat 5s ease-in-out infinite;
   }
   @keyframes emblemFloat {
-    0%,100% { transform:translateY(0); box-shadow:0 0 28px rgba(56,242,255,.18); }
-    50% { transform:translateY(-3px); box-shadow:0 0 40px rgba(56,242,255,.3), 0 0 18px rgba(255,62,165,.2); }
+    0%,100% { transform:translateY(0); }
+    50% { transform:translateY(-3px); }
   }
   .empty-title {
     font-size:1.35rem; font-weight:700; letter-spacing:.18em; text-transform:lowercase;
@@ -179,9 +258,7 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     animation:shimmer 8s linear infinite;
   }
   @keyframes shimmer { 0% { background-position:0% center; } 100% { background-position:200% center; } }
-  .synth-horizon {
-    width:min(240px, 66vw); display:flex; align-items:center; gap:10px;
-  }
+  .synth-horizon { width:min(240px, 66vw); display:flex; align-items:center; gap:10px; }
   .synth-horizon::before, .synth-horizon::after { content:''; flex:1; height:1px; }
   .synth-horizon::before { background:linear-gradient(90deg, transparent, var(--tir) 45%, var(--accent)); }
   .synth-horizon::after { background:linear-gradient(90deg, var(--secondary), var(--tir) 55%, transparent); }
@@ -189,42 +266,57 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   .empty-sub { color:var(--dim); font-size:.86rem; font-style:italic; }
 
   /* Messages */
-  .msg {
-    max-width:86%; line-height:1.62; font-size:.94rem; word-wrap:break-word;
-  }
+  .msg { max-width:86%; line-height:1.62; font-size:.94rem; word-wrap:break-word; }
   .msg.user {
     align-self:flex-end; padding:11px 16px; border-radius:18px 18px 5px 18px;
-    background:var(--user-bg); border:1px solid rgba(56,242,255,.22);
-    box-shadow:var(--shadow); position:relative; overflow:hidden;
-    white-space:pre-wrap;
+    background:var(--user-bg); border:1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+    box-shadow:var(--shadow); position:relative; overflow:hidden; white-space:pre-wrap;
   }
   .msg.user.entering { animation:msg-in .32s cubic-bezier(.22,1,.36,1) both; }
   @keyframes msg-in { from { opacity:0; transform:translateY(8px) scale(.985); } to { opacity:1; transform:none; } }
   .msg.user.entering::after {
     content:''; position:absolute; inset:0; pointer-events:none;
-    background:linear-gradient(105deg, transparent 15%, rgba(56,242,255,.28) 44%, rgba(255,62,165,.28) 58%, transparent 85%);
-    transform:translateX(-115%);
-    animation:laserSweep .55s cubic-bezier(.22,1,.36,1) forwards;
+    background:linear-gradient(105deg, transparent 15%, color-mix(in srgb, var(--accent) 28%, transparent) 44%, color-mix(in srgb, var(--secondary) 28%, transparent) 58%, transparent 85%);
+    transform:translateX(-115%); animation:laserSweep .55s cubic-bezier(.22,1,.36,1) forwards;
   }
   @keyframes laserSweep { 0% { transform:translateX(-115%); opacity:1; } 100% { transform:translateX(115%); opacity:0; } }
 
-  .msg.assistant {
-    align-self:stretch; max-width:100%; padding:2px 2px;
-  }
+  .msg.assistant { align-self:stretch; max-width:100%; padding:2px 2px; }
   .msg.assistant .body { color:var(--text); }
   .msg.assistant.thinking .body {
-    color:var(--muted); font-style:italic; font-size:.88rem;
-    display:flex; align-items:center; gap:8px;
+    color:var(--muted); font-style:italic; font-size:.88rem; display:flex; align-items:center; gap:8px;
   }
   .think-orb {
     display:inline-block; width:8px; height:8px; border-radius:50%; flex-shrink:0;
     background:linear-gradient(135deg, var(--accent), var(--tir), var(--secondary));
-    box-shadow:0 0 10px var(--tir);
-    animation:pulse-dot 1.15s ease-in-out infinite;
+    box-shadow:0 0 10px var(--tir); animation:pulse-dot 1.15s ease-in-out infinite;
   }
   .think-whisper { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dim); }
 
-  /* Lightweight Markdown */
+  /* Collapsible Reasoning Drawer */
+  .reason-box {
+    margin-bottom:8px; border-radius:12px; border:1px solid var(--border);
+    background:var(--panel); overflow:hidden;
+  }
+  .reason-toggle {
+    width:100%; border:none; background:transparent; color:var(--dim);
+    padding:7px 11px; font:inherit; font-size:.76rem; cursor:pointer;
+    display:flex; align-items:center; gap:7px; text-align:left;
+  }
+  .reason-toggle .r-dot {
+    width:6px; height:6px; border-radius:99px; background:var(--tir); flex-shrink:0; opacity:.8;
+  }
+  .reason-toggle .r-lbl { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-style:italic; }
+  .reason-toggle .r-chev { transition:transform .16s ease; font-size:.7rem; }
+  .reason-box.open .r-chev { transform:rotate(90deg); }
+  .reason-body {
+    display:none; border-top:1px solid var(--border); padding:9px 11px;
+    max-height:220px; overflow-y:auto; font-family:var(--mono); font-size:.74rem;
+    line-height:1.52; color:var(--muted); white-space:pre-wrap;
+  }
+  .reason-box.open .reason-body { display:block; }
+
+  /* Lightweight Markdown + Copyable Code Blocks */
   .body p { margin:0 0 10px; }
   .body p:last-child { margin-bottom:0; }
   .body h1, .body h2, .body h3 {
@@ -237,57 +329,71 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   .body li { margin:3px 0; }
   .body code {
     font-family:var(--mono); font-size:.86em; padding:1.5px 5px; border-radius:6px;
-    background:rgba(20,15,42,.9); border:1px solid var(--border); color:#7ef9ff;
+    background:var(--panel-2); border:1px solid var(--border); color:var(--code-fg);
   }
-  .body pre {
-    margin:10px 0; padding:12px 14px; border-radius:12px; overflow-x:auto;
+  .code-block {
+    margin:10px 0; border-radius:12px; overflow:hidden;
     background:var(--code-bg); border:1px solid var(--border);
-    font-family:var(--mono); font-size:.82rem; line-height:1.5;
   }
-  .body pre code { background:none; border:none; padding:0; color:#d8e6ff; font-size:inherit; }
+  .code-head {
+    display:flex; align-items:center; justify-content:space-between;
+    padding:5px 10px; border-bottom:1px solid var(--border);
+    background:rgba(255,255,255,.025); font-family:var(--mono); font-size:.7rem; color:var(--dim);
+  }
+  .code-copy {
+    border:1px solid var(--border); background:transparent; color:var(--muted);
+    border-radius:6px; padding:2px 8px; font-family:var(--font); font-size:.7rem; cursor:pointer;
+  }
+  .code-copy:hover { border-color:var(--accent); color:var(--accent); }
+  .code-block pre {
+    margin:0; padding:11px 13px; overflow-x:auto;
+    font-family:var(--mono); font-size:.81rem; line-height:1.5;
+  }
+  .code-block pre code { background:none; border:none; padding:0; color:#d8e6ff; font-size:inherit; }
   .body blockquote {
     margin:8px 0; padding:6px 12px; border-left:2.5px solid var(--accent);
-    background:rgba(20,15,38,.55); border-radius:0 8px 8px 0; color:var(--muted);
+    background:var(--panel); border-radius:0 8px 8px 0; color:var(--muted);
   }
-  .body a { color:var(--accent); text-decoration:none; border-bottom:1px solid rgba(56,242,255,.35); }
+  .body a { color:var(--accent); text-decoration:none; border-bottom:1px solid color-mix(in srgb, var(--accent) 40%, transparent); }
 
   /* Liquid-Ink Prism Wake & Cursor */
   .ink-wake {
     background:linear-gradient(90deg, var(--text) 0%, var(--tir) 30%, var(--secondary) 64%, var(--accent) 88%, #fff 100%);
     -webkit-background-clip:text; background-clip:text; color:transparent;
-    filter:drop-shadow(0 0 7px rgba(56,242,255,.42));
+    filter:drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 42%, transparent));
   }
   .ink-wake.cooling { animation:inkCool .85s cubic-bezier(.22,1,.36,1) forwards; }
   @keyframes inkCool {
-    0% { color:transparent; filter:drop-shadow(0 0 7px rgba(56,242,255,.42)); }
+    0% { color:transparent; filter:drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 42%, transparent)); }
     100% { color:var(--text); filter:drop-shadow(0 0 0 transparent); }
   }
   .ink-cursor {
     display:inline-block; width:2.5px; height:1.05em; margin-left:2px; vertical-align:-.14em; border-radius:2px;
     background:linear-gradient(180deg, #fff, var(--accent) 45%, var(--secondary));
-    box-shadow:0 0 8px var(--accent), 0 0 14px rgba(255,62,165,.65);
+    box-shadow:0 0 8px var(--accent), 0 0 14px color-mix(in srgb, var(--secondary) 65%, transparent);
     animation:curPulse .75s ease-in-out infinite;
   }
   @keyframes curPulse { 0%,100% { opacity:1; transform:scaleY(1); } 50% { opacity:.4; transform:scaleY(.82); } }
 
-  /* Meta Pills & Feedback */
+  /* Meta Pills & Action Row */
   .meta { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:7px; }
   .meta:empty { display:none; }
   .tir-pill {
-    background:rgba(36,22,68,.75); border:1px solid rgba(178,120,255,.35); color:#d8b8ff;
-    border-radius:999px; padding:2px 9px; font-size:.69rem; font-family:var(--mono);
+    background:color-mix(in srgb, var(--tir) 16%, transparent); border:1px solid color-mix(in srgb, var(--tir) 36%, transparent);
+    color:var(--tir); border-radius:999px; padding:2px 9px; font-size:.69rem; font-family:var(--mono);
   }
   .badge { border-radius:999px; padding:2px 9px; font-size:.69rem; font-family:var(--mono); }
   .badge.rollback { background:rgba(46,32,16,.8); color:var(--amber); border:1px solid rgba(255,198,92,.35); }
   .badge.fold { background:rgba(16,38,32,.8); color:var(--green); border:1px solid rgba(66,245,185,.32); }
 
-  .feedback { margin-top:8px; display:flex; gap:6px; align-items:center; }
+  .feedback { margin-top:8px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
   .feedback button {
-    background:rgba(20,15,38,.7); color:var(--dim); border:1px solid var(--border);
-    padding:4px 10px; font-size:.76rem; border-radius:999px; cursor:pointer;
+    background:var(--panel); color:var(--dim); border:1px solid var(--border);
+    padding:4px 10px; font-size:.74rem; border-radius:999px; cursor:pointer;
     transition:all .16s ease;
   }
-  .feedback button:hover { color:var(--text); border-color:var(--accent); }
+  .feedback button:hover, .feedback button.speaking { color:var(--accent); border-color:var(--accent); }
+  .feedback .meta-stats { font-family:var(--mono); font-size:.68rem; color:var(--dim); margin-left:auto; }
 
   /* Approval Card */
   .approval {
@@ -307,47 +413,51 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   .approval button.deny { background:var(--red); color:#fff; }
   .approval button:disabled { opacity:.5; cursor:default; }
 
-  /* Reactive Hairline Composer */
+  /* Reactive Hairline Multiline Composer */
   #inputwrap {
-    position:relative; padding:10px 14px calc(12px + env(safe-area-inset-bottom));
-    background:linear-gradient(to top, rgba(8,6,18,.95) 75%, transparent);
+    position:relative; padding:8px 14px calc(12px + env(safe-area-inset-bottom));
+    background:linear-gradient(to top, var(--bg-deep) 74%, transparent);
     flex-shrink:0;
   }
   #inputbar {
     position:relative; max-width:780px; margin:0 auto; overflow:hidden;
-    display:flex; gap:8px; align-items:center; padding:8px 8px 8px 14px;
-    border-radius:20px; border:1px solid var(--border-strong);
-    background:rgba(18,13,35,.88); backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px);
-    box-shadow:var(--shadow);
-    transition:border-color .2s ease, box-shadow .22s ease;
+    display:flex; gap:7px; align-items:flex-end; padding:8px 8px 8px 10px;
+    border-radius:22px; border:1px solid var(--border-strong);
+    background:var(--panel); backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px);
+    box-shadow:var(--shadow); transition:border-color .2s ease, box-shadow .22s ease;
   }
   #inputbar:focus-within {
-    border-color:rgba(56,242,255,.45);
-    box-shadow:0 0 0 1px rgba(255,62,165,.2), 0 12px 34px rgba(56,242,255,.12), var(--shadow);
+    border-color:color-mix(in srgb, var(--accent) 45%, transparent);
+    box-shadow:0 0 0 1px color-mix(in srgb, var(--secondary) 20%, transparent), 0 12px 34px color-mix(in srgb, var(--accent) 12%, transparent), var(--shadow);
   }
   #hairline {
     position:absolute; top:0; left:0; right:0; height:2px; pointer-events:none;
-    background:linear-gradient(90deg, transparent, rgba(56,242,255,.35) 25%, rgba(178,120,255,.38) 52%, rgba(255,62,165,.35) 78%, transparent);
+    background:linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 36%, transparent) 25%, color-mix(in srgb, var(--tir) 38%, transparent) 52%, color-mix(in srgb, var(--secondary) 36%, transparent) 78%, transparent);
     opacity:.6; transition:opacity .25s ease;
   }
   #inputbar:focus-within #hairline { opacity:.95; }
   #hairline::before, #hairline::after { content:''; position:absolute; inset:0; opacity:0; pointer-events:none; }
-  #hairline.ripple::before {
+  #hairline.ripple-a::before, #hairline.ripple-b::before {
     background:radial-gradient(100px 6px at var(--rx, 25%) 50%, #fff 0%, var(--accent) 28%, var(--secondary) 60%, transparent 100%);
-    animation:hlRipple .42s cubic-bezier(.22,1,.36,1) forwards;
   }
-  @keyframes hlRipple { 0% { opacity:1; transform:scaleX(.65); } 100% { opacity:0; transform:scaleX(1.35); } }
+  #hairline.ripple-a::before { animation:hlRippleA .42s cubic-bezier(.22,1,.36,1) forwards; }
+  #hairline.ripple-b::before { animation:hlRippleB .42s cubic-bezier(.22,1,.36,1) forwards; }
+  @keyframes hlRippleA { 0% { opacity:1; transform:scaleX(.65); } 100% { opacity:0; transform:scaleX(1.35); } }
+  @keyframes hlRippleB { 0% { opacity:1; transform:scaleX(.65); } 100% { opacity:0; transform:scaleX(1.35); } }
   #hairline.sweep::after {
     background:linear-gradient(90deg, transparent, var(--tir) 22%, var(--secondary) 54%, var(--accent) 82%, #fff 95%, transparent);
     animation:hlSweep .48s cubic-bezier(.22,1,.36,1) forwards;
   }
   @keyframes hlSweep { 0% { opacity:1; transform:translateX(-100%); } 100% { opacity:.1; transform:translateX(100%); } }
-  body.busy #hairline {
+  body.busy #hairline, body.recording #hairline {
     opacity:1;
     background:linear-gradient(90deg, transparent, var(--tir) 18%, var(--accent) 40%, #fff 50%, var(--secondary) 64%, var(--tir) 84%, transparent);
-    background-size:220% 100%;
-    animation:hlAurora 2s linear infinite;
-    box-shadow:0 0 12px rgba(56,242,255,.45);
+    background-size:220% 100%; animation:hlAurora 2s linear infinite;
+    box-shadow:0 0 12px color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  body.recording #hairline {
+    background:linear-gradient(90deg, transparent, var(--secondary) 25%, #fff 50%, var(--red) 75%, transparent);
+    background-size:200% 100%; animation:hlAurora 1.2s linear infinite;
   }
   @keyframes hlAurora { 0% { background-position:200% 0; } 100% { background-position:-200% 0; } }
   #hairline.done::after {
@@ -356,25 +466,150 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   }
   @keyframes hlDone { 0% { opacity:.95; } 100% { opacity:0; } }
 
+  /* Attachments */
+  #attach-tray { max-width:780px; margin:0 auto 8px; display:none; flex-wrap:wrap; gap:8px; align-items:center; }
+  #attach-tray.show { display:flex; }
+  .att-thumb {
+    position:relative; width:54px; height:54px; border-radius:12px; overflow:hidden;
+    border:1px solid color-mix(in srgb, var(--accent) 40%, transparent); background:var(--panel);
+  }
+  .att-thumb img { width:100%; height:100%; object-fit:cover; display:block; }
+  .att-file {
+    display:inline-flex; align-items:center; gap:7px; padding:6px 10px 6px 11px;
+    border-radius:12px; border:1px solid color-mix(in srgb, var(--tir) 35%, transparent);
+    background:var(--panel-2); color:var(--text); font-size:.78rem; max-width:220px;
+  }
+  .att-file .att-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .att-file .att-size { color:var(--dim); font-family:var(--mono); font-size:.68rem; flex-shrink:0; }
+  .att-x {
+    border:none; background:rgba(8,6,18,.82); color:#fff; cursor:pointer;
+    width:20px; height:20px; border-radius:999px; display:grid; place-items:center;
+    font-size:12px; line-height:1; padding:0; flex-shrink:0;
+  }
+  .att-thumb .att-x { position:absolute; top:3px; right:3px; }
+  .att-x:hover { background:var(--red); }
+
+  .msg-attachments { display:flex; flex-wrap:wrap; gap:7px; margin-bottom:7px; }
+  .msg-attachments:empty { display:none; }
+  .msg-att-img {
+    max-width:210px; max-height:210px; border-radius:12px; display:block; cursor:zoom-in;
+    border:1px solid color-mix(in srgb, var(--accent) 30%, transparent); object-fit:cover;
+  }
+  .msg-att-chip {
+    display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px;
+    background:rgba(12,9,26,.7); border:1px solid color-mix(in srgb, var(--tir) 32%, transparent);
+    font-size:.74rem; color:var(--muted); font-family:var(--mono);
+  }
+
+  .composer-ico-btn {
+    width:38px; height:38px; border-radius:999px; border:1px solid var(--border); flex-shrink:0;
+    background:var(--panel-2); color:var(--muted); display:grid; place-items:center;
+    cursor:pointer; font-size:1.1rem; line-height:1;
+    transition:border-color .16s ease, color .16s ease, transform .14s ease, box-shadow .16s ease, background .16s ease;
+  }
+  .composer-ico-btn:hover { border-color:var(--accent); color:var(--accent); }
+  .composer-ico-btn:active { transform:scale(.93); }
+  #mic-btn.recording {
+    background:linear-gradient(135deg, var(--red), var(--secondary)); color:#fff;
+    border-color:transparent; box-shadow:0 0 18px color-mix(in srgb, var(--secondary) 55%, transparent);
+    animation:pulse-dot 1s ease-in-out infinite;
+  }
+  #mic-btn.transcribing { border-color:var(--tir); color:var(--tir); }
+
   #msg {
     flex:1; min-width:0; background:transparent; border:none; color:var(--text);
-    font:inherit; font-size:16px; padding:8px 2px; outline:none;
+    font:inherit; font-size:16px; line-height:1.42; padding:8px 4px; outline:none;
+    resize:none; max-height:132px; overflow-y:auto;
   }
   #msg::placeholder { color:var(--dim); font-style:italic; }
   #send {
-    width:40px; height:40px; border-radius:999px; border:none; flex-shrink:0;
+    width:38px; height:38px; border-radius:999px; border:none; flex-shrink:0;
     background:linear-gradient(135deg, var(--accent) 0%, var(--secondary) 100%);
     color:#0b0718; display:grid; place-items:center; cursor:pointer; font-weight:800; font-size:1rem;
-    box-shadow:0 4px 16px rgba(56,242,255,.32);
-    transition:transform .16s cubic-bezier(.22,1,.36,1), box-shadow .16s ease;
+    box-shadow:0 4px 16px color-mix(in srgb, var(--accent) 32%, transparent);
+    transition:transform .16s cubic-bezier(.22,1,.36,1), box-shadow .16s ease, background .16s ease;
   }
-  #send:hover { transform:scale(1.06); box-shadow:0 6px 22px rgba(255,62,165,.38); }
-  #send:active { transform:scale(.95); }
+  #send.streaming {
+    background:linear-gradient(135deg, var(--red), var(--secondary)); color:#fff;
+    box-shadow:0 4px 18px color-mix(in srgb, var(--red) 45%, transparent);
+  }
+  #send:active { transform:scale(.94); }
+
+  /* Bottom Control Sheet */
+  #sheet-scrim {
+    display:none; position:fixed; inset:0; z-index:50;
+    background:rgba(4,2,14,.62); backdrop-filter:blur(5px); -webkit-backdrop-filter:blur(5px);
+  }
+  #sheet-scrim.show { display:block; }
+  #control-sheet {
+    position:fixed; left:0; right:0; bottom:0; z-index:55; max-width:560px; margin:0 auto;
+    border-radius:24px 24px 0 0; border:1px solid var(--border-strong); border-bottom:none;
+    background:linear-gradient(180deg, var(--panel-2) 0%, var(--bg-deep) 100%);
+    backdrop-filter:blur(26px); -webkit-backdrop-filter:blur(26px);
+    padding:10px 18px calc(20px + env(safe-area-inset-bottom));
+    box-shadow:0 -18px 60px rgba(0,0,0,.72);
+    transform:translateY(105%); transition:transform .28s cubic-bezier(.22,1,.36,1);
+    max-height:82dvh; overflow-y:auto;
+  }
+  #control-sheet.open { transform:translateY(0); }
+  .sheet-handle { width:40px; height:4px; border-radius:99px; background:var(--border-strong); margin:0 auto 14px; }
+  .sheet-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
+  .sheet-title {
+    font-size:1rem; font-weight:700;
+    background:linear-gradient(90deg, var(--accent), var(--secondary));
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+  }
+  .sheet-close {
+    border:1px solid var(--border); background:var(--panel); color:var(--muted);
+    width:30px; height:30px; border-radius:999px; cursor:pointer; font-size:1rem; display:grid; place-items:center;
+  }
+  .sheet-group { margin-bottom:14px; }
+  .sheet-lbl { font-size:.72rem; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); margin-bottom:7px; }
+  .sheet-select {
+    width:100%; padding:10px 12px; border-radius:12px; border:1px solid var(--border-strong);
+    background:var(--bg-deep); color:var(--text); font:inherit; font-size:.9rem; outline:none;
+  }
+  .seg-row { display:flex; flex-wrap:wrap; gap:6px; }
+  .seg-btn {
+    flex:1; min-width:54px; padding:8px 10px; border-radius:10px; border:1px solid var(--border);
+    background:var(--panel); color:var(--muted); font:inherit; font-size:.8rem; font-weight:550; cursor:pointer;
+    transition:all .15s ease;
+  }
+  .seg-btn.active {
+    border-color:var(--accent); color:var(--accent);
+    background:color-mix(in srgb, var(--accent) 14%, transparent);
+    box-shadow:0 0 12px color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  .toggle-line {
+    display:flex; align-items:center; justify-content:space-between; gap:12px;
+    padding:10px 12px; border-radius:12px; border:1px solid var(--border);
+    background:var(--panel); margin-bottom:8px; font-size:.86rem; color:var(--text); cursor:pointer;
+  }
+  .toggle-line small { display:block; color:var(--dim); font-size:.72rem; margin-top:2px; }
+  .toggle-line input { width:18px; height:18px; accent-color:var(--accent); flex-shrink:0; }
+
+  #drop-veil {
+    display:none; position:fixed; inset:0; z-index:60; place-items:center; pointer-events:none;
+    background:rgba(8,6,18,.74); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px);
+    border:2px dashed var(--accent);
+  }
+  #drop-veil.show { display:grid; }
+  #drop-veil span {
+    font-size:1.02rem; font-weight:650; padding:14px 24px; border-radius:999px;
+    background:var(--panel-2); border:1px solid var(--accent); color:var(--accent);
+  }
+  #img-modal {
+    display:none; position:fixed; inset:0; z-index:70; place-items:center; padding:18px;
+    background:rgba(4,2,14,.88); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px);
+    cursor:zoom-out;
+  }
+  #img-modal.show { display:grid; }
+  #img-modal img { max-width:94vw; max-height:88dvh; border-radius:14px; border:1px solid color-mix(in srgb, var(--accent) 32%, transparent); }
 
   #badge { background:var(--red); color:#fff; border-radius:999px; padding:1px 7px; font-size:.68rem; margin-left:auto; font-weight:700; }
   #menu-btn {
-    display:none; width:36px; height:36px; border-radius:10px; flex-shrink:0;
-    background:rgba(20,15,38,.8); color:var(--text); border:1px solid var(--border);
+    display:none; width:34px; height:34px; border-radius:10px; flex-shrink:0;
+    background:var(--panel); color:var(--text); border:1px solid var(--border);
     font-size:1.05rem; line-height:1; cursor:pointer; place-items:center;
   }
   #scrim { display:none; }
@@ -392,8 +627,8 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
       background:rgba(4,2,14,.58); backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px);
     }
     #menu-btn { display:grid; }
-    #statusbar { padding:calc(8px + env(safe-area-inset-top)) 12px 8px; }
-    #chat { padding:16px 12px 14px; }
+    #statusbar { padding:calc(8px + env(safe-area-inset-top)) 10px 8px; }
+    #chat { padding:14px 12px 12px; }
     .msg.user { max-width:88%; }
     #inputwrap { padding:8px 10px calc(10px + env(safe-area-inset-bottom)); }
   }
@@ -404,6 +639,10 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
 </head>
 <body>
 <div id="scrim"></div>
+<div id="sheet-scrim"></div>
+<div id="drop-veil"><span>✦ drop files or images to attach</span></div>
+<div id="img-modal" onclick="this.classList.remove('show')"><img id="img-modal-src" alt="Preview"/></div>
+
 <aside id="sidebar">
   <h1>
     <span class="brand-emblem">
@@ -422,26 +661,126 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   <div id="sessions"></div>
   <div class="footer"><div id="rsi">RSI: loading…</div></div>
 </aside>
+
 <main id="main">
   <header id="statusbar">
     <button id="menu-btn" title="Sessions" aria-label="Sessions">☰</button>
-    <span class="pill ok" id="basalt-pill"><span class="dot"></span>Basalt: …</span>
+    <button type="button" class="pill ok btn" id="basalt-pill" title="Open Controls"><span class="dot"></span>Basalt: …</button>
+    <span class="pill" id="think-pill">think:…</span>
     <span class="pill" id="vram-pill">VRAM: …</span>
     <span class="pill" id="temp-pill">Temp: …</span>
+    <button type="button" id="ctrl-btn" title="Controls &amp; Settings" aria-label="Controls">⚙</button>
   </header>
+
   <div id="chat"><div class="chat-inner" id="chat-inner"></div></div>
+  <button type="button" id="jump-bottom" title="Jump to latest" aria-label="Jump to latest">↓</button>
+
   <div id="inputwrap">
+    <div id="attach-tray" aria-label="Pending attachments"></div>
     <div id="inputbar">
       <div id="hairline" aria-hidden="true"></div>
-      <input id="msg" placeholder="ask modesty anything…" autocomplete="off"/>
-      <button id="send" title="Send" aria-label="Send">↑</button>
+      <input type="file" id="file-picker" multiple style="display:none"/>
+      <button id="attach-btn" class="composer-ico-btn" type="button" title="Attach photos or files" aria-label="Attach photos or files">+</button>
+      <textarea id="msg" rows="1" placeholder="ask modesty anything…"></textarea>
+      <button id="mic-btn" class="composer-ico-btn" type="button" title="Voice input (tap to talk)" aria-label="Voice input">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+      </button>
+      <button id="send" type="button" title="Send" aria-label="Send">↑</button>
     </div>
   </div>
 </main>
+
+<!-- Thumb-Friendly Bottom Control Sheet -->
+<section id="control-sheet" aria-label="Modesty Controls">
+  <div class="sheet-handle"></div>
+  <div class="sheet-head">
+    <span class="sheet-title">✦ Modesty Cockpit</span>
+    <button type="button" class="sheet-close" id="sheet-close" aria-label="Close">×</button>
+  </div>
+
+  <div class="sheet-group">
+    <div class="sheet-lbl">Model</div>
+    <select id="sheet-model" class="sheet-select"></select>
+  </div>
+
+  <div class="sheet-group">
+    <div class="sheet-lbl">Thinking Effort</div>
+    <div class="seg-row" id="sheet-think">
+      <button type="button" class="seg-btn" data-think="off">Off</button>
+      <button type="button" class="seg-btn" data-think="low">Low</button>
+      <button type="button" class="seg-btn" data-think="medium">Med</button>
+      <button type="button" class="seg-btn" data-think="high">High</button>
+      <button type="button" class="seg-btn" data-think="max">Max</button>
+    </div>
+  </div>
+
+  <div class="sheet-group">
+    <div class="sheet-lbl">Scope</div>
+    <div class="seg-row" id="sheet-scope">
+      <button type="button" class="seg-btn" data-scope="code">Code</button>
+      <button type="button" class="seg-btn" data-scope="accounting">Ledger</button>
+      <button type="button" class="seg-btn" data-scope="fleet">Fleet</button>
+      <button type="button" class="seg-btn" data-scope="personal">Personal</button>
+    </div>
+  </div>
+
+  <div class="sheet-group">
+    <div class="sheet-lbl">Theme</div>
+    <div class="seg-row" id="sheet-theme">
+      <button type="button" class="seg-btn" data-theme="synthwave">Synth</button>
+      <button type="button" class="seg-btn" data-theme="twilight">Twilight</button>
+      <button type="button" class="seg-btn" data-theme="fireside">Fireside</button>
+      <button type="button" class="seg-btn" data-theme="matcha">Matcha</button>
+      <button type="button" class="seg-btn" data-theme="obsidian">Obsidian</button>
+    </div>
+  </div>
+
+  <div class="sheet-group">
+    <label class="toggle-line">
+      <span>Auto-Approve Effects<small>Hard-deny safety rules always stay active</small></span>
+      <input type="checkbox" id="sheet-auto"/>
+    </label>
+    <label class="toggle-line">
+      <span>Auto-Send Voice<small>Send immediately after mic transcription finishes</small></span>
+      <input type="checkbox" id="sheet-voice-send"/>
+    </label>
+    <label class="toggle-line">
+      <span>Auto-Speak Replies<small>Read completed replies aloud via local TTS</small></span>
+      <input type="checkbox" id="sheet-voice-speak"/>
+    </label>
+  </div>
+</section>
+
 <script>
 const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
 let currentSession = null;
+let activeModel = 'inkling2-mini';
+let activeThink = 'high';
+let activeScope = 'code';
+let activeAbort = null;
+let isBusy = false;
+let autoSpeak = localStorage.getItem('modesty_mob_autospeak') === '1';
+let autoSendVoice = localStorage.getItem('modesty_mob_autosend_voice') !== '0';
 const API_PREFIX = location.pathname.startsWith('/modesty') ? '/modesty' : '';
+const IS_TOUCH = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register(API_PREFIX + '/sw.js').catch(() => {});
+}
+
+function haptic(ms) {
+  try { navigator.vibrate && navigator.vibrate(ms || 10); } catch (e) {}
+}
+
+function applyTheme(t) {
+  const valid = ['synthwave','twilight','fireside','matcha','obsidian'];
+  const name = valid.includes(t) ? t : 'synthwave';
+  document.documentElement.dataset.theme = name;
+  localStorage.setItem('modesty_mob_theme', name);
+  $$('#sheet-theme .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.theme === name));
+}
+applyTheme(localStorage.getItem('modesty_mob_theme') || 'synthwave');
 
 const EMPTY_HTML = `<div class="empty-hint">
   <div class="empty-emblem">
@@ -454,11 +793,16 @@ const EMPTY_HTML = `<div class="empty-hint">
   </div>
   <div class="empty-title">modesty</div>
   <div class="synth-horizon"><span>◈</span></div>
-  <div class="empty-sub">say anything to begin</div>
+  <div class="empty-sub">type, speak, or drop a file to begin</div>
 </div>`;
 
 function esc(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function renderCodeBlock(lang, code) {
+  const lbl = esc((lang || 'code').trim() || 'code');
+  return `<div class="code-block"><div class="code-head"><span>${lbl}</span><button type="button" class="code-copy">Copy</button></div><pre><code>${esc(code)}</code></pre></div>`;
 }
 
 function renderMd(raw) {
@@ -467,13 +811,13 @@ function renderMd(raw) {
   let text = String(raw).replace(/\r\n/g, '\n');
   text = text.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
     const id = blocks.length;
-    blocks.push(`<pre><code>${esc(code)}</code></pre>`);
+    blocks.push(renderCodeBlock(lang, code));
     return `\u0000B${id}\u0000`;
   });
   const openFence = text.match(/```([a-zA-Z0-9_+-]*)\n([\s\S]*)$/);
   if (openFence) {
     const id = blocks.length;
-    blocks.push(`<pre><code>${esc(openFence[2])}</code></pre>`);
+    blocks.push(renderCodeBlock(openFence[1], openFence[2]));
     text = text.slice(0, openFence.index) + `\u0000B${id}\u0000`;
   }
   const inline = s => esc(s)
@@ -487,37 +831,32 @@ function renderMd(raw) {
   for (const line of text.split('\n')) {
     const t = line.trim();
     const bm = t.match(/^\u0000B(\d+)\u0000$/);
-    if (bm) {
-      if (inUl) { out.push('</ul>'); inUl = false; }
-      out.push(blocks[Number(bm[1])]);
-      continue;
-    }
-    if (!t) {
-      if (inUl) { out.push('</ul>'); inUl = false; }
-      continue;
-    }
+    if (bm) { if (inUl) { out.push('</ul>'); inUl = false; } out.push(blocks[Number(bm[1])]); continue; }
+    if (!t) { if (inUl) { out.push('</ul>'); inUl = false; } continue; }
     const hm = t.match(/^(#{1,3})\s+(.+)$/);
-    if (hm) {
-      if (inUl) { out.push('</ul>'); inUl = false; }
-      out.push(`<h${hm[1].length}>${inline(hm[2])}</h${hm[1].length}>`);
-      continue;
-    }
-    if (t.startsWith('> ')) {
-      if (inUl) { out.push('</ul>'); inUl = false; }
-      out.push(`<blockquote>${inline(t.slice(2))}</blockquote>`);
-      continue;
-    }
+    if (hm) { if (inUl) { out.push('</ul>'); inUl = false; } out.push(`<h${hm[1].length}>${inline(hm[2])}</h${hm[1].length}>`); continue; }
+    if (t.startsWith('> ')) { if (inUl) { out.push('</ul>'); inUl = false; } out.push(`<blockquote>${inline(t.slice(2))}</blockquote>`); continue; }
     const lm = t.match(/^[-*•]\s+(.+)$/);
-    if (lm) {
-      if (!inUl) { out.push('<ul>'); inUl = true; }
-      out.push(`<li>${inline(lm[1])}</li>`);
-      continue;
-    }
+    if (lm) { if (!inUl) { out.push('<ul>'); inUl = true; } out.push(`<li>${inline(lm[1])}</li>`); continue; }
     if (inUl) { out.push('</ul>'); inUl = false; }
     out.push(`<p>${inline(line)}</p>`);
   }
   if (inUl) out.push('</ul>');
   return out.join('');
+}
+
+function wireCodeCopies(root) {
+  root.querySelectorAll('.code-copy').forEach(btn => {
+    if (btn.dataset.wired) return;
+    btn.dataset.wired = '1';
+    btn.onclick = () => {
+      const code = btn.closest('.code-block')?.querySelector('code')?.textContent || '';
+      navigator.clipboard?.writeText(code);
+      haptic(8);
+      btn.textContent = 'Copied ✓';
+      setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
+    };
+  });
 }
 
 function decorateInkTip(bodyEl, cooling) {
@@ -526,7 +865,7 @@ function decorateInkTip(bodyEl, cooling) {
   while ((n = walker.nextNode())) {
     if (!n.nodeValue || !n.nodeValue.trim()) continue;
     lastAny = n;
-    if (n.parentElement && !n.parentElement.closest('pre, code, button, script, style')) lastInline = n;
+    if (n.parentElement && !n.parentElement.closest('pre, code, button, .code-block, script, style')) lastInline = n;
   }
   if (lastInline && lastInline === lastAny) {
     const v = lastInline.nodeValue;
@@ -537,10 +876,7 @@ function decorateInkTip(bodyEl, cooling) {
     wake.className = cooling ? 'ink-wake cooling' : 'ink-wake';
     wake.textContent = v.slice(split);
     frag.appendChild(wake);
-    if (!cooling) {
-      const cur = document.createElement('span'); cur.className = 'ink-cursor';
-      frag.appendChild(cur);
-    }
+    if (!cooling) { const cur = document.createElement('span'); cur.className = 'ink-cursor'; frag.appendChild(cur); }
     lastInline.parentNode.replaceChild(frag, lastInline);
   } else if (!cooling && lastAny && lastAny.parentElement) {
     const cur = document.createElement('span'); cur.className = 'ink-cursor';
@@ -548,26 +884,68 @@ function decorateInkTip(bodyEl, cooling) {
   }
 }
 
+/* Zero-reflow alternating hairline effects */
 let hlTimers = {};
+let rippleFlip = false;
 function fireHairline(cls, ms, rx) {
   const hl = $('#hairline'); if (!hl) return;
   if (rx != null) hl.style.setProperty('--rx', rx + '%');
-  hl.classList.remove(cls); void hl.offsetWidth; hl.classList.add(cls);
+  if (cls === 'ripple') {
+    rippleFlip = !rippleFlip;
+    hl.classList.remove(rippleFlip ? 'ripple-b' : 'ripple-a');
+    hl.classList.add(rippleFlip ? 'ripple-a' : 'ripple-b');
+    clearTimeout(hlTimers.ripple);
+    hlTimers.ripple = setTimeout(() => hl.classList.remove('ripple-a', 'ripple-b'), ms);
+    return;
+  }
+  hl.classList.remove(cls);
+  requestAnimationFrame(() => hl.classList.add(cls));
   clearTimeout(hlTimers[cls]);
   hlTimers[cls] = setTimeout(() => hl.classList.remove(cls), ms);
 }
 
+function updateJumpBtn() {
+  const sc = $('#chat'), jb = $('#jump-bottom');
+  if (!sc || !jb) return;
+  const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+  jb.classList.toggle('show', dist > 160);
+}
 function scrollChat(force) {
   const sc = $('#chat'); if (!sc) return;
   const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
   if (force || dist < 140) sc.scrollTop = sc.scrollHeight;
+  updateJumpBtn();
 }
+$('#chat').addEventListener('scroll', updateJumpBtn, { passive: true });
+$('#jump-bottom').onclick = () => {
+  const sc = $('#chat');
+  if (sc) sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
+};
+
+function syncViewport() {
+  const sc = $('#chat');
+  const wasBottom = !sc || (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 120);
+  const vv = window.visualViewport;
+  const h = vv ? vv.height : window.innerHeight;
+  const t = vv ? vv.offsetTop : 0;
+  document.documentElement.style.setProperty('--vvh', Math.round(h) + 'px');
+  document.documentElement.style.setProperty('--vvt', Math.round(t) + 'px');
+  if (window.scrollY !== 0) window.scrollTo(0, 0);
+  if (wasBottom && sc) requestAnimationFrame(() => { sc.scrollTop = sc.scrollHeight; });
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncViewport);
+  window.visualViewport.addEventListener('scroll', syncViewport);
+}
+window.addEventListener('resize', syncViewport);
+syncViewport();
 
 function showEmpty() {
   const inner = $('#chat-inner');
   if (inner && !inner.querySelector('.msg')) inner.innerHTML = EMPTY_HTML;
 }
 
+/* Sidebar + Edge-Swipe Gestures */
 function toggleSidebar(force) {
   const sb = $('#sidebar'), scrim = $('#scrim');
   const open = force !== undefined ? force : !sb.classList.contains('open');
@@ -577,11 +955,239 @@ function toggleSidebar(force) {
 $('#menu-btn').onclick = () => toggleSidebar();
 $('#scrim').onclick = () => toggleSidebar(false);
 
+let touchStartX = null, touchStartY = null;
+window.addEventListener('touchstart', e => {
+  if (!e.touches || e.touches.length !== 1) return;
+  touchStartX = e.touches[0].clientX;
+  touchStartY = e.touches[0].clientY;
+}, { passive: true });
+window.addEventListener('touchend', e => {
+  if (touchStartX == null || !e.changedTouches || !e.changedTouches.length) return;
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  const dy = Math.abs(e.changedTouches[0].clientY - touchStartY);
+  if (dy < 60) {
+    if (touchStartX < 34 && dx > 56) toggleSidebar(true);
+    else if (dx < -64 && $('#sidebar').classList.contains('open')) toggleSidebar(false);
+  }
+  touchStartX = touchStartY = null;
+}, { passive: true });
+
+/* Bottom Control Sheet */
+function toggleSheet(force) {
+  const sheet = $('#control-sheet'), scrim = $('#sheet-scrim');
+  const open = force !== undefined ? force : !sheet.classList.contains('open');
+  sheet.classList.toggle('open', open);
+  scrim.classList.toggle('show', open);
+  if (open) loadSheetModels();
+}
+$('#basalt-pill').onclick = () => toggleSheet(true);
+$('#ctrl-btn').onclick = () => toggleSheet(true);
+$('#sheet-close').onclick = () => toggleSheet(false);
+$('#sheet-scrim').onclick = () => toggleSheet(false);
+
+async function loadSheetModels() {
+  try {
+    const r = await fetch(API_PREFIX + '/api/models');
+    const d = await r.json();
+    const list = Array.isArray(d) ? d : (d.models || d.data || []);
+    const sel = $('#sheet-model');
+    sel.innerHTML = '';
+    const seen = new Set();
+    for (const m of list) {
+      const id = typeof m === 'string' ? m : (m.id || m.name);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const opt = document.createElement('option');
+      opt.value = id; opt.textContent = id;
+      if (id === activeModel) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    if (!seen.has(activeModel)) {
+      const opt = document.createElement('option');
+      opt.value = activeModel; opt.textContent = activeModel; opt.selected = true;
+      sel.appendChild(opt);
+    }
+  } catch (e) {}
+}
+
+$('#sheet-model').onchange = async e => {
+  activeModel = e.target.value;
+  await fetch(API_PREFIX + '/api/model', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ model: activeModel }) }).catch(() => {});
+  pollStatus();
+};
+$$('#sheet-think .seg-btn').forEach(btn => {
+  btn.onclick = async () => {
+    activeThink = btn.dataset.think;
+    $$('#sheet-think .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+    await fetch(API_PREFIX + '/api/model', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ thinking_level: activeThink }) }).catch(() => {});
+    haptic(8); pollStatus();
+  };
+});
+$$('#sheet-scope .seg-btn').forEach(btn => {
+  btn.onclick = async () => {
+    activeScope = btn.dataset.scope;
+    $$('#sheet-scope .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+    await fetch(API_PREFIX + '/api/scopes/active', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ scope: activeScope, session_id: currentSession }) }).catch(() => {});
+    haptic(8); pollStatus();
+  };
+});
+$$('#sheet-theme .seg-btn').forEach(btn => {
+  btn.onclick = () => { applyTheme(btn.dataset.theme); haptic(8); };
+});
+$('#sheet-auto').onchange = async e => {
+  await fetch(API_PREFIX + '/api/policy/auto-approve', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ enabled: e.target.checked }) }).catch(() => {});
+  haptic(10); pollStatus();
+};
+$('#sheet-voice-send').checked = autoSendVoice;
+$('#sheet-voice-send').onchange = e => { autoSendVoice = e.target.checked; localStorage.setItem('modesty_mob_autosend_voice', autoSendVoice ? '1' : '0'); };
+$('#sheet-voice-speak').checked = autoSpeak;
+$('#sheet-voice-speak').onchange = e => { autoSpeak = e.target.checked; localStorage.setItem('modesty_mob_autospeak', autoSpeak ? '1' : '0'); };
+
+/* Voice Input (Local GPU Whisper STT + Web Speech Fallback) & Spoken Replies (TTS) */
+let mediaRec = null, recChunks = [], recStream = null, speechRec = null, activeAudio = null;
+function stopVoicePlayback() {
+  if (activeAudio) { try { activeAudio.pause(); } catch (e) {} activeAudio = null; }
+  try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch (e) {}
+  $$('.speak-btn.speaking').forEach(b => b.classList.remove('speaking'));
+}
+async function speakText(text, btn) {
+  if (btn && btn.classList.contains('speaking')) { stopVoicePlayback(); return; }
+  stopVoicePlayback();
+  if (!text || !text.trim()) return;
+  if (btn) btn.classList.add('speaking');
+  try {
+    const r = await fetch(API_PREFIX + '/api/voice/tts', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ text })
+    });
+    if (r.ok) {
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      activeAudio = audio;
+      audio.onended = audio.onerror = () => {
+        URL.revokeObjectURL(url);
+        if (btn) btn.classList.remove('speaking');
+        activeAudio = null;
+      };
+      await audio.play();
+      return;
+    }
+  } catch (e) {}
+  // Fallback to native iOS/Android/browser speech synthesis
+  if (window.speechSynthesis) {
+    const clean = text.replace(/```[\s\S]*?```/g, ' ').replace(/[#*`>_]/g, '').slice(0, 1200);
+    const u = new SpeechSynthesisUtterance(clean);
+    u.onend = u.onerror = () => { if (btn) btn.classList.remove('speaking'); };
+    window.speechSynthesis.speak(u);
+  } else if (btn) {
+    btn.classList.remove('speaking');
+  }
+}
+
+async function finishRecording(blob, mime) {
+  const mic = $('#mic-btn');
+  mic.classList.remove('recording');
+  mic.classList.add('transcribing');
+  document.body.classList.remove('recording');
+  try {
+    const dataUrl = await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result || ''));
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(blob);
+    });
+    const res = await fetch(API_PREFIX + '/api/voice/stt', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ audio: dataUrl, mime })
+    });
+    const out = await res.json();
+    if (out && out.ok && out.text) {
+      const ta = $('#msg');
+      ta.value = (ta.value ? ta.value.trimEnd() + ' ' : '') + out.text;
+      autoGrowInput();
+      if (autoSendVoice && !isBusy) send();
+    } else if (out && out.error) {
+      alert('Voice STT: ' + out.error);
+    }
+  } catch (e) {
+    alert('Voice transcription failed: ' + (e.message || e));
+  } finally {
+    mic.classList.remove('transcribing');
+  }
+}
+
+async function toggleMic() {
+  const mic = $('#mic-btn');
+  if (mediaRec && mediaRec.state === 'recording') {
+    haptic(12);
+    mediaRec.stop();
+    return;
+  }
+  if (speechRec) {
+    try { speechRec.stop(); } catch (e) {}
+    speechRec = null;
+    mic.classList.remove('recording');
+    document.body.classList.remove('recording');
+    return;
+  }
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder) {
+    try {
+      recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : (MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : '');
+      mediaRec = mime ? new MediaRecorder(recStream, { mimeType: mime }) : new MediaRecorder(recStream);
+      recChunks = [];
+      mediaRec.ondataavailable = ev => { if (ev.data && ev.data.size) recChunks.push(ev.data); };
+      mediaRec.onstop = () => {
+        const finalMime = mediaRec.mimeType || mime || 'audio/webm';
+        const blob = new Blob(recChunks, { type: finalMime });
+        if (recStream) { recStream.getTracks().forEach(t => t.stop()); recStream = null; }
+        mediaRec = null;
+        if (blob.size > 0) finishRecording(blob, finalMime);
+      };
+      mediaRec.start();
+      haptic(14);
+      mic.classList.add('recording');
+      document.body.classList.add('recording');
+      return;
+    } catch (e) {}
+  }
+  // Fallback: browser Web Speech API
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { alert('Microphone access requires HTTPS or Tailscale Serve, or a browser supporting audio capture.'); return; }
+  speechRec = new SR();
+  speechRec.lang = 'en-US'; speechRec.interimResults = false;
+  speechRec.onresult = ev => {
+    const txt = ev.results?.[0]?.[0]?.transcript || '';
+    if (txt) {
+      const ta = $('#msg');
+      ta.value = (ta.value ? ta.value.trimEnd() + ' ' : '') + txt;
+      autoGrowInput();
+      if (autoSendVoice && !isBusy) send();
+    }
+  };
+  speechRec.onend = speechRec.onerror = () => {
+    speechRec = null; mic.classList.remove('recording'); document.body.classList.remove('recording');
+  };
+  mic.classList.add('recording'); document.body.classList.add('recording');
+  speechRec.start();
+}
+$('#mic-btn').onclick = toggleMic;
+
+/* Status, Sessions & Controls Sync */
 async function pollStatus() {
   try {
     const r = await fetch(API_PREFIX + '/api/status'); const d = await r.json();
     const b = d.basalt || {};
-    $('#basalt-pill').innerHTML = '<span class="dot"></span>' + esc(b.model || 'Basalt');
+    activeModel = d.active_model || b.model || activeModel;
+    activeThink = d.thinking_level || activeThink;
+    activeScope = d.active_scope || activeScope;
+    $('#basalt-pill').innerHTML = '<span class="dot"></span>' + esc(activeModel);
+    const tp = $('#think-pill');
+    tp.textContent = 'think:' + activeThink + (d.auto_approve ? ' · auto' : '');
+    tp.classList.toggle('auto-on', Boolean(d.auto_approve));
     const used = b.vram_used_mib != null ? (b.vram_used_mib / 1024).toFixed(1) : '?';
     const tot = b.vram_total_mib != null ? (b.vram_total_mib / 1024).toFixed(0) : '?';
     $('#vram-pill').textContent = `${used}/${tot}G`;
@@ -589,19 +1195,46 @@ async function pollStatus() {
     const n = d.pending_approvals || 0;
     const badge = $('#badge');
     badge.style.display = n ? 'inline' : 'none'; badge.textContent = n;
+    $$('#sheet-think .seg-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.think === activeThink));
+    $$('#sheet-scope .seg-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.scope === activeScope));
+    $('#sheet-auto').checked = Boolean(d.auto_approve);
   } catch(e) {}
 }
-setInterval(pollStatus, 3000); pollStatus();
+setInterval(pollStatus, 3500); pollStatus();
 
 async function loadSessions() {
   const r = await fetch(API_PREFIX + '/api/sessions'); const list = await r.json();
   const el = $('#sessions'); el.innerHTML = '';
   for (const s of list) {
-    const d = document.createElement('div');
-    d.className = 'session' + (s.id === currentSession ? ' active' : '');
-    d.textContent = s.title || s.id;
-    d.onclick = () => selectSession(s.id);
-    el.appendChild(d);
+    const row = document.createElement('div');
+    row.className = 'session' + (s.id === currentSession ? ' active' : '');
+    const title = document.createElement('span');
+    title.className = 'session-title';
+    title.textContent = s.title || s.id;
+    title.onclick = () => selectSession(s.id);
+    const ren = document.createElement('button');
+    ren.type = 'button'; ren.className = 'sess-act'; ren.title = 'Rename'; ren.textContent = '✎';
+    ren.onclick = async e => {
+      e.stopPropagation();
+      const next = prompt('Rename session:', s.title || '');
+      if (!next || !next.trim()) return;
+      await fetch(API_PREFIX + '/api/sessions/' + encodeURIComponent(s.id), {
+        method:'PATCH', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ title: next.trim() })
+      });
+      loadSessions();
+    };
+    const del = document.createElement('button');
+    del.type = 'button'; del.className = 'sess-act del'; del.title = 'Delete'; del.textContent = '×';
+    del.onclick = async e => {
+      e.stopPropagation();
+      if (!confirm('Delete "' + (s.title || s.id) + '"?')) return;
+      await fetch(API_PREFIX + '/api/sessions/' + encodeURIComponent(s.id), { method:'DELETE' });
+      if (currentSession === s.id) { currentSession = null; $('#chat-inner').innerHTML = ''; showEmpty(); }
+      loadSessions();
+    };
+    row.appendChild(title); row.appendChild(ren); row.appendChild(del);
+    el.appendChild(row);
   }
 }
 async function loadRsi() {
@@ -615,6 +1248,17 @@ $('#new-session').onclick = async () => {
   const r = await fetch(API_PREFIX + '/api/sessions', {method:'POST'}); const d = await r.json();
   currentSession = d.id; $('#chat-inner').innerHTML = ''; showEmpty(); toggleSidebar(false); await refresh();
 };
+
+function attachReasoningBox(msgDiv, labelText, fullReasoning) {
+  if (!fullReasoning || !fullReasoning.trim()) return;
+  const box = document.createElement('div');
+  box.className = 'reason-box';
+  box.innerHTML = `<button type="button" class="reason-toggle"><span class="r-dot"></span><span class="r-lbl">${esc(labelText)}</span><span class="r-chev">▸</span></button><div class="reason-body"></div>`;
+  box.querySelector('.reason-body').textContent = fullReasoning;
+  box.querySelector('.reason-toggle').onclick = () => box.classList.toggle('open');
+  msgDiv.insertBefore(box, msgDiv.querySelector('.body'));
+}
+
 async function selectSession(id) {
   currentSession = id; toggleSidebar(false); await refresh();
   const r = await fetch(API_PREFIX + '/api/sessions/' + id + '/messages'); const msgs = await r.json();
@@ -623,22 +1267,46 @@ async function selectSession(id) {
     if (m.role === 'system' || m.role === 'tool') continue;
     const body = (m.content || '').trim();
     const reasoning = (m.reasoning_content || '').trim();
+    const imgs = Array.isArray(m.images) ? m.images : [];
     if (m.role === 'assistant' && !body && !reasoning) continue;
-    addMessage(m.role, m.content || '', m.role === 'user', false);
+    const atts = imgs.map((url, idx) => ({ kind: 'image', name: 'image-' + (idx + 1), dataUrl: url }));
+    const div = addMessage(m.role, m.content || '', m.role === 'user', false, atts);
+    if (m.role === 'assistant' && reasoning) {
+      attachReasoningBox(div, `Thought (${reasoning.length} chars · tap to view)`, reasoning);
+    }
   }
   showEmpty();
   scrollChat(true);
 }
-function addMessage(role, content, isUser, animate) {
+
+function openImgModal(src) { $('#img-modal-src').src = src; $('#img-modal').classList.add('show'); }
+
+function addMessage(role, content, isUser, animate, attachments) {
   const inner = $('#chat-inner');
   inner.querySelector('.empty-hint')?.remove();
   const div = document.createElement('div');
   div.className = 'msg ' + (isUser ? 'user' : 'assistant') + (animate ? ' entering' : '');
   const meta = document.createElement('div'); meta.className = 'meta';
+  div.appendChild(meta);
+  if (attachments && attachments.length) {
+    const attBox = document.createElement('div'); attBox.className = 'msg-attachments';
+    for (const a of attachments) {
+      if (a.kind === 'image' && a.dataUrl) {
+        const img = document.createElement('img'); img.className = 'msg-att-img'; img.src = a.dataUrl; img.alt = a.name || 'image';
+        img.onclick = () => openImgModal(a.dataUrl);
+        attBox.appendChild(img);
+      } else {
+        const chip = document.createElement('span'); chip.className = 'msg-att-chip';
+        chip.textContent = '📎 ' + (a.name || 'file') + (a.sizeLabel ? ' · ' + a.sizeLabel : '');
+        attBox.appendChild(chip);
+      }
+    }
+    div.appendChild(attBox);
+  }
   const body = document.createElement('div'); body.className = 'body';
   if (isUser) body.textContent = content;
-  else body.innerHTML = renderMd(content);
-  div.appendChild(meta); div.appendChild(body);
+  else { body.innerHTML = renderMd(content); wireCodeCopies(body); }
+  div.appendChild(body);
   inner.appendChild(div);
   scrollChat(animate || isUser);
   if (animate) setTimeout(() => div.classList.remove('entering'), 600);
@@ -647,30 +1315,26 @@ function addMessage(role, content, isUser, animate) {
 function addTirPill(parent, ev) {
   const p = document.createElement('span'); p.className = 'tir-pill';
   const ms = ev.latency_ms != null ? ' ' + Number(ev.latency_ms).toFixed(0) + 'ms' : '';
-  p.textContent = '⚡ ' + (ev.tool || 'tool') + ms;
-  p.title = ev.summary || '';
+  p.textContent = '⚡ ' + (ev.tool || 'tool') + ms; p.title = ev.summary || '';
   parent.querySelector('.meta').appendChild(p);
 }
 function addBadge(parent, kind, text) {
   const b = document.createElement('span');
-  b.className = 'badge ' + (kind === 'rollback' ? 'rollback' : 'fold');
-  b.textContent = text;
+  b.className = 'badge ' + (kind === 'rollback' ? 'rollback' : 'fold'); b.textContent = text;
   parent.querySelector('.meta').appendChild(b);
 }
 function addApproval(ap) {
   const inner = $('#chat-inner');
   const card = document.createElement('div'); card.className = 'approval';
-  const title = document.createElement('strong');
-  title.textContent = 'Approval required · ' + (ap.risk || 'medium');
-  const desc = document.createElement('div');
-  desc.style.marginTop = '4px';
+  const title = document.createElement('strong'); title.textContent = 'Approval required · ' + (ap.risk || 'medium');
+  const desc = document.createElement('div'); desc.style.marginTop = '4px';
   desc.textContent = ap.summary || (ap.request && ap.request.kind) || 'effect';
   card.appendChild(title); card.appendChild(desc);
   const row = document.createElement('div'); row.className = 'row';
   const ok = document.createElement('button'); ok.className = 'approve'; ok.textContent = 'Approve';
   const no = document.createElement('button'); no.className = 'deny'; no.textContent = 'Deny';
   const decide = async (approve) => {
-    ok.disabled = no.disabled = true;
+    ok.disabled = no.disabled = true; haptic(12);
     const r = await fetch(API_PREFIX + '/api/approvals/' + ap.id + '/decide', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({approve})});
     const out = await r.json();
     card.textContent = (approve ? '✓ Approved: ' : '✗ Denied: ') + (out.output || out.status || '');
@@ -680,13 +1344,27 @@ function addApproval(ap) {
   row.appendChild(ok); row.appendChild(no); card.appendChild(row);
   inner.appendChild(card); scrollChat(true);
 }
-function addFeedback(parent, sessionId) {
+function addFeedback(parent, sessionId, rawReply, statsTxt) {
   const row = document.createElement('div'); row.className = 'feedback';
+  const cp = document.createElement('button'); cp.textContent = 'Copy';
+  cp.onclick = () => {
+    navigator.clipboard?.writeText(rawReply || '');
+    haptic(8); cp.textContent = 'Copied ✓';
+    setTimeout(() => { cp.textContent = 'Copy'; }, 1200);
+  };
+  const spk = document.createElement('button'); spk.className = 'speak-btn'; spk.textContent = '🔊'; spk.title = 'Speak reply';
+  spk.onclick = () => speakText(rawReply || '', spk);
   const up = document.createElement('button'); up.textContent = '👍';
   const down = document.createElement('button'); down.textContent = '👎';
-  up.onclick = () => { sendFeedback(sessionId, 'good'); up.style.borderColor = 'var(--green)'; };
-  down.onclick = () => { sendFeedback(sessionId, 'bad'); down.style.borderColor = 'var(--red)'; };
-  row.appendChild(up); row.appendChild(down); parent.appendChild(row);
+  up.onclick = () => { sendFeedback(sessionId, 'good'); up.style.borderColor = 'var(--green)'; haptic(8); };
+  down.onclick = () => { sendFeedback(sessionId, 'bad'); down.style.borderColor = 'var(--red)'; haptic(8); };
+  row.appendChild(cp); row.appendChild(spk); row.appendChild(up); row.appendChild(down);
+  if (statsTxt) {
+    const st = document.createElement('span'); st.className = 'meta-stats'; st.textContent = statsTxt;
+    row.appendChild(st);
+  }
+  parent.appendChild(row);
+  if (autoSpeak && rawReply) speakText(rawReply, spk);
 }
 async function sendFeedback(sessionId, fb) {
   if (!sessionId) return;
@@ -694,12 +1372,103 @@ async function sendFeedback(sessionId, fb) {
   loadRsi();
 }
 
+/* Attachments */
+let pendingAttachments = [];
+function fmtSize(n) {
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1048576).toFixed(1) + ' MB';
+}
+function readAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader(); r.onload = () => resolve(String(r.result || '')); r.onerror = () => reject(r.error); r.readAsDataURL(file);
+  });
+}
+async function compressImageIfLarge(file, dataUrl) {
+  if (file.size <= 1200000 || file.type === 'image/gif') return { dataUrl, mime: file.type || 'image/png' };
+  try {
+    const img = await new Promise((resolve, reject) => { const el = new Image(); el.onload = () => resolve(el); el.onerror = reject; el.src = dataUrl; });
+    const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    return { dataUrl: canvas.toDataURL('image/jpeg', 0.86), mime: 'image/jpeg' };
+  } catch (e) { return { dataUrl, mime: file.type || 'image/png' }; }
+}
+function renderAttachTray() {
+  const tray = $('#attach-tray'); tray.innerHTML = '';
+  tray.classList.toggle('show', pendingAttachments.length > 0);
+  pendingAttachments.forEach((a, idx) => {
+    const rm = () => { pendingAttachments.splice(idx, 1); renderAttachTray(); };
+    if (a.kind === 'image') {
+      const box = document.createElement('div'); box.className = 'att-thumb';
+      const img = document.createElement('img'); img.src = a.dataUrl; img.alt = a.name; img.onclick = () => openImgModal(a.dataUrl);
+      const x = document.createElement('button'); x.className = 'att-x'; x.type = 'button'; x.textContent = '×'; x.onclick = rm;
+      box.appendChild(img); box.appendChild(x); tray.appendChild(box);
+    } else {
+      const chip = document.createElement('div'); chip.className = 'att-file';
+      chip.innerHTML = `<span>📎</span><span class="att-name">${esc(a.name)}</span><span class="att-size">${esc(a.sizeLabel)}</span>`;
+      const x = document.createElement('button'); x.className = 'att-x'; x.type = 'button'; x.textContent = '×'; x.onclick = rm;
+      chip.appendChild(x); tray.appendChild(chip);
+    }
+  });
+}
+async function ingestFiles(fileList) {
+  for (const file of Array.from(fileList || [])) {
+    if (pendingAttachments.length >= 8) break;
+    if (file.size > 20 * 1024 * 1024) { alert(file.name + ' is larger than 20 MB.'); continue; }
+    try {
+      const rawUrl = await readAsDataUrl(file);
+      const isImg = (file.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
+      if (isImg) {
+        const { dataUrl, mime } = await compressImageIfLarge(file, rawUrl);
+        pendingAttachments.push({ kind: 'image', name: file.name || 'photo.jpg', mime, dataUrl, sizeLabel: fmtSize(file.size) });
+      } else {
+        pendingAttachments.push({ kind: 'file', name: file.name || 'file.bin', mime: file.type || 'application/octet-stream', dataUrl: rawUrl, sizeLabel: fmtSize(file.size) });
+      }
+    } catch (e) {}
+  }
+  renderAttachTray();
+}
+
+function setBusyUi(flag) {
+  isBusy = flag;
+  document.body.classList.toggle('busy', flag);
+  const btn = $('#send');
+  btn.classList.toggle('streaming', flag);
+  btn.textContent = flag ? '■' : '↑';
+  btn.title = flag ? 'Stop generation' : 'Send';
+}
+
+function autoGrowInput() {
+  const ta = $('#msg');
+  if (!ta) return;
+  ta.style.height = 'auto';
+  ta.style.height = Math.min(ta.scrollHeight, 132) + 'px';
+}
+
 async function send() {
-  const input = $('#msg'); const text = input.value.trim(); if (!text) return;
+  if (isBusy) {
+    if (activeAbort) { haptic(12); activeAbort.abort(); }
+    return;
+  }
+  const input = $('#msg'); const text = input.value.trim();
+  const atts = pendingAttachments.slice();
+  if (!text && atts.length === 0) return;
   input.value = '';
+  autoGrowInput();
+  pendingAttachments = [];
+  renderAttachTray();
+  stopVoicePlayback();
+  haptic(10);
   fireHairline('sweep', 500);
-  document.body.classList.add('busy');
-  addMessage('user', text, true, true);
+  activeAbort = new AbortController();
+  setBusyUi(true);
+  addMessage('user', text, true, true, atts);
+
+  const payloadImages = atts.filter(a => a.kind === 'image').map(a => a.dataUrl);
+  const payloadFiles = atts.filter(a => a.kind === 'file').map(a => ({ name: a.name, mime: a.mime, data: a.dataUrl }));
 
   const assistantDiv = addMessage('assistant', '', false, false);
   const body = assistantDiv.querySelector('.body');
@@ -707,7 +1476,8 @@ async function send() {
   body.innerHTML = '<span class="think-orb"></span><span class="think-whisper">thinking…</span>';
   scrollChat(true);
 
-  let rawText = '', rawReason = '';
+  const startedAt = performance.now();
+  let rawText = '', rawReason = '', hopCount = 0, reasonAttached = false, finalTrace = null;
   let revealedPos = 0, revealVel = 60, lastTs = performance.now(), lastLen = 0, raf = null;
   let streamDone = false, onDoneReveal = null;
 
@@ -723,10 +1493,19 @@ async function send() {
     if (w) w.textContent = tail;
   };
 
+  const foldReasoning = () => {
+    if (reasonAttached || !rawReason.trim()) return;
+    reasonAttached = true;
+    const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+    const hopTxt = hopCount > 0 ? ` · ${hopCount} TIR` : '';
+    attachReasoningBox(assistantDiv, `Thought ${sec}s${hopTxt} · tap to view`, rawReason);
+  };
+
   const paintFrame = (live, cooling) => {
     const slice = live ? rawText.slice(0, Math.min(rawText.length, Math.floor(revealedPos))) : rawText;
     if (!slice) return;
     body.innerHTML = renderMd(slice);
+    wireCodeCopies(body);
     decorateInkTip(body, cooling);
     scrollChat(false);
   };
@@ -748,22 +1527,20 @@ async function send() {
     if (streamDone && onDoneReveal) { const cb = onDoneReveal; onDoneReveal = null; cb(); }
   };
 
-  const scheduleInk = () => {
-    if (!raf) { lastTs = performance.now(); raf = requestAnimationFrame(stepInk); }
-  };
-
+  const scheduleInk = () => { if (!raf) { lastTs = performance.now(); raf = requestAnimationFrame(stepInk); } };
   const clearThinking = () => assistantDiv.classList.remove('thinking');
+
   const handleEvent = (ev) => {
     const kind = ev.event || ev.type;
     if (kind === 'content_delta') {
-      if (assistantDiv.classList.contains('thinking')) { clearThinking(); body.innerHTML = ''; }
+      if (assistantDiv.classList.contains('thinking')) { clearThinking(); foldReasoning(); body.innerHTML = ''; }
       rawText += ev.text || '';
       scheduleInk();
     } else if (kind === 'reasoning_delta') {
       rawReason += ev.text || '';
       if (!rawText) updateWhisper();
     } else if (kind === 'tir_hop') {
-      addTirPill(assistantDiv, ev);
+      hopCount++; addTirPill(assistantDiv, ev);
     } else if (kind === 'kv_rollback') {
       addBadge(assistantDiv, 'rollback', '↩ KV -' + (ev.tokens_reclaimed || 0) + 't');
     } else if (kind === 'kv_fold') {
@@ -773,14 +1550,13 @@ async function send() {
     } else if (kind === 'tool_executed' && ev.outcome) {
       addBadge(assistantDiv, 'fold', (ev.outcome.ok ? '✓ ' : '✗ ') + ev.tool);
     } else if (kind === 'error') {
-      clearThinking();
+      clearThinking(); foldReasoning();
       rawText += (rawText ? '\n\n' : '') + '> **Error:** ' + (ev.message || 'unknown');
       revealedPos = rawText.length; lastLen = rawText.length; paintFrame(false, false);
     } else if (kind === 'done') {
-      clearThinking();
+      clearThinking(); foldReasoning();
+      finalTrace = ev.trace || null;
       if (ev.trace && ev.trace.session_id) currentSession = ev.trace.session_id;
-      if (currentSession) addFeedback(assistantDiv, currentSession);
-      refresh(); pollStatus();
     }
   };
 
@@ -792,7 +1568,18 @@ async function send() {
   };
 
   try {
-    const res = await fetch(API_PREFIX + '/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id: currentSession, message: text})});
+    const res = await fetch(API_PREFIX + '/api/chat', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      signal: activeAbort.signal,
+      body: JSON.stringify({
+        session_id: currentSession,
+        message: text,
+        model: activeModel,
+        thinking_level: activeThink,
+        images: payloadImages,
+        files: payloadFiles
+      })
+    });
     if (!res.ok) {
       clearThinking();
       const t = await res.text().catch(() => '');
@@ -810,6 +1597,7 @@ async function send() {
     }
     if (buf.trim()) parseChunk(buf);
     streamDone = true;
+    foldReasoning();
     if (rawText) {
       if (revealedPos < rawText.length && rawText.length - revealedPos <= 160) {
         await new Promise(r => { onDoneReveal = r; scheduleInk(); });
@@ -817,32 +1605,82 @@ async function send() {
       if (raf) { cancelAnimationFrame(raf); raf = null; }
       revealedPos = rawText.length; lastLen = rawText.length;
       paintFrame(false, true);
+      const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+      const tokS = finalTrace && finalTrace.decode_tok_s ? `${Number(finalTrace.decode_tok_s).toFixed(0)} t/s · ` : '';
+      addFeedback(assistantDiv, currentSession, rawText, `${tokS}${sec}s`);
     } else {
       clearThinking();
       body.textContent = '(no response)';
     }
     fireHairline('done', 660);
+    refresh(); pollStatus();
   } catch (e) {
-    clearThinking();
-    body.textContent = '[Error] ' + (e && e.message ? e.message : 'request failed');
+    clearThinking(); foldReasoning();
+    if (e && e.name === 'AbortError') {
+      if (rawText) { revealedPos = rawText.length; paintFrame(false, false); }
+      else body.innerHTML = '<em style="color:var(--dim)">■ Stopped</em>';
+    } else {
+      body.textContent = '[Error] ' + (e && e.message ? e.message : 'request failed');
+    }
   } finally {
     if (raf) cancelAnimationFrame(raf);
-    document.body.classList.remove('busy');
+    activeAbort = null;
+    setBusyUi(false);
   }
 }
+
+$('#attach-btn').onclick = () => $('#file-picker').click();
+$('#file-picker').addEventListener('change', e => {
+  if (e.target.files && e.target.files.length) ingestFiles(e.target.files);
+  e.target.value = '';
+});
+$('#msg').addEventListener('paste', e => {
+  const items = e.clipboardData && e.clipboardData.files;
+  if (items && items.length) { e.preventDefault(); ingestFiles(items); }
+});
+let dragDepth = 0;
+window.addEventListener('dragenter', e => {
+  if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) { dragDepth++; $('#drop-veil').classList.add('show'); }
+});
+window.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (dragDepth === 0) $('#drop-veil').classList.remove('show'); });
+window.addEventListener('dragover', e => { e.preventDefault(); });
+window.addEventListener('drop', e => {
+  e.preventDefault(); dragDepth = 0; $('#drop-veil').classList.remove('show');
+  if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) ingestFiles(e.dataTransfer.files);
+});
 
 $('#send').onclick = send;
 $('#msg').addEventListener('input', e => {
   const el = e.target;
-  const pct = Math.max(6, Math.min(94, ((el.selectionStart || 0) / Math.max(22, (el.clientWidth || 300) / 8.5)) * 100));
+  autoGrowInput();
+  const pos = el.selectionStart || 0;
+  const lineStart = el.value.lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
+  const pct = Math.max(6, Math.min(94, ((pos - lineStart) / Math.max(22, (el.clientWidth || 300) / 8.5)) * 100));
   fireHairline('ripple', 440, pct.toFixed(1));
+  if (window.scrollY !== 0) window.scrollTo(0, 0);
 });
-$('#msg').addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+$('#msg').addEventListener('focus', () => { setTimeout(syncViewport, 60); setTimeout(syncViewport, 280); });
+$('#msg').addEventListener('blur', () => setTimeout(syncViewport, 80));
+$('#msg').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !IS_TOUCH) {
+    e.preventDefault();
+    send();
+  }
+});
 showEmpty();
 refresh();
 </script>
 </body>
 </html>"##;
+
+#[derive(Debug, Deserialize)]
+struct UploadedFile {
+    name: String,
+    #[serde(default)]
+    mime: String,
+    /// Base64-encoded bytes or a `data:<mime>;base64,...` data URL.
+    data: String,
+}
 
 #[derive(Debug, Deserialize)]
 struct ChatRequest {
@@ -852,6 +1690,10 @@ struct ChatRequest {
     model: Option<String>,
     #[serde(default)]
     thinking_level: Option<String>,
+    #[serde(default)]
+    images: Vec<String>,
+    #[serde(default)]
+    files: Vec<UploadedFile>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -876,8 +1718,264 @@ struct SessionCreated {
     id: String,
 }
 
+const PWA_ICON_PNG: &[u8] = include_bytes!("../../../desktop/icon.png");
+const PWA_ICON_SVG: &[u8] = include_bytes!("../../../desktop/icon.svg");
+
+const PWA_MANIFEST_JSON: &str = r##"{
+  "name": "Modesty",
+  "short_name": "Modesty",
+  "description": "Local Synthwave AI Agent Harness on Onyx-Linux",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#080612",
+  "theme_color": "#080612",
+  "icons": [
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}"##;
+
+const PWA_SW_JS: &str = r##"
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', (e) => {
+  const url = new URL(e.request.url);
+  if (e.request.method !== 'GET' || url.pathname.startsWith('/api/')) return;
+  e.respondWith(fetch(e.request));
+});
+"##;
+
 async fn root() -> Html<&'static str> {
     Html(WEB_UI_HTML)
+}
+
+async fn api_manifest() -> impl axum::response::IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/manifest+json; charset=utf-8")],
+        PWA_MANIFEST_JSON,
+    )
+}
+
+async fn api_icon_png() -> impl axum::response::IntoResponse {
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "image/png"),
+            (axum::http::header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        PWA_ICON_PNG,
+    )
+}
+
+async fn api_icon_svg() -> impl axum::response::IntoResponse {
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "image/svg+xml; charset=utf-8"),
+            (axum::http::header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        PWA_ICON_SVG,
+    )
+}
+
+async fn api_sw_js() -> impl axum::response::IntoResponse {
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (axum::http::header::CACHE_CONTROL, "no-cache"),
+        ],
+        PWA_SW_JS,
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct VoiceSttReq {
+    /// Base64-encoded audio or `data:audio/...;base64,...` data URL.
+    audio: String,
+    #[serde(default)]
+    mime: Option<String>,
+    #[serde(default)]
+    language: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct VoiceTtsReq {
+    text: String,
+    #[serde(default)]
+    voice: Option<String>,
+    #[serde(default)]
+    speed: Option<f32>,
+}
+
+fn build_multipart_audio(boundary: &str, filename: &str, mime: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(bytes.len() + 256);
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!(
+            "Content-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\
+             Content-Type: {mime}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+async fn api_voice_stt(Json(req): Json<VoiceSttReq>) -> Json<Value> {
+    let Some((mime_from_url, bytes)) = decode_upload_b64(&req.audio) else {
+        return Json(json!({ "ok": false, "error": "invalid audio base64" }));
+    };
+    if bytes.is_empty() {
+        return Json(json!({ "ok": false, "error": "empty audio recording" }));
+    }
+    let mime = req
+        .mime
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or(mime_from_url)
+        .unwrap_or_else(|| "audio/webm".to_string());
+    let ext = if mime.contains("mp4") || mime.contains("m4a") || mime.contains("aac") {
+        "m4a"
+    } else if mime.contains("wav") {
+        "wav"
+    } else if mime.contains("ogg") || mime.contains("opus") {
+        "ogg"
+    } else {
+        "webm"
+    };
+    let filename = format!("voice.{ext}");
+    let boundary = format!("----ModestyBoundary{}", &uuid::Uuid::new_v4().to_string()[..12]);
+    let multipart_body = build_multipart_audio(&boundary, &filename, &mime, &bytes);
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+
+    let mut targets: Vec<(&str, String)> = vec![(
+        "gpu-sidecar",
+        std::env::var("MODESTY_STT_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:8120/stt".to_string()),
+    )];
+    targets.push(("mac-mini", "http://100.67.167.64:8034/stt".to_string()));
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(18))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    let mut last_err = String::from("no STT backend reachable");
+    for (label, url) in targets {
+        let mut req_builder = client
+            .post(&url)
+            .header(reqwest::header::CONTENT_TYPE, &content_type)
+            .body(multipart_body.clone());
+        if let Some(lang) = req.language.as_deref().filter(|s| !s.is_empty()) {
+            req_builder = req_builder.query(&[("language", lang)]);
+        }
+        match req_builder.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(v) = resp.json::<Value>().await {
+                    let text = v
+                        .get("text")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    return Json(json!({
+                        "ok": true,
+                        "text": text,
+                        "backend": label,
+                        "language": v.get("language").and_then(|x| x.as_str()),
+                    }));
+                }
+            }
+            Ok(resp) => {
+                last_err = format!("{label} HTTP {}", resp.status());
+            }
+            Err(e) => {
+                last_err = format!("{label}: {e}");
+            }
+        }
+    }
+
+    Json(json!({ "ok": false, "error": last_err }))
+}
+
+fn strip_markdown_for_tts(raw: &str) -> String {
+    let mut out = String::new();
+    let mut in_fence = false;
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let cleaned = t
+            .trim_start_matches('#')
+            .trim_start_matches('>')
+            .trim_start_matches('-')
+            .trim_start_matches('*')
+            .replace("**", "")
+            .replace('`', "");
+        if !cleaned.trim().is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(cleaned.trim());
+        }
+        if out.len() > 1200 {
+            break;
+        }
+    }
+    out
+}
+
+async fn api_voice_tts(
+    Json(req): Json<VoiceTtsReq>,
+) -> Result<axum::response::Response, (StatusCode, String)> {
+    let spoken = strip_markdown_for_tts(&req.text);
+    if spoken.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "empty text".to_string()));
+    }
+    let payload = json!({
+        "text": spoken,
+        "input": spoken,
+        "voice": req.voice.unwrap_or_else(|| "af_heart".to_string()),
+        "speed": req.speed.unwrap_or(1.0).clamp(0.7, 1.4),
+        "apply_eq": true,
+    });
+    let targets = [
+        std::env::var("MODESTY_TTS_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:8120/tts".to_string()),
+        "http://100.67.167.64:8033/tts".to_string(),
+    ];
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    for url in targets {
+        if let Ok(resp) = client.post(&url).json(&payload).send().await {
+            if resp.status().is_success() {
+                if let Ok(wav) = resp.bytes().await {
+                    if !wav.is_empty() {
+                        return Ok(axum::response::Response::builder()
+                            .status(StatusCode::OK)
+                            .header(axum::http::header::CONTENT_TYPE, "audio/wav")
+                            .body(axum::body::Body::from(wav))
+                            .unwrap());
+                    }
+                }
+            }
+        }
+    }
+    Err((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "local TTS unavailable (use browser speech fallback)".to_string(),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1473,6 +2571,217 @@ async fn api_messages(
     Json(rt.sessions.get_messages(&id).await.unwrap_or_default())
 }
 
+fn sanitize_upload_name(raw: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("upload.bin")
+        .trim();
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(96)
+        .collect();
+    let trimmed = cleaned.trim_matches('.');
+    if trimmed.is_empty() {
+        "upload.bin".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn format_bytes_human(n: usize) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else if n < 1024 * 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else {
+        format!("{:.2} MB", n as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn decode_upload_b64(raw: &str) -> Option<(Option<String>, Vec<u8>)> {
+    use base64::Engine;
+    let trimmed = raw.trim();
+    let (mime_from_url, payload) = if let Some(rest) = trimmed.strip_prefix("data:") {
+        let (meta, b64) = rest.split_once(',')?;
+        let mime = meta.split(';').next().unwrap_or("").trim().to_string();
+        (if mime.is_empty() { None } else { Some(mime) }, b64.trim())
+    } else {
+        (None, trimmed)
+    };
+    let clean: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(clean).ok()?;
+    Some((mime_from_url, bytes))
+}
+
+fn is_inline_text_file(name: &str, mime: &str, bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > 24 * 1024 {
+        return false;
+    }
+    if bytes.contains(&0) {
+        return false;
+    }
+    let m = mime.to_ascii_lowercase();
+    if m.starts_with("text/")
+        || m.contains("json")
+        || m.contains("xml")
+        || m.contains("yaml")
+        || m.contains("toml")
+        || m.contains("javascript")
+        || m.contains("typescript")
+        || m.contains("csv")
+        || m.contains("svg")
+    {
+        return std::str::from_utf8(bytes).is_ok();
+    }
+    let ext = name
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let text_ext = matches!(
+        ext.as_str(),
+        "txt"
+            | "md"
+            | "markdown"
+            | "json"
+            | "jsonl"
+            | "csv"
+            | "tsv"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "ini"
+            | "cfg"
+            | "conf"
+            | "log"
+            | "rs"
+            | "py"
+            | "js"
+            | "mjs"
+            | "cjs"
+            | "ts"
+            | "tsx"
+            | "jsx"
+            | "html"
+            | "htm"
+            | "css"
+            | "scss"
+            | "sql"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "c"
+            | "h"
+            | "cpp"
+            | "hpp"
+            | "go"
+            | "java"
+            | "kt"
+            | "rb"
+            | "php"
+            | "xml"
+            | "svg"
+            | "env"
+            | "beancount"
+            | "ledger"
+    );
+    text_ext && std::str::from_utf8(bytes).is_ok()
+}
+
+/// Persist uploaded images/files safely into `<data_dir>/uploads/` and return
+/// `(vision_image_data_urls, prompt_notes)`.
+fn persist_uploaded_attachments(
+    data_dir: &std::path::Path,
+    images: &[String],
+    files: &[UploadedFile],
+) -> (Vec<String>, Vec<String>) {
+    use base64::Engine;
+    let uploads_dir = data_dir.join("uploads");
+    let _ = std::fs::create_dir_all(&uploads_dir);
+    let stamp = chrono::Utc::now().format("%Y%m%d").to_string();
+
+    let mut vision_images: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+
+    for (idx, raw_url) in images.iter().enumerate() {
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        vision_images.push(trimmed.to_string());
+        if let Some((mime_opt, bytes)) = decode_upload_b64(trimmed) {
+            let ext = match mime_opt.as_deref().unwrap_or("image/png") {
+                "image/jpeg" | "image/jpg" => "jpg",
+                "image/webp" => "webp",
+                "image/gif" => "gif",
+                _ => "png",
+            };
+            let short = &uuid::Uuid::new_v4().to_string()[..8];
+            let fname = format!("{stamp}-{short}-image-{}.{ext}", idx + 1);
+            let path = uploads_dir.join(&fname);
+            if std::fs::write(&path, &bytes).is_ok() {
+                notes.push(format!(
+                    "[Attached image #{} ({}, saved at {})]",
+                    idx + 1,
+                    format_bytes_human(bytes.len()),
+                    path.display()
+                ));
+            }
+        }
+    }
+
+    for f in files {
+        let safe_name = sanitize_upload_name(&f.name);
+        let Some((mime_from_url, bytes)) = decode_upload_b64(&f.data) else {
+            notes.push(format!("[Attachment '{safe_name}' could not be decoded]"));
+            continue;
+        };
+        let mime = if !f.mime.trim().is_empty() {
+            f.mime.trim().to_string()
+        } else {
+            mime_from_url.unwrap_or_else(|| "application/octet-stream".to_string())
+        };
+        let short = &uuid::Uuid::new_v4().to_string()[..8];
+        let dest = uploads_dir.join(format!("{stamp}-{short}-{safe_name}"));
+        let saved_ok = std::fs::write(&dest, &bytes).is_ok();
+        let path_str = if saved_ok {
+            dest.display().to_string()
+        } else {
+            "(unsaved)".to_string()
+        };
+
+        if mime.to_ascii_lowercase().starts_with("image/") {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            vision_images.push(format!("data:{mime};base64,{b64}"));
+            notes.push(format!(
+                "[Attached image: {safe_name} ({}, saved at {path_str})]",
+                format_bytes_human(bytes.len())
+            ));
+        } else if is_inline_text_file(&safe_name, &mime, &bytes) {
+            let text = String::from_utf8_lossy(&bytes);
+            notes.push(format!(
+                "[Attached file: {safe_name} ({}, saved at {path_str})]\n```\n{text}\n```",
+                format_bytes_human(bytes.len())
+            ));
+        } else {
+            notes.push(format!(
+                "[Attached file: {safe_name} ({mime}, {}, saved at {path_str}) — inspect with read_file, anydoc-mcp, or python_calc]",
+                format_bytes_human(bytes.len())
+            ));
+        }
+    }
+
+    (vision_images, notes)
+}
+
 async fn api_chat(
     State(rt): State<Arc<ModestyRuntime>>,
     Json(body): Json<ChatRequest>,
@@ -1487,11 +2796,32 @@ async fn api_chat(
         Some(id) if !id.is_empty() => id,
         _ => rt.create_session().await,
     };
+
+    let data_dir = ModestyConfig::expand_path(&rt.config.data_dir);
+    let (vision_images, attach_notes) =
+        persist_uploaded_attachments(&data_dir, &body.images, &body.files);
+
+    let mut full_msg = body.message.trim().to_string();
+    if full_msg.is_empty() && (!vision_images.is_empty() || !attach_notes.is_empty()) {
+        full_msg = "Please inspect the attached image(s)/file(s).".to_string();
+    }
+    if !attach_notes.is_empty() {
+        full_msg.push_str("\n\n");
+        full_msg.push_str(&attach_notes.join("\n\n"));
+    }
+    let images_opt = if vision_images.is_empty() {
+        None
+    } else {
+        Some(vision_images)
+    };
+
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
     let rt_clone = rt.clone();
-    let msg = body.message.clone();
     tokio::spawn(async move {
-        if let Err(e) = rt_clone.run_turn(&sid, &msg, tx.clone()).await {
+        if let Err(e) = rt_clone
+            .run_turn_with_images(&sid, &full_msg, images_opt, tx.clone())
+            .await
+        {
             let _ = tx.send(StreamEvent::Error {
                 message: e.to_string(),
             });
@@ -3218,8 +4548,15 @@ async fn api_static_module(Path(file): Path<String>) -> impl IntoResponse {
 pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
     Router::new()
         .route("/", get(root))
+        .route("/manifest.webmanifest", get(api_manifest))
+        .route("/icon-512.png", get(api_icon_png))
+        .route("/apple-touch-icon.png", get(api_icon_png))
+        .route("/icon.svg", get(api_icon_svg))
+        .route("/sw.js", get(api_sw_js))
         .route("/modules/:file", get(api_static_module))
         .route("/api/health", get(api_health))
+        .route("/api/voice/stt", post(api_voice_stt))
+        .route("/api/voice/tts", post(api_voice_tts))
         .route("/api/personas", get(api_personas))
         .route("/api/models", get(api_models))
         .route("/api/model", post(api_set_model))
@@ -3271,6 +4608,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/gateways/discord", post(api_configure_discord))
         .route("/api/gateways/sms", post(api_configure_sms))
         .route("/api/sms/twilio", post(api_sms_twilio))
+        .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
         .with_state(runtime)
 }
 
@@ -4299,5 +5637,47 @@ mod tests {
 
         server.abort();
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn persist_uploaded_attachments_handles_images_text_and_binary() {
+        use base64::Engine;
+        let tmp = std::env::temp_dir().join(format!("modesty-upload-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let png_b64 = base64::engine::general_purpose::STANDARD.encode([0x89u8, b'P', b'N', b'G']);
+        let img_url = format!("data:image/png;base64,{png_b64}");
+        let txt_b64 = base64::engine::general_purpose::STANDARD.encode(b"hello synthwave\n");
+        let bin_b64 = base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02, 0xFF]);
+
+        let files = vec![
+            UploadedFile {
+                name: "../../evil/notes.md".into(),
+                mime: "text/markdown".into(),
+                data: format!("data:text/markdown;base64,{txt_b64}"),
+            },
+            UploadedFile {
+                name: "report.pdf".into(),
+                mime: "application/pdf".into(),
+                data: bin_b64,
+            },
+        ];
+
+        let (imgs, notes) = persist_uploaded_attachments(&tmp, &[img_url.clone()], &files);
+        assert_eq!(imgs.len(), 1);
+        assert_eq!(imgs[0], img_url);
+        assert_eq!(notes.len(), 3);
+        assert!(notes[0].contains("[Attached image #1"));
+        assert!(notes[1].contains("[Attached file: notes.md"));
+        assert!(notes[1].contains("hello synthwave"));
+        assert!(!notes[1].contains(".."));
+        assert!(notes[2].contains("[Attached file: report.pdf (application/pdf"));
+
+        let saved: Vec<_> = std::fs::read_dir(tmp.join("uploads"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(saved.len(), 3);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -31,13 +31,16 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Wrap},
     Frame, Terminal,
 };
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 
 use modesty_core::{
-    BasaltStatus, ModestyConfig, ModestyRuntime, ModelInfo, SessionSummary, StreamEvent,
-    ThinkingLevel,
+    BasaltStatus, ModestyConfig, ModestyRuntime, ModelInfo, MorningDeskSnapshot, ScopeDefinition,
+    SentinelCase, SessionSummary, SpeculateEvent, SpeculateLaneResult, StreamEvent, ThinkingLevel,
 };
-use modesty_effects::PendingApproval;
+use modesty_effects::{AuditVerifyReport, PendingApproval};
 use modesty_rsi::RsiStore;
 
 // ---------------------------------------------------------------------------
@@ -383,6 +386,13 @@ const BANNER_ART: [&str; 6] = [
 const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/model", "Open model picker or switch (/model <id>)"),
     ("/think", "Set thinking level (off|low|medium|high|max)"),
+    ("/scope", "Switch security compartment scope (or Ctrl+G)"),
+    ("/speculate", "Run K=4 speculative Ghost Race (/speculate <prompt>)"),
+    ("/sentinels", "Open Sentinel Pulse drawer (or Ctrl+E)"),
+    ("/morning", "Open Morning Desk dream & triage brief (or Ctrl+D)"),
+    ("/melange", "Toggle Melange Recording ribbon (or Ctrl+R)"),
+    ("/verify", "Verify SHA-256 audit log chain integrity"),
+    ("/audit", "Verify SHA-256 chain & show recent audit entries"),
     ("/sessions", "Open session switcher modal"),
     ("/theme", "Switch theme (synthwave|twilight|fireside|matcha|obsidian)"),
     ("/motion", "Toggle liquid-ink & reactive hairline motion"),
@@ -392,12 +402,18 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/rsi", "Show Active RSI telemetry scorecard"),
     ("/good", "Mark last turn as good for RSI"),
     ("/bad", "Mark last turn as needs improvement for RSI"),
-    ("/audit", "Show recent append-only audit entries"),
     ("/plugins", "List active MCP plugin tools"),
     ("/clear", "Clear screen messages in current view"),
     ("/help", "Show all keyboard shortcuts & commands"),
     ("/quit", "Exit Modesty TUI"),
 ];
+
+const MELANGE_OFFLINE_REASON: &str =
+    "Melange (:8798) offline — start python3 -m living_replay.service.melange_service";
+const SEAL_BROKEN_BANNER: &str =
+    "This recording does not check out. A step is missing or was changed after the fact. You can watch it, but do not trust it.";
+const SENTINEL_SAFETY_FOOTER: &str =
+    "Sentinels never edit files or restart services without your Approve key.";
 
 // ---------------------------------------------------------------------------
 // State & Modals
@@ -432,6 +448,200 @@ struct Message {
     last_delta_at: Option<Instant>,
 }
 
+#[derive(Debug, Clone)]
+struct GhostLaneState {
+    lane: usize,
+    short_label: String,
+    status: String,
+    verified_pass: bool,
+    tir_hops: usize,
+    tir_errors: usize,
+    decode_tok_s: f64,
+    elapsed_ms: u64,
+    reason: String,
+}
+
+#[derive(Debug, Clone)]
+struct GhostRaceState {
+    active: bool,
+    prompt_preview: String,
+    lanes: Vec<GhostLaneState>,
+    winner_lane: Option<usize>,
+    elapsed_ms: Option<u64>,
+}
+
+impl GhostRaceState {
+    fn new_running(prompt: &str) -> Self {
+        let preview: String = prompt.trim().chars().take(48).collect();
+        let lanes = ["A", "B", "C", "D"]
+            .iter()
+            .enumerate()
+            .map(|(i, s)| GhostLaneState {
+                lane: i,
+                short_label: (*s).to_string(),
+                status: "running".to_string(),
+                verified_pass: false,
+                tir_hops: 0,
+                tir_errors: 0,
+                decode_tok_s: 0.0,
+                elapsed_ms: 0,
+                reason: String::new(),
+            })
+            .collect();
+        Self {
+            active: true,
+            prompt_preview: preview,
+            lanes,
+            winner_lane: None,
+            elapsed_ms: None,
+        }
+    }
+
+    fn lane_short_name(lane: usize, label: &str) -> String {
+        if let Some(ch) = label.strip_prefix("Ghost ").and_then(|s| s.chars().next()) {
+            ch.to_string()
+        } else {
+            match lane {
+                0 => "A".to_string(),
+                1 => "B".to_string(),
+                2 => "C".to_string(),
+                3 => "D".to_string(),
+                n => format!("{}", n + 1),
+            }
+        }
+    }
+
+    fn ensure_lane_mut(&mut self, lane: usize, label: &str) -> &mut GhostLaneState {
+        if let Some(idx) = self.lanes.iter().position(|l| l.lane == lane) {
+            return &mut self.lanes[idx];
+        }
+        self.lanes.push(GhostLaneState {
+            lane,
+            short_label: Self::lane_short_name(lane, label),
+            status: "running".to_string(),
+            verified_pass: false,
+            tir_hops: 0,
+            tir_errors: 0,
+            decode_tok_s: 0.0,
+            elapsed_ms: 0,
+            reason: String::new(),
+        });
+        self.lanes.sort_by_key(|l| l.lane);
+        let idx = self.lanes.iter().position(|l| l.lane == lane).unwrap();
+        &mut self.lanes[idx]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MelangePromptMode {
+    TryDifferently,
+    Note,
+}
+
+#[derive(Debug, Clone)]
+struct MelangeState {
+    open: bool,
+    focused: bool,
+    online: bool,
+    offline_reason: String,
+    store_id: Option<String>,
+    raw_branch: String,
+    branch_label: String,
+    step: usize,
+    total_steps: usize,
+    fork_step: Option<usize>,
+    playing: bool,
+    seal_checked: Option<bool>,
+    fidelity_label: String,
+    note_steps: Vec<usize>,
+    prompt_mode: Option<MelangePromptMode>,
+    prompt_input: String,
+}
+
+impl Default for MelangeState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            focused: false,
+            online: false,
+            offline_reason: MELANGE_OFFLINE_REASON.to_string(),
+            store_id: None,
+            raw_branch: "main".to_string(),
+            branch_label: "Original".to_string(),
+            step: 0,
+            total_steps: 0,
+            fork_step: None,
+            playing: false,
+            seal_checked: None,
+            fidelity_label: "full recording".to_string(),
+            note_steps: Vec::new(),
+            prompt_mode: None,
+            prompt_input: String::new(),
+        }
+    }
+}
+
+impl MelangeState {
+    fn render_scrubber(&self, width: usize) -> String {
+        let w = width.clamp(8, 28);
+        if !self.online {
+            return "─".repeat(w);
+        }
+        if self.total_steps == 0 {
+            return "─".repeat(w);
+        }
+        let max_idx = w.saturating_sub(1);
+        let cur_pos = if self.total_steps <= 1 {
+            max_idx
+        } else {
+            ((self.step.saturating_sub(1)) * max_idx) / (self.total_steps - 1)
+        }
+        .min(max_idx);
+        let fork_pos = self.fork_step.map(|fs| {
+            if self.total_steps <= 1 {
+                0
+            } else {
+                ((fs.saturating_sub(1)) * max_idx) / (self.total_steps - 1)
+            }
+            .min(max_idx)
+        });
+        let note_positions: Vec<usize> = self
+            .note_steps
+            .iter()
+            .map(|&ns| {
+                if self.total_steps <= 1 {
+                    0
+                } else {
+                    ((ns.saturating_sub(1)) * max_idx) / (self.total_steps - 1)
+                }
+                .min(max_idx)
+            })
+            .collect();
+
+        let mut out = String::with_capacity(w * 3);
+        for i in 0..w {
+            if i == cur_pos {
+                out.push('●');
+            } else if fork_pos == Some(i) {
+                out.push('╏');
+            } else if note_positions.contains(&i) {
+                out.push('·');
+            } else if let Some(fp) = fork_pos {
+                if i < fp {
+                    out.push('━');
+                } else {
+                    out.push('─');
+                }
+            } else if i < cur_pos {
+                out.push('━');
+            } else {
+                out.push('─');
+            }
+        }
+        out
+    }
+}
+
 enum ActiveModal {
     ModelPicker {
         models: Vec<ModelInfo>,
@@ -440,6 +650,18 @@ enum ActiveModal {
     SessionPicker {
         sessions: Vec<SessionSummary>,
         selected: usize,
+    },
+    ScopePicker {
+        scopes: Vec<ScopeDefinition>,
+        selected: usize,
+    },
+    SentinelDrawer {
+        cases: Vec<SentinelCase>,
+        selected: usize,
+    },
+    MorningDesk {
+        snapshot: MorningDeskSnapshot,
+        scroll: usize,
     },
 }
 
@@ -459,6 +681,12 @@ struct AppState {
     theme: TuiTheme,
     active_model: String,
     thinking_level: ThinkingLevel,
+    active_scope: Option<ScopeDefinition>,
+    audit_report: Option<AuditVerifyReport>,
+    open_sentinels: Vec<SentinelCase>,
+    speculate_mode: bool,
+    ghost_race: Option<GhostRaceState>,
+    melange: MelangeState,
     pending: Option<PendingApproval>,
     modal: Option<ActiveModal>,
     basalt: Option<BasaltStatus>,
@@ -502,6 +730,12 @@ impl Default for AppState {
             theme: TuiTheme::Synthwave,
             active_model: "inkling2-mini".to_string(),
             thinking_level: ThinkingLevel::High,
+            active_scope: None,
+            audit_report: None,
+            open_sentinels: Vec::new(),
+            speculate_mode: false,
+            ghost_race: None,
+            melange: MelangeState::default(),
             pending: None,
             modal: None,
             basalt: None,
@@ -861,9 +1095,161 @@ impl AppState {
         }
     }
 
+    fn apply_speculate_event(&mut self, ev: &SpeculateEvent) {
+        match ev {
+            SpeculateEvent::LaneStart { lane, label, .. } => {
+                let race = self
+                    .ghost_race
+                    .get_or_insert_with(|| GhostRaceState::new_running(""));
+                race.active = true;
+                let entry = race.ensure_lane_mut(*lane, label);
+                entry.status = "running".to_string();
+                entry.short_label = GhostRaceState::lane_short_name(*lane, label);
+            }
+            SpeculateEvent::LaneUpdate {
+                lane,
+                label,
+                status,
+                delta_preview,
+                tir_hops,
+                tir_errors,
+                decode_tok_s,
+                verified_pass,
+            } => {
+                let race = self
+                    .ghost_race
+                    .get_or_insert_with(|| GhostRaceState::new_running(""));
+                let entry = race.ensure_lane_mut(*lane, label);
+                entry.status = status.clone();
+                entry.verified_pass = *verified_pass;
+                entry.tir_hops = *tir_hops;
+                entry.tir_errors = *tir_errors;
+                if *decode_tok_s > 0.0 {
+                    entry.decode_tok_s = *decode_tok_s;
+                }
+                if !delta_preview.trim().is_empty() {
+                    entry.reason = delta_preview.clone();
+                }
+            }
+            SpeculateEvent::SpeculateDone {
+                winner_lane,
+                winner,
+                lanes,
+                elapsed_ms,
+            } => {
+                let race = self
+                    .ghost_race
+                    .get_or_insert_with(|| GhostRaceState::new_running(""));
+                race.active = false;
+                race.winner_lane = Some(*winner_lane);
+                race.elapsed_ms = Some(*elapsed_ms);
+                race.lanes = lanes
+                    .iter()
+                    .map(|l: &SpeculateLaneResult| GhostLaneState {
+                        lane: l.lane,
+                        short_label: GhostRaceState::lane_short_name(l.lane, &l.label),
+                        status: l.status.clone(),
+                        verified_pass: l.verified_pass,
+                        tir_hops: l.tir_hops,
+                        tir_errors: l.tir_errors,
+                        decode_tok_s: l.decode_tok_s,
+                        elapsed_ms: l.elapsed_ms,
+                        reason: l.reason.clone(),
+                    })
+                    .collect();
+                race.lanes.sort_by_key(|l| l.lane);
+
+                self.live_status = None;
+                self.turn_started = None;
+                self.active_turn = None;
+                self.done_flash_at = Some(Instant::now());
+                if winner.decode_tok_s > 0.0 {
+                    self.last_tok_s = winner.decode_tok_s;
+                }
+
+                // Promote the winning branch cleanly into the transcript.
+                if !winner.content.trim().is_empty() || !winner.reasoning.trim().is_empty() {
+                    let revealed = winner.content.chars().count();
+                    let mut parts = vec![format!("★ {} won", winner.label)];
+                    if !winner.reason.is_empty() {
+                        parts.push(winner.reason.clone());
+                    }
+                    if winner.decode_tok_s > 0.0 {
+                        parts.push(format!("{:.0} tok/s", winner.decode_tok_s));
+                    }
+                    parts.push(format!("{:.1}s", *elapsed_ms as f64 / 1000.0));
+                    self.messages.push(Message {
+                        role: Some(Role::Assistant),
+                        text: winner.content.clone(),
+                        thinking: if winner.reasoning.trim().is_empty() {
+                            None
+                        } else {
+                            Some(winner.reasoning.clone())
+                        },
+                        footer: Some(parts.join(" · ")),
+                        revealed_chars: revealed,
+                        revealed_pos: revealed as f32,
+                        last_delta_at: Some(Instant::now()),
+                        ..Default::default()
+                    });
+                } else {
+                    self.push_system(format!(
+                        "⚠ Speculative K=4 completed without content ({}: {})",
+                        winner.label, winner.reason
+                    ));
+                }
+            }
+        }
+    }
+
+    fn upsert_sentinel_case(&mut self, case: SentinelCase) {
+        if case.status.eq_ignore_ascii_case("open") {
+            if let Some(existing) = self.open_sentinels.iter_mut().find(|c| c.id == case.id) {
+                *existing = case;
+            } else {
+                self.open_sentinels.insert(0, case);
+            }
+        } else {
+            self.open_sentinels.retain(|c| c.id != case.id);
+        }
+        if let Some(ActiveModal::SentinelDrawer { cases, selected }) = &mut self.modal {
+            *cases = self.open_sentinels.clone();
+            if cases.is_empty() {
+                *selected = 0;
+            } else if *selected >= cases.len() {
+                *selected = cases.len() - 1;
+            }
+        }
+    }
+
+    /// Returns `(code_alert, ledger_alert, fleet_alert)` for the 3 compact Sentinel dots.
+    fn sentinel_domain_alerts(&self) -> (bool, bool, bool) {
+        let mut code = false;
+        let mut ledger = false;
+        let mut fleet = false;
+        for c in &self.open_sentinels {
+            let src = c.source.to_ascii_lowercase();
+            if src.contains("ledger") || src.contains("beancount") || src.contains("accounting") {
+                ledger = true;
+            } else if src.contains("fleet")
+                || src.contains("systemd")
+                || src.contains("tailscale")
+                || src.contains("service")
+            {
+                fleet = true;
+            } else {
+                code = true;
+            }
+        }
+        (code, ledger, fleet)
+    }
+
     fn cancel_active_turn(&mut self) {
         if let Some(h) = self.active_turn.take() {
             h.abort();
+        }
+        if let Some(race) = &mut self.ghost_race {
+            race.active = false;
         }
         if self.live_status.is_some() {
             self.live_status = None;
@@ -889,6 +1275,7 @@ async fn load_session_into_state(
     session_id: &str,
 ) {
     state.session_id = Some(session_id.to_string());
+    state.active_scope = runtime.resolve_scope(Some(session_id)).await;
     state.messages.clear();
     state.scroll = 0;
     if let Ok(msgs) = runtime.sessions.get_messages(session_id).await {
@@ -931,6 +1318,456 @@ async fn persist_model_thinking(runtime: &Arc<ModestyRuntime>) {
 }
 
 // ---------------------------------------------------------------------------
+// Melange Localhost HTTP/1.1 Client (:8798, zero extra crate dependencies)
+// ---------------------------------------------------------------------------
+
+fn melange_host_port() -> (String, u16) {
+    let raw = std::env::var("MODESTY_MELANGE_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:8798".to_string());
+    let stripped = raw
+        .strip_prefix("http://")
+        .or_else(|| raw.strip_prefix("https://"))
+        .unwrap_or(&raw);
+    let authority = stripped.split('/').next().unwrap_or("127.0.0.1:8798");
+    if let Some((h, p)) = authority.rsplit_once(':') {
+        if let Ok(port) = p.parse::<u16>() {
+            return (h.to_string(), port);
+        }
+    }
+    (authority.to_string(), 8798)
+}
+
+fn decode_chunked_body(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let Some(rel_crlf) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size_line = String::from_utf8_lossy(&raw[pos..pos + rel_crlf]);
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(chunk_len) = usize::from_str_radix(size_hex, 16) else {
+            break;
+        };
+        pos += rel_crlf + 2;
+        if chunk_len == 0 || pos + chunk_len > raw.len() {
+            break;
+        }
+        out.extend_from_slice(&raw[pos..pos + chunk_len]);
+        pos += chunk_len;
+        if raw.get(pos..pos + 2) == Some(b"\r\n") {
+            pos += 2;
+        }
+    }
+    out
+}
+
+fn parse_http_response(raw: &[u8]) -> Option<(u16, String)> {
+    let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let header_text = String::from_utf8_lossy(&raw[..header_end]);
+    let mut lines = header_text.lines();
+    let status_line = lines.next()?;
+    let status: u16 = status_line.split_whitespace().nth(1)?.parse().ok()?;
+    let mut is_chunked = false;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+            {
+                is_chunked = true;
+            }
+        }
+    }
+    let body_raw = &raw[header_end + 4..];
+    let body_bytes = if is_chunked {
+        decode_chunked_body(body_raw)
+    } else {
+        body_raw.to_vec()
+    };
+    Some((status, String::from_utf8_lossy(&body_bytes).into_owned()))
+}
+
+async fn melange_http_request(
+    method: &str,
+    path: &str,
+    json_body: Option<&Value>,
+) -> Result<(u16, Value), String> {
+    let (host, port) = melange_host_port();
+    let addr = format!("{host}:{port}");
+    let mut stream = tokio::time::timeout(Duration::from_millis(650), TcpStream::connect(&addr))
+        .await
+        .map_err(|_| MELANGE_OFFLINE_REASON.to_string())?
+        .map_err(|_| MELANGE_OFFLINE_REASON.to_string())?;
+
+    let payload = json_body.map(|v| v.to_string()).unwrap_or_default();
+    let req = if json_body.is_some() {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        )
+    } else {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+        )
+    };
+
+    tokio::time::timeout(Duration::from_millis(650), stream.write_all(req.as_bytes()))
+        .await
+        .map_err(|_| MELANGE_OFFLINE_REASON.to_string())?
+        .map_err(|_| MELANGE_OFFLINE_REASON.to_string())?;
+
+    let mut buf = Vec::with_capacity(4096);
+    tokio::time::timeout(Duration::from_millis(1200), stream.read_to_end(&mut buf))
+        .await
+        .map_err(|_| "Melange (:8798) timed out waiting for response".to_string())?
+        .map_err(|_| MELANGE_OFFLINE_REASON.to_string())?;
+
+    let (status, body_str) =
+        parse_http_response(&buf).ok_or_else(|| "Malformed HTTP response from Melange".to_string())?;
+    let val = serde_json::from_str::<Value>(&body_str)
+        .unwrap_or_else(|_| serde_json::json!({ "raw": body_str }));
+    Ok((status, val))
+}
+
+fn fidelity_plain_label(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "native" | "full" | "full recording" => "full recording".to_string(),
+        "structure" | "outline" | "outline recording" => "outline recording".to_string(),
+        "screen-only" | "screen_only" | "video" | "video-only" | "video-only recording" => {
+            "video-only recording".to_string()
+        }
+        other if !other.is_empty() => other.to_string(),
+        _ => "full recording".to_string(),
+    }
+}
+
+async fn melange_refresh_state(state: &mut AppState) {
+    let Ok((status, stores)) = melange_http_request("GET", "/api/stores", None).await else {
+        state.melange.online = false;
+        state.melange.playing = false;
+        state.melange.offline_reason = MELANGE_OFFLINE_REASON.to_string();
+        return;
+    };
+    if !(200..300).contains(&status) {
+        state.melange.online = false;
+        state.melange.playing = false;
+        state.melange.offline_reason = format!("Melange (:8798) returned HTTP {status}");
+        return;
+    }
+
+    state.melange.online = true;
+    let arr = stores.as_array().cloned().unwrap_or_default();
+    let chosen = state
+        .melange
+        .store_id
+        .as_deref()
+        .and_then(|sid| arr.iter().find(|it| it["id"].as_str() == Some(sid)))
+        .or_else(|| arr.first());
+
+    let Some(st) = chosen else {
+        state.melange.store_id = None;
+        state.melange.step = 0;
+        state.melange.total_steps = 0;
+        state.melange.seal_checked = None;
+        state.melange.branch_label = "Original".to_string();
+        return;
+    };
+
+    let sid = st["id"].as_str().unwrap_or("").to_string();
+    let branch = st["branches"]
+        .as_array()
+        .and_then(|bs| bs.first())
+        .and_then(|b| b["name"].as_str())
+        .unwrap_or("main")
+        .to_string();
+    state.melange.store_id = Some(sid.clone());
+    state.melange.raw_branch = branch.clone();
+    state.melange.branch_label = if branch == "main" || branch == "original" {
+        "Original".to_string()
+    } else {
+        format!("What-if: {branch}")
+    };
+
+    if let Ok((d_status, detail)) =
+        melange_http_request("GET", &format!("/api/store/{sid}/branch/{branch}"), None).await
+    {
+        if (200..300).contains(&d_status) {
+            let total = detail
+                .get("steps")
+                .or_else(|| detail.get("step_count"))
+                .or_else(|| detail.get("length"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            state.melange.total_steps = total;
+            if total == 0 {
+                state.melange.step = 0;
+            } else if state.melange.step == 0 || state.melange.step > total {
+                state.melange.step = total;
+            }
+            if let Some(fid) = detail.get("fidelity").and_then(|v| v.as_str()) {
+                state.melange.fidelity_label = fidelity_plain_label(fid);
+            }
+            state.melange.fork_step = detail
+                .get("fork_step")
+                .or_else(|| detail.get("split_step"))
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
+            state.melange.seal_checked = detail
+                .get("seal")
+                .and_then(|s| s.get("ok").or_else(|| s.get("verified")))
+                .and_then(|v| v.as_bool())
+                .or_else(|| detail.get("verified").and_then(|v| v.as_bool()));
+            if let Some(notes) = detail.get("notes").and_then(|v| v.as_array()) {
+                state.melange.note_steps = notes
+                    .iter()
+                    .filter_map(|n| n.get("step").and_then(|v| v.as_u64()).map(|s| s as usize))
+                    .collect();
+            }
+        }
+    }
+}
+
+async fn melange_step_to(state: &mut AppState, target_step: usize) {
+    if !state.melange.online {
+        state.push_system(format!("🔒 {}", state.melange.offline_reason));
+        return;
+    }
+    if state.melange.total_steps == 0 {
+        state.push_system("This recording has no steps yet.");
+        return;
+    }
+    let clamped = target_step.clamp(1, state.melange.total_steps);
+    state.melange.step = clamped;
+    let Some(sid) = state.melange.store_id.clone() else {
+        return;
+    };
+    let br = state.melange.raw_branch.clone();
+    if let Ok((status, val)) = melange_http_request(
+        "GET",
+        &format!("/api/store/{sid}/branch/{br}/step/{clamped}"),
+        None,
+    )
+    .await
+    {
+        if (200..300).contains(&status) {
+            let summary = val
+                .get("summary")
+                .or_else(|| val.get("label"))
+                .or_else(|| val.get("kind"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("step loaded");
+            state.live_status = Some(format!(
+                "Melange step {}/{} · {}",
+                clamped, state.melange.total_steps, summary
+            ));
+        }
+    }
+}
+
+async fn melange_submit_prompt(state: &mut AppState, mode: MelangePromptMode, text: String) {
+    let trimmed = text.trim().to_string();
+    if trimmed.is_empty() {
+        return;
+    }
+    if !state.melange.online {
+        state.push_system(format!("🔒 {}", state.melange.offline_reason));
+        return;
+    }
+    let Some(sid) = state.melange.store_id.clone() else {
+        state.push_system("🔒 No recording loaded in Melange service.");
+        return;
+    };
+    let br = state.melange.raw_branch.clone();
+    let step = state.melange.step.max(1);
+    match mode {
+        MelangePromptMode::TryDifferently => {
+            let body = serde_json::json!({
+                "step": step,
+                "note": trimmed,
+            });
+            match melange_http_request(
+                "POST",
+                &format!("/api/store/{sid}/branch/{br}/fork"),
+                Some(&body),
+            )
+            .await
+            {
+                Ok((status, val)) if (200..300).contains(&status) => {
+                    let new_br = val
+                        .get("branch")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("what-if");
+                    state.melange.raw_branch = new_br.to_string();
+                    state.melange.branch_label = format!("What-if: {new_br}");
+                    state.melange.fork_step = Some(step);
+                    state.push_system(format!(
+                        "✦ What-if '{}' created at step {step}. Saved as the first step of the What-if. The original stays on the shelf, untouched.",
+                        new_br
+                    ));
+                }
+                Ok((403, val)) => {
+                    let reason = val
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("This recording does not support Try it differently.");
+                    state.push_system(format!("🔒 {reason}"));
+                }
+                Ok((status, val)) => {
+                    let msg = val
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Melange rejected request");
+                    state.push_system(format!("⚠ Try it differently failed (HTTP {status}): {msg}"));
+                }
+                Err(e) => {
+                    state.melange.online = false;
+                    state.push_system(format!("🔒 {e}"));
+                }
+            }
+        }
+        MelangePromptMode::Note => {
+            let body = serde_json::json!({
+                "step": step,
+                "text": trimmed,
+            });
+            match melange_http_request(
+                "POST",
+                &format!("/api/store/{sid}/branch/{br}/note"),
+                Some(&body),
+            )
+            .await
+            {
+                Ok((status, _)) if (200..300).contains(&status) => {
+                    if !state.melange.note_steps.contains(&step) {
+                        state.melange.note_steps.push(step);
+                    }
+                    state.push_system(format!("✦ Note saved at step {step}: \"{trimmed}\""));
+                }
+                Ok((403, val)) => {
+                    let reason = val
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Notes are locked on this recording.");
+                    state.push_system(format!("🔒 {reason}"));
+                }
+                Ok((status, val)) => {
+                    let msg = val
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Could not save note");
+                    state.push_system(format!("⚠ Note failed (HTTP {status}): {msg}"));
+                }
+                Err(e) => {
+                    state.melange.online = false;
+                    state.push_system(format!("🔒 {e}"));
+                }
+            }
+        }
+    }
+}
+
+async fn melange_query_where_from(state: &mut AppState) {
+    if !state.melange.online {
+        state.push_system(format!("🔒 {}", state.melange.offline_reason));
+        return;
+    }
+    let Some(sid) = state.melange.store_id.clone() else {
+        state.push_system("🔒 No recording loaded in Melange service.");
+        return;
+    };
+    let br = state.melange.raw_branch.clone();
+    let step = state.melange.step.max(1);
+    match melange_http_request(
+        "GET",
+        &format!("/api/store/{sid}/branch/{br}/wherefrom/{step}?row=0&col=0"),
+        None,
+    )
+    .await
+    {
+        Ok((status, val)) if (200..300).contains(&status) => {
+            let answer = val
+                .get("answer")
+                .or_else(|| val.get("summary"))
+                .or_else(|| val.get("source"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    format!(
+                        "This recording can show which step's output this is (step {step}), but did not keep which action inside the step made it."
+                    )
+                });
+            state.push_system(format!("── Where did this come from? (step {step}) ──\n{answer}"));
+        }
+        Ok((403, val)) => {
+            let reason = val
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("This recording cannot inspect where a word came from.");
+            state.push_system(format!("🔒 {reason}"));
+        }
+        Ok((status, _)) => {
+            state.push_system(format!(
+                "⚠ Where-from lookup returned HTTP {status} for step {step}"
+            ));
+        }
+        Err(e) => {
+            state.melange.online = false;
+            state.push_system(format!("🔒 {e}"));
+        }
+    }
+}
+
+async fn melange_query_house_rules(state: &mut AppState) {
+    if !state.melange.online {
+        state.push_system(format!("🔒 {}", state.melange.offline_reason));
+        return;
+    }
+    let Some(sid) = state.melange.store_id.clone() else {
+        state.push_system("🔒 No recording loaded in Melange service.");
+        return;
+    };
+    let br = state.melange.raw_branch.clone();
+    match melange_http_request("GET", &format!("/api/store/{sid}/branch/{br}"), None).await {
+        Ok((status, val)) if (200..300).contains(&status) => {
+            let rules = val
+                .get("house_rules")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if rules.is_empty() {
+                state.push_system("── House rules ──\nNo house rules are pinned on this recording.");
+            } else {
+                let mut out = format!("── House rules ({}) ──", rules.len());
+                for r in rules {
+                    let statement = r
+                        .get("statement")
+                        .or_else(|| r.get("rule"))
+                        .or_else(|| r.get("name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Unnamed rule");
+                    let st = r
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Not checked");
+                    out.push_str(&format!("\n• [{st}] {statement}"));
+                }
+                state.push_system(out);
+            }
+        }
+        Ok((status, _)) => {
+            state.push_system(format!("⚠ House rules check returned HTTP {status}"));
+        }
+        Err(e) => {
+            state.melange.online = false;
+            state.push_system(format!("🔒 {e}"));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Public entry
 // ---------------------------------------------------------------------------
 
@@ -969,12 +1806,22 @@ pub async fn run_tui(
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
+    let active_scope = runtime.resolve_scope(Some(&sid)).await;
+    let audit_report = runtime.effects.audit_verify().ok();
+    let open_sentinels = runtime
+        .list_sentinel_cases(Some("open"))
+        .await
+        .unwrap_or_default();
+
     let mut state = AppState {
         session_id: Some(sid.clone()),
         basalt: Some(runtime.basalt.fetch_status().await),
         auto_approve: runtime.effects.is_auto_approve(),
         active_model: runtime.active_model().await,
         thinking_level: runtime.active_thinking_level().await,
+        active_scope,
+        audit_report,
+        open_sentinels,
         smooth_reveal: true,
         ..Default::default()
     };
@@ -983,6 +1830,8 @@ pub async fn run_tui(
     }
 
     let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+    let (spec_tx, mut spec_rx) = tokio::sync::mpsc::unbounded_channel::<SpeculateEvent>();
+    let mut sentinel_rx = runtime.sentinel_tx.subscribe();
 
     // Spawn keyboard + mouse reader thread.
     let (ui_tx, mut ui_rx) = tokio::sync::mpsc::channel::<CtEvent>(128);
@@ -1005,6 +1854,9 @@ pub async fn run_tui(
     let mut idle_tick = tokio::time::interval(Duration::from_millis(45));
     idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+    let mut melange_play_tick = tokio::time::interval(Duration::from_millis(650));
+    melange_play_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
     let mut last_title_sid: Option<String> = state.session_id.clone();
 
     let result = loop {
@@ -1022,12 +1874,13 @@ pub async fn run_tui(
 
         let fast_active = state.needs_fast_tick();
         let welcome_breathe = state.motion_enabled && state.messages.is_empty() && !fast_active;
+        let melange_playing = state.melange.open && state.melange.playing && state.melange.online;
 
         tokio::select! {
             Some(ct_ev) = ui_rx.recv() => {
                 match ct_ev {
                     CtEvent::Key(key) => {
-                        handle_key(&mut state, key, &runtime, &ev_tx).await;
+                        handle_key(&mut state, key, &runtime, &ev_tx, &spec_tx).await;
                         if state.should_quit {
                             break Ok(());
                         }
@@ -1057,6 +1910,26 @@ pub async fn run_tui(
                     }
                 }
             }
+            Some(sev) = spec_rx.recv() => {
+                state.apply_speculate_event(&sev);
+                for _ in 0..16 {
+                    match spec_rx.try_recv() {
+                        Ok(more) => state.apply_speculate_event(&more),
+                        Err(_) => break,
+                    }
+                }
+            }
+            Ok(case) = sentinel_rx.recv() => {
+                state.upsert_sentinel_case(case);
+            }
+            _ = melange_play_tick.tick(), if melange_playing => {
+                if state.melange.step < state.melange.total_steps {
+                    let next = state.melange.step + 1;
+                    melange_step_to(&mut state, next).await;
+                } else {
+                    state.melange.playing = false;
+                }
+            }
             _ = fast_tick.tick(), if fast_active => {
                 state.advance_animation();
             }
@@ -1065,6 +1938,7 @@ pub async fn run_tui(
             }
             _ = basalt_tick.tick() => {
                 state.basalt = Some(runtime.basalt.fetch_status().await);
+                state.audit_report = runtime.effects.audit_verify().ok();
             }
         }
     };
@@ -1090,6 +1964,7 @@ async fn handle_key(
     key: KeyEvent,
     runtime: &Arc<ModestyRuntime>,
     ev_tx: &tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+    spec_tx: &tokio::sync::mpsc::UnboundedSender<SpeculateEvent>,
 ) {
     // 1. Approval modal takes top priority.
     if state.pending.is_some() {
@@ -1152,16 +2027,140 @@ async fn handle_key(
         return;
     }
 
-    // 2. Interactive picker modals (Model Picker / Session Switcher).
+    // 2. Interactive modals (Model Picker / Session Switcher / Scope Switcher / Sentinel Drawer / Morning Desk).
     if let Some(mut modal) = state.modal.take() {
+        match &mut modal {
+            ActiveModal::SentinelDrawer { cases, selected } => match key.code {
+                KeyCode::Esc => return,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    *selected = selected.saturating_sub(1);
+                    state.modal = Some(modal);
+                    return;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if *selected + 1 < cases.len() {
+                        *selected += 1;
+                    }
+                    state.modal = Some(modal);
+                    return;
+                }
+                KeyCode::Char('a') | KeyCode::Char('A') => {
+                    if let Some(target) = cases.get(*selected).cloned() {
+                        match runtime.resolve_sentinel_case(&target.id, "approved").await {
+                            Ok(updated) => {
+                                state.upsert_sentinel_case(updated.clone());
+                                state.audit_report = runtime.effects.audit_verify().ok();
+                                let note = updated
+                                    .resolution_note
+                                    .unwrap_or_else(|| "approved".to_string());
+                                state.push_system(format!(
+                                    "✓ Sentinel approved '{}': {}",
+                                    target.title, note
+                                ));
+                            }
+                            Err(e) => {
+                                state.push_system(format!(
+                                    "⚠ Sentinel approve failed for '{}': {e}",
+                                    target.title
+                                ));
+                            }
+                        }
+                        let fresh = runtime
+                            .list_sentinel_cases(Some("open"))
+                            .await
+                            .unwrap_or_else(|_| state.open_sentinels.clone());
+                        state.open_sentinels = fresh.clone();
+                        let next_sel = (*selected).min(fresh.len().saturating_sub(1));
+                        state.modal = Some(ActiveModal::SentinelDrawer {
+                            cases: fresh,
+                            selected: next_sel,
+                        });
+                        return;
+                    }
+                    state.modal = Some(modal);
+                    return;
+                }
+                KeyCode::Char('d') | KeyCode::Char('D') => {
+                    if let Some(target) = cases.get(*selected).cloned() {
+                        match runtime.resolve_sentinel_case(&target.id, "dismissed").await {
+                            Ok(updated) => {
+                                state.upsert_sentinel_case(updated);
+                                state.audit_report = runtime.effects.audit_verify().ok();
+                                state.push_system(format!("· Sentinel dismissed '{}'", target.title));
+                            }
+                            Err(e) => {
+                                state.push_system(format!(
+                                    "⚠ Sentinel dismiss failed for '{}': {e}",
+                                    target.title
+                                ));
+                            }
+                        }
+                        let fresh = runtime
+                            .list_sentinel_cases(Some("open"))
+                            .await
+                            .unwrap_or_else(|_| state.open_sentinels.clone());
+                        state.open_sentinels = fresh.clone();
+                        let next_sel = (*selected).min(fresh.len().saturating_sub(1));
+                        state.modal = Some(ActiveModal::SentinelDrawer {
+                            cases: fresh,
+                            selected: next_sel,
+                        });
+                        return;
+                    }
+                    state.modal = Some(modal);
+                    return;
+                }
+                _ => {
+                    state.modal = Some(modal);
+                    return;
+                }
+            },
+            ActiveModal::MorningDesk { snapshot, scroll } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => return,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    *scroll = scroll.saturating_sub(1);
+                    state.modal = Some(modal);
+                    return;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    *scroll = scroll.saturating_add(1);
+                    state.modal = Some(modal);
+                    return;
+                }
+                KeyCode::PageUp => {
+                    *scroll = scroll.saturating_sub(8);
+                    state.modal = Some(modal);
+                    return;
+                }
+                KeyCode::PageDown => {
+                    *scroll = scroll.saturating_add(8);
+                    state.modal = Some(modal);
+                    return;
+                }
+                KeyCode::Char('r') | KeyCode::Char('R') => {
+                    *snapshot = runtime.morning_desk_snapshot();
+                    *scroll = 0;
+                    state.modal = Some(modal);
+                    return;
+                }
+                _ => {
+                    state.modal = Some(modal);
+                    return;
+                }
+            },
+            _ => {}
+        }
+
         match key.code {
             KeyCode::Esc => return,
             KeyCode::Up | KeyCode::Char('k') => {
                 match &mut modal {
                     ActiveModal::ModelPicker { selected, .. }
-                    | ActiveModal::SessionPicker { selected, .. } => {
+                    | ActiveModal::SessionPicker { selected, .. }
+                    | ActiveModal::ScopePicker { selected, .. } => {
                         *selected = selected.saturating_sub(1);
                     }
+                    _ => {}
                 }
                 state.modal = Some(modal);
                 return;
@@ -1178,6 +2177,12 @@ async fn handle_key(
                             *selected += 1;
                         }
                     }
+                    ActiveModal::ScopePicker { scopes, selected } => {
+                        if *selected + 1 < scopes.len() {
+                            *selected += 1;
+                        }
+                    }
+                    _ => {}
                 }
                 state.modal = Some(modal);
                 return;
@@ -1202,6 +2207,12 @@ async fn handle_key(
                             ));
                         }
                     }
+                    ActiveModal::ScopePicker { scopes, selected } => {
+                        if let Some(sc) = scopes.get(selected) {
+                            apply_scope_selection(state, runtime, &sc.name).await;
+                        }
+                    }
+                    _ => {}
                 }
                 return;
             }
@@ -1239,8 +2250,50 @@ async fn handle_key(
                 state.push_system(format!("◈ Thinking level → {}", next));
                 return;
             }
+            KeyCode::Char('S')
+            | KeyCode::Char('s')
+                if matches!(key.code, KeyCode::Char('S'))
+                    || key.modifiers.contains(KeyModifiers::SHIFT) =>
+            {
+                state.speculate_mode = !state.speculate_mode;
+                state.push_system(format!(
+                    "⚡ Speculative K=4 Ghost Race mode {}",
+                    if state.speculate_mode {
+                        "ON ([Spec ×4] — prompts dispatch 4 concurrent Basalt lanes)"
+                    } else {
+                        "OFF (single-lane mode)"
+                    }
+                ));
+                return;
+            }
             KeyCode::Char('s') => {
                 open_session_picker(state, runtime).await;
+                return;
+            }
+            KeyCode::Char('g') | KeyCode::Char('G') => {
+                open_scope_picker(state, runtime);
+                return;
+            }
+            KeyCode::Char('r') | KeyCode::Char('R') => {
+                if state.melange.open && state.melange.focused {
+                    state.melange.open = false;
+                    state.melange.focused = false;
+                    state.melange.playing = false;
+                    state.melange.prompt_mode = None;
+                    state.melange.prompt_input.clear();
+                } else {
+                    state.melange.open = true;
+                    state.melange.focused = true;
+                    melange_refresh_state(state).await;
+                }
+                return;
+            }
+            KeyCode::Char('e') | KeyCode::Char('E') => {
+                open_sentinel_drawer(state, runtime).await;
+                return;
+            }
+            KeyCode::Char('d') | KeyCode::Char('D') => {
+                open_morning_desk(state, runtime);
                 return;
             }
             KeyCode::Char('b') => {
@@ -1250,6 +2303,7 @@ async fn handle_key(
             KeyCode::Char('n') => {
                 let id = runtime.create_session().await;
                 state.session_id = Some(id.clone());
+                state.active_scope = runtime.resolve_scope(Some(&id)).await;
                 state.messages.clear();
                 state.scroll = 0;
                 state.push_system(format!("── New session {} ──", short_id(&id)));
@@ -1273,10 +2327,6 @@ async fn handle_key(
                 state.scroll = state.scroll.saturating_add(10).min(state.max_scroll);
                 return;
             }
-            KeyCode::Char('d') => {
-                state.scroll = state.scroll.saturating_sub(10);
-                return;
-            }
             KeyCode::Char('w') => {
                 state.delete_word_back();
                 return;
@@ -1284,10 +2334,6 @@ async fn handle_key(
             KeyCode::Char('l') => {
                 state.messages.clear();
                 state.scroll = 0;
-                return;
-            }
-            KeyCode::Char('e') => {
-                state.cursor = state.input.chars().count();
                 return;
             }
             KeyCode::Char('j') => {
@@ -1298,13 +2344,21 @@ async fn handle_key(
         }
     }
 
-    // 4. Standard keys & editing.
+    // 4. Focused Melange Recording Ribbon captures transport & action keys cleanly.
+    if state.melange.open && state.melange.focused {
+        handle_melange_key(state, key).await;
+        return;
+    }
+
+    // 5. Standard keys & editing.
     match key.code {
         KeyCode::Esc => {
             if state.is_streaming() {
                 state.cancel_active_turn();
             } else if !state.input.is_empty() {
                 state.clear_input();
+            } else if state.ghost_race.is_some() {
+                state.ghost_race = None;
             }
         }
         KeyCode::Enter
@@ -1327,7 +2381,9 @@ async fn handle_key(
             state.clear_input();
             state.scroll = 0;
             if input.starts_with('/') {
-                handle_command(state, &input, runtime).await;
+                handle_command(state, &input, runtime, ev_tx, spec_tx).await;
+            } else if state.speculate_mode {
+                launch_speculate_turn(state, &input, runtime, ev_tx, spec_tx).await;
             } else {
                 if state.is_streaming() {
                     state.live_status = Some("busy — press Esc to cancel active turn".to_string());
@@ -1335,6 +2391,7 @@ async fn handle_key(
                     state.cursor = state.input.chars().count();
                     return;
                 }
+                state.ghost_race = None;
                 state.push_user(&input);
                 state.send_pulse_at = Some(Instant::now());
                 state.live_status = Some("connecting".to_string());
@@ -1457,6 +2514,217 @@ async fn handle_key(
     }
 }
 
+async fn handle_melange_key(state: &mut AppState, key: KeyEvent) {
+    // Inline prompt inside Melange ribbon (for `i` Try it differently / `n` Note)
+    if let Some(mode) = state.melange.prompt_mode {
+        match key.code {
+            KeyCode::Esc => {
+                state.melange.prompt_mode = None;
+                state.melange.prompt_input.clear();
+            }
+            KeyCode::Enter => {
+                let text = std::mem::take(&mut state.melange.prompt_input);
+                state.melange.prompt_mode = None;
+                melange_submit_prompt(state, mode, text).await;
+            }
+            KeyCode::Backspace => {
+                state.melange.prompt_input.pop();
+            }
+            KeyCode::Char(c) => {
+                state.melange.prompt_input.push(c);
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    match key.code {
+        KeyCode::Esc => {
+            state.melange.open = false;
+            state.melange.focused = false;
+            state.melange.playing = false;
+        }
+        KeyCode::Tab => {
+            // Return typing focus to chat prompt while keeping ribbon visible.
+            state.melange.focused = false;
+        }
+        KeyCode::Char(' ') => {
+            if !state.melange.online {
+                state.push_system(format!("🔒 {}", state.melange.offline_reason));
+            } else if state.melange.total_steps == 0 {
+                state.push_system("This recording has no steps yet.");
+            } else {
+                state.melange.playing = !state.melange.playing;
+                if state.melange.playing && state.melange.step >= state.melange.total_steps {
+                    state.melange.step = 1;
+                }
+            }
+        }
+        KeyCode::Left => {
+            state.melange.playing = false;
+            let delta = if key.modifiers.contains(KeyModifiers::SHIFT) {
+                10
+            } else {
+                1
+            };
+            let target = state.melange.step.saturating_sub(delta).max(1);
+            melange_step_to(state, target).await;
+        }
+        KeyCode::Right => {
+            state.melange.playing = false;
+            let delta = if key.modifiers.contains(KeyModifiers::SHIFT) {
+                10
+            } else {
+                1
+            };
+            let target = state
+                .melange
+                .step
+                .saturating_add(delta)
+                .min(state.melange.total_steps.max(1));
+            melange_step_to(state, target).await;
+        }
+        KeyCode::Char('i') | KeyCode::Char('I') => {
+            if !state.melange.online {
+                state.push_system(format!("🔒 {}", state.melange.offline_reason));
+            } else if state.melange.seal_checked == Some(false) {
+                state.push_system(format!("🔒 {SEAL_BROKEN_BANNER}"));
+            } else {
+                state.melange.playing = false;
+                state.melange.prompt_input.clear();
+                state.melange.prompt_mode = Some(MelangePromptMode::TryDifferently);
+            }
+        }
+        KeyCode::Char('n') | KeyCode::Char('N') => {
+            if !state.melange.online {
+                state.push_system(format!("🔒 {}", state.melange.offline_reason));
+            } else {
+                state.melange.playing = false;
+                state.melange.prompt_input.clear();
+                state.melange.prompt_mode = Some(MelangePromptMode::Note);
+            }
+        }
+        KeyCode::Char('w') | KeyCode::Char('W') => {
+            melange_query_where_from(state).await;
+        }
+        KeyCode::Char('g') | KeyCode::Char('G') => {
+            melange_query_house_rules(state).await;
+        }
+        _ => {}
+    }
+}
+
+async fn apply_scope_selection(
+    state: &mut AppState,
+    runtime: &Arc<ModestyRuntime>,
+    scope_name: &str,
+) {
+    let target = if scope_name.eq_ignore_ascii_case("default") {
+        None
+    } else {
+        Some(scope_name)
+    };
+    match runtime
+        .set_active_scope(target, state.session_id.as_deref())
+        .await
+    {
+        Ok(resolved) => {
+            state.active_scope = resolved.clone();
+            match resolved {
+                Some(def) => {
+                    let lock_note = if def.no_rsi_export {
+                        " 🔒 No-Export (RSI training export locked)"
+                    } else {
+                        ""
+                    };
+                    let mut msg = format!(
+                        "✦ Switched scope → [{}]{} · bank: {}",
+                        def.label, lock_note, def.hindsight_bank
+                    );
+                    if let Some(reason) = def.locked_reason {
+                        msg.push_str(&format!("\n  {reason}"));
+                    }
+                    state.push_system(msg);
+                }
+                None => {
+                    state.push_system("✦ Switched scope → [Default]");
+                }
+            }
+        }
+        Err(e) => {
+            state.push_system(format!("⚠ Scope switch failed: {e}"));
+        }
+    }
+}
+
+async fn launch_speculate_turn(
+    state: &mut AppState,
+    prompt: &str,
+    runtime: &Arc<ModestyRuntime>,
+    ev_tx: &tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+    spec_tx: &tokio::sync::mpsc::UnboundedSender<SpeculateEvent>,
+) {
+    if state.is_streaming() {
+        state.live_status = Some("busy — press Esc to cancel active turn".to_string());
+        state.input = prompt.to_string();
+        state.cursor = state.input.chars().count();
+        return;
+    }
+    state.push_user(prompt);
+    state.send_pulse_at = Some(Instant::now());
+    state.live_status = Some("speculating K=4".to_string());
+    state.turn_started = Some(Instant::now());
+    state.ghost_race = Some(GhostRaceState::new_running(prompt));
+
+    let sid = match state.session_id.clone() {
+        Some(id) => id,
+        None => {
+            let id = runtime.create_session().await;
+            state.session_id = Some(id.clone());
+            id
+        }
+    };
+    let rt = runtime.clone();
+    let prompt_owned = prompt.to_string();
+    let stx = spec_tx.clone();
+    let etx = ev_tx.clone();
+    state.active_turn = Some(tokio::spawn(async move {
+        if let Err(e) = rt
+            .speculate_k_branches(Some(&sid), &prompt_owned, 4, stx)
+            .await
+        {
+            let _ = etx.send(StreamEvent::Error {
+                message: format!("Speculate K=4 failed: {e}"),
+            });
+        }
+    }));
+}
+
+fn format_audit_verify_report(report: &AuditVerifyReport) -> String {
+    let short_head: String = report.head_hash.chars().take(16).collect();
+    if report.ok {
+        let legacy = if report.legacy_unhashed > 0 {
+            format!(" ({} legacy unhashed)", report.legacy_unhashed)
+        } else {
+            String::new()
+        };
+        format!(
+            "✓ Audit Seal Checked — {}/{} entries verified{} · SHA-256 head: {}",
+            report.verified, report.total, legacy, short_head
+        )
+    } else {
+        let broken = match (report.broken_rowid, report.broken_id.as_deref()) {
+            (Some(row), Some(id)) => format!(" at row {row} (id {})", short_id(id)),
+            (Some(row), None) => format!(" at row {row}"),
+            _ => String::new(),
+        };
+        format!(
+            "⚠ AUDIT SEAL BROKEN{broken} — {}/{} verified · head: {}\n  {}\n  {}",
+            report.verified, report.total, short_head, report.message, SEAL_BROKEN_BANNER
+        )
+    }
+}
+
 async fn open_model_picker(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {
     let models = runtime.list_models().await;
     let selected = models
@@ -1480,23 +2748,100 @@ async fn open_session_picker(state: &mut AppState, runtime: &Arc<ModestyRuntime>
     state.modal = Some(ActiveModal::SessionPicker { sessions, selected });
 }
 
-async fn handle_command(state: &mut AppState, cmd: &str, runtime: &Arc<ModestyRuntime>) {
+fn open_scope_picker(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {
+    let scopes = runtime.scopes().list();
+    let cur_name = state
+        .active_scope
+        .as_ref()
+        .map(|s| s.name.as_str())
+        .unwrap_or("default");
+    let selected = scopes
+        .iter()
+        .position(|s| s.name.eq_ignore_ascii_case(cur_name))
+        .unwrap_or(0);
+    state.modal = Some(ActiveModal::ScopePicker { scopes, selected });
+}
+
+async fn open_sentinel_drawer(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {
+    let cases = runtime
+        .list_sentinel_cases(Some("open"))
+        .await
+        .unwrap_or_else(|_| state.open_sentinels.clone());
+    state.open_sentinels = cases.clone();
+    state.modal = Some(ActiveModal::SentinelDrawer { cases, selected: 0 });
+}
+
+fn open_morning_desk(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {
+    let snapshot = runtime.morning_desk_snapshot();
+    state.modal = Some(ActiveModal::MorningDesk {
+        snapshot,
+        scroll: 0,
+    });
+}
+
+async fn handle_command(
+    state: &mut AppState,
+    cmd: &str,
+    runtime: &Arc<ModestyRuntime>,
+    ev_tx: &tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+    spec_tx: &tokio::sync::mpsc::UnboundedSender<SpeculateEvent>,
+) {
     let parts: Vec<&str> = cmd.splitn(2, ' ').collect();
     let head = parts[0].to_lowercase();
     match head.as_str() {
         "/quit" | "/exit" => state.should_quit = true,
         "/clear" => {
             state.messages.clear();
+            state.ghost_race = None;
             state.scroll = 0;
         }
         "/new" => {
             let id = runtime.create_session().await;
             state.session_id = Some(id.clone());
+            state.active_scope = runtime.resolve_scope(Some(&id)).await;
             state.messages.clear();
+            state.ghost_race = None;
             state.scroll = 0;
             state.push_system(format!("── New session {} ──", short_id(&id)));
         }
         "/sessions" => open_session_picker(state, runtime).await,
+        "/scope" => {
+            if let Some(arg) = parts.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                apply_scope_selection(state, runtime, arg).await;
+            } else {
+                open_scope_picker(state, runtime);
+            }
+        }
+        "/speculate" => {
+            if let Some(prompt) = parts.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                launch_speculate_turn(state, prompt, runtime, ev_tx, spec_tx).await;
+            } else {
+                state.speculate_mode = !state.speculate_mode;
+                state.push_system(format!(
+                    "⚡ Speculative K=4 Ghost Race mode {} (or pass /speculate <prompt>)",
+                    if state.speculate_mode { "ON" } else { "OFF" }
+                ));
+            }
+        }
+        "/sentinels" | "/sentinel" => open_sentinel_drawer(state, runtime).await,
+        "/morning" | "/desk" => open_morning_desk(state, runtime),
+        "/melange" | "/replay" => {
+            state.melange.open = !state.melange.open;
+            state.melange.focused = state.melange.open;
+            if state.melange.open {
+                melange_refresh_state(state).await;
+            } else {
+                state.melange.playing = false;
+            }
+        }
+        "/verify" => match runtime.effects.audit_verify() {
+            Ok(report) => {
+                let msg = format_audit_verify_report(&report);
+                state.audit_report = Some(report);
+                state.push_system(msg);
+            }
+            Err(e) => state.push_system(format!("⚠ /verify error: {e}")),
+        },
         "/model" => {
             if let Some(arg) = parts.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) {
                 runtime.set_model(arg).await;
@@ -1551,22 +2896,38 @@ async fn handle_command(state: &mut AppState, cmd: &str, runtime: &Arc<ModestyRu
                 state.push_system("No active session");
             }
         }
-        "/audit" => match runtime.effects.audit_recent(10) {
-            Ok(records) => {
-                let mut text = String::from("── Audit (last 10) ──");
-                for r in records {
-                    text.push_str(&format!(
-                        "\n• [{}] {} ({}) {}",
-                        r.decision,
-                        r.kind,
-                        if r.ok { "ok" } else { "err" },
-                        r.summary
-                    ));
+        "/audit" => {
+            let mut text = match runtime.effects.audit_verify() {
+                Ok(report) => {
+                    let s = format_audit_verify_report(&report);
+                    state.audit_report = Some(report);
+                    s
                 }
-                state.push_system(text);
+                Err(e) => format!("⚠ Audit verify error: {e}"),
+            };
+            if parts
+                .get(1)
+                .is_none_or(|a| !a.trim().eq_ignore_ascii_case("verify"))
+            {
+                match runtime.effects.audit_recent(10) {
+                    Ok(records) if !records.is_empty() => {
+                        text.push_str("\n── Audit (last 10) ──");
+                        for r in records {
+                            text.push_str(&format!(
+                                "\n• [{}] {} ({}) {}",
+                                r.decision,
+                                r.kind,
+                                if r.ok { "ok" } else { "err" },
+                                r.summary
+                            ));
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => text.push_str(&format!("\n/audit recent error: {e}")),
+                }
             }
-            Err(e) => state.push_system(format!("/audit error: {e}")),
-        },
+            state.push_system(text);
+        }
         "/plugins" => {
             let tools = runtime.plugins.lock().await.list_tools();
             if tools.is_empty() {
@@ -1616,14 +2977,15 @@ async fn handle_command(state: &mut AppState, cmd: &str, runtime: &Arc<ModestyRu
         "/help" => {
             let mut text = String::from(
                 "── Shortcuts ──\n\
-                 • Ctrl+M model picker · Ctrl+T cycle thinking · Ctrl+S sessions\n\
-                 • Ctrl+B toggle sidebar · Ctrl+A auto-approve · Ctrl+N new chat\n\
-                 • Tab expand/collapse trace & effects (or autocomplete /) · Esc cancel\n\
+                 • Ctrl+G scope switcher · Ctrl+Shift+S Speculate K=4 · Ctrl+R Melange ribbon\n\
+                 • Ctrl+E Sentinel Pulse drawer · Ctrl+D Morning Desk · Ctrl+M model picker\n\
+                 • Ctrl+T cycle thinking · Ctrl+S sessions · Ctrl+B sidebar · Ctrl+A auto\n\
+                 • Tab expand/collapse trace (or autocomplete /) · Esc cancel / close\n\
                  • Shift+Enter / Ctrl+J newline · Alt+↑/↓ input history · PgUp/PgDn scroll\n\
                  \n── Commands ──",
             );
             for (c, desc) in SLASH_COMMANDS {
-                text.push_str(&format!("\n• {:<10} {}", c, desc));
+                text.push_str(&format!("\n• {:<11} {}", c, desc));
             }
             state.push_system(text);
         }
@@ -2338,19 +3700,60 @@ fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
 // Rendering
 // ---------------------------------------------------------------------------
 
+fn scope_accent_color(scope: Option<&ScopeDefinition>, pal: Palette) -> Color {
+    match scope.map(|s| s.accent_hint.as_str()) {
+        Some("gold") => Color::Rgb(234, 189, 88),
+        Some("slate") => Color::Rgb(138, 188, 230),
+        Some("sage") => pal.ok,
+        Some("amber") => pal.accent,
+        _ => pal.muted,
+    }
+}
+
 fn render(f: &mut Frame, state: &mut AppState) {
     let area = f.area();
     let input_lines = state.input.split('\n').count().clamp(1, 5) as u16;
     let input_height = (input_lines + 2).min(7);
+    let seal_broken = state.audit_report.as_ref().is_some_and(|r| !r.ok);
+    let show_ghost = state.ghost_race.is_some() && area.height >= 10;
+    let melange_rows: u16 = if state.melange.open {
+        if area.height >= 13 {
+            3
+        } else if area.height >= 9 {
+            2
+        } else {
+            0
+        }
+    } else {
+        0
+    };
 
-    let rows = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(5),
-        Constraint::Length(input_height),
-    ])
-    .split(area);
+    let mut constraints = vec![Constraint::Length(1)];
+    if seal_broken {
+        constraints.push(Constraint::Length(1));
+    }
+    constraints.push(Constraint::Min(4));
+    if show_ghost {
+        constraints.push(Constraint::Length(2));
+    }
+    constraints.push(Constraint::Length(input_height));
+    if melange_rows > 0 {
+        constraints.push(Constraint::Length(melange_rows));
+    }
 
-    render_top_bar(f, rows[0], state);
+    let rows = Layout::vertical(constraints).split(area);
+    let mut idx = 0usize;
+
+    render_top_bar(f, rows[idx], state);
+    idx += 1;
+
+    if seal_broken {
+        render_broken_seal_banner(f, rows[idx], state.theme.palette());
+        idx += 1;
+    }
+
+    let conv_area = rows[idx];
+    idx += 1;
 
     let show_sidebar = state.sidebar_visible && area.width >= 88;
     if show_sidebar {
@@ -2358,26 +3761,57 @@ fn render(f: &mut Frame, state: &mut AppState) {
             Constraint::Min(56),
             Constraint::Length(27),
         ])
-        .split(rows[1]);
+        .split(conv_area);
         render_conversation(f, cols[0], state);
         render_sidebar(f, cols[1], state);
     } else {
-        render_conversation(f, rows[1], state);
+        render_conversation(f, conv_area, state);
     }
 
-    render_input(f, rows[2], state);
+    if show_ghost {
+        render_ghost_race(f, rows[idx], state);
+        idx += 1;
+    }
+
+    render_input(f, rows[idx], state);
+    idx += 1;
+
+    if melange_rows > 0 {
+        render_melange_ribbon(f, rows[idx], state);
+    }
 
     // Slash command completion popover right above the reactive hairline
-    if state.input.starts_with('/') && !state.input.contains(' ') && state.modal.is_none() {
-        render_slash_hints(f, rows[1], state);
+    if state.input.starts_with('/')
+        && !state.input.contains(' ')
+        && state.modal.is_none()
+        && !(state.melange.open && state.melange.focused)
+    {
+        render_slash_hints(f, conv_area, state);
     }
 
     if let Some(modal) = &state.modal {
-        render_picker_modal(f, area, modal, state);
+        render_modal(f, area, modal, state);
     }
     if let Some(p) = &state.pending {
         render_approval_modal(f, area, p, state.theme.palette());
     }
+}
+
+fn render_broken_seal_banner(f: &mut Frame, area: Rect, pal: Palette) {
+    let line = Line::from(vec![
+        Span::styled(
+            "  ⚠ SEAL BROKEN: ",
+            Style::default()
+                .fg(Color::Rgb(255, 255, 255))
+                .bg(pal.err)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" {SEAL_BROKEN_BANNER}"),
+            Style::default().fg(pal.err).add_modifier(Modifier::BOLD),
+        ),
+    ]);
+    f.render_widget(Paragraph::new(line), area);
 }
 
 fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
@@ -2418,7 +3852,7 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
     };
 
     let mut left_spans = vec![
-        Span::raw("  "),
+        Span::raw(" "),
         Span::styled(glyph, Style::default().fg(glyph_color)),
         Span::raw(" "),
     ];
@@ -2429,31 +3863,116 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
         pal.secondary,
         Style::default().add_modifier(Modifier::BOLD),
     ));
-    left_spans.extend([
-        Span::styled("  ·  ", Style::default().fg(pal.border)),
-        Span::styled(state.active_model.clone(), Style::default().fg(pal.muted)),
-        Span::styled("  ·  ", Style::default().fg(pal.border)),
-        Span::styled(
-            format!("think:{}", state.thinking_level),
-            Style::default().fg(think_color),
-        ),
-    ]);
+
+    // 1. Living Scope Frame badge
+    let scope_name = state
+        .active_scope
+        .as_ref()
+        .map(|s| {
+            if !s.label.trim().is_empty() {
+                s.label.as_str()
+            } else {
+                s.name.as_str()
+            }
+        })
+        .unwrap_or("Default");
+    let no_export = state
+        .active_scope
+        .as_ref()
+        .is_some_and(|s| s.no_rsi_export);
+    let scope_label = if no_export {
+        format!("[Scope: {scope_name} 🔒 No-Export]")
+    } else {
+        format!("[Scope: {scope_name}]")
+    };
+    let scope_color = scope_accent_color(state.active_scope.as_ref(), pal);
+    left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
+    left_spans.push(Span::styled(
+        scope_label,
+        Style::default()
+            .fg(scope_color)
+            .add_modifier(Modifier::BOLD),
+    ));
+
+    // 2. Live Audit Seal
+    left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
+    match &state.audit_report {
+        Some(r) if r.ok => {
+            left_spans.push(Span::styled("✓ Checked", Style::default().fg(pal.ok)));
+        }
+        Some(_) => {
+            left_spans.push(Span::styled(
+                "⚠ Seal Broken",
+                Style::default().fg(pal.err).add_modifier(Modifier::BOLD),
+            ));
+        }
+        None => {
+            left_spans.push(Span::styled("○ Unchecked", Style::default().fg(pal.dim)));
+        }
+    }
+
+    // 3. Compact Sentinel Status Dots
+    let (code_alert, ledger_alert, fleet_alert) = state.sentinel_domain_alerts();
+    let open_count = state.open_sentinels.len();
+    left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
+    left_spans.push(Span::styled("Sentinels: ", Style::default().fg(pal.dim)));
+    for alert in [code_alert, ledger_alert, fleet_alert] {
+        let dot_color = if alert { pal.warn } else { pal.ok };
+        left_spans.push(Span::styled("●", Style::default().fg(dot_color)));
+    }
+    if open_count > 0 {
+        left_spans.push(Span::styled(
+            format!(" ({open_count})"),
+            Style::default().fg(pal.warn).add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    // 4. Speculate K=4 mode badge if toggled on
+    if state.speculate_mode {
+        left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
+        left_spans.push(Span::styled(
+            "[Spec ×4]",
+            Style::default()
+                .fg(pal.secondary)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    let total_w = area.width as usize;
+    let cur_w: usize = left_spans.iter().map(|s| s.width()).sum();
+
+    // Secondary telemetry (model, thinking, auto, approval) when room permits
+    let model_seg_w = 3 + state.active_model.len() + 3 + 6 + state.thinking_level.to_string().len();
+    if cur_w + model_seg_w + 4 <= total_w {
+        left_spans.extend([
+            Span::styled(" · ", Style::default().fg(pal.border)),
+            Span::styled(state.active_model.clone(), Style::default().fg(pal.muted)),
+            Span::styled(" · ", Style::default().fg(pal.border)),
+            Span::styled(
+                format!("think:{}", state.thinking_level),
+                Style::default().fg(think_color),
+            ),
+        ]);
+    }
     if state.auto_approve {
-        left_spans.push(Span::styled("  ·  ", Style::default().fg(pal.border)));
+        left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
         left_spans.push(Span::styled("auto", Style::default().fg(pal.warn)));
     }
     if state.pending.is_some() {
-        left_spans.push(Span::styled("  ·  ", Style::default().fg(pal.border)));
+        left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
         left_spans.push(Span::styled(
             "approval required",
             Style::default().fg(pal.err).add_modifier(Modifier::BOLD),
         ));
     }
 
-    let right_text = format!("{gpu_txt}  ·  #{sid}  ");
+    let right_text = if state.last_tok_s > 0.0 {
+        format!("{:.0} tok/s · {gpu_txt} · #{sid} ", state.last_tok_s)
+    } else {
+        format!("{gpu_txt} · #{sid} ")
+    };
     let left_width: usize = left_spans.iter().map(|s| s.width()).sum();
     let right_width = Span::raw(&right_text).width();
-    let total_w = area.width as usize;
 
     if left_width + right_width + 2 <= total_w {
         let gap = total_w - left_width - right_width;
@@ -2462,6 +3981,215 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
     }
 
     f.render_widget(Paragraph::new(Line::from(left_spans)), area);
+}
+
+fn render_ghost_race(f: &mut Frame, area: Rect, state: &AppState) {
+    let Some(race) = &state.ghost_race else {
+        return;
+    };
+    let pal = state.theme.palette();
+    let pad_x: usize = if area.width >= 20 { 2 } else { 1 };
+    let usable = (area.width as usize).saturating_sub(pad_x * 2);
+
+    // Row 0: compact Ghost Race header
+    let status_tail = if race.active {
+        let spin = SPINNER_FRAMES[state.spinner_tick % SPINNER_FRAMES.len()];
+        format!(" {spin} racing 4 GPU slots ")
+    } else if let Some(ms) = race.elapsed_ms {
+        format!(" done ({:.1}s · Esc hide) ", ms as f64 / 1000.0)
+    } else {
+        " done (Esc hide) ".to_string()
+    };
+    let max_preview = usable.saturating_sub(24 + status_tail.chars().count());
+    let title = if race.prompt_preview.is_empty() || max_preview < 6 {
+        "─ Ghost Race (K=4) ".to_string()
+    } else {
+        let preview: String = race.prompt_preview.chars().take(max_preview).collect();
+        format!("─ Ghost Race (K=4) · {preview} ")
+    };
+    let used = title.chars().count() + status_tail.chars().count();
+    let fill = usable.saturating_sub(used);
+    let header_line = Line::from(vec![
+        Span::raw(" ".repeat(pad_x)),
+        Span::styled(
+            title,
+            Style::default()
+                .fg(pal.secondary)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("─".repeat(fill), Style::default().fg(pal.border)),
+        Span::styled(status_tail, Style::default().fg(pal.dim)),
+    ]);
+
+    // Row 1: 4 live lanes (`★ A: PASS | ✗ B: folded | ✗ C: folded | ⟳ D: running…`)
+    let mut lane_spans: Vec<Span<'static>> = vec![Span::raw(" ".repeat(pad_x))];
+    for (idx, lane) in race.lanes.iter().enumerate() {
+        if idx > 0 {
+            lane_spans.push(Span::styled(" | ", Style::default().fg(pal.border)));
+        }
+        let is_winner = race.winner_lane == Some(lane.lane) || lane.status == "winner";
+        let (badge, style) = if is_winner || lane.verified_pass || lane.status == "passed" {
+            let ms_suffix = if lane.elapsed_ms > 0 {
+                format!(" ({}ms)", lane.elapsed_ms)
+            } else {
+                String::new()
+            };
+            let tag = if lane.verified_pass || is_winner {
+                "PASS"
+            } else {
+                "WIN"
+            };
+            (
+                format!("★ {}: {}{}", lane.short_label, tag, ms_suffix),
+                Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
+            )
+        } else if lane.status == "folded" {
+            (
+                format!("✗ {}: folded", lane.short_label),
+                Style::default().fg(pal.dim),
+            )
+        } else if lane.status == "error" {
+            (
+                format!("✗ {}: error", lane.short_label),
+                Style::default().fg(pal.err),
+            )
+        } else if lane.status == "completed" {
+            (
+                format!("✓ {}: done", lane.short_label),
+                Style::default().fg(pal.muted),
+            )
+        } else {
+            let hops = if lane.tir_hops > 0 {
+                format!(" ({} hops)", lane.tir_hops)
+            } else {
+                String::new()
+            };
+            (
+                format!("⟳ {}: running…{}", lane.short_label, hops),
+                Style::default().fg(pal.accent),
+            )
+        };
+        lane_spans.push(Span::styled(badge, style));
+    }
+
+    let rows = vec![header_line, Line::from(lane_spans)];
+    f.render_widget(Paragraph::new(rows), area);
+}
+
+fn render_melange_ribbon(f: &mut Frame, area: Rect, state: &AppState) {
+    let pal = state.theme.palette();
+    let pad_x: usize = if area.width >= 20 { 2 } else { 1 };
+    let usable = (area.width as usize).saturating_sub(pad_x * 2);
+    let m = &state.melange;
+
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(area.height as usize);
+
+    if area.height >= 3 {
+        let focus_tag = if m.focused {
+            " [focused · Tab prompt] "
+        } else {
+            " [Ctrl+R focus] "
+        };
+        let title = "─ Melange Recording (Ctrl+R) ";
+        let fill = usable.saturating_sub(title.chars().count() + focus_tag.chars().count());
+        let border_col = if m.focused { pal.accent } else { pal.border };
+        lines.push(Line::from(vec![
+            Span::raw(" ".repeat(pad_x)),
+            Span::styled(
+                title,
+                Style::default()
+                    .fg(if m.focused { pal.accent } else { pal.muted })
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("─".repeat(fill), Style::default().fg(border_col)),
+            Span::styled(focus_tag, Style::default().fg(pal.dim)),
+        ]));
+    }
+
+    // Row 1: transport + step + shaded fork scrubber + branch | seal | fidelity (or honest offline)
+    let play_btn = if m.playing { "[|| pause]" } else { "[> play]" };
+    let row1 = if m.online {
+        let scrubber = m.render_scrubber(16);
+        let (seal_text, seal_style) = match m.seal_checked {
+            Some(true) => ("checked", Style::default().fg(pal.ok)),
+            Some(false) => (
+                "SEAL BROKEN",
+                Style::default().fg(pal.err).add_modifier(Modifier::BOLD),
+            ),
+            None => ("unchecked", Style::default().fg(pal.dim)),
+        };
+        Line::from(vec![
+            Span::raw(" ".repeat(pad_x)),
+            Span::styled("[<<] ", Style::default().fg(pal.muted)),
+            Span::styled(
+                play_btn,
+                Style::default()
+                    .fg(if m.playing { pal.ok } else { pal.accent })
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" [>>]  ", Style::default().fg(pal.muted)),
+            Span::styled(
+                format!("step {}/{}  ", m.step, m.total_steps),
+                Style::default().fg(pal.text),
+            ),
+            Span::styled(scrubber, Style::default().fg(pal.accent)),
+            Span::raw("  "),
+            Span::styled(m.branch_label.clone(), Style::default().fg(pal.text)),
+            Span::styled(" | ", Style::default().fg(pal.border)),
+            Span::styled(seal_text, seal_style),
+            Span::styled(" | ", Style::default().fg(pal.border)),
+            Span::styled(m.fidelity_label.clone(), Style::default().fg(pal.muted)),
+        ])
+    } else {
+        Line::from(vec![
+            Span::raw(" ".repeat(pad_x)),
+            Span::styled("[<<] [> play] [>>]  ", Style::default().fg(pal.dim)),
+            Span::styled(
+                "offline",
+                Style::default().fg(pal.warn).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  ──────────────  ", Style::default().fg(pal.border)),
+            Span::styled(m.offline_reason.clone(), Style::default().fg(pal.muted)),
+        ])
+    };
+    lines.push(row1);
+
+    // Row 2: plain-English key hints (or inline prompt for `i` / `n`)
+    let row2 = match m.prompt_mode {
+        Some(MelangePromptMode::TryDifferently) => Line::from(vec![
+            Span::raw(" ".repeat(pad_x)),
+            Span::styled(
+                format!(
+                    "Try differently at step {} (makes a What-if copy): ",
+                    m.step.max(1)
+                ),
+                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(m.prompt_input.clone(), Style::default().fg(pal.text)),
+            Span::styled("▍", Style::default().fg(pal.accent)),
+            Span::styled("  (Enter save · Esc cancel)", Style::default().fg(pal.dim)),
+        ]),
+        Some(MelangePromptMode::Note) => Line::from(vec![
+            Span::raw(" ".repeat(pad_x)),
+            Span::styled(
+                format!("Note at step {}: ", m.step.max(1)),
+                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(m.prompt_input.clone(), Style::default().fg(pal.text)),
+            Span::styled("▍", Style::default().fg(pal.accent)),
+            Span::styled("  (Enter save · Esc cancel)", Style::default().fg(pal.dim)),
+        ]),
+        None => Line::from(vec![
+            Span::raw(" ".repeat(pad_x)),
+            Span::styled(
+                "keys: space play/pause · ←/→ step · i try differently · n note · w where-from · g rules · Esc close",
+                Style::default().fg(if m.focused { pal.muted } else { pal.dim }),
+            ),
+        ]),
+    };
+    lines.push(row2);
+
+    f.render_widget(Paragraph::new(lines), area);
 }
 
 fn wrapped_line_rows(line: &Line<'_>, width: usize) -> usize {
@@ -2796,11 +4524,15 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
         Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
     ))));
     for (k, d) in [
+        ("^g", "scope"),
+        ("^S", "spec ×4"),
+        ("^r", "melange"),
+        ("^e", "sentinels"),
+        ("^d", "morning"),
         ("^m", "model"),
         ("^t", "thinking"),
         ("^s", "sessions"),
         ("^b", "hide rail"),
-        ("^a", "auto"),
         ("tab", "trace"),
         ("esc", "stop / clear"),
     ] {
@@ -2825,17 +4557,22 @@ fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppState) {
         return;
     }
 
+    let spec_prefix = if state.speculate_mode {
+        "[Spec ×4] · "
+    } else {
+        ""
+    };
     let hint = if let Some(st) = &state.live_status {
         let orb = ORB_FRAMES[((anim * 5.0) as usize) % ORB_FRAMES.len()];
         let elapsed = state
             .turn_started
             .map(|t| format!(" {:.1}s", t.elapsed().as_secs_f64()))
             .unwrap_or_default();
-        format!("  {orb} {st}{elapsed} · esc")
+        format!("  {spec_prefix}{orb} {st}{elapsed} · esc")
     } else if state.scroll > 0 {
-        format!("  ↑{} · end", state.scroll)
+        format!("  {spec_prefix}↑{} · end", state.scroll)
     } else {
-        "  ↵ send · /help".to_string()
+        format!("  {spec_prefix}↵ send · /help")
     };
     let hint_w = Span::raw(&hint).width();
     let show_hint = usable > hint_w + 10;
@@ -3041,6 +4778,7 @@ fn render_input(f: &mut Frame, area: Rect, state: &AppState) {
 
     if state.modal.is_none()
         && state.pending.is_none()
+        && !(state.melange.open && state.melange.focused)
         && text_area.width > 0
         && text_area.height > 0
     {
@@ -3104,9 +4842,29 @@ fn render_slash_hints(f: &mut Frame, conv_area: Rect, state: &AppState) {
     f.render_widget(List::new(items).block(block), rect);
 }
 
+fn render_modal(f: &mut Frame, area: Rect, modal: &ActiveModal, state: &AppState) {
+    match modal {
+        ActiveModal::ModelPicker { .. } | ActiveModal::SessionPicker { .. } => {
+            render_picker_modal(f, area, modal, state);
+        }
+        ActiveModal::ScopePicker { scopes, selected } => {
+            render_scope_modal(f, area, scopes, *selected, state);
+        }
+        ActiveModal::SentinelDrawer { cases, selected } => {
+            render_sentinel_drawer(f, area, cases, *selected, state.theme.palette());
+        }
+        ActiveModal::MorningDesk { snapshot, scroll } => {
+            render_morning_desk_modal(f, area, snapshot, *scroll, state.theme.palette());
+        }
+    }
+}
+
 fn render_picker_modal(f: &mut Frame, area: Rect, modal: &ActiveModal, state: &AppState) {
     let pal = state.theme.palette();
-    let w = (area.width * 60 / 100).clamp(42, 72).min(area.width.saturating_sub(2));
+    let w = (area.width * 60 / 100)
+        .clamp(42, 72)
+        .min(area.width.saturating_sub(2))
+        .max(1);
     let (title, items): (&str, Vec<ListItem>) = match modal {
         ActiveModal::ModelPicker { models, selected } => {
             let list = models
@@ -3170,11 +4928,13 @@ fn render_picker_modal(f: &mut Frame, area: Rect, modal: &ActiveModal, state: &A
                 .collect();
             (" Switch Session (↑/↓ Enter · Esc close) ", list)
         }
+        _ => return,
     };
 
     let h = (items.len() as u16 + 2)
         .clamp(4, 18)
-        .min(area.height.saturating_sub(2));
+        .min(area.height.saturating_sub(2))
+        .max(3);
     let x = area.x + (area.width.saturating_sub(w)) / 2;
     let y = area.y + (area.height.saturating_sub(h)) / 2;
     let rect = Rect::new(x, y, w, h);
@@ -3186,6 +4946,542 @@ fn render_picker_modal(f: &mut Frame, area: Rect, modal: &ActiveModal, state: &A
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(pal.accent));
     f.render_widget(List::new(items).block(block), rect);
+}
+
+fn render_scope_modal(
+    f: &mut Frame,
+    area: Rect,
+    scopes: &[ScopeDefinition],
+    selected: usize,
+    state: &AppState,
+) {
+    let pal = state.theme.palette();
+    let w = (area.width * 72 / 100)
+        .clamp(46, 84)
+        .min(area.width.saturating_sub(2))
+        .max(10);
+    let h = (scopes.len() as u16 + 10)
+        .clamp(11, 22)
+        .min(area.height.saturating_sub(2))
+        .max(5);
+    let x = area.x + (area.width.saturating_sub(w)) / 2;
+    let y = area.y + (area.height.saturating_sub(h)) / 2;
+    let rect = Rect::new(x, y, w, h);
+    f.render_widget(Clear, rect);
+
+    let block = Block::default()
+        .title(" Switch Compartment Scope · Ctrl+G (↑/↓ Enter · Esc close) ")
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(pal.accent));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+
+    let list_h = (scopes.len() as u16).min(inner.height.saturating_sub(5).max(1));
+    let chunks = Layout::vertical([
+        Constraint::Length(list_h),
+        Constraint::Length(1),
+        Constraint::Min(1),
+    ])
+    .split(inner);
+
+    let active_name = state
+        .active_scope
+        .as_ref()
+        .map(|s| s.name.as_str())
+        .unwrap_or("default");
+
+    let items: Vec<ListItem> = scopes
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let is_sel = i == selected;
+            let is_cur = s.name.eq_ignore_ascii_case(active_name);
+            let lock = if s.no_rsi_export {
+                " 🔒 No-Export"
+            } else {
+                ""
+            };
+            let cur_tag = if is_cur { " (active)" } else { "" };
+            let style = if is_sel {
+                Style::default()
+                    .fg(pal.accent_fg)
+                    .bg(scope_accent_color(Some(s), pal))
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(pal.text)
+            };
+            ListItem::from(Line::from(Span::styled(
+                format!("  {:<12}{}{}", s.label, lock, cur_tag),
+                style,
+            )))
+        })
+        .collect();
+    f.render_widget(List::new(items), chunks[0]);
+
+    // Divider
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "─".repeat(chunks[1].width as usize),
+            Style::default().fg(pal.border),
+        )),
+        chunks[1],
+    );
+
+    // Rule Zero compartment details for selected scope
+    if let Some(sc) = scopes.get(selected) {
+        let roots = if sc.allowed_roots.is_empty() {
+            "(none — home FS reads restricted)".to_string()
+        } else {
+            sc.allowed_roots.join(", ")
+        };
+        let rsi_str = if sc.no_rsi_export {
+            "Locked (No-Export — zero training writes)"
+        } else {
+            "Enabled"
+        };
+        let mel_str = if sc.encrypt_melange_timeline {
+            "Encrypted (AES-256-GCM)"
+        } else {
+            "Standard"
+        };
+        let mut detail = vec![
+            Line::from(Span::styled(
+                format!(" {}", sc.description),
+                Style::default().fg(pal.text),
+            )),
+            Line::from(vec![
+                Span::styled(" Bank: ", Style::default().fg(pal.dim)),
+                Span::styled(sc.hindsight_bank.clone(), Style::default().fg(pal.accent)),
+                Span::styled("  ·  Melange: ", Style::default().fg(pal.dim)),
+                Span::styled(mel_str, Style::default().fg(pal.muted)),
+            ]),
+            Line::from(vec![
+                Span::styled(" Roots: ", Style::default().fg(pal.dim)),
+                Span::styled(roots, Style::default().fg(pal.muted)),
+            ]),
+            Line::from(vec![
+                Span::styled(" RSI Export: ", Style::default().fg(pal.dim)),
+                Span::styled(
+                    rsi_str,
+                    Style::default().fg(if sc.no_rsi_export { pal.warn } else { pal.ok }),
+                ),
+            ]),
+        ];
+        if let Some(reason) = &sc.locked_reason {
+            detail.push(Line::from(Span::styled(
+                format!(" 🔒 {reason}"),
+                Style::default().fg(pal.warn),
+            )));
+        }
+        f.render_widget(Paragraph::new(detail).wrap(Wrap { trim: false }), chunks[2]);
+    }
+}
+
+fn render_sentinel_drawer(
+    f: &mut Frame,
+    area: Rect,
+    cases: &[SentinelCase],
+    selected: usize,
+    pal: Palette,
+) {
+    let w = (area.width * 78 / 100)
+        .clamp(48, 96)
+        .min(area.width.saturating_sub(2))
+        .max(10);
+    let h = (area.height * 78 / 100)
+        .clamp(12, 28)
+        .min(area.height.saturating_sub(2))
+        .max(6);
+    let x = area.x + (area.width.saturating_sub(w)) / 2;
+    let y = area.y + (area.height.saturating_sub(h)) / 2;
+    let rect = Rect::new(x, y, w, h);
+    f.render_widget(Clear, rect);
+
+    let title = format!(
+        " Sentinel Pulse · {} open (↑/↓ select · a Approve & Apply · d Dismiss · Esc close) ",
+        cases.len()
+    );
+    let block = Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(if cases.is_empty() { pal.ok } else { pal.warn }));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+
+    let rows = Layout::vertical([
+        Constraint::Min(3),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+
+    if cases.is_empty() {
+        let quiet = vec![
+            Line::from(""),
+            Line::from(Span::styled(
+                "  ● All quiet — no open sentinel cases.",
+                Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                "  Background sentinels stay silent until a failure is reproduced with proof.",
+                Style::default().fg(pal.muted),
+            )),
+        ];
+        f.render_widget(Paragraph::new(quiet).wrap(Wrap { trim: false }), rows[0]);
+    } else {
+        let list_h = (cases.len() as u16).clamp(1, 5).min(rows[0].height / 2 + 1);
+        let body = Layout::vertical([
+            Constraint::Length(list_h),
+            Constraint::Length(1),
+            Constraint::Min(2),
+        ])
+        .split(rows[0]);
+
+        let list_items: Vec<ListItem> = cases
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let is_sel = i == selected;
+                let style = if is_sel {
+                    Style::default()
+                        .fg(pal.accent_fg)
+                        .bg(pal.warn)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.text)
+                };
+                ListItem::from(Line::from(Span::styled(
+                    format!("  [{}] {} ({})", c.source, c.title, c.severity),
+                    style,
+                )))
+            })
+            .collect();
+        f.render_widget(List::new(list_items), body[0]);
+
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                "─".repeat(body[1].width as usize),
+                Style::default().fg(pal.border),
+            )),
+            body[1],
+        );
+
+        if let Some(c) = cases.get(selected) {
+            let mut detail: Vec<Line<'static>> = vec![
+                Line::from(vec![
+                    Span::styled(" Title: ", Style::default().fg(pal.dim)),
+                    Span::styled(
+                        c.title.clone(),
+                        Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled("  ·  Domain: ", Style::default().fg(pal.dim)),
+                    Span::styled(c.source.clone(), Style::default().fg(pal.warn)),
+                ]),
+                Line::from(vec![
+                    Span::styled(" Proof: ", Style::default().fg(pal.dim)),
+                    Span::styled(
+                        if c.proof.trim().is_empty() {
+                            "No proof text attached".to_string()
+                        } else {
+                            format!("✓ {}", c.proof)
+                        },
+                        Style::default().fg(pal.ok),
+                    ),
+                ]),
+            ];
+            if !c.summary.trim().is_empty() {
+                detail.push(Line::from(Span::styled(
+                    format!(" {}", c.summary),
+                    Style::default().fg(pal.muted),
+                )));
+            }
+            if let Some(repo) = c.repo_path.as_deref().filter(|s| !s.trim().is_empty()) {
+                detail.push(Line::from(vec![
+                    Span::styled(" Repo:  ", Style::default().fg(pal.dim)),
+                    Span::styled(repo.to_string(), Style::default().fg(pal.muted)),
+                ]));
+            }
+            if let Some(diff) = c.diff.as_deref().filter(|s| !s.trim().is_empty()) {
+                detail.push(Line::from(Span::styled(
+                    " Diff preview:",
+                    Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
+                )));
+                for dline in diff.lines().take(8) {
+                    let st = if dline.starts_with('+') && !dline.starts_with("+++") {
+                        Style::default().fg(pal.ok)
+                    } else if dline.starts_with('-') && !dline.starts_with("---") {
+                        Style::default().fg(pal.err)
+                    } else if dline.starts_with("@@") {
+                        Style::default().fg(pal.tir)
+                    } else {
+                        Style::default().fg(pal.muted)
+                    };
+                    detail.push(Line::from(Span::styled(format!("  {dline}"), st)));
+                }
+            }
+            f.render_widget(Paragraph::new(detail).wrap(Wrap { trim: false }), body[2]);
+        }
+    }
+
+    // Divider + honest safety footer
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "─".repeat(rows[1].width as usize),
+            Style::default().fg(pal.border),
+        )),
+        rows[1],
+    );
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(" 🔒 ", Style::default().fg(pal.warn)),
+            Span::styled(
+                SENTINEL_SAFETY_FOOTER,
+                Style::default()
+                    .fg(pal.muted)
+                    .add_modifier(Modifier::ITALIC),
+            ),
+        ])),
+        rows[2],
+    );
+}
+
+fn format_staged_pack_gates(pack: &Value) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let gates = pack.get("gates").unwrap_or(pack);
+    for (key, label) in [
+        ("tir_v41", "TIR-v4.1"),
+        ("tir", "TIR"),
+        ("bfcl_600", "BFCL-600"),
+        ("blind192", "Blind192"),
+        ("swe_bench", "SWE-bench"),
+        ("draft_tok_s", "Draft tok/s"),
+    ] {
+        if let Some(v) = gates.get(key) {
+            if let Some(f) = v.as_f64() {
+                if key == "draft_tok_s" {
+                    parts.push(format!("{label}: {f:.0}"));
+                } else {
+                    parts.push(format!("{label}: {f:.1}%"));
+                }
+            } else if let Some(s) = v.as_str() {
+                parts.push(format!("{label}: {s}"));
+            } else if let Some(b) = v.as_bool() {
+                parts.push(format!("{label}: {}", if b { "PASS" } else { "FAIL" }));
+            }
+        }
+    }
+    if parts.is_empty() {
+        if let Some(summary) = pack.get("summary").and_then(|v| v.as_str()) {
+            return summary.to_string();
+        }
+        return "staged metadata present".to_string();
+    }
+    parts.join(" · ")
+}
+
+fn render_morning_desk_modal(
+    f: &mut Frame,
+    area: Rect,
+    snapshot: &MorningDeskSnapshot,
+    scroll: usize,
+    pal: Palette,
+) {
+    let w = (area.width * 78 / 100)
+        .clamp(48, 96)
+        .min(area.width.saturating_sub(2))
+        .max(10);
+    let h = (area.height * 80 / 100)
+        .clamp(12, 30)
+        .min(area.height.saturating_sub(2))
+        .max(6);
+    let x = area.x + (area.width.saturating_sub(w)) / 2;
+    let y = area.y + (area.height.saturating_sub(h)) / 2;
+    let rect = Rect::new(x, y, w, h);
+    f.render_widget(Clear, rect);
+
+    let block = Block::default()
+        .title(" Morning Desk · Ctrl+D (↑/↓ scroll · r refresh · Esc close) ")
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(pal.accent));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    // 1. Dream Journal / Staged Pack Gate Summary
+    lines.push(Line::from(Span::styled(
+        " ✦ Dream Journal & Staged Pack",
+        Style::default()
+            .fg(pal.accent)
+            .add_modifier(Modifier::BOLD),
+    )));
+    if let Some(latest) = snapshot.dream_entries.first() {
+        for l in latest.lines().take(4) {
+            lines.push(Line::from(Span::styled(
+                format!("   {l}"),
+                Style::default().fg(pal.text),
+            )));
+        }
+    } else {
+        lines.push(Line::from(Span::styled(
+            "   No dream journal entries yet (~/.modesty/dream-journal.md).",
+            Style::default().fg(pal.dim),
+        )));
+    }
+    if let Some(pack) = &snapshot.staged_pack {
+        let pack_name = pack
+            .get("pack")
+            .or_else(|| pack.get("pack_name"))
+            .or_else(|| pack.get("candidate_pack"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("staged candidate");
+        let gate_summary = format_staged_pack_gates(pack);
+        lines.push(Line::from(vec![
+            Span::styled("   Staged Pack: ", Style::default().fg(pal.dim)),
+            Span::styled(
+                pack_name.to_string(),
+                Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" — {gate_summary}"), Style::default().fg(pal.muted)),
+        ]));
+    } else {
+        lines.push(Line::from(Span::styled(
+            "   Staged Pack: none staged (waiting for nightly sleep consolidation).",
+            Style::default().fg(pal.dim),
+        )));
+    }
+
+    lines.push(Line::from(""));
+
+    // 2. Pending Harness / TIR Proposals
+    let pending_proposals: Vec<_> = snapshot
+        .proposals
+        .iter()
+        .filter(|p| p.status.is_empty() || p.status.eq_ignore_ascii_case("pending"))
+        .collect();
+    lines.push(Line::from(vec![
+        Span::styled(
+            " ✦ Pending Harness / TIR Proposals ",
+            Style::default()
+                .fg(pal.secondary)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("({} pending / {} total)", pending_proposals.len(), snapshot.proposals.len()),
+            Style::default().fg(pal.muted),
+        ),
+    ]));
+    if pending_proposals.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "   None pending.",
+            Style::default().fg(pal.dim),
+        )));
+    } else {
+        for p in pending_proposals.iter().take(6) {
+            lines.push(Line::from(vec![
+                Span::styled(format!("   • [{}] ", p.layer), Style::default().fg(pal.tir)),
+                Span::styled(p.title.clone(), Style::default().fg(pal.text)),
+            ]));
+        }
+    }
+
+    lines.push(Line::from(""));
+
+    // 3. Model Learning Queue + Drafter Status (.bng + avg tok/s)
+    let included_count = snapshot
+        .frontier_queue
+        .iter()
+        .filter(|item| item.included)
+        .count();
+    lines.push(Line::from(vec![
+        Span::styled(
+            " ✦ Model Learning Queue ",
+            Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(
+                "({} included / {} queued)",
+                included_count,
+                snapshot.frontier_queue.len()
+            ),
+            Style::default().fg(pal.muted),
+        ),
+    ]));
+    for item in snapshot.frontier_queue.iter().take(4) {
+        let mark = if item.included { "✓" } else { "○" };
+        let preview: String = item.prompt_preview.chars().take(58).collect();
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("   {mark} [{}] ", item.domain),
+                Style::default().fg(if item.included { pal.ok } else { pal.dim }),
+            ),
+            Span::styled(preview, Style::default().fg(pal.muted)),
+        ]));
+    }
+
+    lines.push(Line::from(""));
+
+    lines.push(Line::from(Span::styled(
+        " ✦ Drafter & Speed (.bng status)",
+        Style::default().fg(pal.tir).add_modifier(Modifier::BOLD),
+    )));
+    if let Some(dr) = &snapshot.drafter_queue {
+        let avg_tok_s = dr
+            .get("avg_tok_s")
+            .and_then(|v| v.as_f64())
+            .map(|n| format!("{n:.1} tok/s"))
+            .unwrap_or_else(|| "—".to_string());
+        let avg_dl = dr
+            .get("avg_dl")
+            .and_then(|v| v.as_f64())
+            .map(|n| format!(" · avg dl {n:.2}"))
+            .unwrap_or_default();
+        let needs_refresh = dr
+            .get("needs_bng_refresh")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let bng_status = if needs_refresh {
+            "needs .bng refresh"
+        } else {
+            ".bng healthy"
+        };
+        lines.push(Line::from(vec![
+            Span::styled("   Avg speed: ", Style::default().fg(pal.dim)),
+            Span::styled(
+                format!("{avg_tok_s}{avg_dl}"),
+                Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  ·  Status: ", Style::default().fg(pal.dim)),
+            Span::styled(
+                bng_status,
+                Style::default().fg(if needs_refresh { pal.warn } else { pal.ok }),
+            ),
+        ]));
+        if let Some(reason) = dr.get("reason").and_then(|v| v.as_str()) {
+            if !reason.trim().is_empty() {
+                lines.push(Line::from(Span::styled(
+                    format!("   {reason}"),
+                    Style::default().fg(pal.muted),
+                )));
+            }
+        }
+    } else {
+        lines.push(Line::from(Span::styled(
+            "   No drafter telemetry yet (~/.modesty/drafter_queue.json).",
+            Style::default().fg(pal.dim),
+        )));
+    }
+
+    let max_scroll = lines.len().saturating_sub(inner.height as usize);
+    let scroll_y = scroll.min(max_scroll) as u16;
+    let para = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .scroll((scroll_y, 0));
+    f.render_widget(para, inner);
 }
 
 fn render_approval_modal(f: &mut Frame, area: Rect, p: &PendingApproval, pal: Palette) {
@@ -3559,5 +5855,344 @@ mod tests {
             tool_name: None,
         });
         wide.draw(|f| render(f, &mut state)).unwrap();
+    }
+
+    fn buffer_text(term: &Terminal<ratatui::backend::TestBackend>) -> String {
+        let buf = term.backend().buffer();
+        let area = buf.area;
+        let mut out = String::new();
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn header_renders_living_scope_audit_seal_and_sentinels() {
+        use modesty_core::ScopesFile;
+        use ratatui::backend::TestBackend;
+
+        let scopes = ScopesFile::builtin_defaults();
+        let accounting = scopes.get("accounting").unwrap().clone();
+        let mut state = AppState {
+            session_id: Some("sess-abcdef12".into()),
+            active_scope: Some(accounting),
+            audit_report: Some(AuditVerifyReport {
+                ok: true,
+                total: 12,
+                verified: 12,
+                legacy_unhashed: 0,
+                head_hash: "a1b2c3d4e5f6070899aabbccddeeff00".into(),
+                broken_rowid: None,
+                broken_id: None,
+                message: "verified".into(),
+            }),
+            speculate_mode: true,
+            ..Default::default()
+        };
+        state.upsert_sentinel_case(SentinelCase {
+            id: "sc-1".into(),
+            issue_hash: "h1".into(),
+            source: "code".into(),
+            title: "test_delete_file_diff failed".into(),
+            summary: "regression on save".into(),
+            proof: "Reproduced in bwrap (38ms)".into(),
+            repo_path: Some("~/modesty".into()),
+            diff: Some("--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n-old\n+new".into()),
+            melange_recording: None,
+            severity: "high".into(),
+            status: "open".into(),
+            created_at: "2026-12-01T00:00:00Z".into(),
+            updated_at: "2026-12-01T00:00:00Z".into(),
+            resolution_note: None,
+        });
+
+        let mut term = Terminal::new(TestBackend::new(140, 24)).unwrap();
+        term.draw(|f| render(f, &mut state)).unwrap();
+        let txt = buffer_text(&term);
+        assert!(txt.contains("[Scope: Accounting 🔒"), "got:\n{txt}");
+        assert!(txt.contains("No-Export]"), "got:\n{txt}");
+        assert!(txt.contains("✓ Checked"), "got:\n{txt}");
+        assert!(txt.contains("Sentinels: ●●● (1)"), "got:\n{txt}");
+        assert!(txt.contains("[Spec ×4]"), "got:\n{txt}");
+
+        // Broken seal renders red warning and plain-English banner
+        state.audit_report.as_mut().unwrap().ok = false;
+        term.draw(|f| render(f, &mut state)).unwrap();
+        let broken_txt = buffer_text(&term);
+        assert!(broken_txt.contains("⚠ Seal Broken"), "got:\n{broken_txt}");
+        assert!(
+            broken_txt.contains("This recording does not check out"),
+            "got:\n{broken_txt}"
+        );
+    }
+
+    #[test]
+    fn speculate_k4_ghost_race_updates_lanes_and_promotes_winner() {
+        use ratatui::backend::TestBackend;
+
+        let mut state = AppState {
+            speculate_mode: true,
+            ghost_race: Some(GhostRaceState::new_running("fix parser")),
+            ..Default::default()
+        };
+        state.apply_speculate_event(&SpeculateEvent::LaneStart {
+            lane: 0,
+            label: "Ghost A".into(),
+            temperature: 0.0,
+            session_header: "spec-1-lane-0".into(),
+        });
+        state.apply_speculate_event(&SpeculateEvent::LaneUpdate {
+            lane: 0,
+            label: "Ghost A".into(),
+            status: "passed".into(),
+            delta_preview: "VERIFIED PASS".into(),
+            tir_hops: 2,
+            tir_errors: 0,
+            decode_tok_s: 612.0,
+            verified_pass: true,
+        });
+        state.apply_speculate_event(&SpeculateEvent::LaneUpdate {
+            lane: 1,
+            label: "Ghost B".into(),
+            status: "folded".into(),
+            delta_preview: "failed test".into(),
+            tir_hops: 1,
+            tir_errors: 1,
+            decode_tok_s: 580.0,
+            verified_pass: false,
+        });
+        state.apply_speculate_event(&SpeculateEvent::LaneUpdate {
+            lane: 2,
+            label: "Ghost C".into(),
+            status: "folded".into(),
+            delta_preview: "rule broken".into(),
+            tir_hops: 1,
+            tir_errors: 1,
+            decode_tok_s: 570.0,
+            verified_pass: false,
+        });
+
+        let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        term.draw(|f| render(f, &mut state)).unwrap();
+        let mid_txt = buffer_text(&term);
+        assert!(mid_txt.contains("Ghost Race (K=4)"), "got:\n{mid_txt}");
+        assert!(mid_txt.contains("★ A: PASS"), "got:\n{mid_txt}");
+        assert!(mid_txt.contains("✗ B: folded"), "got:\n{mid_txt}");
+        assert!(mid_txt.contains("✗ C: folded"), "got:\n{mid_txt}");
+        assert!(mid_txt.contains("⟳ D: running…"), "got:\n{mid_txt}");
+
+        let winner = SpeculateLaneResult {
+            lane: 0,
+            label: "Ghost A".into(),
+            temperature: 0.0,
+            status: "winner".into(),
+            verified_pass: true,
+            score: 140.0,
+            tir_hops: 2,
+            tir_errors: 0,
+            decode_tok_s: 612.0,
+            elapsed_ms: 420,
+            content: "Applied clean parser fix.\nVERIFIED PASS".into(),
+            reasoning: "Checked edge case".into(),
+            diff_preview: None,
+            reason: "VERIFIED PASS · 2 TIR hop(s), 0 errors".into(),
+        };
+        let folded_b = SpeculateLaneResult {
+            lane: 1,
+            label: "Ghost B".into(),
+            status: "folded".into(),
+            verified_pass: false,
+            score: 10.0,
+            ..winner.clone()
+        };
+        state.apply_speculate_event(&SpeculateEvent::SpeculateDone {
+            winner_lane: 0,
+            winner: winner.clone(),
+            lanes: vec![winner, folded_b],
+            elapsed_ms: 450,
+        });
+
+        let last = state.messages.last().expect("winner promoted to transcript");
+        assert_eq!(last.role, Some(Role::Assistant));
+        assert!(last.text.contains("Applied clean parser fix."));
+        assert!(last.footer.as_deref().unwrap_or("").contains("★ Ghost A won"));
+    }
+
+    #[test]
+    fn melange_ribbon_renders_online_and_honest_offline_states() {
+        use ratatui::backend::TestBackend;
+
+        let mut state = AppState::default();
+        state.melange.open = true;
+        state.melange.focused = true;
+        state.melange.online = false;
+
+        let mut term = Terminal::new(TestBackend::new(132, 24)).unwrap();
+        term.draw(|f| render(f, &mut state)).unwrap();
+        let offline_txt = buffer_text(&term);
+        assert!(offline_txt.contains("offline"), "got:\n{offline_txt}");
+        assert!(
+            offline_txt.contains("keys: space play/pause · ←/→ step · i try differently · n note · w where-from · g rules · Esc close"),
+            "got:\n{offline_txt}"
+        );
+
+        // Online state with shaded fork scrubber
+        state.melange.online = true;
+        state.melange.step = 25;
+        state.melange.total_steps = 153;
+        state.melange.fork_step = Some(10);
+        state.melange.seal_checked = Some(true);
+        state.melange.branch_label = "Original".into();
+        state.melange.fidelity_label = "full recording".into();
+
+        term.draw(|f| render(f, &mut state)).unwrap();
+        let online_txt = buffer_text(&term);
+        assert!(online_txt.contains("[<<] [> play] [>>]"), "got:\n{online_txt}");
+        assert!(online_txt.contains("step 25/153"), "got:\n{online_txt}");
+        assert!(online_txt.contains("Original | checked | full recording"), "got:\n{online_txt}");
+        assert!(online_txt.contains('╏') && online_txt.contains('●'), "got:\n{online_txt}");
+    }
+
+    #[tokio::test]
+    async fn melange_ribbon_keys_do_not_collide_with_prompt_when_focused_or_closed() {
+        let mut state = AppState::default();
+        state.melange.open = true;
+        state.melange.focused = true;
+        state.melange.online = true;
+        state.melange.step = 5;
+        state.melange.total_steps = 20;
+
+        // Space toggles play without inserting space into prompt input
+        handle_melange_key(&mut state, KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE)).await;
+        assert!(state.melange.playing);
+        assert!(state.input.is_empty());
+
+        // `i` opens inline Try Differently prompt without mutating chat input
+        handle_melange_key(&mut state, KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE)).await;
+        assert_eq!(state.melange.prompt_mode, Some(MelangePromptMode::TryDifferently));
+        assert!(state.input.is_empty());
+
+        // Esc cancels inline prompt, then second Esc closes ribbon
+        handle_melange_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).await;
+        assert_eq!(state.melange.prompt_mode, None);
+        assert!(state.melange.open);
+        handle_melange_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).await;
+        assert!(!state.melange.open);
+        assert!(!state.melange.focused);
+    }
+
+    #[test]
+    fn scope_sentinel_and_morning_desk_modals_render_cleanly() {
+        use modesty_core::{FrontierQueueItem, ProposalItem, ScopesFile};
+        use ratatui::backend::TestBackend;
+
+        let mut term = Terminal::new(TestBackend::new(120, 34)).unwrap();
+
+        // 1. Scope Switcher modal with Rule Zero compartment details
+        let mut state = AppState::default();
+        let scopes = ScopesFile::builtin_defaults().list();
+        let acct_idx = scopes.iter().position(|s| s.name == "accounting").unwrap();
+        state.modal = Some(ActiveModal::ScopePicker {
+            scopes,
+            selected: acct_idx,
+        });
+        term.draw(|f| render(f, &mut state)).unwrap();
+        let scope_txt = buffer_text(&term);
+        assert!(scope_txt.contains("Accounting"), "got:\n{scope_txt}");
+        assert!(scope_txt.contains("No-Export"), "got:\n{scope_txt}");
+        assert!(scope_txt.contains("AES-256-GCM"), "got:\n{scope_txt}");
+
+        // 2. Sentinel Pulse Drawer with case proof, diff, and honest safety footer
+        state.modal = Some(ActiveModal::SentinelDrawer {
+            cases: vec![SentinelCase {
+                id: "sc-42".into(),
+                issue_hash: "h42".into(),
+                source: "ledger".into(),
+                title: "2026.beancount imbalance".into(),
+                summary: "Expense posting off by $0.04".into(),
+                proof: "Reproduced in bwrap (31ms) · Ghost Fix Verified ✓".into(),
+                repo_path: Some("~/bearden-ledger".into()),
+                diff: Some("--- a/2026.beancount\n+++ b/2026.beancount\n@@ -1 +1 @@\n-10.00\n+10.04".into()),
+                melange_recording: None,
+                severity: "medium".into(),
+                status: "open".into(),
+                created_at: "2026-12-01T00:00:00Z".into(),
+                updated_at: "2026-12-01T00:00:00Z".into(),
+                resolution_note: None,
+            }],
+            selected: 0,
+        });
+        term.draw(|f| render(f, &mut state)).unwrap();
+        let sent_txt = buffer_text(&term);
+        assert!(sent_txt.contains("2026.beancount imbalance"), "got:\n{sent_txt}");
+        assert!(sent_txt.contains("Reproduced in bwrap"), "got:\n{sent_txt}");
+        assert!(sent_txt.contains(SENTINEL_SAFETY_FOOTER), "got:\n{sent_txt}");
+
+        // 3. Morning Desk modal
+        state.modal = Some(ActiveModal::MorningDesk {
+            snapshot: MorningDeskSnapshot {
+                dream_journal: "## Dream 8\nConsolidated 14 verified pairs.".into(),
+                dream_entries: vec!["## Dream 8\nConsolidated 14 verified pairs.".into()],
+                staged_pack: Some(serde_json::json!({
+                    "pack": "inkling-v8.basalt",
+                    "bfcl_600": 93.4,
+                    "tir_v41": 100.0
+                })),
+                proposals: vec![ProposalItem {
+                    id: "p1".into(),
+                    file_name: "p1.json".into(),
+                    title: "Fix TIR escaped quote parser".into(),
+                    layer: "harness".into(),
+                    status: "pending".into(),
+                    summary: "shadow patch passes 20/20".into(),
+                    created_at: "2026-12-01T03:00:00Z".into(),
+                    diff: None,
+                    repo_path: None,
+                    raw: Value::Null,
+                }],
+                frontier_queue: vec![FrontierQueueItem {
+                    id: "f1".into(),
+                    index: 0,
+                    included: true,
+                    domain: "code".into(),
+                    prompt_preview: "fix rust lifetime in parser".into(),
+                    tags: vec![],
+                    raw: Value::Null,
+                }],
+                drafter_queue: Some(serde_json::json!({
+                    "avg_tok_s": 642.5,
+                    "avg_dl": 2.8,
+                    "needs_bng_refresh": false,
+                    "reason": "Healthy decode speed."
+                })),
+                data_dir: "/tmp".into(),
+            },
+            scroll: 0,
+        });
+        term.draw(|f| render(f, &mut state)).unwrap();
+        let desk_txt = buffer_text(&term);
+        assert!(desk_txt.contains("Morning Desk"), "got:\n{desk_txt}");
+        assert!(desk_txt.contains("inkling-v8.basalt"), "got:\n{desk_txt}");
+        assert!(desk_txt.contains("BFCL-600: 93.4%"), "got:\n{desk_txt}");
+        assert!(desk_txt.contains("Fix TIR escaped quote parser"), "got:\n{desk_txt}");
+        assert!(desk_txt.contains("642.5 tok/s"), "got:\n{desk_txt}");
+        assert!(desk_txt.contains(".bng healthy"), "got:\n{desk_txt}");
+    }
+
+    #[test]
+    fn http_response_parser_handles_plain_and_chunked() {
+        let plain = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}";
+        let (st, body) = parse_http_response(plain).unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(body, "{\"ok\":true}");
+
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\n{\"ok\":t\r\n4\r\nrue}\r\n0\r\n\r\n";
+        let (st2, body2) = parse_http_response(chunked).unwrap();
+        assert_eq!(st2, 200);
+        assert_eq!(body2, "{\"ok\":true}");
     }
 }

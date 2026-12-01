@@ -11,7 +11,7 @@
     {
       name: 'code',
       label: 'Code',
-      icon: '⌘',
+      icon: '',
       subtitle: '~/modesty, ~/basalt-tir-rsi',
       badge: 'Code · TIR + RSI Learning',
       no_rsi_export: false,
@@ -35,7 +35,7 @@
     {
       name: 'fleet',
       label: 'Fleet',
-      icon: '◈',
+      icon: '',
       subtitle: 'Tailscale + systemd (Read-Only FS)',
       badge: 'Fleet · Read-Only FS',
       no_rsi_export: false,
@@ -47,7 +47,7 @@
     {
       name: 'personal',
       label: 'Personal',
-      icon: '✦',
+      icon: '🔒',
       subtitle: 'Private Bank · No Training Export',
       badge: 'Vaulted · No Training Export',
       no_rsi_export: true,
@@ -67,7 +67,7 @@
     const fallback = DEFAULT_SCOPES.find((s) => s.name === name) || {
       name,
       label: name.charAt(0).toUpperCase() + name.slice(1),
-      icon: raw.no_rsi_export ? '🔒' : '◆',
+      icon: raw.no_rsi_export ? '🔒' : '',
       subtitle: (raw.allowed_roots || []).join(', ') || 'Scoped workspace',
       badge: raw.no_rsi_export ? 'Vaulted · No Training Export' : `${name} scope`,
       no_rsi_export: Boolean(raw.no_rsi_export),
