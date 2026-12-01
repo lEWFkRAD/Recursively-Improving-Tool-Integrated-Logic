@@ -1662,6 +1662,8 @@ impl ModestyRuntime {
 
         let max_rounds = self.config.max_tool_rounds.clamp(10, 200);
         let mut hit_round_cap = false;
+        let mut tir_continuations = 0u32;
+        let mut pending_tir_nudge: Option<String> = None;
 
         for round in 0..max_rounds {
             let mut messages = vec![ChatMessage {
@@ -1675,6 +1677,16 @@ impl ModestyRuntime {
             let mut history = self.sessions.get_messages(session_id).await?;
             fold_completed_turns_history(&mut history);
             messages.extend(history);
+            if let Some(nudge) = pending_tir_nudge.take() {
+                messages.push(ChatMessage {
+                    role: "user".to_string(),
+                    content: nudge,
+                    reasoning_content: None,
+                    tool_call_id: None,
+                    name: None,
+                    tool_calls: None,
+                });
+            }
             if round + 3 == max_rounds {
                 messages.push(ChatMessage {
                     role: "user".to_string(),
@@ -1722,6 +1734,21 @@ impl ModestyRuntime {
             self.sessions.append_message(session_id, &assistant).await?;
 
             if completion.tool_calls.is_empty() {
+                let hit_tir_cap = completion.reasoning.contains("maximum TIR calls reached")
+                    || completion.tir_hops.iter().any(|h| !h.ok && h.latency_ms == 0.0);
+                if hit_tir_cap && tir_continuations < 2 && round + 1 < max_rounds {
+                    tir_continuations += 1;
+                    let _ = tx.send(StreamEvent::ReasoningDelta {
+                        text: format!(
+                            "\n[Harness: per-turn TIR budget reached — continuing automatically (pass {}/2) with fresh TIR budget]\n",
+                            tir_continuations
+                        ),
+                    });
+                    pending_tir_nudge = Some(
+                        "[Harness note: your per-turn TIR call budget has been refreshed. Continue from your prior findings and finish the remaining edits, tests, and final answer — do not re-read files you already inspected.]".to_string(),
+                    );
+                    continue;
+                }
                 break;
             }
 
