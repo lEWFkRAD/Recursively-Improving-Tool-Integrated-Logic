@@ -1,0 +1,13 @@
+{
+  "cluster_name": "synthetic-nova-7",
+  "primary_region": "us-east-synth",
+  "quorum_size": 5,
+  "snapshot_interval_min": 45,
+  "max_replicas": 9,
+  "ports": {
+    "billing": 9410,
+    "scheduler": 9420,
+    "cache": 9430,
+    "queue": 9440
+  }
+}

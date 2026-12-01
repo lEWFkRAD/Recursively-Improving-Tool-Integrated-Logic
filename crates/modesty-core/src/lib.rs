@@ -24,6 +24,10 @@ use modesty_plugins::{PluginManifest, PluginRegistry};
 use modesty_rsi::{RsiScorecard, RsiStore, TirHopRecord, TurnTrace};
 use modesty_secrets::{SecretRedactor, SecretVault};
 
+pub mod personas;
+
+pub use personas::{persona_by_name, persona_names, Persona};
+
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
@@ -75,6 +79,8 @@ pub struct ModestyConfig {
     pub bind_addr: String,
     pub telegram_allowed_chat_ids: Vec<i64>,
     pub system_prompt: String,
+    #[serde(default)]
+    pub persona: Option<String>,
     pub policy: EffectPolicy,
     #[serde(default)]
     pub auto_approve: bool,
@@ -103,6 +109,7 @@ impl Default for ModestyConfig {
             bind_addr: DEFAULT_BIND_ADDR.to_string(),
             telegram_allowed_chat_ids: Vec::new(),
             system_prompt: SYSTEM_PROMPT.to_string(),
+            persona: None,
             policy: EffectPolicy::default(),
             auto_approve: false,
             hindsight_url: default_hindsight_url(),
@@ -130,6 +137,18 @@ impl ModestyConfig {
 
     pub fn default_system_prompt() -> &'static str {
         SYSTEM_PROMPT
+    }
+
+    /// Resolve the effective system prompt: a selected built-in persona
+    /// replaces the base prompt (mirroring Hermes profile SOUL.md),
+    /// otherwise the configured system prompt is used.
+    pub fn effective_system_prompt(&self) -> String {
+        if let Some(name) = self.persona.as_deref() {
+            if let Some(persona) = persona_by_name(name) {
+                return persona.system_prompt.to_string();
+            }
+        }
+        self.system_prompt.clone()
     }
 
     pub fn config_file_path(&self) -> PathBuf {
@@ -1086,7 +1105,7 @@ impl ModestyRuntime {
         let rsi = RsiStore::open(&data_dir.join("rsi.db"))
             .unwrap_or_else(|_| RsiStore::in_memory().expect("rsi in-memory"));
         let plugins = PluginRegistry::new();
-        let initial_prompt = config.system_prompt.clone();
+        let initial_prompt = config.effective_system_prompt();
         let hindsight = HindsightClient::new(&config);
         let runtime = Arc::new(Self {
             basalt: BasaltClient::new(&config),

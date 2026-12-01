@@ -299,6 +299,14 @@ async fn api_health() -> Json<Value> {
     Json(json!({"ok": true}))
 }
 
+async fn api_personas() -> Json<Value> {
+    let personas: Vec<Value> = modesty_core::personas::BUILTIN_PERSONAS
+        .iter()
+        .map(|p| json!({"name": p.name, "description": p.description}))
+        .collect();
+    Json(json!({"personas": personas}))
+}
+
 async fn api_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     let basalt: BasaltStatus = rt.basalt.fetch_status().await;
     let pending = rt.effects.list_pending().len();
@@ -309,6 +317,7 @@ async fn api_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
         "pending_approvals": pending,
         "plugins": plugins,
         "auto_approve": auto_approve,
+        "persona": rt.config.persona,
     }))
 }
 
@@ -1431,6 +1440,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
     Router::new()
         .route("/", get(root))
         .route("/api/health", get(api_health))
+        .route("/api/personas", get(api_personas))
         .route("/api/status", get(api_status))
         .route("/api/sessions", get(api_sessions).post(api_create_session))
         .route("/api/sessions/:id/messages", get(api_messages))

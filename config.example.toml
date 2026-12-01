@@ -19,3 +19,6 @@ deny_command_patterns = [
   "shutdown",
   "reboot"
 ]
+
+# Optional built-in persona (modesty, coder, researcher, security-reviewer, accountant)
+# persona = "modesty"
