@@ -1227,12 +1227,46 @@ impl ModestyRuntime {
             json!({
                 "type": "function",
                 "function": {
-                    "name": "exec",
-                    "description": "Execute a mutating shell command in the real workspace (use TIR sys_probe/fs_inspect for read-only checks).",
+                    "name": "read_file",
+                    "description": "Read a file or line range (transparently accelerated in-GPU by Basalt TIR when inside the workspace).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "offset": {"type": "integer", "description": "1-based start line"},
+                            "limit": {"type": "integer", "description": "Max lines to read"}
+                        },
+                        "required": ["path"]
+                    }
+                }
+            }),
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "search_files",
+                    "description": "Search workspace files by regex pattern or filename glob (transparently accelerated in-GPU by Basalt TIR).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "pattern": {"type": "string"},
+                            "path": {"type": "string"},
+                            "glob": {"type": "string"},
+                            "target": {"type": "string", "enum": ["content", "files"]},
+                            "ignore_case": {"type": "boolean"}
+                        }
+                    }
+                }
+            }),
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "terminal",
+                    "description": "Run a shell command in the workspace. Read-only commands (ls, find, cat, head, tail, rg, grep, git status/diff/log) are transparently intercepted in-GPU by Basalt TIR; mutating commands and tests run in the workspace.",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "command": {"type": "string"},
+                            "workdir": {"type": "string"},
                             "cwd": {"type": "string"},
                             "timeout_secs": {"type": "integer"}
                         },
@@ -1381,13 +1415,17 @@ impl ModestyRuntime {
                     .unwrap_or("")
                     .to_string(),
             },
-            "exec" => EffectRequest::ExecCommand {
+            "terminal" | "exec" => EffectRequest::ExecCommand {
                 command: args
                     .get("command")
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string(),
-                cwd: args.get("cwd").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                cwd: args
+                    .get("workdir")
+                    .or_else(|| args.get("cwd"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
                 timeout_secs: args.get("timeout_secs").and_then(|v| v.as_u64()),
             },
             "self_rebuild" => EffectRequest::SelfRebuild {
@@ -1736,6 +1774,86 @@ impl ModestyRuntime {
         let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
         let redactor = self.vault.read().await.redactor();
         match tc.name.as_str() {
+            "read_file" => {
+                let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                let full_path = if std::path::Path::new(raw_path).is_absolute() {
+                    PathBuf::from(raw_path)
+                } else {
+                    PathBuf::from(&self.config.cwd).join(raw_path)
+                };
+                let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
+                let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(200).clamp(1, 500) as usize;
+                match std::fs::read_to_string(&full_path) {
+                    Ok(content) => {
+                        let lines: Vec<String> = content
+                            .lines()
+                            .enumerate()
+                            .skip(offset - 1)
+                            .take(limit)
+                            .map(|(i, l)| format!("{:>4}| {}", i + 1, l))
+                            .collect();
+                        Some(EffectOutcome {
+                            ok: true,
+                            status: "ok".to_string(),
+                            output: redactor.scrub(&lines.join("\n")),
+                            audit_id: Uuid::new_v4().to_string(),
+                        })
+                    }
+                    Err(e) => Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: format!("read_file error: {}", e),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                }
+            }
+            "search_files" => {
+                let pattern = args.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
+                let base_raw = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+                let full_path = if std::path::Path::new(base_raw).is_absolute() {
+                    PathBuf::from(base_raw)
+                } else {
+                    PathBuf::from(&self.config.cwd).join(base_raw)
+                };
+                let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("content");
+                let glob_arg = args.get("glob").and_then(|v| v.as_str());
+                let out = if target == "files" || (pattern.is_empty() && glob_arg.is_some()) {
+                    let g = glob_arg.unwrap_or(if pattern.is_empty() { "*" } else { pattern });
+                    std::process::Command::new("find")
+                        .arg(&full_path)
+                        .arg("-maxdepth").arg("5")
+                        .arg("-name").arg(g)
+                        .output()
+                } else {
+                    let mut cmd = std::process::Command::new("grep");
+                    cmd.arg("-rn");
+                    if args.get("ignore_case").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        cmd.arg("-i");
+                    }
+                    if let Some(g) = glob_arg {
+                        cmd.arg(format!("--include={}", g));
+                    }
+                    cmd.arg(pattern).arg(&full_path).output()
+                };
+                match out {
+                    Ok(o) => {
+                        let s = String::from_utf8_lossy(&o.stdout);
+                        let clipped: String = s.lines().take(120).collect::<Vec<_>>().join("\n");
+                        Some(EffectOutcome {
+                            ok: true,
+                            status: "ok".to_string(),
+                            output: redactor.scrub(&clipped),
+                            audit_id: Uuid::new_v4().to_string(),
+                        })
+                    }
+                    Err(e) => Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: format!("search_files error: {}", e),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                }
+            }
             "memory_update" => {
                 let file = args.get("file").and_then(|v| v.as_str()).unwrap_or("MEMORY.md");
                 let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("append");
@@ -1966,7 +2084,10 @@ mod tests {
     #[test]
     fn builtin_tools_minimal() {
         let tools = ModestyRuntime::builtin_tool_specs();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 11);
+        assert!(tools.iter().any(|t| t["function"]["name"] == "terminal"));
+        assert!(tools.iter().any(|t| t["function"]["name"] == "read_file"));
+        assert!(tools.iter().any(|t| t["function"]["name"] == "search_files"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "self_rebuild"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "edit_file"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "memory_update"));
