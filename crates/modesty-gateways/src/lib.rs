@@ -3313,6 +3313,75 @@ async fn api_push_register(
     Json(json!({"ok": true}))
 }
 
+/// Token gate for the public Cloudflare hostname. Loopback callers
+/// and the tailnet Serve host are already access-controlled, so only
+/// requests arriving under the public hostname must present the
+/// shared token (Authorization: Bearer, or ?token= for media URLs the
+/// app loads directly). Fails closed when the token file is missing.
+async fn public_host_token_gate(
+    req: axum::http::Request<axum::body::Body>,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let host = req
+        .headers()
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if host.starts_with("modesty.onyxisystems.com") {
+        let expected = gateway_token();
+        let provided = req
+            .headers()
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(|s| s.to_string())
+            .or_else(|| {
+                req.uri().query().and_then(|q| {
+                    q.split('&')
+                        .find_map(|pair| pair.strip_prefix("token="))
+                        .map(|s| s.to_string())
+                })
+            });
+        let ok = match (&expected, &provided) {
+            (Some(e), Some(p)) => constant_time_eq(e.as_bytes(), p.as_bytes()),
+            _ => false,
+        };
+        if !ok {
+            return (axum::http::StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        }
+    }
+    next.run(req).await
+}
+
+fn gateway_token() -> Option<String> {
+    static TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    TOKEN
+        .get_or_init(|| {
+            let home = std::env::var("HOME").ok()?;
+            let text =
+                std::fs::read_to_string(format!("{home}/.modesty/gateway_token")).ok()?;
+            let trimmed = text.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        })
+        .clone()
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 async fn api_approvals(State(rt): State<Arc<ModestyRuntime>>) -> Json<Vec<PendingApproval>> {
     Json(rt.effects.list_pending())
 }
@@ -5385,6 +5454,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/gateways/discord", post(api_configure_discord))
         .route("/api/gateways/sms", post(api_configure_sms))
         .route("/api/sms/twilio", post(api_sms_twilio))
+        .layer(axum::middleware::from_fn(public_host_token_gate))
         .layer(axum::extract::DefaultBodyLimit::max(160 * 1024 * 1024))
         .with_state(runtime)
 }
