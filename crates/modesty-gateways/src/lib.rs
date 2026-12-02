@@ -570,6 +570,22 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     max-height:82dvh; overflow-y:auto;
   }
   #control-sheet.open { transform:translateY(0); }
+  #gp-sheet {
+    position:fixed; left:0; right:0; bottom:0; z-index:55; max-width:560px; margin:0 auto;
+    border-radius:24px 24px 0 0; border:1px solid var(--border-strong); border-bottom:none;
+    background:linear-gradient(180deg, var(--panel-2) 0%, var(--bg-deep) 100%);
+    backdrop-filter:blur(26px); -webkit-backdrop-filter:blur(26px);
+    padding:10px 18px calc(20px + env(safe-area-inset-bottom));
+    box-shadow:0 -18px 60px rgba(0,0,0,.72);
+    transform:translateY(105%); transition:transform .28s cubic-bezier(.22,1,.36,1);
+    max-height:82dvh; overflow-y:auto;
+  }
+  #gp-sheet.open { transform:translateY(0); }
+  .gp-text { font-size:.92rem; line-height:1.5; color:var(--text); white-space:pre-wrap; }
+  .gp-step { display:flex; gap:10px; align-items:flex-start; width:100%; text-align:left; padding:9px 10px; margin-top:6px; border:1px solid var(--border); border-radius:10px; background:var(--panel); color:var(--text); font:inherit; font-size:.88rem; cursor:pointer; }
+  .gp-step .gp-mark { flex:0 0 auto; }
+  .gp-step.done { color:var(--muted); }
+  .gp-hint { font-size:.75rem; color:var(--dim); margin-top:10px; }
   .sheet-handle { width:40px; height:4px; border-radius:99px; background:var(--border-strong); margin:0 auto 14px; }
   .sheet-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
   .sheet-title {
@@ -687,6 +703,8 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     <span class="pill" id="think-pill">think:…</span>
     <span class="pill" id="vram-pill">VRAM: …</span>
     <span class="pill" id="temp-pill">Temp: …</span>
+    <button type="button" class="pill btn" id="goal-pill" title="Standing goal" style="display:none">🎯 Goal</button>
+    <button type="button" class="pill btn" id="plan-pill" title="Session plan" style="display:none">📋 Plan</button>
     <button type="button" id="ctrl-btn" title="Controls &amp; Settings" aria-label="Controls">⚙</button>
   </header>
 
@@ -709,6 +727,25 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
 </main>
 
 <!-- Thumb-Friendly Bottom Control Sheet -->
+<section id="gp-sheet" aria-label="Goal and Plan">
+  <div class="sheet-handle"></div>
+  <div class="sheet-head">
+    <span class="sheet-title">🎯 Goal &amp; 📋 Plan</span>
+    <button type="button" class="sheet-close" id="gp-close" aria-label="Close">×</button>
+  </div>
+  <div class="sheet-group">
+    <div class="sheet-lbl">Standing goal</div>
+    <div id="gp-goal-body" class="gp-text">No goal set.</div>
+  </div>
+  <div class="sheet-group">
+    <div class="sheet-lbl">Session plan</div>
+    <div id="gp-plan-body" class="gp-text">No plan in this session.</div>
+    <div id="gp-steps"></div>
+    <button type="button" class="seg-btn" id="gp-go" style="display:none;margin-top:10px;width:100%">▶ Execute plan (/plan go)</button>
+    <div class="gp-hint">Tap a step to cycle its status: pending → active → done → skipped.</div>
+  </div>
+</section>
+
 <section id="control-sheet" aria-label="Modesty Controls">
   <div class="sheet-handle"></div>
   <div class="sheet-head">
@@ -1038,7 +1075,94 @@ function toggleSheet(force) {
 $('#basalt-pill').onclick = () => toggleSheet(true);
 $('#ctrl-btn').onclick = () => toggleSheet(true);
 $('#sheet-close').onclick = () => toggleSheet(false);
-$('#sheet-scrim').onclick = () => toggleSheet(false);
+$('#sheet-scrim').onclick = () => { toggleSheet(false); toggleGpSheet(false); };
+
+/* Goal & Plan pills + drawer */
+let gpGoal = null, gpPlan = null;
+const GP_CYCLE = { pending: 'active', active: 'done', done: 'skipped', skipped: 'pending' };
+const GP_MARK = { pending: '☐', active: '◐', done: '☑', skipped: '✖' };
+function toggleGpSheet(force) {
+  const sheet = $('#gp-sheet'), scrim = $('#sheet-scrim');
+  const open = force !== undefined ? force : !sheet.classList.contains('open');
+  if (open) toggleSheet(false);
+  sheet.classList.toggle('open', open);
+  scrim.classList.toggle('show', open);
+  if (open) refreshGoalPlan(true);
+}
+async function refreshGoalPlan(renderSheet) {
+  try {
+    const r = await fetch(API_PREFIX + '/api/goal');
+    const d = await r.json();
+    gpGoal = d.goal || null;
+  } catch (e) { gpGoal = null; }
+  gpPlan = null;
+  if (currentSession) {
+    try {
+      const r = await fetch(API_PREFIX + '/api/sessions/' + encodeURIComponent(currentSession) + '/plan');
+      const d = await r.json();
+      gpPlan = d.plan || null;
+    } catch (e) { gpPlan = null; }
+  }
+  paintGoalPlanPills();
+  if (renderSheet) paintGpSheet();
+}
+function paintGoalPlanPills() {
+  const gp = $('#goal-pill'), pp = $('#plan-pill');
+  if (!gp || !pp) return;
+  if (gpGoal && gpGoal.status === 'active') { gp.style.display = ''; gp.classList.add('ok'); }
+  else gp.style.display = 'none';
+  if (gpPlan && gpPlan.steps && gpPlan.steps.length) {
+    const done = gpPlan.steps.filter(s => s.status === 'done' || s.status === 'skipped').length;
+    pp.textContent = '📋 ' + done + '/' + gpPlan.steps.length;
+    pp.style.display = '';
+    pp.classList.toggle('ok', gpPlan.mode === 'done');
+  } else pp.style.display = 'none';
+}
+function paintGpSheet() {
+  const gb = $('#gp-goal-body');
+  if (gpGoal) {
+    let txt = gpGoal.text + '\n\n' + (gpGoal.status === 'active' ? 'Active' : 'Done') + ' · set ' + String(gpGoal.created_at || '').slice(0, 10);
+    if (gpGoal.log && gpGoal.log.length) txt += '\n' + gpGoal.log.slice(-5).map(e => '· ' + e.note).join('\n');
+    gb.textContent = txt;
+  } else gb.textContent = 'No goal set. Use /goal <text> in the chat.';
+  const pb = $('#gp-plan-body'), stepsEl = $('#gp-steps'), goBtn = $('#gp-go');
+  stepsEl.innerHTML = '';
+  if (gpPlan) {
+    pb.textContent = gpPlan.task + ' (' + gpPlan.mode + ')';
+    gpPlan.steps.forEach((s, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'gp-step' + (s.status === 'done' ? ' done' : '');
+      const mark = document.createElement('span');
+      mark.className = 'gp-mark';
+      mark.textContent = GP_MARK[s.status] || '☐';
+      const label = document.createElement('span');
+      label.textContent = (i + 1) + '. ' + s.text;
+      b.appendChild(mark); b.appendChild(label);
+      b.onclick = () => cycleStep(i + 1, s.status);
+      stepsEl.appendChild(b);
+    });
+    goBtn.style.display = (gpPlan.mode === 'drafting' && gpPlan.steps.length) ? '' : 'none';
+  } else {
+    pb.textContent = 'No plan in this session. Use /plan <task> in the chat.';
+    goBtn.style.display = 'none';
+  }
+}
+async function cycleStep(n, cur) {
+  if (!currentSession) return;
+  const next = GP_CYCLE[cur] || 'done';
+  try {
+    const r = await fetch(API_PREFIX + '/api/sessions/' + encodeURIComponent(currentSession) + '/plan/step', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ step: n, status: next }) });
+    const d = await r.json();
+    if (d.plan) { gpPlan = d.plan; paintGoalPlanPills(); paintGpSheet(); }
+  } catch (e) {}
+}
+$('#goal-pill').onclick = () => toggleGpSheet(true);
+$('#plan-pill').onclick = () => toggleGpSheet(true);
+$('#gp-close').onclick = () => toggleGpSheet(false);
+$('#gp-go').onclick = () => { toggleGpSheet(false); const input = $('#msg'); input.value = '/plan go'; send(); };
+refreshGoalPlan(false);
+
 
 async function loadSheetModels() {
   try {
@@ -1315,7 +1439,7 @@ function attachReasoningBox(msgDiv, labelText, fullReasoning) {
 }
 
 async function selectSession(id) {
-  currentSession = id; toggleSidebar(false); await refresh();
+  currentSession = id; toggleSidebar(false); await refresh(); refreshGoalPlan(false);
   const r = await fetch(API_PREFIX + '/api/sessions/' + id + '/messages'); const msgs = await r.json();
   const inner = $('#chat-inner'); inner.innerHTML = '';
   const attachedOk = new Set();
@@ -1678,6 +1802,7 @@ async function send() {
       clearThinking(); foldReasoning();
       finalTrace = ev.trace || null;
       if (ev.trace && ev.trace.session_id) currentSession = ev.trace.session_id;
+      refreshGoalPlan(false);
     }
   };
 
@@ -4665,6 +4790,47 @@ async fn api_static_module(Path(file): Path<String>) -> impl IntoResponse {
     }
 }
 
+
+async fn api_goal(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    Json(json!({ "goal": rt.load_goal() }))
+}
+
+async fn api_session_plan(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    Json(json!({ "plan": rt.load_plan(&id) }))
+}
+
+async fn api_session_plan_step(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let n = body.get("step").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let status = body
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let Some(mut plan) = rt.load_plan(&id) else {
+        return Json(json!({ "error": "no plan in this session" }));
+    };
+    if n < 1
+        || n > plan.steps.len()
+        || !["pending", "active", "done", "skipped"].contains(&status.as_str())
+    {
+        return Json(json!({ "error": "invalid step or status", "plan": plan }));
+    }
+    plan.steps[n - 1].status = status;
+    plan.updated_at = chrono::Utc::now().to_rfc3339();
+    if plan.steps.iter().all(|s| s.status == "done" || s.status == "skipped") {
+        plan.mode = "done".to_string();
+    }
+    let _ = rt.save_plan(&id, &plan);
+    Json(json!({ "plan": plan }))
+}
+
 async fn api_file(
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
     req_headers: axum::http::HeaderMap,
@@ -4776,6 +4942,9 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/health", get(api_health))
         .route("/api/file", get(api_file))
         .route("/api/raw/*rest", get(api_raw))
+        .route("/api/goal", get(api_goal))
+        .route("/api/sessions/:id/plan", get(api_session_plan))
+        .route("/api/sessions/:id/plan/step", post(api_session_plan_step))
         .route("/api/voice/stt", post(api_voice_stt))
         .route("/api/voice/tts", post(api_voice_tts))
         .route("/api/personas", get(api_personas))
