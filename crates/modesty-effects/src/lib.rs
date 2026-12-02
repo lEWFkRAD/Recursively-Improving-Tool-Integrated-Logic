@@ -77,6 +77,13 @@ pub enum EffectRequest {
         path: String,
         label: Option<String>,
     },
+    WebSearch {
+        query: String,
+        count: u32,
+    },
+    WebFetch {
+        url: String,
+    },
 }
 
 impl EffectRequest {
@@ -90,6 +97,8 @@ impl EffectRequest {
             EffectRequest::SendMessage { .. } => "send_message",
             EffectRequest::SelfRebuild { .. } => "self_rebuild",
             EffectRequest::FileAttach { .. } => "file_attach",
+            EffectRequest::WebSearch { .. } => "web_search",
+            EffectRequest::WebFetch { .. } => "web_fetch",
         }
     }
 
@@ -103,6 +112,8 @@ impl EffectRequest {
             EffectRequest::SendMessage { .. } => RiskTier::High,
             EffectRequest::SelfRebuild { .. } => RiskTier::High,
             EffectRequest::FileAttach { .. } => RiskTier::Low,
+            EffectRequest::WebSearch { .. } => RiskTier::Low,
+            EffectRequest::WebFetch { .. } => RiskTier::Low,
         }
     }
 
@@ -132,6 +143,8 @@ impl EffectRequest {
                     None => format!("Attach file {}", path),
                 }
             }
+            EffectRequest::WebSearch { query, .. } => format!("Web search: {}", query),
+            EffectRequest::WebFetch { url } => format!("Fetch {}", url),
         }
     }
 }
@@ -225,7 +238,7 @@ impl EffectPolicy {
             EffectRequest::PluginTool { .. } => self.plugin_tool,
             EffectRequest::SendMessage { .. } => self.send_message,
             EffectRequest::SelfRebuild { .. } => EffectDecision::Confirm,
-            EffectRequest::FileAttach { .. } => EffectDecision::Auto,
+            EffectRequest::FileAttach { .. } | EffectRequest::WebSearch { .. } | EffectRequest::WebFetch { .. } => EffectDecision::Auto,
         }
     }
 }
@@ -1249,6 +1262,8 @@ impl EffectEngine {
                 let label_part = label.as_deref().unwrap_or("");
                 Ok(format!("attached {} ({} bytes{})", name, size, if label_part.is_empty() { String::new() } else { format!(", {}", label_part) }))
             }
+            EffectRequest::WebSearch { query, count } => web_search(query, *count).await,
+            EffectRequest::WebFetch { url } => web_fetch(url).await,
         }
     }
 
@@ -1271,6 +1286,297 @@ impl EffectEngine {
         self.audit.verify_chain()
     }
 }
+
+// ---------------------------------------------------------------------------
+// Web tools (search + fetch)
+// ---------------------------------------------------------------------------
+
+const WEB_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+
+fn web_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(WEB_UA)
+        .timeout(std::time::Duration::from_secs(25))
+        .build()
+        .context("build web client")
+}
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn pct_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn html_unescape(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+}
+
+fn strip_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ => {
+                if !in_tag {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    html_unescape(&out)
+}
+
+fn collapse_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+async fn web_search(query: &str, count: u32) -> Result<String> {
+    let n = count.clamp(1, 10) as usize;
+    let url = format!("https://html.duckduckgo.com/html/?q={}", pct_encode(query));
+    let client = web_client()?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .context("search request failed")?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("search backend returned {}", resp.status()));
+    }
+    let html = resp.text().await.context("read search response")?;
+    let mut results: Vec<(String, String, String)> = Vec::new();
+    let mut rest = html.as_str();
+    while results.len() < n {
+        let Some(pos) = rest.find("result__a") else { break };
+        let seg = &rest[pos..];
+        let Some(hs) = seg.find("href=\"") else { break };
+        let seg = &seg[hs + 6..];
+        let Some(he) = seg.find('"') else { break };
+        let href = seg[..he].to_string();
+        let Some(gt) = seg.find('>') else { break };
+        let after = &seg[gt + 1..];
+        let title_end = after.find("</a>").unwrap_or_else(|| after.len().min(300));
+        let title = collapse_ws(&strip_tags(&after[..title_end]));
+        let real = href
+            .split("uddg=")
+            .nth(1)
+            .map(|t| pct_decode(t.split('&').next().unwrap_or("")))
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| href.trim_start_matches("//").to_string());
+        let snippet = match after.find("result__snippet") {
+            Some(sp) => {
+                let sseg = &after[sp..];
+                match sseg.find('>') {
+                    Some(sgt) => {
+                        let stext = &sseg[sgt + 1..];
+                        let send = stext.find("</").unwrap_or_else(|| stext.len().min(400));
+                        collapse_ws(&strip_tags(&stext[..send]))
+                    }
+                    None => String::new(),
+                }
+            }
+            None => String::new(),
+        };
+        if !title.is_empty() {
+            results.push((title, real, snippet));
+        }
+        rest = after;
+    }
+    if results.is_empty() {
+        return Err(anyhow!(
+            "search returned no parseable results (backend may be rate-limiting; try again or rephrase)"
+        ));
+    }
+    let mut out = format!(
+        "Web search for \"{}\" ({} results, via DuckDuckGo):\n",
+        query,
+        results.len()
+    );
+    for (i, (title, link, snip)) in results.iter().enumerate() {
+        out.push_str(&format!("\n{}. {}\n   {}\n", i + 1, title, link));
+        if !snip.is_empty() {
+            out.push_str(&format!("   {}\n", snip));
+        }
+    }
+    out.push_str("\nUse web_fetch on a result URL to read the full page.");
+    Ok(out)
+}
+
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    if idx >= s.len() {
+        return s.len();
+    }
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn html_to_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() / 2);
+    let mut in_tag = false;
+    let mut tag_buf = String::new();
+    let mut skip_close: Option<String> = None;
+    let mut chars = html.chars().peekable();
+    while let Some(c) = chars.next() {
+        if let Some(close) = skip_close.clone() {
+            if c == '<' {
+                let mut probe = String::new();
+                let mut p = chars.clone();
+                for _ in 0..close.len() {
+                    match p.next() {
+                        Some(nc) => probe.push(nc),
+                        None => break,
+                    }
+                }
+                if probe.eq_ignore_ascii_case(&close) {
+                    for nc in chars.by_ref() {
+                        if nc == '>' {
+                            break;
+                        }
+                    }
+                    skip_close = None;
+                }
+            }
+            continue;
+        }
+        match c {
+            '<' => {
+                in_tag = true;
+                tag_buf.clear();
+            }
+            '>' => {
+                in_tag = false;
+                let t = tag_buf.trim().to_lowercase();
+                if t.starts_with("script") {
+                    skip_close = Some("/script".to_string());
+                } else if t.starts_with("style") {
+                    skip_close = Some("/style".to_string());
+                } else if t.starts_with("br")
+                    || t.starts_with("/p")
+                    || t.starts_with("/div")
+                    || t.starts_with("/li")
+                    || t.starts_with("/tr")
+                    || t.starts_with("/h")
+                {
+                    out.push('\n');
+                } else {
+                    out.push(' ');
+                }
+            }
+            _ => {
+                if in_tag {
+                    tag_buf.push(c);
+                } else {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    let text = html_unescape(&out);
+    let mut lines: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let l = line.trim();
+        if l.is_empty() && lines.last().map(|p: &&str| p.is_empty()).unwrap_or(false) {
+            continue;
+        }
+        lines.push(l);
+    }
+    lines.join("\n").trim().to_string()
+}
+
+async fn web_fetch(url: &str) -> Result<String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(anyhow!("web_fetch needs an http(s) URL, got: {}", url));
+    }
+    let client = web_client()?;
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .context("fetch request failed")?;
+    let status = resp.status();
+    let ctype = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let final_url = resp.url().to_string();
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.context("read response body")? {
+        buf.extend_from_slice(&chunk);
+        if buf.len() > 1_500_000 {
+            break;
+        }
+    }
+    let raw = String::from_utf8_lossy(&buf).to_string();
+    let looks_html = ctype.contains("html")
+        || raw.trim_start().starts_with("<!DOCTYPE")
+        || raw.contains("<html");
+    let text = if looks_html {
+        html_to_text(&raw)
+    } else {
+        raw
+    };
+    let mut out = format!("Fetched {} ({} bytes, {})\n\n", final_url, buf.len(), status);
+    const CAP: usize = 12_000;
+    if text.len() > CAP {
+        out.push_str(&text[..floor_char_boundary(&text, CAP)]);
+        out.push_str("\n\n[truncated]");
+    } else {
+        out.push_str(&text);
+    }
+    Ok(out)
+}
+
 
 // ---------------------------------------------------------------------------
 // Tests

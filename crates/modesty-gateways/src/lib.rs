@@ -350,6 +350,13 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     font-family:var(--mono); font-size:.81rem; line-height:1.5;
   }
   .code-block pre code { background:none; border:none; padding:0; color:#d8e6ff; font-size:inherit; }
+  .html-frame { width:100%; height:440px; border:0; display:block; }
+  .html-tabs { display:inline-flex; gap:6px; align-items:center; }
+  .html-tab { border:1px solid var(--border); background:transparent; color:var(--muted); border-radius:6px; padding:2px 8px; font-family:var(--font); font-size:.7rem; cursor:pointer; }
+  .html-tab.active { border-color:var(--accent); color:var(--accent); }
+  .html-source.hidden, .html-preview.hidden { display:none; }
+  .html-wait { padding:14px; color:var(--dim); font-size:.8rem; }
+  .html-attach-preview { margin:8px 0 4px; border:1px solid var(--border); border-radius:12px; overflow:hidden; }
   .body blockquote {
     margin:8px 0; padding:6px 12px; border-left:2.5px solid var(--accent);
     background:var(--panel); border-radius:0 8px 8px 0; color:var(--muted);
@@ -807,9 +814,38 @@ function esc(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
 
-function renderCodeBlock(lang, code) {
+let livePaint = false;
+
+function escAttr(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function renderCodeBlock(lang, code, closed) {
+  const l = (lang || '').trim().toLowerCase();
+  if ((l === 'html' || l === 'htm') && closed !== false) {
+    const preview = livePaint
+      ? `<div class="html-wait">Preview renders when the reply finishes…</div>`
+      : `<iframe class="html-frame" sandbox="allow-scripts" srcdoc="${escAttr(code)}"></iframe>`;
+    return `<div class="code-block html-card"><div class="code-head"><span>HTML</span><span class="html-tabs"><button type="button" class="html-tab active" data-mode="preview">Preview</button><button type="button" class="html-tab" data-mode="source">Source</button><button type="button" class="code-copy">Copy</button></span></div><div class="html-preview">${preview}</div><div class="html-source hidden"><pre><code>${esc(code)}</code></pre></div></div>`;
+  }
   const lbl = esc((lang || 'code').trim() || 'code');
   return `<div class="code-block"><div class="code-head"><span>${lbl}</span><button type="button" class="code-copy">Copy</button></div><pre><code>${esc(code)}</code></pre></div>`;
+}
+
+function wireHtmlCards(root) {
+  root.querySelectorAll('.html-card').forEach(card => {
+    card.querySelectorAll('.html-tab').forEach(tab => {
+      if (tab.dataset.wired) return;
+      tab.dataset.wired = '1';
+      tab.onclick = () => {
+        const mode = tab.dataset.mode;
+        card.querySelectorAll('.html-tab').forEach(t => t.classList.toggle('active', t === tab));
+        card.querySelector('.html-preview')?.classList.toggle('hidden', mode !== 'preview');
+        card.querySelector('.html-source')?.classList.toggle('hidden', mode !== 'source');
+        haptic(8);
+      };
+    });
+  });
 }
 
 function renderMd(raw) {
@@ -818,13 +854,13 @@ function renderMd(raw) {
   let text = String(raw).replace(/\r\n/g, '\n');
   text = text.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
     const id = blocks.length;
-    blocks.push(renderCodeBlock(lang, code));
+    blocks.push(renderCodeBlock(lang, code, true));
     return `\u0000B${id}\u0000`;
   });
   const openFence = text.match(/```([a-zA-Z0-9_+-]*)\n([\s\S]*)$/);
   if (openFence) {
     const id = blocks.length;
-    blocks.push(renderCodeBlock(openFence[1], openFence[2]));
+    blocks.push(renderCodeBlock(openFence[1], openFence[2], false));
     text = text.slice(0, openFence.index) + `\u0000B${id}\u0000`;
   }
   const inline = s => esc(s)
@@ -1312,7 +1348,7 @@ function addMessage(role, content, isUser, animate, attachments) {
   }
   const body = document.createElement('div'); body.className = 'body';
   if (isUser) body.textContent = content;
-  else { body.innerHTML = renderMd(content); wireCodeCopies(body); }
+  else { body.innerHTML = renderMd(content); wireCodeCopies(body); wireHtmlCards(body); }
   div.appendChild(body);
   inner.appendChild(div);
   scrollChat(animate || isUser);
@@ -1336,6 +1372,16 @@ function addFileAttach(parent, ev) {
   a.textContent = '📎 ' + label + size;
   a.title = ev.path || '';
   parent.querySelector('.meta').appendChild(a);
+  if (/\.html?$/i.test(ev.name || '')) {
+    const wrap = document.createElement('div');
+    wrap.className = 'html-attach-preview';
+    const fr = document.createElement('iframe');
+    fr.className = 'html-frame';
+    fr.setAttribute('sandbox', 'allow-scripts');
+    fr.src = a.href;
+    wrap.appendChild(fr);
+    parent.appendChild(wrap);
+  }
 }
 function addBadge(parent, kind, text) {
   const b = document.createElement('span');
@@ -1523,8 +1569,9 @@ async function send() {
   const paintFrame = (live, cooling) => {
     const slice = live ? rawText.slice(0, Math.min(rawText.length, Math.floor(revealedPos))) : rawText;
     if (!slice) return;
+    livePaint = live;
     body.innerHTML = renderMd(slice);
-    wireCodeCopies(body);
+    wireCodeCopies(body); wireHtmlCards(body);
     decorateInkTip(body, cooling);
     scrollChat(false);
   };

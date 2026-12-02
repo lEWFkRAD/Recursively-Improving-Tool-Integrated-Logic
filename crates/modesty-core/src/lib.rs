@@ -81,7 +81,8 @@ When asked to modify your own UI, TUI, tools, gateways, or behavior, inspect the
 ATTACHMENTS: Every surface you run on (TUI, desktop, web, mobile, Telegram) is a full Modesty turn with the same live outer tool list, including `file_attach`. \
 When you create or finish a file the user should see or keep (a page, report, image, or document), call `file_attach` in that same turn so it renders as an attachment chip in the chat. \
 Never paste a raw `/api/file` or `127.0.0.1` URL as a substitute for attaching, and never claim a tool in your list is unavailable in the current chat; call it and read the result. \
-Paths for `file_attach` may be absolute, `~/`-relative, or workspace-relative; the harness resolves them.";
+Paths for `file_attach` may be absolute, `~/`-relative, or workspace-relative; the harness resolves them. \
+WEB: Use `web_search` when a question needs current or external information, and `web_fetch` to read a result page in full. Prefer them over guessing about anything outside this machine or after your training.";
 
 /// Thinking / reasoning effort level sent to Basalt TIR v4 and OpenAI-compatible backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -3361,6 +3362,35 @@ impl ModestyRuntime {
                 json!({
                     "type": "function",
                     "function": {
+                        "name": "web_search",
+                        "description": "Search the public web for current or external information. Returns result titles, URLs, and snippets. Use web_fetch afterwards to read a promising result in full.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "query": {"type": "string", "description": "Search query"},
+                                "count": {"type": "integer", "description": "Max results to return (1-10, default 5)"}
+                            },
+                            "required": ["query"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "web_fetch",
+                        "description": "Fetch an http(s) URL and return its readable text (HTML pages are stripped to text and capped). Use to read articles, docs, and pages found via web_search.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "url": {"type": "string", "description": "The http(s) URL to fetch"}
+                            },
+                            "required": ["url"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
                         "name": "memory_update",
                         "description": "Update Modesty's durable local memory files (~/.modesty/MEMORY.md, USER.md, or SOUL.md). Use append for adding a new fact or replace to rewrite cleanly. Never write raw secrets or API keys.",
                         "parameters": {
@@ -3525,6 +3555,24 @@ impl ModestyRuntime {
                     .get("label")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string()),
+            },
+            "web_search" => EffectRequest::WebSearch {
+                query: args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                count: args
+                    .get("count")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(5) as u32,
+            },
+            "web_fetch" => EffectRequest::WebFetch {
+                url: args
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
             },
             "self_rebuild" => EffectRequest::SelfRebuild {
                 commit_message: args
@@ -4531,7 +4579,7 @@ mod tests {
     #[test]
     fn builtin_tools_minimal() {
         let tools = ModestyRuntime::builtin_tool_specs();
-        assert_eq!(tools.len(), 12);
+        assert_eq!(tools.len(), 14);
         assert!(tools.iter().any(|t| t["function"]["name"] == "terminal"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "read_file"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "search_files"));
@@ -4541,6 +4589,8 @@ mod tests {
         assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_recall"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_retain"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "file_attach"));
+        assert!(tools.iter().any(|t| t["function"]["name"] == "web_search"));
+        assert!(tools.iter().any(|t| t["function"]["name"] == "web_fetch"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_reflect"));
     }
 
