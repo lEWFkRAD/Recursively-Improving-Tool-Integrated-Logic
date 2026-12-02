@@ -3,10 +3,11 @@
 /**
  * Headless Electron driver for Modesty Browser MCP.
  *
- * Reads a JSON task specification from process.env.MODESTY_BROWSER_CMD_JSON,
- * opens a sandboxed offscreen BrowserWindow (contextIsolation: true,
- * nodeIntegration: false, sandbox: true), performs the requested action,
- * and prints a single result line prefixed with __MODESTY_BROWSER_RESULT__:
+ * Reads a JSON task specification from stdin, opens a sandboxed offscreen
+ * BrowserWindow with an ephemeral non-persistent memory session partition
+ * (contextIsolation: true, nodeIntegration: false, sandbox: true), performs
+ * the requested action with an explicit navigation timeout, and prints a
+ * single result line prefixed with __MODESTY_BROWSER_RESULT__:
  */
 
 const fs = require("fs");
@@ -14,6 +15,8 @@ const path = require("path");
 const { app, BrowserWindow, session } = require("electron");
 
 const RESULT_PREFIX = "__MODESTY_BROWSER_RESULT__:";
+const NAV_TIMEOUT_MS = 20000;
+const STDIN_TIMEOUT_MS = 5000;
 
 app.disableHardwareAcceleration();
 app.commandLine.appendSwitch("disable-gpu");
@@ -27,6 +30,70 @@ function emitResult(obj) {
 function sleep(ms) {
   const clamped = Math.max(0, Math.min(Number(ms) || 0, 15000));
   return new Promise((resolve) => setTimeout(resolve, clamped));
+}
+
+function checkIpv4Octets(octets, allowLocalhost, rawHost) {
+  if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return `Invalid IPv4 address: ${rawHost}`;
+  }
+  const [a, b] = octets;
+  if (a === 127) {
+    return allowLocalhost ? null : "Loopback IPv4 blocked (set allow_localhost=true to permit)";
+  }
+  if (a === 0) return "Unspecified IPv4 blocked";
+  if (a === 10) return "Private RFC1918 IPv4 (10/8) blocked";
+  if (a === 172 && b >= 16 && b <= 31) return "Private RFC1918 IPv4 (172.16/12) blocked";
+  if (a === 192 && b === 168) return "Private RFC1918 IPv4 (192.168/16) blocked";
+  if (a === 169 && b === 254) return "Link-local/metadata IPv4 (169.254/16) blocked";
+  if (a === 100 && b >= 64 && b <= 127) return "CGNAT IPv4 (100.64/10) blocked";
+  if (a >= 224) return "Multicast/reserved IPv4 blocked";
+  return null;
+}
+
+function parseIpv6Groups(rawHost) {
+  let s = rawHost.toLowerCase();
+  // Strip zone index if present (e.g. fe80::1%eth0)
+  const pct = s.indexOf("%");
+  if (pct !== -1) s = s.slice(0, pct);
+
+  // Convert embedded dotted-quad IPv4 suffix (e.g. ::ffff:127.0.0.1) to two hex groups
+  const lastColon = s.lastIndexOf(":");
+  if (lastColon !== -1 && s.slice(lastColon + 1).includes(".")) {
+    const v4Part = s.slice(lastColon + 1);
+    const m = v4Part.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (!m) return null;
+    const octs = m.slice(1).map((x) => Number(x));
+    if (octs.some((n) => n < 0 || n > 255)) return null;
+    const hi = ((octs[0] << 8) | octs[1]).toString(16);
+    const lo = ((octs[2] << 8) | octs[3]).toString(16);
+    s = `${s.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const dblParts = s.split("::");
+  if (dblParts.length > 2) return null;
+
+  const parseSide = (part) => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const out = [];
+    for (const tok of tokens) {
+      if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+      out.push(parseInt(tok, 16));
+    }
+    return out;
+  };
+
+  if (dblParts.length === 1) {
+    const groups = parseSide(dblParts[0]);
+    return groups && groups.length === 8 ? groups : null;
+  }
+
+  const left = parseSide(dblParts[0]);
+  const right = parseSide(dblParts[1]);
+  if (!left || !right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...new Array(missing).fill(0), ...right];
 }
 
 function isBlockedHostnameOrIp(rawUrl, allowLocalhost) {
@@ -60,41 +127,119 @@ function isBlockedHostnameOrIp(rawUrl, allowLocalhost) {
     return allowLocalhost ? null : "Loopback host blocked (set allow_localhost=true to permit)";
   }
 
-  // IPv4-mapped IPv6 literal normalization
-  if (host.startsWith("::ffff:")) {
-    host = host.slice(7);
-  }
+  // IPv6 literal check (decodes ::ffff:XXXX:XXXX, ::ffff:a.b.c.d, fe80::/10, 64:ff9b::/96, etc.)
+  if (host.includes(":")) {
+    const g = parseIpv6Groups(host);
+    if (!g) {
+      return `Invalid IPv6 address blocked: ${host}`;
+    }
+    const allZeroPrefix6 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0;
+    const allZeroPrefix5 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
 
-  if (host === "::1" || host === "0:0:0:0:0:0:0:1") {
-    return allowLocalhost ? null : "Loopback IPv6 blocked (set allow_localhost=true to permit)";
-  }
-  if (host === "::" || host === "0.0.0.0") {
-    return "Unspecified IP address blocked";
-  }
-  if (host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) {
-    return `Private or link-local IPv6 blocked: ${host}`;
+    if (allZeroPrefix6 && g[6] === 0 && g[7] === 0) {
+      return "Unspecified IPv6 address (::) blocked";
+    }
+    if (allZeroPrefix6 && g[6] === 0 && g[7] === 1) {
+      return allowLocalhost ? null : "Loopback IPv6 (::1) blocked (set allow_localhost=true to permit)";
+    }
+    // IPv4-mapped IPv6 (::ffff:0:0/96) — handles both hex ::ffff:7f00:1 and dotted ::ffff:127.0.0.1
+    if (allZeroPrefix5 && g[5] === 0xffff) {
+      const octets = [(g[6] >> 8) & 0xff, g[6] & 0xff, (g[7] >> 8) & 0xff, g[7] & 0xff];
+      return checkIpv4Octets(octets, allowLocalhost, host);
+    }
+    // NAT64 well-known prefix (64:ff9b::/96) & local-use NAT64 (64:ff9b:1::/48)
+    if (g[0] === 0x0064 && g[1] === 0xff9b && ((g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) || g[2] === 0x0001)) {
+      return `NAT64 IPv6 address (64:ff9b::/96) blocked: ${host}`;
+    }
+    // Link-local IPv6 (fe80::/10 => 0xfe80..0xfebf)
+    if ((g[0] & 0xffc0) === 0xfe80) {
+      return `Link-local IPv6 (fe80::/10) blocked: ${host}`;
+    }
+    // Unique local / private IPv6 (fc00::/7)
+    if ((g[0] & 0xfe00) === 0xfc00) {
+      return `Private ULA IPv6 (fc00::/7) blocked: ${host}`;
+    }
+    // Deprecated site-local IPv6 (fec0::/10)
+    if ((g[0] & 0xffc0) === 0xfec0) {
+      return `Site-local IPv6 (fec0::/10) blocked: ${host}`;
+    }
+    // Multicast IPv6 (ff00::/8)
+    if ((g[0] & 0xff00) === 0xff00) {
+      return `Multicast IPv6 (ff00::/8) blocked: ${host}`;
+    }
+    // 6to4 IPv6 (2002::/16) — inspect embedded IPv4
+    if (g[0] === 0x2002) {
+      const octets = [(g[1] >> 8) & 0xff, g[1] & 0xff, (g[2] >> 8) & 0xff, g[2] & 0xff];
+      return checkIpv4Octets(octets, allowLocalhost, host);
+    }
+    return null;
   }
 
   const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4Match) {
     const octets = ipv4Match.slice(1).map((x) => Number(x));
-    if (octets.some((n) => n < 0 || n > 255)) {
-      return `Invalid IPv4 address: ${host}`;
-    }
-    const [a, b] = octets;
-    if (a === 127) {
-      return allowLocalhost ? null : "Loopback IPv4 blocked (set allow_localhost=true to permit)";
-    }
-    if (a === 0) return "Unspecified IPv4 blocked";
-    if (a === 10) return "Private RFC1918 IPv4 (10/8) blocked";
-    if (a === 172 && b >= 16 && b <= 31) return "Private RFC1918 IPv4 (172.16/12) blocked";
-    if (a === 192 && b === 168) return "Private RFC1918 IPv4 (192.168/16) blocked";
-    if (a === 169 && b === 254) return "Link-local/metadata IPv4 (169.254/16) blocked";
-    if (a === 100 && b >= 64 && b <= 127) return "CGNAT IPv4 (100.64/10) blocked";
-    if (a >= 224) return "Multicast/reserved IPv4 blocked";
+    return checkIpv4Octets(octets, allowLocalhost, host);
   }
 
   return null;
+}
+
+function readTaskSpecFromStdin(timeoutMs = STDIN_TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
+    let data = "";
+    let settled = false;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      process.stdin.removeAllListeners("data");
+      process.stdin.removeAllListeners("end");
+      process.stdin.removeAllListeners("error");
+      if (err) reject(err);
+      else resolve(value);
+    };
+    const timer = setTimeout(() => {
+      finish(new Error("Timed out reading task JSON from stdin"));
+    }, timeoutMs);
+
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => {
+      data += chunk;
+    });
+    process.stdin.on("end", () => {
+      finish(null, data.trim());
+    });
+    process.stdin.on("error", (err) => {
+      finish(err);
+    });
+    process.stdin.resume();
+  });
+}
+
+async function loadUrlWithTimeout(win, targetUrl, timeoutMs = NAV_TIMEOUT_MS) {
+  let timer = null;
+  try {
+    await Promise.race([
+      win.loadURL(targetUrl, {
+        userAgent:
+          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 ModestyBrowser/1.0",
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          try {
+            if (!win.isDestroyed()) {
+              win.webContents.stop();
+            }
+          } catch {
+            // ignore stop errors
+          }
+          reject(new Error(`Navigation timed out after ${timeoutMs}ms: ${targetUrl}`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function extractPageSnapshot(win, selector) {
@@ -131,9 +276,16 @@ async function extractPageSnapshot(win, selector) {
 }
 
 async function run() {
-  const rawSpec = process.env.MODESTY_BROWSER_CMD_JSON || "";
+  let rawSpec = "";
+  try {
+    rawSpec = await readTaskSpecFromStdin();
+  } catch (err) {
+    emitResult({ ok: false, error: err && err.message ? err.message : String(err) });
+    app.exit(1);
+    return;
+  }
   if (!rawSpec) {
-    emitResult({ ok: false, error: "Missing MODESTY_BROWSER_CMD_JSON" });
+    emitResult({ ok: false, error: "Missing task JSON on stdin" });
     app.exit(1);
     return;
   }
@@ -161,9 +313,9 @@ async function run() {
     return;
   }
 
-  // Defense-in-depth request filtering against redirect-based SSRF
-  const defaultSession = session.defaultSession;
-  defaultSession.webRequest.onBeforeRequest((details, callback) => {
+  // Non-persistent ephemeral in-memory partition (no disk cookies/cache/storage leakage)
+  const isolatedSession = session.fromPartition("mem-" + Date.now(), { cache: false });
+  isolatedSession.webRequest.onBeforeRequest((details, callback) => {
     const reqUrl = details.url || "";
     if (reqUrl.startsWith("data:") || reqUrl.startsWith("blob:") || reqUrl === "about:blank") {
       callback({ cancel: false });
@@ -182,6 +334,7 @@ async function run() {
     height,
     show: false,
     webPreferences: {
+      session: isolatedSession,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -199,10 +352,7 @@ async function run() {
   });
 
   try {
-    await win.loadURL(targetUrl, {
-      userAgent:
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 ModestyBrowser/1.0",
-    });
+    await loadUrlWithTimeout(win, targetUrl, NAV_TIMEOUT_MS);
 
     if (action === "open") {
       await sleep(waitMs);

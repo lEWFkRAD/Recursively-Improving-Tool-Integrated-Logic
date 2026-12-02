@@ -203,14 +203,15 @@
       const pop = $('#scope-popover');
       if (!pop) return;
       const esc = host ? host.escHtml : (s) => String(s);
+      const escA = host ? host.escAttr : (s) => esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
       const rows = scopes.map((sc) => {
         const isCurrent = sc.name === activeScope.name;
         const lockTag = sc.no_rsi_export
           ? '<span class="scope-tag vault">No Training Export</span>'
           : (sc.read_only_fs ? '<span class="scope-tag fleet">Read-Only FS</span>' : '<span class="scope-tag code">TIR + RSI</span>');
         return `
-          <button type="button" class="scope-option ${isCurrent ? 'active' : ''}" data-pick-scope="${esc(sc.name)}">
-            <span class="scope-dot" data-scope="${esc(sc.name)}"></span>
+          <button type="button" class="scope-option ${isCurrent ? 'active' : ''}" data-pick-scope="${escA(sc.name)}">
+            <span class="scope-dot" data-scope="${escA(sc.name)}"></span>
             <span class="scope-opt-main">
               <span class="scope-opt-title">${esc(sc.label)} ${sc.no_rsi_export ? '🔒' : ''}</span>
               <span class="scope-opt-sub">${esc(sc.subtitle)}</span>
@@ -273,8 +274,14 @@
         const activeName = String(
           data.active || data.active_scope || data.current || localStorage.getItem('modesty_scope') || 'code'
         ).toLowerCase();
+        const activeDef = (data.active_definition && typeof data.active_definition === 'object')
+          ? data.active_definition
+          : ((data.scope && typeof data.scope === 'object')
+            ? data.scope
+            : ((data.active_scope && typeof data.active_scope === 'object') ? data.active_scope : null));
         const found = scopes.find((s) => s.name === activeName);
-        if (found) activeScope = found;
+        if (activeDef) activeScope = normalizeScope(activeDef);
+        else if (found) activeScope = found;
       } catch {
         backendConnected = false;
         const saved = localStorage.getItem('modesty_scope');
@@ -310,10 +317,13 @@
         if (res.ok) {
           backendConnected = true;
           const d = await res.json().catch(() => ({}));
-          if (d.scope && typeof d.scope === 'object') {
-            activeScope = normalizeScope(d.scope);
-          } else if (d.active_scope && typeof d.active_scope === 'object') {
-            activeScope = normalizeScope(d.active_scope);
+          const activeDef = (d.active_definition && typeof d.active_definition === 'object')
+            ? d.active_definition
+            : ((d.scope && typeof d.scope === 'object')
+              ? d.scope
+              : ((d.active_scope && typeof d.active_scope === 'object') ? d.active_scope : null));
+          if (activeDef) {
+            activeScope = normalizeScope(activeDef);
           }
           applyScopeVisuals();
           host.showToast(
@@ -377,9 +387,11 @@
         pill.classList.add('tampered');
         pill.innerHTML = '<span class="seal-ico">⚠</span><span>Does not check out</span>';
         if (banner) {
-          const detail = report.broken_at != null
-            ? ` (first mismatch at record #${report.broken_at})`
-            : (report.error ? ` (${report.error})` : '');
+          const brokenRef = report.broken_rowid ?? report.broken_at ?? report.broken_id;
+          const msgDetail = report.message || report.error || '';
+          const detail = brokenRef != null
+            ? ` (first mismatch at record #${brokenRef}${msgDetail ? `: ${msgDetail}` : ''})`
+            : (msgDetail ? ` (${msgDetail})` : '');
           banner.innerHTML = `
             <span class="tamper-ico">⚠</span>
             <span class="tamper-text">${host.escHtml(TAMPER_BANNER_TEXT + detail)}</span>
@@ -396,6 +408,7 @@
       const pop = $('#audit-seal-popover');
       if (!pop) return;
       const esc = host.escHtml;
+      const escA = host.escAttr;
 
       if (!lastAuditReport) {
         pop.innerHTML = `
@@ -418,18 +431,24 @@
         const headFull = String(r.head_hash || r.chain_head || r.head || '0000000000000000');
         const headShort = headFull.length > 16 ? headFull.slice(0, 16) + '…' : headFull;
         const checkedAt = r.checked_at || new Date().toLocaleTimeString();
+        const brokenRef = r.broken_rowid ?? r.broken_at ?? r.broken_id;
+        const detailMsg = r.message || r.error || '';
+        const tamperText = TAMPER_BANNER_TEXT
+          + (brokenRef != null
+            ? ` (record #${brokenRef}${detailMsg ? `: ${detailMsg}` : ''})`
+            : (detailMsg ? ` (${detailMsg})` : ''));
 
         pop.innerHTML = `
           <div class="popover-head">
             <span>Recording Seal</span>
             <span class="seal-state-chip ${ok ? 'ok' : 'bad'}">${ok ? '✓ Verified' : '⚠ Tampered'}</span>
           </div>
-          ${ok ? '' : `<div class="popover-tamper-alert">${esc(TAMPER_BANNER_TEXT)}</div>`}
+          ${ok ? '' : `<div class="popover-tamper-alert">${esc(tamperText)}</div>`}
           <div class="seal-metrics">
             <div class="seal-kv"><span>Records checked</span><strong>${esc(verified)} / ${esc(total)}</strong></div>
             <div class="seal-kv">
               <span>Chain head</span>
-              <code title="${esc(headFull)}">${esc(headShort)}</code>
+              <code title="${escA(headFull)}">${esc(headShort)}</code>
             </div>
             <div class="seal-kv"><span>Scope</span><strong>${esc(activeScope.label)}${activeScope.no_rsi_export ? ' 🔒' : ''}</strong></div>
             <div class="seal-kv"><span>Checked at</span><span>${esc(checkedAt)}</span></div>

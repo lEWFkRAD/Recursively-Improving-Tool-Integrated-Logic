@@ -69,10 +69,7 @@
       if (state.fidelity === 'screen-only' || state.fidelity === 'screen_only') {
         return 'Nothing inside can be changed in a video-only recording: only pictures of the screen were kept.';
       }
-      if (!state.canClamp) {
-        return 'Steps cannot be changed in place on a chat session recording. Use "Try it differently from here…" to make a What-if copy instead.';
-      }
-      return '';
+      return 'In-place step clamping is not active on this gateway yet. Use "Try it differently from here…" to make a What-if copy instead.';
     }
 
     function tryDiffLockReason() {
@@ -308,14 +305,16 @@
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              recording: state.recordingId,
+              store: state.recordingId,
               branch: state.branch,
-              checkpoint: state.currentStep,
-              instruction,
+              step: state.currentStep,
+              note: instruction,
             }),
           });
           const d = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
+          if (!res.ok || d.ok === false || d.locked) {
+            throw new Error(d.locked_reason || d.error || `HTTP ${res.status}`);
+          }
           if (statusEl) {
             statusEl.textContent = 'Saved as the first step of the What-if. It runs when this recording is reopened in a live session.';
           }
@@ -328,54 +327,10 @@
 
     function openChangeStep() {
       const lock = changeStepLockReason();
-      if (lock) {
-        showHonestReasonPopover('Change this step', lock);
-        return;
-      }
-      const esc = host.escHtml;
-      openPopover('change', `
-        <div class="popover-head">
-          <span>Change step ${state.currentStep}</span>
-          <button type="button" class="icon-btn-xs" id="mel-pop-close">×</button>
-        </div>
-        <div class="popover-body-msg">Like fixing a cell in a spreadsheet. The steps after it redo themselves. The original never changes.</div>
-        <div class="mel-pop-grid">
-          <input type="text" id="mel-clamp-target" class="mel-pop-input" placeholder="Field / cell name (e.g. wages)" />
-          <input type="text" id="mel-clamp-value" class="mel-pop-input" placeholder="New value" />
-        </div>
-        <div class="popover-actions">
-          <span class="inline-msg" id="mel-clamp-status"></span>
-          <button type="button" class="btn-primary btn-xs" id="mel-clamp-submit">Apply Change</button>
-        </div>
-      `);
-      $('#mel-pop-close').onclick = closePopover;
-      $('#mel-clamp-submit').onclick = async () => {
-        const target = ($('#mel-clamp-target')?.value || '').trim();
-        const value = ($('#mel-clamp-value')?.value || '').trim();
-        const statusEl = $('#mel-clamp-status');
-        if (!target) {
-          if (statusEl) statusEl.textContent = 'Specify which field to change.';
-          return;
-        }
-        try {
-          const res = await host.apiFetch('/api/melange/clamp', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              recording: state.recordingId,
-              branch: state.branch,
-              target,
-              value,
-            }),
-          });
-          const d = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
-          if (statusEl) statusEl.textContent = 'Updated in a new What-if version.';
-          await loadRecording(state.recordingId, d.branch || state.branch);
-        } catch (err) {
-          if (statusEl) statusEl.textContent = `Could not change step: ${err.message}`;
-        }
-      };
+      showHonestReasonPopover(
+        'Change this step',
+        lock || 'In-place step clamping is not active on this gateway yet. Use "Try it differently from here…" to make a What-if copy instead.'
+      );
     }
 
     function openNotePopover() {
@@ -406,18 +361,21 @@
         if (!text) return;
         if (statusEl) statusEl.textContent = 'Saving note…';
         try {
-          const res = await host.apiFetch('/api/melange/annotate', {
+          const res = await host.apiFetch('/api/melange/note', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              recording: state.recordingId,
+              store: state.recordingId,
               branch: state.branch,
-              at_event: state.currentStep,
+              step: state.currentStep,
               text,
             }),
           });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          state.notes.push({ at_event: state.currentStep, text });
+          const d = await res.json().catch(() => ({}));
+          if (!res.ok || d.ok === false || d.locked) {
+            throw new Error(d.locked_reason || d.error || `HTTP ${res.status}`);
+          }
+          state.notes.push({ at_event: state.currentStep, step: state.currentStep, text });
           render();
           closePopover();
           host.showToast(`Note pinned to step ${state.currentStep}.`, 'ok');
@@ -439,7 +397,7 @@
           const broken = r.status === 'broken' || r.ok === false;
           const holding = r.status === 'holding' || r.ok === true;
           const badge = broken
-            ? `<span class="rule-chip bad">Broken${r.broken_at != null ? ` at step ${r.broken_at}` : ''}</span>`
+            ? `<span class="rule-chip bad">Broken${r.broken_at != null ? ` at step ${esc(r.broken_at)}` : ''}</span>`
             : holding
               ? '<span class="rule-chip ok">Holding ✓</span>'
               : '<span class="rule-chip">Not checked</span>';
@@ -495,18 +453,17 @@
       } else {
         try {
           const qs = new URLSearchParams({
-            recording: state.recordingId || '',
+            store: state.recordingId || '',
             branch: state.branch || 'Original',
             step: String(state.currentStep || 1),
             row: String(row),
             col: String(col),
-            text: snippet,
           });
           const res = await host.apiFetch(`/api/melange/where-from?${qs.toString()}`);
           const d = await res.json().catch(() => ({}));
-          if (!res.ok) {
+          if (!res.ok || d.locked) {
             answer = {
-              sentence: d.error || d.sentence || `Provenance lookup could not run (HTTP ${res.status}).`,
+              sentence: d.locked_reason || d.error || d.sentence || `Provenance lookup could not run (HTTP ${res.status}).`,
               snippet,
             };
           } else {
@@ -548,14 +505,30 @@
       if (!state.online) return;
       try {
         const qs = new URLSearchParams({
-          recording: state.recordingId || '',
+          store: state.recordingId || '',
           branch: state.branch || 'Original',
           step: String(clamped),
         });
-        const res = await host.apiFetch(`/api/melange/scrub?${qs.toString()}`);
+        const res = await host.apiFetch(`/api/melange/step?${qs.toString()}`);
         if (res.ok) {
           const d = await res.json().catch(() => ({}));
-          state.screenText = d.screen || d.text || '';
+          if (d.image_data_url) {
+            if (syncSplit || host.isSplitOpen()) {
+              host.openSplitCanvas({
+                tab: 'screen',
+                title: `Step ${clamped} of ${state.totalSteps} · ${state.branch}`,
+                subtitle: 'Frame from video-only recording',
+                kind: 'image',
+                image: d.image_data_url,
+                steps: state.steps,
+                currentStep: clamped,
+                notes: state.notes,
+                houseRules: state.houseRules,
+              });
+            }
+            return;
+          }
+          state.screenText = d.screen || d.text || d.locked_reason || '';
           if (syncSplit || host.isSplitOpen()) {
             host.openSplitCanvas({
               tab: 'screen',
@@ -607,11 +580,14 @@
         return;
       }
       try {
-        const qs = new URLSearchParams({ recording: state.recordingId || '' });
+        const qs = new URLSearchParams({
+          store: state.recordingId || '',
+          branch: state.branch || 'Original',
+        });
         const res = await host.apiFetch(`/api/melange/verify?${qs.toString()}`);
         const d = await res.json().catch(() => ({}));
         state.sealChecked = true;
-        state.sealValid = res.ok && d.ok !== false && d.valid !== false;
+        state.sealValid = res.ok && d.ok !== false && d.valid !== false && d.seal !== false;
         render();
         host.showToast(
           state.sealValid
@@ -627,10 +603,18 @@
     async function loadRecording(recordingId, preferredBranch) {
       try {
         const recParam = recordingId || host.getSessionId() || '';
-        const listRes = await host.apiFetch('/api/melange/recordings');
+        const listQs = new URLSearchParams();
+        if (recParam) listQs.set('store', recParam);
+        if (preferredBranch) listQs.set('branch', preferredBranch);
+        const listUrl = listQs.toString()
+          ? `/api/melange/recordings?${listQs.toString()}`
+          : '/api/melange/recordings';
+        const listRes = await host.apiFetch(listUrl);
         if (!listRes.ok) throw new Error(`HTTP ${listRes.status}`);
         const listData = await listRes.json();
+        if (listData && listData.online === false) throw new Error('Melange offline');
         const recordings = Array.isArray(listData) ? listData : (listData.recordings || []);
+        const detail = listData && typeof listData === 'object' ? listData.detail : null;
 
         state.online = true;
         const chosen = recordings.find((r) => r.id === recParam || r.session_id === recParam) || recordings[0];
@@ -649,33 +633,40 @@
 
         state.recordingId = chosen.id || chosen.name;
         state.recordingTitle = chosen.title || chosen.name || 'Recording';
-        state.versions = Array.isArray(chosen.versions) && chosen.versions.length
+        const rawVersions = Array.isArray(chosen.versions) && chosen.versions.length
           ? chosen.versions
-          : [{ name: chosen.branch || 'Original', fidelity: chosen.fidelity || 'native', steps: chosen.steps || 0, fork: null }];
+          : (Array.isArray(chosen.branches) && chosen.branches.length
+            ? chosen.branches
+            : [{ name: chosen.branch || 'Original', fidelity: chosen.fidelity || 'native', steps: chosen.steps || 0, fork: null }]);
+        state.versions = rawVersions;
 
         const targetBranch = preferredBranch || state.branch;
         const ver = state.versions.find((v) => v.name === targetBranch) || state.versions[0];
         state.branch = ver.name || 'Original';
-        state.fidelity = String(ver.fidelity || chosen.fidelity || 'native').toLowerCase();
-        state.totalSteps = Number(ver.steps ?? chosen.steps ?? 0);
-        state.splitStep = Number(ver.fork?.checkpoint || 0);
+        state.fidelity = String(ver.fidelity || detail?.fidelity || chosen.fidelity || 'native').toLowerCase();
+        state.totalSteps = Number(ver.steps ?? detail?.steps ?? chosen.steps ?? 0);
+        state.splitStep = Number(ver.fork?.checkpoint || detail?.fork?.checkpoint || 0);
         state.currentStep = state.totalSteps > 0
           ? Math.min(state.totalSteps, Math.max(1, state.currentStep || state.totalSteps))
           : 0;
-        state.isLive = Boolean(chosen.live);
-        state.sealValid = chosen.seal_valid !== false;
-        state.canClamp = Boolean(chosen.can_clamp || chosen.has_computation);
-        state.notes = Array.isArray(chosen.notes) ? chosen.notes : [];
-        state.steps = Array.isArray(chosen.steps_list) ? chosen.steps_list : [];
+        state.isLive = Boolean(chosen.live || detail?.live);
+        state.sealValid = chosen.seal_valid !== false && detail?.seal !== false;
+        state.canClamp = false;
+        state.notes = Array.isArray(detail?.notes) ? detail.notes : (Array.isArray(chosen.notes) ? chosen.notes : []);
+        state.steps = Array.isArray(detail?.steps_list) ? detail.steps_list : (Array.isArray(chosen.steps_list) ? chosen.steps_list : []);
 
         // Fetch house rules best-effort
         try {
-          const hrRes = await host.apiFetch(
-            `/api/melange/house-rules?recording=${encodeURIComponent(state.recordingId)}&branch=${encodeURIComponent(state.branch)}`
-          );
+          const hrQs = new URLSearchParams({
+            store: state.recordingId || '',
+            branch: state.branch || 'Original',
+          });
+          const hrRes = await host.apiFetch(`/api/melange/house-rules?${hrQs.toString()}`);
           if (hrRes.ok) {
             const hrd = await hrRes.json();
-            state.houseRules = Array.isArray(hrd) ? hrd : (hrd.rules || []);
+            state.houseRules = Array.isArray(hrd)
+              ? hrd
+              : (Array.isArray(hrd.house_rules) ? hrd.house_rules : (hrd.rules || []));
           }
         } catch {}
       } catch {

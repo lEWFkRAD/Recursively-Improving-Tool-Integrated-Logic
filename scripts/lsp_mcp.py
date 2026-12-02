@@ -7,7 +7,7 @@ Exposes stdio JSON-RPC 2.0 MCP tools:
   - lsp_references(path, line, character)   (1-based line & character)
 
 Uses real LSP servers via Content-Length framing when installed:
-  - Rust (.rs): /home/jeffrey-watts/.cargo/bin/rust-analyzer (with cargo/rustc JSON fallback)
+  - Rust (.rs): ~/.cargo/bin/rust-analyzer (with cargo/rustc JSON fallback)
   - Python (.py): basedpyright-langserver / pyright-langserver (with py_compile + ruff fallback)
   - JS/TS (.js/.mjs/.cjs/.ts/.tsx/.jsx): typescript-language-server (with node --check fallback)
 """
@@ -20,6 +20,7 @@ import os
 import py_compile
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -100,10 +101,31 @@ _LSP_SEVERITY_MAP = {
     4: "hint",
 }
 
-_RUST_ANALYZER_DEFAULT = "/home/jeffrey-watts/.cargo/bin/rust-analyzer"
+_RUST_ANALYZER_DEFAULT = str(Path.home() / ".cargo" / "bin" / "rust-analyzer")
 _SERVER_PROBE_CACHE: dict[str, list[str] | None] = {}
 _ACTIVE_CLIENTS: dict[tuple[str, str], "LspClient"] = {}
 _CLIENTS_LOCK = threading.Lock()
+
+
+def _resolve_confined_path(path_str: str) -> Path:
+    """Resolve path via realpath and confine under workspace/home boundaries."""
+    raw = (path_str or "").strip()
+    if not raw:
+        raise ValueError("path is required")
+    real_str = os.path.realpath(os.path.expanduser(raw))
+    allowed_roots = [os.path.realpath(str(Path.home()))]
+    ws_env = os.environ.get("MODESTY_WORKSPACE", "").strip()
+    if ws_env:
+        allowed_roots.append(os.path.realpath(os.path.expanduser(ws_env)))
+    cwd_real = os.path.realpath(os.getcwd())
+    if cwd_real not in allowed_roots:
+        allowed_roots.append(cwd_real)
+    if not any(real_str == r or real_str.startswith(r + os.sep) for r in allowed_roots):
+        raise ValueError(f"path {raw!r} is outside allowed workspace/home boundaries")
+    p = Path(real_str)
+    if not p.exists() or not p.is_file():
+        raise FileNotFoundError(f"File not found: {p}")
+    return p
 
 
 def _path_to_uri(path: Path) -> str:
@@ -216,7 +238,11 @@ class LspClient:
 
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._reader.start()
-        self._initialize()
+        try:
+            self._initialize()
+        except Exception:
+            self.close()
+            raise
 
     def is_alive(self) -> bool:
         return (not self._closed) and (self._proc.poll() is None)
@@ -308,7 +334,12 @@ class LspClient:
             box: dict[str, Any] = {}
             self._pending[req_id] = (ev, box)
 
-        self._send_raw({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+        try:
+            self._send_raw({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+        except Exception:
+            with self._state_lock:
+                self._pending.pop(req_id, None)
+            raise
         if not ev.wait(timeout):
             with self._state_lock:
                 self._pending.pop(req_id, None)
@@ -418,6 +449,12 @@ class LspClient:
 
     def close(self) -> None:
         self._closed = True
+        for pipe in (self._proc.stdin, self._proc.stdout):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
         try:
             if self._proc.poll() is None:
                 self._proc.terminate()
@@ -425,6 +462,10 @@ class LspClient:
                     self._proc.wait(timeout=1.5)
                 except subprocess.TimeoutExpired:
                     self._proc.kill()
+                    try:
+                        self._proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        pass
         except Exception:
             pass
 
@@ -434,6 +475,11 @@ def _shutdown_all_clients() -> None:
         for client in _ACTIVE_CLIENTS.values():
             client.close()
         _ACTIVE_CLIENTS.clear()
+
+
+def _handle_termination_signal(signum: int, _frame: Any) -> None:
+    _shutdown_all_clients()
+    raise SystemExit(128 + signum)
 
 
 atexit.register(_shutdown_all_clients)
@@ -489,9 +535,20 @@ def _normalize_lsp_locations(result: Any) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-def _parse_rustc_json_lines(stdout: str, target_path: Path | None = None) -> list[dict[str, Any]]:
+def _parse_rustc_json_lines(
+    stdout: str,
+    target_path: Path | None = None,
+    cargo_root: Path | None = None,
+) -> list[dict[str, Any]]:
     diagnostics: list[dict[str, Any]] = []
     resolved_target = target_path.resolve() if target_path else None
+    search_roots: list[Path] = []
+    if cargo_root is not None:
+        cr = cargo_root.resolve()
+        search_roots.append(cr)
+        for parent in cr.parents:
+            if (parent / "Cargo.toml").exists():
+                search_roots.append(parent)
     for line in stdout.splitlines():
         line = line.strip()
         if not line or not line.startswith("{"):
@@ -522,12 +579,22 @@ def _parse_rustc_json_lines(stdout: str, target_path: Path | None = None) -> lis
         if resolved_target and file_name:
             try:
                 span_path = Path(file_name)
-                if span_path.is_absolute() and span_path.resolve() != resolved_target:
-                    continue
-                if not span_path.is_absolute() and span_path.name != resolved_target.name:
+                if span_path.is_absolute():
+                    if span_path.resolve() != resolved_target:
+                        continue
+                elif search_roots:
+                    matched = False
+                    for root in search_roots:
+                        cand = (root / span_path).resolve()
+                        if cand == resolved_target:
+                            matched = True
+                            break
+                    if not matched:
+                        continue
+                elif span_path.name != resolved_target.name:
                     continue
             except Exception:
-                pass
+                continue
         code_obj = msg.get("code") or {}
         diagnostics.append(
             {
@@ -547,8 +614,8 @@ def _parse_rustc_json_lines(stdout: str, target_path: Path | None = None) -> lis
 def _rust_fallback_diagnostics(path: Path) -> tuple[str, list[dict[str, Any]], str]:
     cargo_root = _find_project_root(path, "rust")
     has_cargo = (cargo_root / "Cargo.toml").exists()
-    cargo_bin = shutil.which("cargo") or "/home/jeffrey-watts/.cargo/bin/cargo"
-    rustc_bin = shutil.which("rustc") or "/home/jeffrey-watts/.cargo/bin/rustc"
+    cargo_bin = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo")
+    rustc_bin = shutil.which("rustc") or str(Path.home() / ".cargo" / "bin" / "rustc")
 
     if has_cargo and os.path.exists(cargo_bin):
         proc = subprocess.run(
@@ -559,11 +626,11 @@ def _rust_fallback_diagnostics(path: Path) -> tuple[str, list[dict[str, Any]], s
             timeout=30,
             check=False,
         )
-        diags = _parse_rustc_json_lines(proc.stdout, target_path=path)
+        diags = _parse_rustc_json_lines(proc.stdout, target_path=path, cargo_root=cargo_root)
         return (
             "cargo-check-fallback",
             diags,
-            "rust-analyzer component not installed; used `cargo check --offline --message-format=json` fallback.",
+            "Used `cargo check --offline --message-format=json` fallback.",
         )
 
     if os.path.exists(rustc_bin):
@@ -805,30 +872,33 @@ def _fallback_references(path: Path, symbol: str) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-def _tool_diagnostics(path_str: str) -> dict[str, Any]:
-    path = Path(path_str).expanduser().resolve()
-    if not path.exists() or not path.is_file():
-        raise FileNotFoundError(f"File not found: {path}")
+def _can_use_lsp(language: str, root_dir: Path) -> bool:
+    # For Rust, only use rust-analyzer if inside a Cargo project; standalone .rs falls back to rustc/local scan
+    return language in {"python", "javascript", "typescript"} or (
+        language == "rust" and (root_dir / "Cargo.toml").exists()
+    )
 
+
+def _tool_diagnostics(path_str: str) -> dict[str, Any]:
+    path = _resolve_confined_path(path_str)
     language = _detect_language(path)
     root_dir = _find_project_root(path, language)
 
-    # For Rust, only use rust-analyzer if inside a Cargo project; standalone .rs falls back to rustc
-    can_use_lsp = language in {"python", "javascript", "typescript"} or (
-        language == "rust" and (root_dir / "Cargo.toml").exists()
-    )
-    if can_use_lsp:
+    if _can_use_lsp(language, root_dir):
         client = _get_or_spawn_client(language, root_dir)
         if client is not None:
             try:
                 diags = client.collect_diagnostics(path, max_wait=4.0)
-                return {
-                    "path": str(path),
-                    "language": language,
-                    "backend": Path(client.cmd[0]).name,
-                    "diagnostic_count": len(diags),
-                    "diagnostics": diags,
-                }
+                # On cold start, rust-analyzer often returns empty before flycheck finishes;
+                # fall through to deterministic `cargo check --offline` when empty.
+                if diags or language != "rust":
+                    return {
+                        "path": str(path),
+                        "language": language,
+                        "backend": Path(client.cmd[0]).name,
+                        "diagnostic_count": len(diags),
+                        "diagnostics": diags,
+                    }
             except Exception:
                 pass
 
@@ -852,37 +922,35 @@ def _tool_diagnostics(path_str: str) -> dict[str, Any]:
 
 
 def _tool_definition(path_str: str, line: int, character: int) -> dict[str, Any]:
-    path = Path(path_str).expanduser().resolve()
-    if not path.exists() or not path.is_file():
-        raise FileNotFoundError(f"File not found: {path}")
-
+    path = _resolve_confined_path(path_str)
     line_1 = max(1, int(line))
     char_1 = max(1, int(character))
     language = _detect_language(path)
     root_dir = _find_project_root(path, language)
 
-    client = _get_or_spawn_client(language, root_dir)
-    if client is not None:
-        try:
-            uri = client.sync_document(path)
-            raw = client.request(
-                "textDocument/definition",
-                {
-                    "textDocument": {"uri": uri},
-                    "position": {"line": line_1 - 1, "character": char_1 - 1},
-                },
-                timeout=4.0,
-            )
-            locs = _normalize_lsp_locations(raw)
-            return {
-                "path": str(path),
-                "language": language,
-                "backend": Path(client.cmd[0]).name,
-                "query": {"line": line_1, "character": char_1},
-                "definitions": locs,
-            }
-        except Exception:
-            pass
+    if _can_use_lsp(language, root_dir):
+        client = _get_or_spawn_client(language, root_dir)
+        if client is not None:
+            try:
+                uri = client.sync_document(path)
+                raw = client.request(
+                    "textDocument/definition",
+                    {
+                        "textDocument": {"uri": uri},
+                        "position": {"line": line_1 - 1, "character": char_1 - 1},
+                    },
+                    timeout=4.0,
+                )
+                locs = _normalize_lsp_locations(raw)
+                return {
+                    "path": str(path),
+                    "language": language,
+                    "backend": Path(client.cmd[0]).name,
+                    "query": {"line": line_1, "character": char_1},
+                    "definitions": locs,
+                }
+            except Exception:
+                pass
 
     sym = _symbol_at_position(path, line_1, char_1)
     locs = _fallback_definitions(path, sym, language) if sym else []
@@ -890,7 +958,7 @@ def _tool_definition(path_str: str, line: int, character: int) -> dict[str, Any]
         "path": str(path),
         "language": language,
         "backend": "fallback-local-ast" if language == "python" else "fallback-local-scan",
-        "note": f"No LSP server installed for '{language}'; returned local same-file definition scan.",
+        "note": f"No LSP server available for '{language}'; returned local same-file definition scan.",
         "symbol": sym or "",
         "query": {"line": line_1, "character": char_1},
         "definitions": locs,
@@ -898,39 +966,37 @@ def _tool_definition(path_str: str, line: int, character: int) -> dict[str, Any]
 
 
 def _tool_references(path_str: str, line: int, character: int) -> dict[str, Any]:
-    path = Path(path_str).expanduser().resolve()
-    if not path.exists() or not path.is_file():
-        raise FileNotFoundError(f"File not found: {path}")
-
+    path = _resolve_confined_path(path_str)
     line_1 = max(1, int(line))
     char_1 = max(1, int(character))
     language = _detect_language(path)
     root_dir = _find_project_root(path, language)
 
-    client = _get_or_spawn_client(language, root_dir)
-    if client is not None:
-        try:
-            uri = client.sync_document(path)
-            raw = client.request(
-                "textDocument/references",
-                {
-                    "textDocument": {"uri": uri},
-                    "position": {"line": line_1 - 1, "character": char_1 - 1},
-                    "context": {"includeDeclaration": True},
-                },
-                timeout=4.0,
-            )
-            locs = _normalize_lsp_locations(raw)
-            return {
-                "path": str(path),
-                "language": language,
-                "backend": Path(client.cmd[0]).name,
-                "query": {"line": line_1, "character": char_1},
-                "reference_count": len(locs),
-                "references": locs,
-            }
-        except Exception:
-            pass
+    if _can_use_lsp(language, root_dir):
+        client = _get_or_spawn_client(language, root_dir)
+        if client is not None:
+            try:
+                uri = client.sync_document(path)
+                raw = client.request(
+                    "textDocument/references",
+                    {
+                        "textDocument": {"uri": uri},
+                        "position": {"line": line_1 - 1, "character": char_1 - 1},
+                        "context": {"includeDeclaration": True},
+                    },
+                    timeout=4.0,
+                )
+                locs = _normalize_lsp_locations(raw)
+                return {
+                    "path": str(path),
+                    "language": language,
+                    "backend": Path(client.cmd[0]).name,
+                    "query": {"line": line_1, "character": char_1},
+                    "reference_count": len(locs),
+                    "references": locs,
+                }
+            except Exception:
+                pass
 
     sym = _symbol_at_position(path, line_1, char_1)
     locs = _fallback_references(path, sym) if sym else []
@@ -938,7 +1004,7 @@ def _tool_references(path_str: str, line: int, character: int) -> dict[str, Any]
         "path": str(path),
         "language": language,
         "backend": "fallback-local-scan",
-        "note": f"No LSP server installed for '{language}'; returned local same-file symbol references.",
+        "note": f"No LSP server available for '{language}'; returned local same-file symbol references.",
         "symbol": sym or "",
         "query": {"line": line_1, "character": char_1},
         "reference_count": len(locs),
@@ -970,70 +1036,75 @@ def _send(obj: dict[str, Any]) -> None:
 
 
 def main() -> None:
-    for raw in sys.stdin:
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except Exception:
-            continue
+    signal.signal(signal.SIGTERM, _handle_termination_signal)
+    signal.signal(signal.SIGINT, _handle_termination_signal)
+    try:
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except Exception:
+                continue
 
-        msg_id = msg.get("id")
-        method = msg.get("method")
-        params = msg.get("params") or {}
-        if msg_id is None:
-            continue
+            msg_id = msg.get("id")
+            method = msg.get("method")
+            params = msg.get("params") or {}
+            if msg_id is None:
+                continue
 
-        try:
-            if method == "initialize":
+            try:
+                if method == "initialize":
+                    _send(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": msg_id,
+                            "result": {
+                                "protocolVersion": "2024-11-05",
+                                "capabilities": {"tools": {}},
+                                "serverInfo": {"name": "modesty-lsp", "version": "1.0.0"},
+                            },
+                        }
+                    )
+                elif method == "tools/list":
+                    _send({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}})
+                elif method == "tools/call":
+                    tool_name = str(params.get("name", ""))
+                    tool_args = params.get("arguments") or {}
+                    out = _call_tool(tool_name, tool_args)
+                    _send(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": msg_id,
+                            "result": {
+                                "content": [
+                                    {
+                                        "type": "text",
+                                        "text": json.dumps(out, indent=2, ensure_ascii=False),
+                                    }
+                                ]
+                            },
+                        }
+                    )
+                else:
+                    _send(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": msg_id,
+                            "error": {"code": -32601, "message": f"Method not found: {method}"},
+                        }
+                    )
+            except Exception as exc:
                 _send(
                     {
                         "jsonrpc": "2.0",
                         "id": msg_id,
-                        "result": {
-                            "protocolVersion": "2024-11-05",
-                            "capabilities": {"tools": {}},
-                            "serverInfo": {"name": "modesty-lsp", "version": "1.0.0"},
-                        },
+                        "error": {"code": -32000, "message": str(exc)},
                     }
                 )
-            elif method == "tools/list":
-                _send({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}})
-            elif method == "tools/call":
-                tool_name = str(params.get("name", ""))
-                tool_args = params.get("arguments") or {}
-                out = _call_tool(tool_name, tool_args)
-                _send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": msg_id,
-                        "result": {
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": json.dumps(out, indent=2, ensure_ascii=False),
-                                }
-                            ]
-                        },
-                    }
-                )
-            else:
-                _send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": msg_id,
-                        "error": {"code": -32601, "message": f"Method not found: {method}"},
-                    }
-                )
-        except Exception as exc:
-            _send(
-                {
-                    "jsonrpc": "2.0",
-                    "id": msg_id,
-                    "error": {"code": -32000, "message": str(exc)},
-                }
-            )
+    finally:
+        _shutdown_all_clients()
 
 
 if __name__ == "__main__":

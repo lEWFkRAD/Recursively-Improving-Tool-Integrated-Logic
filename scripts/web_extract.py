@@ -7,7 +7,7 @@ Reads raw bytes from stdin (or --file <path>) and emits JSON:
   "content_markdown": str,
   "char_count": int,
   "truncated": bool,
-  "extractor": "bs4+html2text" | "pymupdf" | "plain"
+  "extractor": "bs4+html2text" | "pymupdf" | "pypdf" | "plain"
 }
 """
 from __future__ import annotations
@@ -23,6 +23,8 @@ from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup, Comment, Tag
 import html2text
+
+MAX_INPUT_BYTES = 25 * 1024 * 1024  # 25 MiB cap
 
 _STRIP_TAGS = {
     "script",
@@ -92,7 +94,7 @@ def _is_html(raw: bytes, content_type: str = "") -> bool:
         for tok in ("text/plain", "application/json", "text/markdown", "text/csv", "application/xml")
     ):
         return False
-    sample = _decode_bytes(raw[:2048], content_type)
+    sample = raw[:2048].decode("utf-8", errors="ignore")
     return bool(_HTML_SNIFF_RE.search(sample))
 
 
@@ -171,7 +173,7 @@ def _extract_pdf(raw: bytes, url: str = "") -> tuple[str, str, str]:
                 pages_out.append(f"## Page {idx}\n\n{page_text}")
         content = "\n\n".join(pages_out)
         content = _MULTI_BLANK_RE.sub("\n\n", content).strip()
-        return title or _fallback_title(url), content, "pymupdf"
+        return title or _fallback_title(url), content, "pypdf"
     except Exception as exc:
         raise RuntimeError(f"Failed to extract PDF: {exc}") from exc
 
@@ -256,7 +258,8 @@ def _resolve_urls(root: Tag, base_url: str) -> None:
         return
     for a in root.find_all("a", href=True):
         href = str(a["href"]).strip()
-        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+        low = href.lower()
+        if not href or low.startswith(("#", "javascript:", "data:", "vbscript:", "mailto:", "tel:")):
             continue
         a["href"] = urljoin(base_url, href)
 
@@ -374,9 +377,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.file_path:
-        raw = Path(args.file_path).read_bytes()
+        with Path(args.file_path).open("rb") as fh:
+            raw = fh.read(MAX_INPUT_BYTES)
     else:
-        raw = sys.stdin.buffer.read()
+        raw = sys.stdin.buffer.read(MAX_INPUT_BYTES)
 
     result = extract_bytes(
         raw,

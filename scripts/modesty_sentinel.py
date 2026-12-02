@@ -91,14 +91,35 @@ IN_CLOSE_WRITE = 0x00000008
 IN_MOVED_TO = 0x00000080
 IN_CREATE = 0x00000100
 IN_DELETE = 0x00000200
+IN_DELETE_SELF = 0x00000400
+IN_IGNORED = 0x00008000
 IN_ISDIR = 0x40000000
 IN_Q_OVERFLOW = 0x00004000
 IN_NONBLOCK = 0x00000800
 IN_CLOEXEC = 0x00080000
 
-WATCH_MASK = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_MODIFY
+WATCH_MASK = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_MODIFY | IN_DELETE_SELF
 EVENT_HEADER_FMT = "iIII"
 EVENT_HEADER_SIZE = struct.calcsize(EVENT_HEADER_FMT)
+
+_LEDGER_QUOTED_RE = re.compile(r'"[^"\n]*"')
+_LEDGER_AMOUNT_CCY_RE = re.compile(r"[-+]?\d[\d,]*(?:\.\d+)?\s+[A-Z]{2,6}\b")
+_LEDGER_DOLLAR_RE = re.compile(r"\$\s*[-+]?\d[\d,]*(?:\.\d+)?")
+_LEDGER_RESIDUAL_RE = re.compile(r"(?i)(residual\s+)[-+]?\d[\d,]*(?:\.\d+)?")
+
+
+def redact_ledger_text(text: str, ledger_root: Path | None = None) -> str:
+    """Redact amounts, currency figures, and quoted payees/narrations from ledger diagnostics."""
+    if not text:
+        return ""
+    cleaned = text
+    if ledger_root is not None:
+        cleaned = cleaned.replace(str(ledger_root), "<ledger>")
+    cleaned = _LEDGER_QUOTED_RE.sub('"[REDACTED]"', cleaned)
+    cleaned = _LEDGER_AMOUNT_CCY_RE.sub("[REDACTED_AMOUNT]", cleaned)
+    cleaned = _LEDGER_DOLLAR_RE.sub("[REDACTED_AMOUNT]", cleaned)
+    cleaned = _LEDGER_RESIDUAL_RE.sub(r"\1[REDACTED_AMOUNT]", cleaned)
+    return cleaned
 
 
 def utc_now_iso() -> str:
@@ -203,6 +224,11 @@ class InotifyWatcher:
             name_bytes = buf[offset : offset + length].split(b"\x00", 1)[0]
             offset += length
             if mask & IN_Q_OVERFLOW:
+                continue
+            if mask & (IN_IGNORED | IN_DELETE_SELF):
+                removed_path = self.wd_to_path.pop(wd, None)
+                if removed_path is not None and self.path_to_wd.get(removed_path) == wd:
+                    self.path_to_wd.pop(removed_path, None)
                 continue
             base = self.wd_to_path.get(wd)
             if base is None:
@@ -351,7 +377,16 @@ def check_python_file_readonly(py_file: Path) -> dict[str, Any]:
             str(py_file),
             str(cfile),
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "tool": "py_compile",
+                "reproduced_in_sandbox": True,
+                "summary": f"Python syntax check timed out in {py_file.name} (>15s)",
+                "details": f"py_compile timed out after 15s for {py_file}",
+            }
         if res.returncode == 0:
             return {"ok": True, "tool": "py_compile", "reproduced_in_sandbox": True}
         err_text = (res.stderr or res.stdout).strip()
@@ -380,8 +415,8 @@ def check_rust_repo_readonly(repo_dir: Path) -> dict[str, Any]:
             cmd = [
                 bwrap,
                 "--ro-bind", "/", "/",
-                "--bind", tmp_target, tmp_target,
                 "--tmpfs", "/tmp",
+                "--bind", tmp_target, tmp_target,
                 "--unshare-net",
                 "--die-with-parent",
                 "--chdir", str(repo_dir),
@@ -392,15 +427,24 @@ def check_rust_repo_readonly(repo_dir: Path) -> dict[str, Any]:
         else:
             cmd = [cargo, "check", "--offline", "--locked", "--message-format=short"]
 
-        res = subprocess.run(
-            cmd,
-            cwd=None if used_bwrap else str(repo_dir),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
+        try:
+            res = subprocess.run(
+                cmd,
+                cwd=None if used_bwrap else str(repo_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "tool": "cargo check --offline",
+                "reproduced_in_sandbox": used_bwrap,
+                "summary": f"Rust check timed out in {repo_dir.name} (>120s)",
+                "details": f"cargo check --offline timed out after 120s in {repo_dir}",
+            }
         if res.returncode == 0:
             return {"ok": True, "tool": "cargo check --offline", "reproduced_in_sandbox": used_bwrap}
         output = (res.stderr or res.stdout).strip()
@@ -492,12 +536,13 @@ def verify_beancount_pure_python(bc_file: Path) -> dict[str, Any]:
 
     if not errors:
         return {"ok": True, "tool": "beancount_readonly_fallback", "reproduced_in_sandbox": True}
+    sanitized_errors = [redact_ledger_text(e, bc_file.parent)[:200] for e in errors[:10]]
     return {
         "ok": False,
         "tool": "beancount_readonly_fallback",
         "reproduced_in_sandbox": True,
-        "summary": errors[0][:200],
-        "details": "\n".join(errors[:10]),
+        "summary": sanitized_errors[0],
+        "details": "\n".join(sanitized_errors),
     }
 
 
@@ -519,27 +564,31 @@ def check_beancount_readonly(bc_file: Path) -> dict[str, Any]:
                 "--",
                 bean_check, "--no-cache", str(bc_file),
             ]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
             used_sandbox = True
         else:
             # Safe fallback when running in a nested sandbox without userns:
             # `--no-cache` guarantees bean-check writes ZERO cache files to disk.
-            res = subprocess.run(
-                [bean_check, "--no-cache", str(bc_file)],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
+            cmd = [bean_check, "--no-cache", str(bc_file)]
             used_sandbox = False
+
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "tool": "bean-check",
+                "reproduced_in_sandbox": used_sandbox,
+                "summary": f"Beancount check timed out for {bc_file.name} (>30s)",
+                "details": f"bean-check timed out after 30s on <ledger>/{bc_file.name}",
+            }
 
         if res.returncode == 0:
             return {"ok": True, "tool": "bean-check", "reproduced_in_sandbox": used_sandbox}
         raw_err = (res.stderr or res.stdout).strip()
-        # Sanitize ledger error lines: strip full paths / narrations to avoid PII exposure
+        # Sanitize ledger error lines: strip paths, amounts, and narrations to prevent PII exposure
         sanitized_lines: list[str] = []
         for ln in raw_err.splitlines()[:12]:
-            ln_clean = ln.replace(str(bc_file.parent), "<ledger>")
+            ln_clean = redact_ledger_text(ln, bc_file.parent)
             sanitized_lines.append(ln_clean[:200])
         summary = sanitized_lines[0] if sanitized_lines else f"Beancount check failed for {bc_file.name}"
         return {
@@ -629,6 +678,7 @@ def check_fleet_and_services(basalt_url: str) -> list[dict[str, Any]]:
 
 
 def build_webhook_payload(case: dict[str, Any]) -> dict[str, Any]:
+    """Emit flat NewSentinelCase JSON matching crates/modesty-core/src/lib.rs."""
     watcher = str(case["watcher"])
     severity = str(case.get("severity") or "warning")
     scope = str(case.get("scope") or ("accounting" if watcher == "ledger" else watcher))
@@ -636,32 +686,28 @@ def build_webhook_payload(case: dict[str, Any]) -> dict[str, Any]:
     target = str(case.get("target") or "")
     summary = str(case.get("summary") or "")
     details = str(case.get("details") or "")
-    issue_hash = str(case.get("issue_hash") or compute_issue_hash(watcher, target, summary))
-    reproduced = bool(case.get("reproduced_in_sandbox", False))
-    ts = str(case.get("ts") or utc_now_iso())
 
-    msg = (
-        f"[Sentinel:{watcher}][{severity.upper()}] {summary}\n"
-        f"- Target: `{target}`\n"
-        f"- Scope: `{scope}` (no_rsi_export={str(no_rsi_export).lower()})\n"
-        f"- Issue hash: `{issue_hash}`\n"
-        f"- Action: Read-only detection only — awaiting explicit user approval before any edit or restart."
-    )
+    if watcher == "ledger" or scope == "accounting" or no_rsi_export:
+        summary = redact_ledger_text(summary)
+        details = redact_ledger_text(details)
+
+    issue_hash = str(case.get("issue_hash") or compute_issue_hash(watcher, target, summary))
+    title = str(case.get("title") or "").strip() or f"[Sentinel:{watcher}] {summary or target or 'alert'}"[:180]
+    proof = details[:1000] if details else summary
+    repo_path = str(case.get("repo_path") or target).strip() or None
+    diff = case.get("diff")
+    if diff is not None:
+        diff = str(diff)
+
     return {
-        "message": msg,
-        "session_id": None,
-        "sentinel": {
-            "issue_hash": issue_hash,
-            "watcher": watcher,
-            "severity": severity,
-            "scope": scope,
-            "no_rsi_export": no_rsi_export,
-            "target": target,
-            "summary": summary,
-            "details": details[:1000],
-            "reproduced_in_sandbox": reproduced,
-            "ts": ts,
-        },
+        "title": title,
+        "source": watcher,
+        "summary": summary,
+        "proof": proof,
+        "issue_hash": issue_hash,
+        "severity": severity,
+        "repo_path": repo_path,
+        "diff": diff,
     }
 
 
@@ -674,7 +720,7 @@ def emit_alert(
     send_webhook: bool = True,
 ) -> dict[str, Any]:
     payload = build_webhook_payload(case)
-    issue_hash = payload["sentinel"]["issue_hash"]
+    issue_hash = str(payload["issue_hash"])
     if not dedup.should_emit(issue_hash):
         return {"emitted": False, "suppressed_duplicate": True, "issue_hash": issue_hash, "payload": payload}
 
@@ -695,13 +741,20 @@ def emit_alert(
         except Exception as exc:
             webhook_error = str(exc)
 
+    watcher = str(case.get("watcher") or payload["source"])
+    scope = str(case.get("scope") or ("accounting" if watcher == "ledger" else watcher))
+    no_rsi_export = bool(case.get("no_rsi_export", scope in ("accounting", "personal")))
+    ts = str(case.get("ts") or utc_now_iso())
+
     if log_path is not None:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         record = {
-            "ts": payload["sentinel"]["ts"],
+            "ts": ts,
+            "scope": scope,
+            "no_rsi_export": no_rsi_export,
             "delivered": delivered,
             "webhook_error": webhook_error,
-            "sentinel": payload["sentinel"],
+            "case": payload,
         }
         with log_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -712,6 +765,8 @@ def emit_alert(
         "delivered": delivered,
         "webhook_error": webhook_error,
         "issue_hash": issue_hash,
+        "scope": scope,
+        "no_rsi_export": no_rsi_export,
         "payload": payload,
     }
 
@@ -1058,15 +1113,23 @@ def run_self_test() -> int:
             assert second["emitted"] is False and second["suppressed_duplicate"] is True
             assert first["issue_hash"] == second["issue_hash"]
             assert ledger_emit["emitted"] is True
-            assert ledger_emit["payload"]["sentinel"]["scope"] == "accounting"
-            assert ledger_emit["payload"]["sentinel"]["no_rsi_export"] is True
-            assert isinstance(ledger_emit["payload"]["message"], str) and "[Sentinel:ledger]" in ledger_emit["payload"]["message"]
+            assert ledger_emit["scope"] == "accounting"
+            assert ledger_emit["no_rsi_export"] is True
+            lp = ledger_emit["payload"]
+            for req_key in ("title", "source", "summary", "proof", "issue_hash", "severity", "repo_path", "diff"):
+                assert req_key in lp, f"missing NewSentinelCase field: {req_key}"
+            assert lp["source"] == "ledger"
+            assert isinstance(lp["title"], str) and "[Sentinel:ledger]" in lp["title"]
+            assert "Office Depot" not in lp["summary"] and "Office Depot" not in lp["proof"]
+            assert "Printer toner" not in lp["summary"] and "Printer toner" not in lp["proof"]
+            assert "100.00" not in lp["proof"] and "-90.00" not in lp["proof"]
 
             results["checks"]["dedup_15m_and_payload"] = {
                 "pass": True,
                 "code_issue_hash": first["issue_hash"],
                 "second_suppressed": second["suppressed_duplicate"],
-                "ledger_no_rsi_export": ledger_emit["payload"]["sentinel"]["no_rsi_export"],
+                "ledger_no_rsi_export": ledger_emit["no_rsi_export"],
+                "flat_schema_keys": sorted(lp.keys()),
             }
 
             # 6. ZERO Disk Mutation Verification

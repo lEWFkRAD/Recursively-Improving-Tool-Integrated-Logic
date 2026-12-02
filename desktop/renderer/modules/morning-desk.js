@@ -115,14 +115,24 @@
       const esc = host.escHtml;
 
       const brief = deskData?.latest_brief || null;
-      const gates = brief?.gates || deskData?.gates || {};
       const staged = brief?.staged_pack || deskData?.staged_pack || null;
+      const gates = Object.assign(
+        {},
+        deskData?.gates || {},
+        brief?.gates || {},
+        staged?.gates || {}
+      );
       const journal = deskData?.dream_journal || brief?.journal || '';
 
-      const tirVal = gates.tir_v41 ?? gates.tir ?? null;
-      const bfclVal = gates.bfcl_600 ?? gates.bfcl ?? null;
-      const blindVal = gates.blind192 ?? gates.blind ?? null;
-      const draftVal = gates.draft_tok_s ?? deskData?.drafter?.decode_tok_s ?? null;
+      const tirVal = gates.tir_v41 ?? gates.tir_pass ?? gates.tir
+        ?? staged?.tir_v41 ?? staged?.tir_pass ?? staged?.tir ?? null;
+      const bfclVal = gates.bfcl_600 ?? gates.bfcl
+        ?? staged?.bfcl_600 ?? staged?.bfcl ?? null;
+      const blindVal = gates.blind192 ?? gates.blind
+        ?? staged?.blind192 ?? staged?.blind ?? null;
+      const draftVal = gates.draft_tok_s ?? gates.decode_tok_s
+        ?? staged?.draft_tok_s ?? staged?.decode_tok_s
+        ?? deskData?.drafter?.decode_tok_s ?? null;
 
       const gateCards = [
         {
@@ -227,12 +237,20 @@
           body: JSON.stringify({ pack: staged.id || staged.name || staged.path }),
         });
         const d = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        if (!res.ok || d.ok === false) {
+          const reason = d.locked_reason || d.error || d.message || `HTTP ${res.status}`;
+          if (msg) msg.textContent = reason;
+          host.showToast(reason, 'warn');
+          if (btn) btn.disabled = false;
+          return;
+        }
         if (msg) msg.textContent = d.message || 'Candidate pack promoted cleanly.';
         host.showToast(d.message || 'Staged pack promotion submitted.', 'ok');
         loadMorningDesk();
       } catch (err) {
-        if (msg) msg.textContent = `Could not promote pack: ${err.message}`;
+        const reason = `Could not promote pack: ${err.message}`;
+        if (msg) msg.textContent = reason;
+        host.showToast(reason, 'warn');
         if (btn) btn.disabled = false;
       }
     }
@@ -379,7 +397,10 @@
             body: JSON.stringify({ included: nextIncluded }),
           });
         }
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || d.ok === false) {
+          throw new Error(d.locked_reason || d.error || `HTTP ${res.status}`);
+        }
         const item = (deskData?.model_queue || []).find((x, i) => String(x.id || `q_${i}`) === id);
         if (item) item.included = nextIncluded;
         renderTriageBoard();
@@ -405,12 +426,19 @@
           body: JSON.stringify({}),
         });
         const d = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
+        if (!res.ok || d.ok === false) {
+          const reason = d.locked_reason || d.error || d.message || `HTTP ${res.status}`;
+          if (msg) msg.textContent = reason;
+          host.showToast(reason, 'warn');
+          return;
+        }
         if (msg) msg.textContent = d.message || 'Refreshed .bng corpus!';
         host.showToast(d.message || 'Corpus n-gram (.bng) refresh triggered.', 'ok');
         loadMorningDesk();
       } catch (err) {
-        if (msg) msg.textContent = `Refresh unavailable: ${err.message}`;
+        const reason = `Refresh unavailable: ${err.message}`;
+        if (msg) msg.textContent = reason;
+        host.showToast(reason, 'warn');
       } finally {
         if (btn) btn.disabled = false;
       }
@@ -446,7 +474,21 @@
       };
 
       let latest_brief = raw.latest_brief || null;
-      if (!latest_brief && (raw.staged_pack || (Array.isArray(raw.dream_entries) && raw.dream_entries.length))) {
+      const sp = raw.staged_pack || latest_brief?.staged_pack || null;
+      const mergedGates = Object.assign(
+        {},
+        raw.gates || {},
+        latest_brief?.gates || {},
+        sp?.gates || {},
+        sp ? {
+          ...(sp.bfcl_600 != null ? { bfcl_600: sp.bfcl_600 } : {}),
+          ...(sp.blind192 != null ? { blind192: sp.blind192 } : {}),
+          ...(sp.tir_pass != null ? { tir_pass: sp.tir_pass } : {}),
+          ...(sp.tir_v41 != null ? { tir_v41: sp.tir_v41 } : {}),
+          ...(sp.draft_tok_s != null ? { draft_tok_s: sp.draft_tok_s } : {}),
+        } : {}
+      );
+      if (!latest_brief && (sp || (Array.isArray(raw.dream_entries) && raw.dream_entries.length))) {
         const firstEntry = Array.isArray(raw.dream_entries) ? String(raw.dream_entries[0] || '') : '';
         const lines = firstEntry.split('\n').map((l) => l.trim()).filter(Boolean);
         const header = lines[0] ? lines[0].replace(/^#+\s*/, '') : 'Latest Dream Consolidation';
@@ -454,9 +496,15 @@
         latest_brief = {
           id: header,
           date: header.replace(/^Dream\s+/i, ''),
-          summary: raw.staged_pack?.summary || bodyLine,
-          staged_pack: raw.staged_pack || null,
-          gates: raw.staged_pack?.gates || raw.gates || {},
+          summary: sp?.summary || bodyLine,
+          staged_pack: sp || null,
+          gates: mergedGates,
+        };
+      } else if (latest_brief) {
+        latest_brief = {
+          ...latest_brief,
+          staged_pack: sp || null,
+          gates: mergedGates,
         };
       }
 

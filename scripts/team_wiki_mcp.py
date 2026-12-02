@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,33 @@ WIN_ROOT = "C:/Users/Administrator/AppData/Local/hermes/wiki/team-wiki"
 WIN_ROOT_PS = "C:\\Users\\Administrator\\AppData\\Local\\hermes\\wiki\\team-wiki"
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
 READ_CAP = 150_000
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+_MISSING_FILE_MARKERS = (
+    "no such file or directory",
+    "cannot find the file",
+    "cannot find the path",
+    "does not exist",
+)
+_TRANSPORT_ERROR_MARKERS = (
+    "connection refused",
+    "connection timed out",
+    "connection closed",
+    "connection reset",
+    "could not resolve",
+    "permission denied",
+    "host key",
+    "broken pipe",
+    "network is unreachable",
+    "no route to host",
+    "lost connection",
+    "kex_exchange_identification",
+    "operation timed out",
+)
+
+
+class RemoteFileNotFoundError(FileNotFoundError):
+    """Raised when the remote SSH/SCP server explicitly reports a file does not exist."""
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -122,16 +150,30 @@ def _run(cmd: list[str], timeout: int = 40) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, timeout=timeout)
 
 
+def _is_remote_missing_error(stderr: str) -> bool:
+    low = (stderr or "").lower()
+    if any(m in low for m in _TRANSPORT_ERROR_MARKERS):
+        return False
+    return any(m in low for m in _MISSING_FILE_MARKERS)
+
+
 def _scp_down(rel: str) -> bytes:
     last = "no host tried"
     for host in HOSTS:
         with tempfile.NamedTemporaryFile(delete=False) as tf:
             tmp = tf.name
         try:
-            r = _run(["scp", *SSH_OPTS, f"{host}:{WIN_ROOT}/{rel}", tmp])
+            try:
+                r = _run(["scp", *SSH_OPTS, f"{host}:{WIN_ROOT}/{rel}", tmp])
+            except subprocess.TimeoutExpired:
+                last = f"scp download timed out on {host}"
+                continue
             if r.returncode == 0:
                 return Path(tmp).read_bytes()
-            last = r.stderr.decode("utf-8", "replace").strip()
+            err = r.stderr.decode("utf-8", "replace").strip()
+            if _is_remote_missing_error(err):
+                raise RemoteFileNotFoundError(f"remote wiki file not found: {rel}: {err}")
+            last = err or f"scp exited with status {r.returncode}"
         finally:
             Path(tmp).unlink(missing_ok=True)
     raise RuntimeError(f"scp download failed for {rel}: {last}")
@@ -144,10 +186,14 @@ def _scp_up(rel: str, data: bytes) -> None:
             tf.write(data)
             tmp = tf.name
         try:
-            r = _run(["scp", *SSH_OPTS, tmp, f"{host}:{WIN_ROOT}/{rel}"])
+            try:
+                r = _run(["scp", *SSH_OPTS, tmp, f"{host}:{WIN_ROOT}/{rel}"])
+            except subprocess.TimeoutExpired:
+                last = f"scp upload timed out on {host}"
+                continue
             if r.returncode == 0:
                 return
-            last = r.stderr.decode("utf-8", "replace").strip()
+            last = r.stderr.decode("utf-8", "replace").strip() or f"scp exited with status {r.returncode}"
         finally:
             Path(tmp).unlink(missing_ok=True)
     raise RuntimeError(f"scp upload failed for {rel}: {last}")
@@ -157,20 +203,33 @@ def _ps(script: str) -> str:
     enc = base64.b64encode(script.encode("utf-16-le")).decode()
     last = "no host tried"
     for host in HOSTS:
-        r = _run(["ssh", *SSH_OPTS, host, "powershell", "-NoProfile", "-EncodedCommand", enc])
+        try:
+            r = _run(["ssh", *SSH_OPTS, host, "powershell", "-NoProfile", "-EncodedCommand", enc])
+        except subprocess.TimeoutExpired:
+            last = f"ssh timed out on {host}"
+            continue
         if r.returncode == 0:
             return r.stdout.decode("utf-8", "replace")
-        last = r.stderr.decode("utf-8", "replace").strip()
+        last = r.stderr.decode("utf-8", "replace").strip() or f"ssh exited with status {r.returncode}"
     raise RuntimeError(f"remote PowerShell failed: {last}")
 
 
 def _clean_rel(path: str, write: bool = False) -> str:
-    p = (path or "").strip().replace("\\", "/")
-    if p.startswith("/"):
+    raw = "" if path is None else str(path)
+    if "\r" in raw or "\n" in raw or "\x00" in raw:
+        raise ValueError("control characters are not allowed in wiki path")
+    p = raw.strip().replace("\\", "/")
+    if p.startswith("/") or re.match(r"^[A-Za-z]:", p):
         raise ValueError("path must be relative to team-wiki/")
-    parts = [seg for seg in p.split("/") if seg not in ("", ".")]
-    if any(seg == ".." for seg in parts):
-        raise ValueError("path traversal is not allowed")
+    parts: list[str] = []
+    for seg in p.split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == ".." or ".." in seg:
+            raise ValueError("path traversal is not allowed")
+        if not _SAFE_SEGMENT_RE.fullmatch(seg):
+            raise ValueError(f"invalid path segment: {seg!r}")
+        parts.append(seg)
     rel = "/".join(parts)
     if write:
         if not rel.startswith("modesty/"):
@@ -183,8 +242,9 @@ def _clean_rel(path: str, write: bool = False) -> str:
 def _tool_list(args: dict[str, Any]) -> dict[str, Any]:
     rel = _clean_rel(str(args.get("dir", "")))
     win = WIN_ROOT_PS + ("\\" + rel.replace("/", "\\") if rel else "")
+    win_escaped = win.replace("'", "''")
     script = (
-        f"$items = Get-ChildItem -LiteralPath '{win}' -Force\n"
+        f"$items = Get-ChildItem -LiteralPath '{win_escaped}' -Force\n"
         "foreach ($i in $items) { if ($i.PSIsContainer) { \"$($i.Name)/\" } "
         "else { \"$($i.Name)`t$($i.Length)\" } }"
     )
@@ -215,7 +275,7 @@ def _tool_append(args: dict[str, Any]) -> dict[str, Any]:
     text = str(args.get("text", ""))
     try:
         old = _scp_down(rel).decode("utf-8", "replace")
-    except Exception:
+    except RemoteFileNotFoundError:
         old = ""
     if old and not old.endswith("\n"):
         old += "\n"

@@ -9,11 +9,14 @@ import os
 import re
 import sqlite3
 import sys
+import tomllib
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-MELANGE_SRC = os.environ.get("MELANGE_SRC_DIR", "/home/jeffrey-watts/melange/src")
+HOME = Path.home()
+MELANGE_SRC = os.environ.get("MELANGE_SRC_DIR", str(HOME / "melange" / "src"))
 if MELANGE_SRC and MELANGE_SRC not in sys.path:
     sys.path.insert(0, MELANGE_SRC)
 
@@ -26,19 +29,33 @@ from living_replay.crypto import LocalKeyProvider  # noqa: E402
 from living_replay.redaction import redact_text  # noqa: E402
 from living_replay.store import TimelineStore  # noqa: E402
 
+MODESTY_DIR = Path(os.environ.get("MODESTY_DATA_DIR", str(HOME / ".modesty")))
+SCOPES_TOML = Path(os.environ.get("MODESTY_SCOPES_TOML", str(MODESTY_DIR / "scopes.toml")))
 MELANGE_STORE_ROOT = Path(
-    os.environ.get("MELANGE_STORE_DIR", str(Path.home() / ".modesty" / "melange"))
+    os.environ.get("MELANGE_STORE_DIR", str(MODESTY_DIR / "melange"))
 )
 SESSIONS_DB_DEFAULT = Path(
-    os.environ.get("MODESTY_SESSIONS_DB", str(Path.home() / ".modesty" / "sessions.db"))
+    os.environ.get("MODESTY_SESSIONS_DB", str(MODESTY_DIR / "sessions.db"))
 )
 MASTER_KEY_PATH = Path(
-    os.environ.get("MODESTY_MASTER_KEY_PATH", str(Path.home() / ".modesty" / "master.key"))
+    os.environ.get("MODESTY_MASTER_KEY_PATH", str(MODESTY_DIR / "master.key"))
 )
 VIEWER_URL = os.environ.get("MELANGE_VIEWER_URL", "http://127.0.0.1:8798").rstrip("/")
 BASALT_BASE_URL = os.environ.get("BASALT_BASE_URL", "http://127.0.0.1:8010").rstrip("/")
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_HARD_ENCRYPTED_SCOPES = frozenset({"accounting", "personal"})
+_HARD_NO_EXPORT_SCOPES = frozenset({"accounting", "personal"}) | frozenset(NO_EXPORT_SCOPES)
+_PROTECTED_MODESTY_FILES = frozenset({
+    "master.key",
+    "vault.enc",
+    "gateway_token",
+    "apns_key.p8",
+    "scopes.toml",
+    "sessions.db",
+    "audit.db",
+    "rsi.db",
+})
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -46,7 +63,8 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Ingest a Modesty session from sessions.db (or an explicit JSON trace) into a "
             "hash-chained Melange TimelineStore (~/.modesty/melange/<session_id>.db). "
-            "Automatically enables AES-256-GCM at-rest encryption and no_rsi_export when scope='accounting'."
+            "Automatically enables AES-256-GCM at-rest encryption and no_rsi_export for any "
+            "vaulted scope in ~/.modesty/scopes.toml (including accounting and personal)."
         ),
         "inputSchema": {
             "type": "object",
@@ -200,7 +218,7 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "skip_encrypted": {
                     "type": "boolean",
-                    "description": "Skip encrypted timelines to prevent PII leakage (default true).",
+                    "description": "Always enforced true (encrypted timelines are never exported).",
                     "default": True,
                 },
             },
@@ -211,11 +229,87 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def _load_scope_flags(scopes_path: Path = SCOPES_TOML) -> tuple[frozenset[str], frozenset[str]]:
+    """Load ~/.modesty/scopes.toml and return (encrypted_scopes, no_rsi_export_scopes).
+
+    Fail-closed: always includes accounting and personal even if scopes.toml is missing or malformed.
+    Any scope with `encrypt_melange_timeline = true` OR `no_rsi_export = true` is encrypted at rest.
+    """
+    encrypted = set(_HARD_ENCRYPTED_SCOPES)
+    no_export = set(_HARD_NO_EXPORT_SCOPES)
+    if scopes_path.is_file():
+        try:
+            with scopes_path.open("rb") as f:
+                data = tomllib.load(f)
+            scopes = data.get("scopes", {})
+            if isinstance(scopes, dict):
+                for name, cfg in scopes.items():
+                    if not isinstance(cfg, dict):
+                        continue
+                    sname = str(name).strip().lower()
+                    if cfg.get("no_rsi_export") is True:
+                        no_export.add(sname)
+                        encrypted.add(sname)
+                    if cfg.get("encrypt_melange_timeline") is True:
+                        encrypted.add(sname)
+        except Exception:
+            pass
+    return frozenset(encrypted), frozenset(no_export)
+
+
+def _scope_requires_encryption(scope: str) -> bool:
+    sname = (scope or "code").strip().lower()
+    encrypted, no_export = _load_scope_flags()
+    return sname in encrypted or sname in no_export
+
+
+def _scope_blocks_rsi_export(scope: str) -> bool:
+    sname = (scope or "code").strip().lower()
+    _encrypted, no_export = _load_scope_flags()
+    return sname in no_export
+
+
+def _confine_under_modesty(raw_path: str | Path, *, label: str, allow_protected: bool = False) -> Path:
+    root = os.path.realpath(str(MODESTY_DIR))
+    expanded = os.path.expanduser(str(raw_path))
+    real = os.path.realpath(expanded)
+    if real == root or not real.startswith(root + os.sep):
+        raise ValueError(f"{label} must reside under {root} (got {raw_path!r})")
+    p = Path(real)
+    if not allow_protected and p.name in _PROTECTED_MODESTY_FILES:
+        raise ValueError(f"{label} cannot target protected file {p.name!r}")
+    return p
+
+
+def _validate_basalt_base_url(raw_url: str | None) -> str:
+    if not raw_url or not str(raw_url).strip():
+        return BASALT_BASE_URL
+    cleaned = str(raw_url).strip().rstrip("/")
+    if cleaned == BASALT_BASE_URL:
+        return cleaned
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").strip().lower()
+    if parsed.scheme not in {"http", "https"} or host != "127.0.0.1":
+        raise ValueError(
+            f"base_url must match BASALT_BASE_URL or loopback 127.0.0.1 (got {raw_url!r})"
+        )
+    return cleaned
+
+
+def _close_store(store: TimelineStore) -> None:
+    db = getattr(store, "db", None)
+    if db is not None:
+        try:
+            db.close()
+        except Exception:
+            pass
+
+
 def _resolve_store_path(args: dict[str, Any], *, allow_generate: bool = False) -> tuple[str, Path]:
     explicit = str(args.get("store_path") or "").strip()
     raw_sid = str(args.get("session_id") or "").strip()
     if explicit:
-        p = Path(os.path.expanduser(explicit)).resolve()
+        p = _confine_under_modesty(explicit, label="store_path")
         sid = raw_sid or p.name.removesuffix(".db")
         return sid, p
     if not raw_sid:
@@ -224,7 +318,8 @@ def _resolve_store_path(args: dict[str, Any], *, allow_generate: bool = False) -
         raw_sid = f"explain-{uuid.uuid4().hex[:12]}"
     if not _SAFE_ID_RE.match(raw_sid) or ".." in raw_sid:
         raise ValueError(f"invalid session_id: {raw_sid!r}")
-    return raw_sid, MELANGE_STORE_ROOT / f"{raw_sid}.db"
+    p = _confine_under_modesty(MELANGE_STORE_ROOT / f"{raw_sid}.db", label="store_path")
+    return raw_sid, p
 
 
 def _load_key_provider(*, required: bool) -> LocalKeyProvider | None:
@@ -330,8 +425,8 @@ def _load_modesty_session(session_id: str, sessions_db: Path) -> tuple[dict[str,
 def _tool_ingest_session(args: dict[str, Any]) -> dict[str, Any]:
     session_id, store_path = _resolve_store_path(args, allow_generate=False)
     scope = str(args.get("scope") or "code").strip().lower()
-    encrypt = scope == "accounting"
-    no_rsi_export = scope in NO_EXPORT_SCOPES
+    encrypt = _scope_requires_encryption(scope)
+    no_rsi_export = _scope_blocks_rsi_export(scope)
 
     raw_trace = args.get("trace_json")
     session_meta: dict[str, Any] = {"session_id": session_id, "scope": scope, "no_rsi_export": no_rsi_export}
@@ -344,24 +439,33 @@ def _tool_ingest_session(args: dict[str, Any]) -> dict[str, Any]:
         else:
             raise ValueError("trace_json must be a JSON list of events or {'events': [...]}")
     else:
-        db_path = Path(os.path.expanduser(str(args.get("sessions_db") or SESSIONS_DB_DEFAULT)))
+        raw_db = str(args.get("sessions_db") or "").strip()
+        if raw_db:
+            db_path = _confine_under_modesty(raw_db, label="sessions_db", allow_protected=True)
+        else:
+            db_path = _confine_under_modesty(SESSIONS_DB_DEFAULT, label="sessions_db", allow_protected=True)
         sess_row, items = _load_modesty_session(session_id, db_path)
         session_meta["title"] = redact_text(str(sess_row.get("title") or ""))
         session_meta["created_at"] = sess_row.get("created_at")
 
     store = _open_store(store_path, encrypt=encrypt)
-    meta_id = store.append("main", "session_meta", session_meta)
-    ingested = _ingest_trace_items(store, "main", items)
-    verified = store.verify("main")
+    try:
+        meta_id = store.append("main", "session_meta", session_meta)
+        ingested = _ingest_trace_items(store, "main", items)
+        verified = store.verify("main")
+        total_events = len(store.events("main"))
+        is_encrypted = store.crypto is not None
+    finally:
+        _close_store(store)
     return {
         "session_id": session_id,
         "store_path": str(store_path),
         "branch": "main",
         "meta_event_id": meta_id,
         "events_ingested": ingested,
-        "total_events": len(store.events("main")),
+        "total_events": total_events,
         "scope": scope,
-        "encrypted": store.crypto is not None,
+        "encrypted": is_encrypted,
         "no_rsi_export": no_rsi_export,
         "verified": verified,
         "viewer_url": VIEWER_URL,
@@ -378,46 +482,52 @@ def _tool_parallel_explain(args: dict[str, Any]) -> dict[str, Any]:
 
     session_id, store_path = _resolve_store_path(args, allow_generate=True)
     scope = str(args.get("scope") or "code").strip().lower()
-    encrypt = scope == "accounting"
+    encrypt = _scope_requires_encryption(scope)
+    no_rsi_export = _scope_blocks_rsi_export(scope)
     parent_branch = str(args.get("parent_branch") or "main").strip() or "main"
+    base_url = _validate_basalt_base_url(args.get("base_url"))
 
     store = _open_store(store_path, encrypt=encrypt)
-    existing = store.events(parent_branch)
-    if args.get("checkpoint") is not None:
-        checkpoint = int(args["checkpoint"])
-    elif existing:
-        checkpoint = int(existing[-1]["id"])
-    else:
-        checkpoint = store.append(
-            parent_branch,
-            "context_note",
-            {
-                "text": redact_text(prompt),
-                "repo": repo,
-                "scope": scope,
-                "no_rsi_export": scope in NO_EXPORT_SCOPES,
-                "pinned": True,
-            },
-        )
+    try:
+        existing = store.events(parent_branch)
+        if args.get("checkpoint") is not None:
+            checkpoint = int(args["checkpoint"])
+        elif existing:
+            checkpoint = int(existing[-1]["id"])
+        else:
+            checkpoint = store.append(
+                parent_branch,
+                "context_note",
+                {
+                    "text": redact_text(prompt),
+                    "repo": repo,
+                    "scope": scope,
+                    "no_rsi_export": no_rsi_export,
+                    "pinned": True,
+                },
+            )
 
-    k = max(1, min(12, int(args.get("k") or 4)))
-    raw_temps = args.get("temperatures")
-    temps = tuple(float(t) for t in raw_temps) if isinstance(raw_temps, list) and raw_temps else (0.0, 0.35, 0.65, 0.85)
-    result = run_parallel_explain(
-        store,
-        parent_branch,
-        checkpoint,
-        repo=repo,
-        prompt=prompt,
-        test_runner=str(args.get("test_runner") or "unittest"),
-        test_target=str(args.get("test_target") or ""),
-        k=k,
-        temperatures=temps,
-        use_firecracker=bool(args.get("use_firecracker", False)),
-        base_url=str(args.get("base_url") or BASALT_BASE_URL),
-        model=str(args.get("model") or "inkling2-mini"),
-        scope=scope,
-    )
+        k = max(1, min(12, int(args.get("k") or 4)))
+        raw_temps = args.get("temperatures")
+        temps = tuple(float(t) for t in raw_temps) if isinstance(raw_temps, list) and raw_temps else (0.0, 0.35, 0.65, 0.85)
+        result = run_parallel_explain(
+            store,
+            parent_branch,
+            checkpoint,
+            repo=repo,
+            prompt=prompt,
+            test_runner=str(args.get("test_runner") or "unittest"),
+            test_target=str(args.get("test_target") or ""),
+            k=k,
+            temperatures=temps,
+            use_firecracker=bool(args.get("use_firecracker", False)),
+            base_url=base_url,
+            model=str(args.get("model") or "inkling2-mini"),
+            scope=scope,
+        )
+        is_encrypted = store.crypto is not None
+    finally:
+        _close_store(store)
 
     winner = result["winner"]
     return {
@@ -426,7 +536,7 @@ def _tool_parallel_explain(args: dict[str, Any]) -> dict[str, Any]:
         "parent_branch": parent_branch,
         "checkpoint": checkpoint,
         "scope": scope,
-        "encrypted": store.crypto is not None,
+        "encrypted": is_encrypted,
         "unresolved": result["unresolved"],
         "verified_count": result["verified_count"],
         "winner_branch": result["winner_branch"],
@@ -444,26 +554,30 @@ def _tool_verify(args: dict[str, Any]) -> dict[str, Any]:
     if not store_path.exists():
         raise FileNotFoundError(f"Melange timeline not found: {store_path}")
     store = _open_store(store_path, encrypt=False)
-    req_branch = str(args.get("branch") or "").strip() or None
-    if req_branch:
-        branches = [req_branch]
-    else:
-        rows = store.db.execute("SELECT DISTINCT branch FROM events ORDER BY branch").fetchall()
-        branches = [str(r[0]) for r in rows]
+    try:
+        req_branch = str(args.get("branch") or "").strip() or None
+        if req_branch:
+            branches = [req_branch]
+        else:
+            rows = store.db.execute("SELECT DISTINCT branch FROM events ORDER BY branch").fetchall()
+            branches = [str(r[0]) for r in rows]
 
-    status: dict[str, dict[str, Any]] = {}
-    all_sealed = True
-    for b in branches:
-        sealed = bool(store.verify(b))
-        ev_count = len(store.events(b))
-        status[b] = {"sealed": sealed, "events": ev_count}
-        if not sealed:
-            all_sealed = False
+        status: dict[str, dict[str, Any]] = {}
+        all_sealed = True
+        for b in branches:
+            sealed = bool(store.verify(b))
+            ev_count = len(store.events(b))
+            status[b] = {"sealed": sealed, "events": ev_count}
+            if not sealed:
+                all_sealed = False
+        is_encrypted = store.crypto is not None
+    finally:
+        _close_store(store)
 
     return {
         "session_id": session_id,
         "store_path": str(store_path),
-        "encrypted": store.crypto is not None,
+        "encrypted": is_encrypted,
         "all_sealed": all_sealed,
         "branches": status,
     }
@@ -471,14 +585,19 @@ def _tool_verify(args: dict[str, Any]) -> dict[str, Any]:
 
 def _tool_export_gspo(args: dict[str, Any]) -> dict[str, Any]:
     session_id, store_path = _resolve_store_path(args, allow_generate=False)
-    out_jsonl = str(args.get("out_jsonl") or "").strip()
-    if not out_jsonl:
+    raw_out = str(args.get("out_jsonl") or "").strip()
+    if not raw_out:
         raise ValueError("out_jsonl is required")
+    out_path = _confine_under_modesty(raw_out, label="out_jsonl")
+    if args.get("skip_encrypted") is False:
+        raise ValueError("skip_encrypted=False is forbidden to prevent PII leakage")
     if not store_path.exists():
         raise FileNotFoundError(f"Melange timeline not found: {store_path}")
     store = _open_store(store_path, encrypt=False)
-    skip_encrypted = bool(args.get("skip_encrypted", True))
-    summary = export_counterfactual_gspo(store, out_jsonl, skip_encrypted=skip_encrypted)
+    try:
+        summary = export_counterfactual_gspo(store, out_path, skip_encrypted=True)
+    finally:
+        _close_store(store)
     return {"session_id": session_id, "store_path": str(store_path), **summary}
 
 

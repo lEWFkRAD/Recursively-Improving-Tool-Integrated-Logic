@@ -5,7 +5,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron --no-sandbox .",
-    "check": "node --check main.js && node --check preload.js && node --check renderer/app.js"
+    "check": "node --check main.js && node --check preload.js && node --check renderer/app.js && for f in renderer/modules/*.js; do node --check \"$f\" || exit 1; done"
   },
   "dependencies": {},
   "devDependencies": {

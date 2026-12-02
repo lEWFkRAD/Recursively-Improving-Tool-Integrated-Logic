@@ -16,6 +16,7 @@ import ipaddress
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -34,7 +35,7 @@ import web_extract  # noqa: E402
 ELECTRON_BIN = Path(
     os.environ.get(
         "MODESTY_ELECTRON_BIN",
-        "/home/jeffrey-watts/modesty/desktop/node_modules/.bin/electron",
+        str(Path.home() / "modesty" / "desktop" / "node_modules" / ".bin" / "electron"),
     )
 )
 BROWSER_DRIVER = SCRIPTS_DIR / "browser_driver.js"
@@ -44,6 +45,7 @@ SCRATCH_DIR = Path(
 RESULT_PREFIX = "__MODESTY_BROWSER_RESULT__:"
 
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_NAT64_NET = ipaddress.ip_network("64:ff9b::/96")
 _CLOUD_METADATA_HOSTS = {
     "metadata.google.internal",
     "metadata.goog",
@@ -173,6 +175,9 @@ def _check_ip_allowed(
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
         ip_obj = ip_obj.ipv4_mapped
 
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj in _NAT64_NET:
+        raise ValueError(f"SSRF refused: NAT64 IPv6 address {ip_obj} is blocked.")
+
     if ip_obj.is_loopback:
         if allow_localhost:
             return
@@ -265,6 +270,32 @@ def _html_fragment_to_markdown(html_str: str, base_url: str, max_chars: int = 16
     return md
 
 
+def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        pgid = os.getpgid(proc.pid)
+    except ProcessLookupError:
+        return
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=2.0)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=3.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def _run_electron(spec: dict[str, Any], timeout_s: int = 35) -> dict[str, Any]:
     if not ELECTRON_BIN.exists():
         raise RuntimeError(f"Electron binary not found at {ELECTRON_BIN}")
@@ -272,7 +303,7 @@ def _run_electron(spec: dict[str, Any], timeout_s: int = 35) -> dict[str, Any]:
         raise RuntimeError(f"Browser driver script not found at {BROWSER_DRIVER}")
 
     env = os.environ.copy()
-    env["MODESTY_BROWSER_CMD_JSON"] = json.dumps(spec, ensure_ascii=False)
+    env.pop("MODESTY_BROWSER_CMD_JSON", None)
     env["ELECTRON_ENABLE_LOGGING"] = "0"
 
     electron_cmd = [
@@ -287,27 +318,37 @@ def _run_electron(spec: dict[str, Any], timeout_s: int = 35) -> dict[str, Any]:
     else:
         cmd = electron_cmd
 
+    task_json = json.dumps(spec, ensure_ascii=False) + "\n"
+    proc = subprocess.Popen(
+        cmd,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
     try:
-        proc = subprocess.run(
-            cmd,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
-        )
+        stdout, stderr = proc.communicate(input=task_json, timeout=timeout_s)
     except subprocess.TimeoutExpired as exc:
+        _terminate_process_group(proc)
+        try:
+            proc.communicate(timeout=1.0)
+        except Exception:
+            pass
         raise RuntimeError(f"Headless browser timed out after {timeout_s}s") from exc
+    finally:
+        _terminate_process_group(proc)
 
     result_payload: dict[str, Any] | None = None
-    for line in proc.stdout.splitlines():
+    for line in (stdout or "").splitlines():
         if line.startswith(RESULT_PREFIX):
             raw_json = line[len(RESULT_PREFIX) :].strip()
             result_payload = json.loads(raw_json)
             break
 
     if result_payload is None:
-        stderr_tail = (proc.stderr or "").strip()[-600:]
+        stderr_tail = (stderr or "").strip()[-600:]
         raise RuntimeError(
             f"Headless browser exited (code {proc.returncode}) without result payload. "
             f"stderr={stderr_tail}"

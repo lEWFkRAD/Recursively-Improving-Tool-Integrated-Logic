@@ -1,20 +1,106 @@
 const { app, BrowserWindow, Menu, ipcMain, shell } = require('electron');
 const { spawn } = require('child_process');
 const http = require('http');
+const https = require('https');
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
+const { fileURLToPath } = require('url');
 
 const BIND_ADDR = process.env.MODESTY_BIND || '127.0.0.1:8790';
 const API_BASE = process.env.MODESTY_URL || `http://${BIND_ADDR}`;
 const BIN_PATH = process.env.MODESTY_BIN || path.resolve(__dirname, '..', 'target', 'release', 'modesty');
+const INDEX_HTML_PATH = path.join(__dirname, 'renderer', 'index.html');
+const INDEX_HTML_REAL = (() => {
+  try {
+    return fs.realpathSync(INDEX_HTML_PATH);
+  } catch {
+    return path.resolve(INDEX_HTML_PATH);
+  }
+})();
+
+const MAX_HTML_PREVIEW_BYTES = 5 * 1024 * 1024;
+const BLOCKED_OPEN_EXTS = new Set([
+  '.desktop',
+  '.sh',
+  '.bash',
+  '.zsh',
+  '.appimage',
+  '.run',
+  '.bin',
+  '.py',
+  '.js',
+  '.mjs',
+  '.exe',
+  '.bat',
+  '.cmd',
+]);
 
 let mainWindow = null;
 let backendProc = null;
 
+function parseSafeExternalUrl(raw) {
+  try {
+    const u = new URL(String(raw || '').trim());
+    if (u.protocol === 'http:' || u.protocol === 'https:') {
+      return u.href;
+    }
+  } catch {}
+  return null;
+}
+
+function isAllowedRendererNavigation(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    if (u.protocol !== 'file:') return false;
+    const targetPath = fileURLToPath(u);
+    const resolved = fs.realpathSync(targetPath);
+    return resolved === INDEX_HTML_REAL;
+  } catch {
+    return false;
+  }
+}
+
+function isWithinDir(targetPath, rootDir) {
+  return targetPath === rootDir || targetPath.startsWith(rootDir + path.sep);
+}
+
+function killBackendProc() {
+  const proc = backendProc;
+  backendProc = null;
+  if (!proc || proc.killed || proc.exitCode !== null) return;
+  try {
+    proc.kill('SIGTERM');
+  } catch {
+    return;
+  }
+  const forceTimer = setTimeout(() => {
+    try {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        proc.kill('SIGKILL');
+      }
+    } catch {}
+  }, 1500);
+  if (typeof forceTimer.unref === 'function') {
+    forceTimer.unref();
+  }
+}
+
 function pingBackend(url) {
   return new Promise((resolve) => {
-    const req = http.get(`${url}/api/health`, { timeout: 800 }, (res) => {
+    let parsed;
+    try {
+      parsed = new URL(`${String(url || '').replace(/\/+$/, '')}/api/health`);
+    } catch {
+      resolve(false);
+      return;
+    }
+    const client = parsed.protocol === 'https:' ? https : parsed.protocol === 'http:' ? http : null;
+    if (!client) {
+      resolve(false);
+      return;
+    }
+    const req = client.get(parsed, { timeout: 800 }, (res) => {
       res.resume();
       resolve(res.statusCode === 200);
     });
@@ -49,6 +135,8 @@ async function ensureBackend() {
     await new Promise((r) => setTimeout(r, 75));
     if (await pingBackend(API_BASE)) return true;
   }
+  console.error('[modesty-desktop] backend health check timed out; stopping spawned process');
+  killBackendProc();
   return false;
 }
 
@@ -65,9 +153,20 @@ function loadDesktopPrefs() {
 function saveDesktopPrefs(patch) {
   const cur = loadDesktopPrefs();
   const next = { ...cur, ...patch };
-  fs.mkdirSync(path.dirname(PREFS_PATH), { recursive: true });
-  fs.writeFileSync(PREFS_PATH, JSON.stringify(next, null, 2));
-  return next;
+  const dir = path.dirname(PREFS_PATH);
+  const tmpPath = `${PREFS_PATH}.tmp.${process.pid}.${Date.now()}`;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), { mode: 0o600 });
+    fs.renameSync(tmpPath, PREFS_PATH);
+    return next;
+  } catch (err) {
+    console.error(`[modesty-desktop] failed to save desktop prefs: ${err.message}`);
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    return cur;
+  }
 }
 
 const ACTIVE_GLASS_WINDOW =
@@ -92,11 +191,18 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
-  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  mainWindow.loadFile(INDEX_HTML_PATH);
+
+  // Lock top-level navigation strictly to renderer/index.html
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!isAllowedRendererNavigation(url)) {
+      event.preventDefault();
+    }
+  });
 
   // Native right-click menu for Cut/Copy/Paste/Select All/Open Link
   mainWindow.webContents.on('context-menu', (_event, params) => {
@@ -111,11 +217,14 @@ function createWindow() {
     } else if (hasSelection) {
       template.push({ label: 'Copy', role: 'copy' });
     }
-    if (params.linkURL) {
+    const safeLink = params.linkURL ? parseSafeExternalUrl(params.linkURL) : null;
+    if (safeLink) {
       if (template.length) template.push({ type: 'separator' });
       template.push({
         label: 'Open Link',
-        click: () => shell.openExternal(params.linkURL),
+        click: () => {
+          shell.openExternal(safeLink);
+        },
       });
     }
     if (template.length) {
@@ -124,7 +233,10 @@ function createWindow() {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    const safeUrl = parseSafeExternalUrl(url);
+    if (safeUrl) {
+      shell.openExternal(safeUrl);
+    }
     return { action: 'deny' };
   });
 
@@ -143,7 +255,11 @@ ipcMain.handle('modesty:get-config', () => ({
 
 ipcMain.handle('modesty:set-glass-window', (_event, enabled) => {
   const saved = saveDesktopPrefs({ glassWindow: Boolean(enabled) });
-  return { ok: true, glassWindowSaved: Boolean(saved.glassWindow), needsRelaunch: Boolean(saved.glassWindow) !== ACTIVE_GLASS_WINDOW };
+  return {
+    ok: true,
+    glassWindowSaved: Boolean(saved.glassWindow),
+    needsRelaunch: Boolean(saved.glassWindow) !== ACTIVE_GLASS_WINDOW,
+  };
 });
 
 ipcMain.handle('modesty:relaunch', () => {
@@ -157,16 +273,31 @@ ipcMain.handle('modesty:relaunch', () => {
 ipcMain.handle('modesty:read-html-file', (_event, rawPath) => {
   try {
     let p = String(rawPath || '').trim();
-    if (p.startsWith('file://')) p = decodeURIComponent(p.slice(7));
+    if (!p) return { ok: false, error: 'Empty path' };
+    if (p.startsWith('file://')) {
+      try {
+        p = decodeURIComponent(p.slice(7));
+      } catch {
+        return { ok: false, error: 'Malformed file URI' };
+      }
+    }
     if (p.startsWith('~/')) p = path.join(os.homedir(), p.slice(2));
-    const resolved = path.resolve(p);
-    const home = os.homedir();
-    if (!resolved.startsWith(home + path.sep) && !resolved.startsWith('/tmp/')) {
+    const resolved = fs.realpathSync(p);
+    const homeReal = fs.realpathSync(os.homedir());
+    const tmpReal = fs.realpathSync('/tmp');
+    if (!resolved.startsWith(homeReal + path.sep) && !resolved.startsWith(tmpReal + path.sep)) {
       return { ok: false, error: 'Path outside home or /tmp' };
     }
     const ext = path.extname(resolved).toLowerCase();
     if (!['.html', '.htm', '.svg'].includes(ext)) {
       return { ok: false, error: `Unsupported preview extension: ${ext}` };
+    }
+    const st = fs.statSync(resolved);
+    if (!st.isFile()) {
+      return { ok: false, error: 'Preview target is not a regular file' };
+    }
+    if (st.size > MAX_HTML_PREVIEW_BYTES) {
+      return { ok: false, error: 'File exceeds 5 MB preview limit' };
     }
     const content = fs.readFileSync(resolved, 'utf8');
     return { ok: true, path: resolved, content };
@@ -175,17 +306,50 @@ ipcMain.handle('modesty:read-html-file', (_event, rawPath) => {
   }
 });
 
-ipcMain.handle('modesty:open-path', (_event, target) => {
+ipcMain.handle('modesty:open-path', async (_event, target) => {
   const s = String(target || '').trim();
   if (!s) return false;
-  if (/^https?:\/\//i.test(s)) {
-    shell.openExternal(s);
+  const safeExternal = parseSafeExternalUrl(s);
+  if (safeExternal) {
+    await shell.openExternal(safeExternal);
     return true;
   }
-  let p = s.startsWith('file://') ? decodeURIComponent(s.slice(7)) : s;
-  if (p.startsWith('~/')) p = path.join(os.homedir(), p.slice(2));
-  shell.openPath(p);
-  return true;
+  let p = s;
+  if (p.startsWith('file://')) {
+    try {
+      p = decodeURIComponent(p.slice(7));
+    } catch {
+      return false;
+    }
+  }
+  if (p === '~') p = os.homedir();
+  else if (p.startsWith('~/')) p = path.join(os.homedir(), p.slice(2));
+
+  let resolved;
+  let homeReal;
+  let st;
+  try {
+    resolved = fs.realpathSync(p);
+    homeReal = fs.realpathSync(os.homedir());
+    st = fs.statSync(resolved);
+  } catch {
+    return false;
+  }
+
+  if (!isWithinDir(resolved, homeReal)) {
+    return false;
+  }
+  if (!st.isDirectory()) {
+    if ((st.mode & 0o111) !== 0) {
+      return false;
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    if (BLOCKED_OPEN_EXTS.has(ext)) {
+      return false;
+    }
+  }
+  const errMsg = await shell.openPath(resolved);
+  return !errMsg;
 });
 
 app.whenReady().then(async () => {
@@ -200,10 +364,11 @@ app.whenReady().then(async () => {
   });
 });
 
+app.on('before-quit', () => {
+  killBackendProc();
+});
+
 app.on('window-all-closed', () => {
-  if (backendProc) {
-    backendProc.kill('SIGTERM');
-    backendProc = null;
-  }
+  killBackendProc();
   if (process.platform !== 'darwin') app.quit();
 });

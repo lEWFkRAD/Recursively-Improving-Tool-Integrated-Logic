@@ -342,9 +342,11 @@ async fn build_runtime(
     let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
     std::fs::create_dir_all(&data_dir).context("failed to create modesty data dir")?;
 
-    let vault = SecretVault::open_or_create_auto(&data_dir, passphrase(cli).as_deref())
+    let pw = passphrase(cli);
+    let vault = SecretVault::open_or_create_auto(&data_dir, pw.as_deref())
         .context("failed to open secrets vault")?;
-    let runtime = ModestyRuntime::init(cfg, vault).context("failed to initialize runtime")?;
+    let runtime = ModestyRuntime::init_with_passphrase(cfg, vault, pw)
+        .context("failed to initialize runtime")?;
 
     // Auto-load plugins from <data_dir>/plugins
     if load_plugins {
@@ -501,6 +503,67 @@ fn cmd_portable(dir: PathBuf, base_url: Option<&str>, desktop: bool, binary: Opt
     Ok(())
 }
 
+async fn prompt_ask_user_stdin(
+    question: String,
+    options: Vec<String>,
+    multi_select: bool,
+) -> Result<(String, Vec<String>)> {
+    tokio::task::spawn_blocking(move || {
+        eprintln!("\n[QUESTION] {question}");
+        for (idx, opt) in options.iter().enumerate() {
+            eprintln!("  {}. {opt}", idx + 1);
+        }
+        if multi_select && !options.is_empty() {
+            eprint!("Answer (comma-separated numbers or text): ");
+        } else {
+            eprint!("Answer: ");
+        }
+        io::stderr().flush()?;
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line)?;
+        let trimmed = line.trim().to_string();
+        let selected: Vec<String> = if multi_select && !options.is_empty() {
+            trimmed
+                .split(',')
+                .filter_map(|part| part.trim().parse::<usize>().ok())
+                .filter(|&n| n >= 1 && n <= options.len())
+                .map(|n| options[n - 1].clone())
+                .collect()
+        } else if let Ok(n) = trimmed.parse::<usize>() {
+            if n >= 1 && n <= options.len() {
+                vec![options[n - 1].clone()]
+            } else {
+                vec![]
+            }
+        } else {
+            vec![]
+        };
+        let answer = if !selected.is_empty() {
+            selected.join(", ")
+        } else {
+            trimmed
+        };
+        Ok::<(String, Vec<String>), anyhow::Error>((answer, selected))
+    })
+    .await
+    .context("stdin reader task failed")?
+}
+
+async fn prompt_approve_stdin(pid: String) -> Result<bool> {
+    tokio::task::spawn_blocking(move || {
+        eprint!("Approve pending effect {pid}? [y/N]: ");
+        io::stderr().flush()?;
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line)?;
+        Ok::<bool, anyhow::Error>(matches!(
+            line.trim().to_ascii_lowercase().as_str(),
+            "y" | "yes"
+        ))
+    })
+    .await
+    .context("approval stdin task failed")?
+}
+
 async fn cmd_ask(
     cli: &Cli,
     prompt: Vec<String>,
@@ -588,31 +651,10 @@ async fn cmd_ask(
                 id,
                 question,
                 options,
-                ..
+                multi_select,
             } => {
-                eprintln!("\n[QUESTION] {question}");
-                for (idx, opt) in options.iter().enumerate() {
-                    eprintln!("  {}. {opt}", idx + 1);
-                }
-                eprint!("Answer: ");
-                io::stderr().flush()?;
-                let mut line = String::new();
-                io::stdin().lock().read_line(&mut line)?;
-                let trimmed = line.trim().to_string();
-                let selected = if let Ok(n) = trimmed.parse::<usize>() {
-                    if n >= 1 && n <= options.len() {
-                        vec![options[n - 1].clone()]
-                    } else {
-                        vec![]
-                    }
-                } else {
-                    vec![]
-                };
-                let answer = if !selected.is_empty() {
-                    selected[0].clone()
-                } else {
-                    trimmed
-                };
+                let (answer, selected) =
+                    prompt_ask_user_stdin(question, options, multi_select).await?;
                 let _ = runtime.resolve_ask_user(&id, answer, selected).await;
             }
             StreamEvent::SubagentStart {
@@ -640,7 +682,8 @@ async fn cmd_ask(
                 tree_hash,
                 ..
             } => {
-                let short = &tree_hash[..tree_hash.len().min(10)];
+                let end = tree_hash.floor_char_boundary(tree_hash.len().min(10));
+                let short = &tree_hash[..end];
                 eprintln!("\n[CHECKPOINT] turn={turn_id} tree={short}");
             }
             StreamEvent::Done { trace } => {
@@ -665,11 +708,7 @@ async fn cmd_ask(
         let batch = std::mem::take(&mut pending_ids);
         let mut any_decided = false;
         for pid in batch {
-            eprint!("Approve pending effect {pid}? [y/N]: ");
-            io::stderr().flush()?;
-            let mut line = String::new();
-            io::stdin().lock().read_line(&mut line)?;
-            let approve = matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+            let approve = prompt_approve_stdin(pid.clone()).await?;
             let (dtx, _drx) = tokio::sync::mpsc::unbounded_channel();
             let out = runtime.decide_approval(&pid, approve, dtx).await?;
             eprintln!("[EFFECT {}] {}", out.status, out.output);
@@ -694,8 +733,35 @@ async fn cmd_ask(
                         stdout.write_all(text.as_bytes())?;
                         stdout.flush()?;
                     }
+                    StreamEvent::ReasoningDelta { text } => {
+                        if show_thinking {
+                            eprint!("{}", text);
+                        }
+                    }
+                    StreamEvent::TirHop {
+                        tool,
+                        summary,
+                        latency_ms,
+                        ok,
+                        ..
+                    } => {
+                        let mark = if ok { "⚡" } else { "⚠" };
+                        eprintln!("\n[TIR {mark} {tool} {latency_ms:.1}ms] {summary}");
+                    }
+                    StreamEvent::KvRollback {
+                        tokens_reclaimed,
+                        tool,
+                    } => {
+                        eprintln!("\n[KV-ROLLBACK -{tokens_reclaimed} tok after {tool}]");
+                    }
+                    StreamEvent::KvFold {
+                        hops_compressed,
+                        tokens_saved,
+                    } => {
+                        eprintln!("\n[KV-FOLD {hops_compressed} hops, -{tokens_saved} tok]");
+                    }
                     StreamEvent::ToolCallProgress { .. } => {}
-            StreamEvent::ToolCallPending { approval } => {
+                    StreamEvent::ToolCallPending { approval } => {
                         eprintln!(
                             "\n[APPROVAL REQUIRED {:?}] {} — {}",
                             approval.risk,
@@ -703,6 +769,56 @@ async fn cmd_ask(
                             approval.summary
                         );
                         pending_ids.push(approval.id);
+                    }
+                    StreamEvent::ToolExecuted { tool, outcome } => {
+                        eprintln!("\n[EFFECT {tool} -> {}] {}", outcome.status, outcome.output);
+                    }
+                    StreamEvent::FileAttached { name, size, label, .. } => {
+                        let l = label.as_deref().unwrap_or(name.as_str());
+                        eprintln!("\n[ATTACHED] {} ({})", l, size);
+                    }
+                    StreamEvent::TodoUpdated { items } => {
+                        let done = items.iter().filter(|i| i.status == "done").count();
+                        eprintln!("\n[CHECKLIST] {done}/{} items", items.len());
+                    }
+                    StreamEvent::AskUser {
+                        id,
+                        question,
+                        options,
+                        multi_select,
+                    } => {
+                        let (answer, selected) =
+                            prompt_ask_user_stdin(question, options, multi_select).await?;
+                        let _ = runtime.resolve_ask_user(&id, answer, selected).await;
+                    }
+                    StreamEvent::SubagentStart {
+                        id,
+                        role,
+                        persona,
+                        prompt_preview,
+                    } => {
+                        eprintln!("\n[SUBAGENT START {id} {role}/{persona}] {prompt_preview}");
+                    }
+                    StreamEvent::SubagentDone {
+                        id,
+                        role,
+                        status,
+                        elapsed_ms,
+                        tir_hops,
+                        ..
+                    } => {
+                        eprintln!(
+                            "\n[SUBAGENT DONE {id} {role}] status={status} tir_hops={tir_hops} elapsed={elapsed_ms}ms"
+                        );
+                    }
+                    StreamEvent::CheckpointCreated {
+                        turn_id,
+                        tree_hash,
+                        ..
+                    } => {
+                        let end = tree_hash.floor_char_boundary(tree_hash.len().min(10));
+                        let short = &tree_hash[..end];
+                        eprintln!("\n[CHECKPOINT] turn={turn_id} tree={short}");
                     }
                     StreamEvent::Done { trace } => {
                         eprintln!(
@@ -716,7 +832,6 @@ async fn cmd_ask(
                     StreamEvent::Error { message } => {
                         eprintln!("\n[ERROR] {message}");
                     }
-                    _ => {}
                 }
             }
             let _ = ch.await;
@@ -992,7 +1107,8 @@ fn cmd_checkpoint(cli: &Cli, action: CheckpointAction) -> Result<()> {
             } else {
                 println!("{:<28} {:<12} REF", "TURN_ID", "TREE");
                 for cp in items {
-                    let short = &cp.tree_hash[..cp.tree_hash.len().min(10)];
+                    let end = cp.tree_hash.floor_char_boundary(cp.tree_hash.len().min(10));
+                    let short = &cp.tree_hash[..end];
                     println!("{:<28} {:<12} {}", cp.turn_id, short, cp.ref_name);
                 }
             }

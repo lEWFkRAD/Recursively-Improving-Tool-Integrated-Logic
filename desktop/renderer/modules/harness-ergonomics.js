@@ -23,7 +23,9 @@
     let bgTasks = [];
     let bgPopoverOpen = false;
     let bgPollTimer = null;
+    let bgPollInFlight = false;
     let tailTimer = null;
+    let tailInFlight = false;
     let activeTailTaskId = null;
     let activeTailLabel = '';
 
@@ -68,6 +70,9 @@
       }
       if (s === 'blocked' || s === 'failed' || s === 'error' || s === 'stuck') {
         return 'blocked';
+      }
+      if (s === 'skipped' || s === 'skip' || s === 'cancelled' || s === 'canceled') {
+        return 'skipped';
       }
       return 'pending';
     }
@@ -125,6 +130,7 @@
 
       const total = todoItems.length;
       const doneCount = todoItems.filter((t) => t.status === 'done').length;
+      const resolvedCount = todoItems.filter((t) => t.status === 'done' || t.status === 'skipped').length;
       const activeItem = todoItems.find((t) => t.status === 'in_progress');
       const blockedItem = todoItems.find((t) => t.status === 'blocked');
       const pendingItem = todoItems.find((t) => t.status === 'pending');
@@ -133,10 +139,10 @@
       let headerIconHtml = '<span class="todo-dot pending" aria-hidden="true"></span>';
       let summaryText = '';
 
-      if (doneCount === total) {
+      if (resolvedCount === total) {
         headerState = 'done';
         headerIconHtml = '<span class="todo-dot done" aria-hidden="true">✓</span>';
-        summaryText = 'All tasks complete';
+        summaryText = doneCount === total ? 'All tasks complete' : 'All tasks resolved';
       } else if (activeItem) {
         headerState = 'in_progress';
         headerIconHtml = '<span class="todo-dot in_progress" aria-hidden="true"></span>';
@@ -153,12 +159,14 @@
 
       const noun = total === 1 ? 'task' : 'tasks';
       const rowsHtml = todoItems.map((item) => {
-        const dotInner = item.status === 'done' ? '✓' : '';
+        const dotInner = item.status === 'done' ? '✓' : (item.status === 'skipped' ? '–' : '');
         const statusTag = item.status === 'blocked'
           ? '<span class="todo-item-tag blocked">Blocked</span>'
           : (item.status === 'in_progress'
             ? '<span class="todo-item-tag active">Active</span>'
-            : '');
+            : (item.status === 'skipped'
+              ? '<span class="todo-item-tag skipped">Skipped</span>'
+              : ''));
         const noteHtml = item.note
           ? `<div class="todo-item-note">${esc(item.note)}</div>`
           : '';
@@ -570,7 +578,7 @@
       positionTasksPopover();
 
       const refreshBtn = pop.querySelector('#bg-tasks-refresh-btn');
-      if (refreshBtn) refreshBtn.onclick = () => pollTasks();
+      if (refreshBtn) refreshBtn.onclick = () => pollTasks(true);
 
       const closeBtn = pop.querySelector('#bg-tasks-close-btn');
       if (closeBtn) closeBtn.onclick = () => closeTasksPopover();
@@ -596,7 +604,7 @@
       bgPopoverOpen = true;
       renderBgTasksChip();
       renderBgTasksPopover();
-      pollTasks();
+      pollTasks(true);
     }
 
     function closeTasksPopover() {
@@ -620,6 +628,7 @@
         clearInterval(tailTimer);
         tailTimer = null;
       }
+      tailInFlight = false;
       activeTailTaskId = null;
       activeTailLabel = '';
     }
@@ -651,24 +660,38 @@
       activeTailTaskId = taskId;
       activeTailLabel = label || taskId;
 
-      const refreshOnce = async (silent) => {
+      const refreshOnce = async (silent, inPlaceOnly) => {
+        if (tailInFlight) return;
+        tailInFlight = true;
         try {
           const out = await fetchTaskOutput(taskId);
+          if (activeTailTaskId !== taskId) return;
           const taskObj = bgTasks.find((t) => t.id === taskId);
           const running = out.running != null ? out.running : (taskObj ? taskObj.isActive : Boolean(isActiveHint));
           const statusLabel = out.status || (taskObj ? taskObj.status : (running ? 'running' : 'done'));
           const elapsedVal = out.elapsed_s != null ? out.elapsed_s : taskObj?.elapsed_s;
+          const subtitle = `${taskId} · ${statusLabel}${elapsedVal != null ? ` · ${formatElapsed(elapsedVal)}` : ''} · tail 120`;
+          const text = out.text || '(No output emitted yet)';
 
-          host.openSplitCanvas({
-            tab: 'screen',
-            kind: 'terminal',
-            title: `Task Log · ${activeTailLabel}`,
-            subtitle: `${taskId} · ${statusLabel}${elapsedVal != null ? ` · ${formatElapsed(elapsedVal)}` : ''} · tail 120`,
-            screenText: out.text || '(No output emitted yet)',
-            terminalTaskId: taskId,
-            terminalRunning: running,
-            onRefreshTerminal: () => refreshOnce(false),
-          });
+          if (inPlaceOnly) {
+            const st = host?.getSplitState?.();
+            if (!st || !st.open || st.kind !== 'terminal' || st.terminalTaskId !== taskId) {
+              stopTailPolling();
+              return;
+            }
+            host?.updateTerminalOutput?.(taskId, text, subtitle, running);
+          } else {
+            host.openSplitCanvas({
+              tab: 'screen',
+              kind: 'terminal',
+              title: `Task Log · ${activeTailLabel}`,
+              subtitle,
+              screenText: text,
+              terminalTaskId: taskId,
+              terminalRunning: running,
+              onRefreshTerminal: () => refreshOnce(false, false),
+            });
+          }
 
           if (!running && tailTimer) {
             clearInterval(tailTimer);
@@ -678,20 +701,24 @@
           if (!silent) {
             host?.showToast?.(`Could not tail task log: ${err?.message || 'offline'}`, 'err');
           }
+        } finally {
+          tailInFlight = false;
         }
       };
 
-      await refreshOnce(false);
+      await refreshOnce(false, false);
 
-      // Live auto-tail while Split-Canvas remains open on this running task
+      // Live auto-tail while Split-Canvas remains open on this running terminal task (never hijacks user's active tab)
       const taskNow = bgTasks.find((t) => t.id === taskId);
       if (taskNow ? taskNow.isActive : Boolean(isActiveHint)) {
         tailTimer = setInterval(() => {
-          if (!host?.isSplitOpen?.() || activeTailTaskId !== taskId) {
+          if (document.hidden) return;
+          const st = host?.getSplitState?.();
+          if (!st || !st.open || st.kind !== 'terminal' || st.terminalTaskId !== taskId) {
             stopTailPolling();
             return;
           }
-          refreshOnce(true);
+          refreshOnce(true, true);
         }, 2500);
       }
     }
@@ -710,7 +737,7 @@
           throw new Error(txt.trim() || `HTTP ${res.status}`);
         }
         host?.showToast?.(`Killed background task "${label || taskId}".`, 'ok');
-        await pollTasks();
+        await pollTasks(true);
       } catch (err) {
         if (btnEl) {
           btnEl.disabled = false;
@@ -720,7 +747,10 @@
       }
     }
 
-    async function pollTasks() {
+    async function pollTasks(force = false) {
+      if (!force && document.hidden) return;
+      if (bgPollInFlight) return;
+      bgPollInFlight = true;
       try {
         const res = await host.apiFetch('/api/tasks');
         if (!res.ok) {
@@ -741,6 +771,8 @@
         if (bgPopoverOpen) renderBgTasksPopover();
       } catch {
         // Silent if offline
+      } finally {
+        bgPollInFlight = false;
       }
     }
 
@@ -785,7 +817,7 @@
 
       const key = getSubagentKey(ev);
       const role = getSubagentRole(ev);
-      const goal = String(ev.task || ev.goal || ev.prompt || ev.summary || '').trim();
+      const goal = String(ev.prompt_preview || ev.task || ev.goal || ev.prompt || ev.summary || '').trim();
 
       let rec = map.get(key);
       if (!rec) {
@@ -826,13 +858,19 @@
         map.set(key, rec);
       }
 
-      const ok = ev.ok !== false && !ev.error && String(ev.status || '').toLowerCase() !== 'error' && String(ev.status || '').toLowerCase() !== 'failed';
+      const rawStatus = String(ev.status || '').toLowerCase();
+      const isKilled = rawStatus === 'killed' || rawStatus === 'cancelled' || rawStatus === 'canceled' || rawStatus === 'stopped';
+      const isErr = !isKilled && (ev.ok === false || Boolean(ev.error) || rawStatus === 'error' || rawStatus === 'failed');
+      const chipState = isKilled ? 'warn' : (isErr ? 'err' : 'done');
+      const chipIcon = isKilled ? '■' : (isErr ? '✗' : '✓');
       const hopsRaw = ev.hops ?? ev.tir_hops ?? ev.steps ?? ev.tool_calls;
       const hops = hopsRaw != null && Number.isFinite(Number(hopsRaw)) ? Number(hopsRaw) : null;
 
       let elapsedStr = '';
       if (ev.elapsed_s != null && Number.isFinite(Number(ev.elapsed_s))) {
         elapsedStr = `${Number(ev.elapsed_s).toFixed(1)}s`;
+      } else if (ev.elapsed_ms != null && Number.isFinite(Number(ev.elapsed_ms))) {
+        elapsedStr = `${(Number(ev.elapsed_ms) / 1000).toFixed(1)}s`;
       } else if (ev.duration_ms != null && Number.isFinite(Number(ev.duration_ms))) {
         elapsedStr = `${(Number(ev.duration_ms) / 1000).toFixed(1)}s`;
       } else if (ev.latency_ms != null && Number.isFinite(Number(ev.latency_ms))) {
@@ -842,14 +880,15 @@
       }
 
       const metaParts = [];
-      if (!ok) metaParts.push('failed');
+      if (isKilled) metaParts.push('stopped');
+      else if (isErr) metaParts.push('failed');
       if (hops != null) metaParts.push(`${hops} hop${hops === 1 ? '' : 's'}`);
       if (elapsedStr) metaParts.push(elapsedStr);
 
       const summary = String(ev.summary || ev.error || '').trim();
-      rec.el.className = `subagent-chip ${ok ? 'done' : 'err'}`;
+      rec.el.className = `subagent-chip ${chipState}`;
       rec.el.title = summary ? `${role}: ${summary}` : `${role} (${metaParts.join(' · ')})`;
-      rec.el.innerHTML = `<span class="subagent-ico">${ok ? '✓' : '✗'}</span><span class="subagent-name">${esc(role)}</span>${metaParts.length ? `<span class="subagent-meta">· ${esc(metaParts.join(' · '))}</span>` : ''}`;
+      rec.el.innerHTML = `<span class="subagent-ico">${chipIcon}</span><span class="subagent-name">${esc(role)}</span>${metaParts.length ? `<span class="subagent-meta">· ${esc(metaParts.join(' · '))}</span>` : ''}`;
       host?.scrollChat?.();
     }
 
@@ -983,10 +1022,10 @@
         }
       });
 
-      // Start graceful 8s background tasks poll (silent on 404/offline)
-      pollTasks();
+      // Start graceful 8s background tasks poll (silent on 404/offline, pauses when hidden)
+      pollTasks(true);
       if (bgPollTimer) clearInterval(bgPollTimer);
-      bgPollTimer = setInterval(pollTasks, 8000);
+      bgPollTimer = setInterval(() => pollTasks(false), 8000);
     }
 
     return {

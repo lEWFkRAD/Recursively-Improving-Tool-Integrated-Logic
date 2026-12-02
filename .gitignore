@@ -1,11 +1,35 @@
+# Build & dependencies
 /target/
 /desktop/node_modules/
 /desktop-grok/node_modules/
 /desktop-grok/out/
 /desktop-grok/thirdparty/
-**/*.last-good
+.venv/
+venv/
 **/__pycache__/
-*.pyc
+*.py[cod]
+
+# Stray root HTML & scratch outputs (keep desktop/renderer/index.html & reports/*.html)
+/*.html
+/scratch/
+
+# Databases & local state
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Secrets & local keys (never commit)
+.env
+.env.*
+*.key
+vault.enc
+master.key
+.tir_kernel_token
+
+# Artifacts & OS noise
+**/*.last-good
 *.log
 *.tmp
 .DS_Store

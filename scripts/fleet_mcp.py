@@ -4,12 +4,22 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
 import urllib.request
 import uuid
 from typing import Any
+
+_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _validate_message_id(mid: str) -> str:
+    cleaned = (mid or "").strip()
+    if not _MESSAGE_ID_RE.fullmatch(cleaned):
+        raise ValueError(f"invalid message_id (must match ^[A-Za-z0-9_-]{{1,64}}$): {mid!r}")
+    return cleaned
 
 RELAY_URL = os.environ.get(
     "FLEET_RELAY_URL",
@@ -181,7 +191,8 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("target is required")
         if not message:
             raise ValueError("message is required")
-        mid = str(args.get("message_id") or "").strip() or uuid.uuid4().hex
+        raw_mid = str(args.get("message_id") or "").strip()
+        mid = _validate_message_id(raw_mid) if raw_mid else uuid.uuid4().hex
         wait_s = int(args.get("wait_seconds", 24) or 24)
         initial = _relay_request(
             "/v1/messages",
@@ -191,9 +202,7 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         return {"message_id": mid, "target": target, **final}
 
     if name == "fleet_message_status":
-        mid = str(args.get("message_id", "")).strip()
-        if not mid:
-            raise ValueError("message_id is required")
+        mid = _validate_message_id(str(args.get("message_id", "")))
         wait_s = int(args.get("wait_seconds", 10) or 10)
         initial = _relay_request(f"/v1/messages/{mid}")
         return _poll_message(mid, initial, min(wait_s, 40))

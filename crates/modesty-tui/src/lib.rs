@@ -554,7 +554,11 @@ impl GhostRaceState {
             reason: String::new(),
         });
         self.lanes.sort_by_key(|l| l.lane);
-        let idx = self.lanes.iter().position(|l| l.lane == lane).unwrap();
+        let idx = self
+            .lanes
+            .iter()
+            .position(|l| l.lane == lane)
+            .unwrap_or_else(|| self.lanes.len().saturating_sub(1));
         &mut self.lanes[idx]
     }
 }
@@ -819,7 +823,7 @@ impl AppState {
     }
 
     fn note_keystroke(&mut self) {
-        let byte_idx = self.cursor_byte_idx();
+        let byte_idx = self.input.floor_char_boundary(self.cursor_byte_idx());
         let col = self.input[..byte_idx]
             .rsplit('\n')
             .next()
@@ -946,7 +950,7 @@ impl AppState {
         if self.cursor >= len {
             return;
         }
-        let start = self.cursor_byte_idx();
+        let start = self.input.floor_char_boundary(self.cursor_byte_idx());
         if let Some(ch) = self.input[start..].chars().next() {
             self.input.replace_range(start..start + ch.len_utf8(), "");
         }
@@ -1012,7 +1016,8 @@ impl AppState {
                 ..Default::default()
             });
         }
-        self.messages.last_mut().unwrap()
+        let idx = self.messages.len() - 1;
+        &mut self.messages[idx]
     }
 
     fn fmt_size(&self, n: u64) -> String {
@@ -5516,7 +5521,7 @@ fn render_input(f: &mut Frame, area: Rect, state: &AppState) {
         && text_area.width > 0
         && text_area.height > 0
     {
-        let byte_idx = state.cursor_byte_idx();
+        let byte_idx = state.input.floor_char_boundary(state.cursor_byte_idx());
         let before = &state.input[..byte_idx];
         let mut row: u16 = 0;
         let mut col: u16 = 0;

@@ -5,15 +5,17 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 
+HOME = Path.home()
 PORT = int(os.environ.get("DIARY_PORT") or "8792")
 BASE_URL = f"http://127.0.0.1:{PORT}"
-DATA_DIR = Path(os.environ.get("DIARY_DATA_DIR") or "/home/jeffrey-watts/.hermes/notebook/data")
-ENV_FILE = Path(os.environ.get("DIARY_ENV_FILE") or "/home/jeffrey-watts/.hermes/notebook-bridge-onyx.env")
+DATA_DIR = Path(os.environ.get("DIARY_DATA_DIR") or str(HOME / ".hermes" / "notebook" / "data"))
+ENV_FILE = Path(os.environ.get("DIARY_ENV_FILE") or str(HOME / ".hermes" / "notebook-bridge-onyx.env"))
 SOURCE_FILE = DATA_DIR / "live-page-source.html"
 TOKEN_FILE = DATA_DIR / "live-page-write.token"
 
@@ -81,8 +83,18 @@ def _publish_live_html(
     if not isinstance(html, str) or not html.strip():
         raise ValueError("html must be a non-empty string")
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = SOURCE_FILE.with_suffix(".html.tmp")
-    tmp.write_text(html, encoding="utf-8")
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        prefix=".live-page-source.",
+        suffix=".html.tmp",
+        dir=str(DATA_DIR),
+        delete=False,
+    ) as tf:
+        tf.write(html)
+        tf.flush()
+        os.fsync(tf.fileno())
+        tmp = Path(tf.name)
     body: dict[str, Any] = {"html": html}
     src = (source or "").strip()
     sid = (session_id or "").strip()
