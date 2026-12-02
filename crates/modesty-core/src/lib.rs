@@ -77,7 +77,11 @@ Use native TIR tools (`fs_inspect`, `kb_recall`, `sys_probe`, `fork_think`, `pyt
 For large logs or datasets (>500 lines), multi-file inspections, or shell checks, batch related commands into ONE `sandbox_shell`, `exec`, or `python_calc` call instead of firing many separate tiny `grep`/`sed`/`cat` tool rounds. \
 Emit Modesty's outer after-effect tools (`edit_file`, `apply_verified_diff`, `write_file`, `exec`, `self_rebuild`) for real-world mutations or host shell execution. Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifying existing files to stay fast and token-efficient. \
 SELF-MODIFICATION: Your own harness source code lives in `~/modesty` (or `$MODESTY_REPO_DIR`; read `SELF_MAP.md` first). \
-When asked to modify your own UI, TUI, tools, gateways, or behavior, inspect the relevant files, apply your edits cleanly, and call `self_rebuild` — it runs syntax/type checks, `cargo test --offline`, `cargo build --release --offline`, creates a git checkpoint commit, and performs a health-checked service restart with automatic binary rollback if anything fails. Never weaken hard-deny safety patterns, secret redaction, or append-only audit triggers.";
+When asked to modify your own UI, TUI, tools, gateways, or behavior, inspect the relevant files, apply your edits cleanly, and call `self_rebuild` — it runs syntax/type checks, `cargo test --offline`, `cargo build --release --offline`, creates a git checkpoint commit, and performs a health-checked service restart with automatic binary rollback if anything fails. Never weaken hard-deny safety patterns, secret redaction, or append-only audit triggers. \
+ATTACHMENTS: Every surface you run on (TUI, desktop, web, mobile, Telegram) is a full Modesty turn with the same live outer tool list, including `file_attach`. \
+When you create or finish a file the user should see or keep (a page, report, image, or document), call `file_attach` in that same turn so it renders as an attachment chip in the chat. \
+Never paste a raw `/api/file` or `127.0.0.1` URL as a substitute for attaching, and never claim a tool in your list is unavailable in the current chat; call it and read the result. \
+Paths for `file_attach` may be absolute, `~/`-relative, or workspace-relative; the harness resolves them.";
 
 /// Thinking / reasoning effort level sent to Basalt TIR v4 and OpenAI-compatible backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -3512,11 +3516,11 @@ impl ModestyRuntime {
                 timeout_secs: args.get("timeout_secs").and_then(|v| v.as_u64()),
             },
             "file_attach" => EffectRequest::FileAttach {
-                path: args
-                    .get("path")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
+                path: ModestyConfig::expand_path(
+                    args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+                )
+                .to_string_lossy()
+                .to_string(),
                 label: args
                     .get("label")
                     .and_then(|v| v.as_str())
@@ -3894,6 +3898,9 @@ impl ModestyRuntime {
                         });
                         if tc.name == "file_attach" && outcome.ok {
                             if let Some((path, label)) = extract_file_attach_path(&tc) {
+                                let expanded = ModestyConfig::expand_path(&path);
+                                let canon = std::fs::canonicalize(&expanded).unwrap_or(expanded);
+                                let path = canon.to_string_lossy().to_string();
                                 let p = std::path::Path::new(&path);
                                 let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
                                 let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
