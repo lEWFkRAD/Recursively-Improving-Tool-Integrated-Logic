@@ -83,7 +83,8 @@ When you create or finish a file the user should see or keep (a page, report, im
 Never paste a raw `/api/file` or `127.0.0.1` URL as a substitute for attaching, never write a markdown link or a bare local path to a file in your reply text (the attachment chip is the link), and never claim a tool in your list is unavailable in the current chat; call it and read the result. \
 Paths for `file_attach` may be absolute, `~/`-relative, or workspace-relative; the harness resolves them. \
 WEB: Use `web_search` when a question needs current or external information, and `web_fetch` to read a result page in full. Prefer them over guessing about anything outside this machine or after your training. \
-SHARING: When Jeff asks to see a page or file here, show it here: attach it with `file_attach`, or paste the page in a fenced ```html block so it renders inline. Never paste raw HTML source as plain text, and never answer with a bare URL (localhost, tailnet, or otherwise) or an ad-hoc file server instead of showing it in the chat. Attached pages may reference sibling files with relative paths and they will resolve; for a video or audio file, attach the media file itself so it plays in the chat.";
+SHARING: When Jeff asks to see a page or file here, show it here: attach it with `file_attach`, or paste the page in a fenced ```html block so it renders inline. Never paste raw HTML source as plain text, and never answer with a bare URL (localhost, tailnet, or otherwise) or an ad-hoc file server instead of showing it in the chat. Attached pages may reference sibling files with relative paths and they will resolve; for a video or audio file, attach the media file itself so it plays in the chat. \
+GOALS AND PLANS: Jeff can set a standing goal with /goal and request a plan with /plan. When a goal or a plan is active it appears in your context. Log goal progress with the goal_update tool, and track plan steps with the plan_set and plan_step tools.";
 
 /// Thinking / reasoning effort level sent to Basalt TIR v4 and OpenAI-compatible backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1004,6 +1005,37 @@ pub struct BasaltStatus {
 // ---------------------------------------------------------------------------
 // Stream events
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GoalLogEntry {
+    pub ts: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GoalState {
+    pub text: String,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub log: Vec<GoalLogEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanStep {
+    pub text: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanState {
+    pub task: String,
+    pub mode: String,
+    pub steps: Vec<PlanStep>,
+    pub created_at: String,
+    pub updated_at: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -3392,6 +3424,49 @@ impl ModestyRuntime {
                 json!({
                     "type": "function",
                     "function": {
+                        "name": "plan_set",
+                        "description": "Save the steps of this session's plan (created with /plan). Steps are short imperative strings in execution order. Replaces any existing steps. In plan drafting, call this first and present the steps; do not execute them until Jeff approves with /plan go.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "steps": {"type": "array", "items": {"type": "string"}, "description": "The plan steps in order"}
+                            },
+                            "required": ["steps"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "plan_step",
+                        "description": "Update one step of this session's plan while executing it. step is 1-based. Call with status active when you start a step and done when you finish it; skipped when it cannot be done.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "step": {"type": "integer", "description": "1-based step number"},
+                                "status": {"type": "string", "enum": ["pending", "active", "done", "skipped"]}
+                            },
+                            "required": ["step", "status"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "goal_update",
+                        "description": "Append a brief progress note to Jeff's active goal (set with /goal). Use when work meaningfully advances the goal. Only Jeff closes a goal.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "note": {"type": "string", "description": "One-line progress note"}
+                            },
+                            "required": ["note"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
                         "name": "memory_update",
                         "description": "Update Modesty's durable local memory files (~/.modesty/MEMORY.md, USER.md, or SOUL.md). Use append for adding a new fact or replace to rewrite cleanly. Never write raw secrets or API keys.",
                         "parameters": {
@@ -3632,6 +3707,236 @@ impl ModestyRuntime {
         self.effects.execute(session_id, req, decision_label).await
     }
 
+
+    // -----------------------------------------------------------------
+    // Goals (/goal) and plans (/plan)
+    // -----------------------------------------------------------------
+
+    pub fn goal_path(&self) -> PathBuf {
+        self.data_dir_path().join("goal.json")
+    }
+
+    pub fn load_goal(&self) -> Option<GoalState> {
+        let raw = std::fs::read_to_string(self.goal_path()).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub fn save_goal(&self, goal: &GoalState) -> Result<()> {
+        let dir = self.data_dir_path();
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(self.goal_path(), serde_json::to_string_pretty(goal)?)?;
+        Ok(())
+    }
+
+    pub fn plan_path(&self, session_id: &str) -> PathBuf {
+        let safe: String = session_id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        self.data_dir_path().join("plans").join(format!("{safe}.json"))
+    }
+
+    pub fn load_plan(&self, session_id: &str) -> Option<PlanState> {
+        let raw = std::fs::read_to_string(self.plan_path(session_id)).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub fn save_plan(&self, session_id: &str, plan: &PlanState) -> Result<()> {
+        let path = self.plan_path(session_id);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, serde_json::to_string_pretty(plan)?)?;
+        Ok(())
+    }
+
+    pub fn clear_plan(&self, session_id: &str) {
+        let _ = std::fs::remove_file(self.plan_path(session_id));
+    }
+
+    pub fn render_plan_checklist(plan: &PlanState) -> String {
+        if plan.steps.is_empty() {
+            return "(no steps yet)".to_string();
+        }
+        let mut out = String::new();
+        for (i, s) in plan.steps.iter().enumerate() {
+            let mark = match s.status.as_str() {
+                "done" => "[x]",
+                "active" => "[~]",
+                "skipped" => "[-]",
+                _ => "[ ]",
+            };
+            out.push_str(&format!("- {} {}. {}\n", mark, i + 1, s.text));
+        }
+        out.trim_end().to_string()
+    }
+
+    pub fn render_goal(&self) -> String {
+        match self.load_goal() {
+            None => "No goal set. Set one with /goal <text>.".to_string(),
+            Some(g) => {
+                let day: String = g.created_at.chars().take(10).collect();
+                let mut out = format!("\u{1F3AF} **Goal** ({}) \u{2014} set {}\n\n{}", g.status, day, g.text);
+                if !g.log.is_empty() {
+                    out.push_str("\n\nProgress:");
+                    let tail: Vec<&GoalLogEntry> = g.log.iter().rev().take(8).collect();
+                    for e in tail.iter().rev() {
+                        let d: String = e.ts.chars().take(10).collect();
+                        out.push_str(&format!("\n- {} \u{2014} {}", d, e.note));
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    pub fn render_plan(&self, session_id: &str) -> String {
+        match self.load_plan(session_id) {
+            None => "\u{1F4CB} No plan in this session. Create one with /plan <task>.".to_string(),
+            Some(p) => {
+                let mut out = format!(
+                    "\u{1F4CB} **Plan** ({}) \u{2014} {}\n\n{}",
+                    p.mode,
+                    p.task,
+                    Self::render_plan_checklist(&p)
+                );
+                if p.mode == "drafting" && !p.steps.is_empty() {
+                    out.push_str("\n\nSay /plan go to execute it.");
+                }
+                out
+            }
+        }
+    }
+
+    fn goal_command(&self, rest: &str) -> String {
+        let lower = rest.to_ascii_lowercase();
+        if rest.is_empty() {
+            return self.render_goal();
+        }
+        if lower == "done" {
+            if let Some(mut g) = self.load_goal() {
+                g.status = "done".to_string();
+                g.updated_at = Utc::now().to_rfc3339();
+                let text = g.text.clone();
+                let _ = self.save_goal(&g);
+                return format!("\u{1F3AF} Goal marked done: {text}");
+            }
+            return "No goal to mark done. Set one with /goal <text>.".to_string();
+        }
+        if lower == "clear" {
+            let _ = std::fs::remove_file(self.goal_path());
+            return "\u{1F3AF} Goal cleared.".to_string();
+        }
+        if lower.starts_with("log ") {
+            let note = rest[4..].trim().to_string();
+            if let Some(mut g) = self.load_goal() {
+                g.log.push(GoalLogEntry {
+                    ts: Utc::now().to_rfc3339(),
+                    note: note.clone(),
+                });
+                g.updated_at = Utc::now().to_rfc3339();
+                let _ = self.save_goal(&g);
+                return format!("\u{1F3AF} Logged: {note}");
+            }
+            return "No goal to log against. Set one with /goal <text>.".to_string();
+        }
+        let now = Utc::now().to_rfc3339();
+        let g = GoalState {
+            text: rest.to_string(),
+            status: "active".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+            log: Vec::new(),
+        };
+        match self.save_goal(&g) {
+            Ok(()) => format!(
+                "\u{1F3AF} Goal set: {}\n\nIt stays in my context every turn until you close it with /goal done.",
+                g.text
+            ),
+            Err(e) => format!("Could not save the goal: {e}"),
+        }
+    }
+
+    fn plan_command(&self, session_id: &str, rest: &str) -> Option<String> {
+        if rest.is_empty() {
+            return Some(self.render_plan(session_id));
+        }
+        let lower = rest.to_ascii_lowercase();
+        if lower == "clear" {
+            self.clear_plan(session_id);
+            return Some("\u{1F4CB} Plan cleared for this session.".to_string());
+        }
+        if lower == "go" {
+            if let Some(mut p) = self.load_plan(session_id) {
+                if p.steps.is_empty() {
+                    return Some(
+                        "\u{1F4CB} The plan has no steps yet. Give me a moment to draft them, then /plan go."
+                            .to_string(),
+                    );
+                }
+                p.mode = "executing".to_string();
+                p.updated_at = Utc::now().to_rfc3339();
+                let _ = self.save_plan(session_id, &p);
+                return None;
+            }
+            return Some(
+                "\u{1F4CB} No plan in this session. Create one with /plan <task>.".to_string(),
+            );
+        }
+        if lower.starts_with("step ") {
+            let bits: Vec<&str> = rest[5..].split_whitespace().collect();
+            if bits.len() >= 2 {
+                if let Ok(n) = bits[0].parse::<usize>() {
+                    let status = bits[1].to_ascii_lowercase();
+                    if let Some(mut p) = self.load_plan(session_id) {
+                        if n >= 1
+                            && n <= p.steps.len()
+                            && ["pending", "active", "done", "skipped"].contains(&status.as_str())
+                        {
+                            p.steps[n - 1].status = status;
+                            p.updated_at = Utc::now().to_rfc3339();
+                            let _ = self.save_plan(session_id, &p);
+                            return Some(self.render_plan(session_id));
+                        }
+                    }
+                }
+            }
+            return Some("Usage: /plan step <number> <pending|active|done|skipped>".to_string());
+        }
+        let now = Utc::now().to_rfc3339();
+        let p = PlanState {
+            task: rest.to_string(),
+            mode: "drafting".to_string(),
+            steps: Vec::new(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let _ = self.save_plan(session_id, &p);
+        None
+    }
+
+    /// Handle /goal and /plan. Returns Some(reply) when the command is fully
+    /// handled and the turn should short-circuit; None for non-commands and for
+    /// mode-setting commands (/plan <task>, /plan go) that continue as a
+    /// normal model turn with the new state injected.
+    pub fn slash_command_pre(&self, session_id: &str, text: &str) -> Option<String> {
+        let trimmed = text.trim();
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
+        let rest = parts.next().unwrap_or("").trim().to_string();
+        match cmd.as_str() {
+            "/goal" => Some(self.goal_command(&rest)),
+            "/plan" => self.plan_command(session_id, &rest),
+            _ => None,
+        }
+    }
+
     pub async fn run_turn(
         &self,
         session_id: &str,
@@ -3714,6 +4019,43 @@ impl ModestyRuntime {
         tx: UnboundedSender<StreamEvent>,
         images: Option<Vec<String>>,
     ) -> Result<TurnTrace> {
+        if let Some(reply) = self.slash_command_pre(session_id, prompt_label) {
+            let assistant_msg = ChatMessage {
+                role: "assistant".to_string(),
+                content: reply.clone(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+            };
+            let _ = self.sessions.append_message(session_id, &assistant_msg).await;
+            let _ = tx.send(StreamEvent::ContentDelta { text: reply.clone() });
+            let trace = TurnTrace {
+                id: Uuid::new_v4().to_string(),
+                ts: Utc::now().to_rfc3339(),
+                session_id: session_id.to_string(),
+                model: "slash-command".to_string(),
+                prompt_preview: prompt_label.chars().take(120).collect(),
+                response_preview: reply.chars().take(120).collect(),
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                cached_prompt_tokens: 0,
+                reasoning_tokens: 0,
+                decode_tok_s: 0.0,
+                tir_hops: Vec::new(),
+                kv_rollbacks: 0,
+                kv_tokens_reclaimed: 0,
+                kv_folds: 0,
+                kv_tokens_saved: 0,
+                client_tool_calls: 0,
+                verified_diff_applied: false,
+                user_feedback: None,
+                anomaly_tags: Vec::new(),
+            };
+            let _ = tx.send(StreamEvent::Done { trace: trace.clone() });
+            return Ok(trace);
+        }
         let tools = self.all_tool_specs_cow().await;
         let active_model = self.active_model().await;
         let active_thinking = self.active_thinking_level().await;
@@ -3725,9 +4067,38 @@ impl ModestyRuntime {
         };
         // Freeze the system prompt once per user turn so mid-turn file/memory edits
         // never mutate the prefix and invalidate Basalt's GPU KV prefix cache.
-        let frozen_sys_prompt = self
+        let mut frozen_sys_prompt = self
             .compose_system_prompt_for_scope(active_scope.as_ref())
             .await;
+        if let Some(g) = self.load_goal() {
+            if g.status == "active" {
+                frozen_sys_prompt.push_str(&format!(
+                    "\n\n## Active Goal\n{}\n\nThis is Jeff's standing goal. Advance it whenever the work naturally connects, and log meaningful progress with the goal_update tool (brief notes). Only Jeff closes a goal; never mark it done yourself.",
+                    g.text
+                ));
+                if !g.log.is_empty() {
+                    frozen_sys_prompt.push_str("\n\nRecent progress:");
+                    let tail: Vec<&GoalLogEntry> = g.log.iter().rev().take(5).collect();
+                    for e in tail.iter().rev() {
+                        frozen_sys_prompt.push_str(&format!("\n- {}", e.note));
+                    }
+                }
+            }
+        }
+        if let Some(p) = self.load_plan(session_id) {
+            if p.mode == "drafting" {
+                frozen_sys_prompt.push_str(&format!(
+                    "\n\n## Plan Mode: Drafting\nJeff asked for a plan for: {}\nCall plan_set with the concrete steps (short imperative steps, in order), then present the plan as a markdown task list and tell Jeff to say /plan go to execute it. Do NOT start executing in this turn, and do not call any other tools.",
+                    p.task
+                ));
+            } else if p.mode == "executing" {
+                frozen_sys_prompt.push_str(&format!(
+                    "\n\n## Active Plan (approved by Jeff \u{2014} execute it)\nTask: {}\n\n{}\n\nWork the steps in order. Call plan_step when you start a step (status active) and when you finish it (done). If a step cannot be done, mark it skipped and explain why in your reply. When every step is done or skipped, summarize the outcome.",
+                    p.task,
+                    Self::render_plan_checklist(&p)
+                ));
+            }
+        }
         let mut history = self.sessions.get_messages(session_id).await?;
         fold_completed_turns_history(&mut history);
         let mut messages = Vec::with_capacity(history.len() + 16);
@@ -3880,7 +4251,7 @@ impl ModestyRuntime {
             let futs = completion.tool_calls.into_iter().map(|tc| {
                 let scope_ref = active_scope.as_ref();
                 async move {
-                    if let Some(outcome) = self.try_execute_memory_tool(&tc, scope_ref).await {
+                    if let Some(outcome) = self.try_execute_memory_tool(session_id, &tc, scope_ref).await {
                         return ToolExecResult::Executed {
                             tc,
                             outcome,
@@ -4113,6 +4484,7 @@ impl ModestyRuntime {
 
     async fn try_execute_memory_tool(
         &self,
+        session_id: &str,
         tc: &ToolCall,
         scope: Option<&ScopeDefinition>,
     ) -> Option<EffectOutcome> {
@@ -4125,6 +4497,9 @@ impl ModestyRuntime {
                 | "hindsight_recall"
                 | "hindsight_retain"
                 | "hindsight_reflect"
+                | "plan_set"
+                | "plan_step"
+                | "goal_update"
         ) {
             return None;
         }
@@ -4213,6 +4588,157 @@ impl ModestyRuntime {
                         output: format!("search_files error: {}", e),
                         audit_id: Uuid::new_v4().to_string(),
                     }),
+                }
+            }
+            "plan_set" => {
+                let steps: Vec<PlanStep> = args
+                    .get("steps")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|s| {
+                                s.as_str().map(|t| PlanStep {
+                                    text: t.to_string(),
+                                    status: "pending".to_string(),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if steps.is_empty() {
+                    Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: "plan_set needs a non-empty steps array of strings.".to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    })
+                } else {
+                    let now = Utc::now().to_rfc3339();
+                    let mut plan = self.load_plan(session_id).unwrap_or(PlanState {
+                        task: String::new(),
+                        mode: "executing".to_string(),
+                        steps: Vec::new(),
+                        created_at: now.clone(),
+                        updated_at: now.clone(),
+                    });
+                    let count = steps.len();
+                    plan.steps = steps;
+                    plan.updated_at = now;
+                    match self.save_plan(session_id, &plan) {
+                        Ok(()) => Some(EffectOutcome {
+                            ok: true,
+                            status: "ok".to_string(),
+                            output: format!(
+                                "Plan saved ({count} steps):\n{}",
+                                Self::render_plan_checklist(&plan)
+                            ),
+                            audit_id: Uuid::new_v4().to_string(),
+                        }),
+                        Err(e) => Some(EffectOutcome {
+                            ok: false,
+                            status: "error".to_string(),
+                            output: format!("plan_set failed: {e}"),
+                            audit_id: Uuid::new_v4().to_string(),
+                        }),
+                    }
+                }
+            }
+            "plan_step" => {
+                let n = args.get("step").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let status = args
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                match self.load_plan(session_id) {
+                    None => Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: "No plan exists in this session.".to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                    Some(mut plan) => {
+                        if n < 1
+                            || n > plan.steps.len()
+                            || !["pending", "active", "done", "skipped"].contains(&status.as_str())
+                        {
+                            Some(EffectOutcome {
+                                ok: false,
+                                status: "error".to_string(),
+                                output: format!(
+                                    "plan_step: step must be between 1 and {} and status one of pending|active|done|skipped.",
+                                    plan.steps.len()
+                                ),
+                                audit_id: Uuid::new_v4().to_string(),
+                            })
+                        } else {
+                            plan.steps[n - 1].status = status.clone();
+                            plan.updated_at = Utc::now().to_rfc3339();
+                            if plan
+                                .steps
+                                .iter()
+                                .all(|s| s.status == "done" || s.status == "skipped")
+                            {
+                                plan.mode = "done".to_string();
+                            }
+                            let _ = self.save_plan(session_id, &plan);
+                            Some(EffectOutcome {
+                                ok: true,
+                                status: "ok".to_string(),
+                                output: format!(
+                                    "Step {n} marked {status}.\n{}",
+                                    Self::render_plan_checklist(&plan)
+                                ),
+                                audit_id: Uuid::new_v4().to_string(),
+                            })
+                        }
+                    }
+                }
+            }
+            "goal_update" => {
+                let note = args
+                    .get("note")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if note.is_empty() {
+                    Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: "goal_update needs a non-empty note.".to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    })
+                } else {
+                    match self.load_goal() {
+                        Some(mut g) if g.status == "active" => {
+                            g.log.push(GoalLogEntry {
+                                ts: Utc::now().to_rfc3339(),
+                                note: note.clone(),
+                            });
+                            g.updated_at = Utc::now().to_rfc3339();
+                            match self.save_goal(&g) {
+                                Ok(()) => Some(EffectOutcome {
+                                    ok: true,
+                                    status: "ok".to_string(),
+                                    output: format!("Logged goal progress: {note}"),
+                                    audit_id: Uuid::new_v4().to_string(),
+                                }),
+                                Err(e) => Some(EffectOutcome {
+                                    ok: false,
+                                    status: "error".to_string(),
+                                    output: format!("goal_update failed: {e}"),
+                                    audit_id: Uuid::new_v4().to_string(),
+                                }),
+                            }
+                        }
+                        _ => Some(EffectOutcome {
+                            ok: false,
+                            status: "error".to_string(),
+                            output: "No active goal to log progress against.".to_string(),
+                            audit_id: Uuid::new_v4().to_string(),
+                        }),
+                    }
                 }
             }
             "memory_update" => {
@@ -4580,7 +5106,7 @@ mod tests {
     #[test]
     fn builtin_tools_minimal() {
         let tools = ModestyRuntime::builtin_tool_specs();
-        assert_eq!(tools.len(), 14);
+        assert_eq!(tools.len(), 17);
         assert!(tools.iter().any(|t| t["function"]["name"] == "terminal"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "read_file"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "search_files"));
@@ -4592,6 +5118,9 @@ mod tests {
         assert!(tools.iter().any(|t| t["function"]["name"] == "file_attach"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "web_search"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "web_fetch"));
+        assert!(tools.iter().any(|t| t["function"]["name"] == "plan_set"));
+        assert!(tools.iter().any(|t| t["function"]["name"] == "plan_step"));
+        assert!(tools.iter().any(|t| t["function"]["name"] == "goal_update"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_reflect"));
     }
 

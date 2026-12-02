@@ -897,7 +897,7 @@ function renderMd(raw) {
     out.push(`<p>${inline(line)}</p>`);
   }
   if (inUl) out.push('</ul>');
-  return out.join('');
+  return out.join('').replace(/<li>\[ \]\s*/g, '<li class="task">☐ ').replace(/<li>\[x\]\s*/gi, '<li class="task">☑ ').replace(/<li>\[~\]\s*/g, '<li class="task">◐ ').replace(/<li>\[-\]\s*/g, '<li class="task">✖ ');
 }
 
 function wireCodeCopies(root) {

@@ -398,6 +398,8 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/motion", "Toggle liquid-ink & reactive hairline motion"),
     ("/auto", "Toggle auto-approval mode (hard-deny always active)"),
     ("/new", "Start a new conversation session"),
+    ("/goal", "Set or show the standing goal (/goal <text>, /goal done)"),
+    ("/plan", "Plan a task (/plan <task>, /plan go, /plan step)"),
     ("/thinking", "Toggle expanded reasoning & effect trace"),
     ("/rsi", "Show Active RSI telemetry scorecard"),
     ("/good", "Mark last turn as good for RSI"),
