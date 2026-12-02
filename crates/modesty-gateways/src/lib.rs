@@ -3042,6 +3042,90 @@ async fn api_health() -> Json<Value> {
     Json(json!({"ok": true}))
 }
 
+/// Percent-encode a query value for the pairing payload.
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+/// The pairing offer of this gateway: (public url, token, name,
+/// payload). The phone app pairs from the payload, carried by the QR
+/// code the desktop GUI shows. The URL and name are operator-set in
+/// <data_dir>/pairing_url and <data_dir>/pairing_name; without a
+/// pairing_url this gateway is not pairable and the routes say so.
+fn pairing_offer(data_dir: &FsPath) -> Option<(String, String, String, String)> {
+    let raw = std::fs::read_to_string(data_dir.join("pairing_url")).ok()?;
+    let url = raw.trim().trim_end_matches('/').to_string();
+    if url.is_empty() {
+        return None;
+    }
+    let token = load_gateway_token(data_dir)?;
+    let name = std::fs::read_to_string(data_dir.join("pairing_name"))
+        .map(|t| t.trim().to_string())
+        .ok()
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "Modesty".to_string());
+    let payload = format!(
+        "modesty://pair?url={}&token={}&name={}",
+        pct_encode(&url),
+        pct_encode(&token),
+        pct_encode(&name)
+    );
+    Some((url, token, name, payload))
+}
+
+async fn api_pairing(
+    State(rt): State<Arc<ModestyRuntime>>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    match pairing_offer(&rt.data_dir_path()) {
+        Some((url, token, name, payload)) => Json(json!({
+            "ok": true, "url": url, "token": token, "name": name, "payload": payload
+        }))
+        .into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "ok": false,
+                "error": "pairing is not configured on this gateway (no pairing_url in the data dir)"
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_pairing_svg(
+    State(rt): State<Arc<ModestyRuntime>>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let Some((_, _, _, payload)) = pairing_offer(&rt.data_dir_path()) else {
+        return (StatusCode::NOT_FOUND, "pairing is not configured on this gateway")
+            .into_response();
+    };
+    let code = match qrcode::QrCode::new(payload.as_bytes()) {
+        Ok(c) => c,
+        Err(_) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "could not build the pairing code")
+                .into_response()
+        }
+    };
+    let svg = code
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(264, 264)
+        .dark_color(qrcode::render::svg::Color("#0A0F1C"))
+        .light_color(qrcode::render::svg::Color("#FFFFFF"))
+        .build();
+    ([(header::CONTENT_TYPE, "image/svg+xml")], svg).into_response()
+}
+
 async fn api_personas() -> Json<Value> {
     let personas: Vec<Value> = modesty_core::personas::BUILTIN_PERSONAS
         .iter()
@@ -7098,6 +7182,8 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/sw.js", get(api_sw_js))
         .route("/modules/:file", get(api_static_module))
         .route("/api/health", get(api_health))
+        .route("/api/pairing", get(api_pairing))
+        .route("/api/pairing.svg", get(api_pairing_svg))
         .route("/api/auth/login", post(api_auth_login))
         .route("/api/auth/check", get(api_auth_check))
         .route("/api/file", get(api_file))

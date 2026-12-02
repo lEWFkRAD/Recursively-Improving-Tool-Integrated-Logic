@@ -607,6 +607,20 @@
             <div class="panel-card">
               <div class="card-head">
                 <div>
+                  <h3>Pair a phone</h3>
+                  <div class="card-sub">Scan with the Modesty app to pair it with this gateway. The code carries this gateway's address and token, so show it only to people you trust with access.</div>
+                </div>
+                <button class="btn-ghost" id="pairing-show">Show code</button>
+              </div>
+              <div id="pairing-area" class="hidden">
+                <img id="pairing-qr" alt="Pairing QR code" width="264" height="264" style="border-radius: 12px; background: #fff;">
+                <div class="card-sub" id="pairing-caption" style="margin-top: 10px;"></div>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
                   <h3>Appearance &amp; Reading</h3>
                   <div class="card-sub">Applied immediately and saved locally.</div>
                 </div>

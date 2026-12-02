@@ -2949,6 +2949,29 @@ async function init() {
   $('#refresh-audit').onclick = loadAudit;
   $('#refresh-plugins').onclick = loadPluginsAndVault;
   $('#refresh-settings').onclick = loadSettings;
+  const pairBtn = $('#pairing-show');
+  if (pairBtn) {
+    pairBtn.onclick = async () => {
+      const area = $('#pairing-area');
+      const caption = $('#pairing-caption');
+      const img = $('#pairing-qr');
+      const opening = area.classList.contains('hidden');
+      area.classList.toggle('hidden');
+      pairBtn.textContent = opening ? 'Hide code' : 'Show code';
+      if (!opening) return;
+      img.src = `${API}/api/pairing.svg?t=${Date.now()}`;
+      caption.textContent = 'Loading...';
+      try {
+        const r = await apiFetch('/api/pairing');
+        const data = await r.json();
+        caption.textContent = data && data.ok
+          ? `${data.name} - ${data.url} - open Modesty on the phone, tap Pair this iPhone, and scan.`
+          : 'Pairing is not configured on this gateway yet (no pairing_url in the data dir).';
+      } catch {
+        caption.textContent = 'Could not reach the gateway.';
+      }
+    };
+  }
   $('#rsi-export-btn').onclick = exportRsi;
   $('#sec-save').onclick = saveSecretHandle;
 
