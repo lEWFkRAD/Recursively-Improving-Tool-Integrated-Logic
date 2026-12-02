@@ -52,6 +52,27 @@ async function ensureBackend() {
   return false;
 }
 
+const PREFS_PATH = path.join(os.homedir(), '.modesty', 'desktop-prefs.json');
+
+function loadDesktopPrefs() {
+  try {
+    return JSON.parse(fs.readFileSync(PREFS_PATH, 'utf8')) || {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDesktopPrefs(patch) {
+  const cur = loadDesktopPrefs();
+  const next = { ...cur, ...patch };
+  fs.mkdirSync(path.dirname(PREFS_PATH), { recursive: true });
+  fs.writeFileSync(PREFS_PATH, JSON.stringify(next, null, 2));
+  return next;
+}
+
+const ACTIVE_GLASS_WINDOW =
+  process.env.MODESTY_GLASS_WINDOW === '1' || Boolean(loadDesktopPrefs().glassWindow);
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1340,
@@ -60,7 +81,8 @@ function createWindow() {
     minHeight: 620,
     title: 'Modesty',
     icon: path.join(__dirname, 'icon.png'),
-    backgroundColor: '#080612',
+    transparent: ACTIVE_GLASS_WINDOW,
+    backgroundColor: ACTIVE_GLASS_WINDOW ? '#00000000' : '#1c1816',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -111,7 +133,20 @@ ipcMain.handle('modesty:get-config', () => ({
   apiBase: API_BASE,
   bindAddr: BIND_ADDR,
   homeDir: os.homedir(),
+  glassWindow: ACTIVE_GLASS_WINDOW,
+  glassWindowSaved: Boolean(loadDesktopPrefs().glassWindow),
 }));
+
+ipcMain.handle('modesty:set-glass-window', (_event, enabled) => {
+  const saved = saveDesktopPrefs({ glassWindow: Boolean(enabled) });
+  return { ok: true, glassWindowSaved: Boolean(saved.glassWindow), needsRelaunch: Boolean(saved.glassWindow) !== ACTIVE_GLASS_WINDOW };
+});
+
+ipcMain.handle('modesty:relaunch', () => {
+  app.relaunch();
+  app.exit(0);
+  return true;
+});
 
 ipcMain.handle('modesty:read-html-file', (_event, rawPath) => {
   try {

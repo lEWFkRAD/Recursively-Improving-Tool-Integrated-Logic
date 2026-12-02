@@ -47,7 +47,7 @@ def _request(path: str, *, method: str = "GET", body: dict[str, Any] | None = No
     remote_key = _read_remote_key()
     if remote_key:
         headers["x-diary-remote-key"] = remote_key
-    if method == "PUT":
+    if method == "PUT" or path == "/api/live-page/url":
         write_token = _read_write_token()
         if write_token:
             headers["x-diary-live-write"] = write_token
@@ -70,14 +70,36 @@ def _request(path: str, *, method: str = "GET", body: dict[str, Any] | None = No
         raise RuntimeError(f"Kindle Pages HTTP {err.code}: {msg}") from err
 
 
-def _publish_live_html(html: str) -> dict[str, Any]:
+def _publish_live_html(
+    html: str,
+    *,
+    source: str | None = None,
+    session_id: str | None = None,
+    session_title: str | None = None,
+    preserve_origin: bool = False,
+) -> dict[str, Any]:
     if not isinstance(html, str) or not html.strip():
         raise ValueError("html must be a non-empty string")
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     tmp = SOURCE_FILE.with_suffix(".html.tmp")
     tmp.write_text(html, encoding="utf-8")
+    body: dict[str, Any] = {"html": html}
+    src = (source or "").strip()
+    sid = (session_id or "").strip()
+    stitle = (session_title or "").strip()
+    if src or sid:
+        origin: dict[str, str] = {}
+        if src:
+            origin["source"] = src
+        if sid:
+            origin["sessionId"] = sid
+        if stitle:
+            origin["sessionTitle"] = stitle
+        body["origin"] = origin
+    elif preserve_origin:
+        body["preserveOrigin"] = True
     try:
-        result = _request("/api/live-page", method="PUT", body={"html": html})
+        result = _request("/api/live-page", method="PUT", body=body)
         os.replace(tmp, SOURCE_FILE)
     finally:
         if tmp.exists():
@@ -88,6 +110,7 @@ def _publish_live_html(html: str) -> dict[str, Any]:
         "title": page.get("title"),
         "revision": page.get("revision"),
         "updated_at": page.get("updatedAt"),
+        "origin": page.get("origin"),
         "message": "Published to Jeff's Kindle Scribe Live Page.",
     }
 
@@ -110,6 +133,9 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "html": {"type": "string", "description": "Complete self-contained HTML document"},
+                "source": {"type": "string", "description": "Optional originating agent/host id (e.g. 'modesty', 'hermes')"},
+                "session_id": {"type": "string", "description": "Optional originating chat session id for send-back routing"},
+                "session_title": {"type": "string", "description": "Optional human-readable originating chat title"},
             },
             "required": ["html"],
         },
@@ -123,8 +149,27 @@ TOOLS = [
                 "find": {"type": "string", "description": "Exact existing HTML snippet to find"},
                 "replace": {"type": "string", "description": "Replacement HTML snippet"},
                 "count": {"type": "integer", "description": "Number of occurrences to replace (default 1)"},
+                "source": {"type": "string", "description": "Optional originating agent/host id (defaults to preserving existing origin)"},
+                "session_id": {"type": "string", "description": "Optional originating chat session id (defaults to preserving existing origin)"},
+                "session_title": {"type": "string", "description": "Optional human-readable originating chat title"},
             },
             "required": ["find", "replace"],
+        },
+    },
+    {
+        "name": "kindle_webpage_publish",
+        "description": "Capture a live web page URL (http/https) and publish it to Jeff's Kindle Scribe Live Page so he can read, annotate with the stylus, and send markups back to this session. Supports 'snapshot' (full rendered page screenshot, default) or 'reader' (clean article typography).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Web page URL (http:// or https://)"},
+                "title": {"type": "string", "description": "Optional custom title"},
+                "mode": {"type": "string", "description": "'snapshot' (default full rendered web page) or 'reader' (clean text article)"},
+                "source": {"type": "string", "description": "Optional originating agent/host id (e.g. 'modesty')"},
+                "session_id": {"type": "string", "description": "Optional originating chat session id for send-back routing"},
+                "session_title": {"type": "string", "description": "Optional human-readable originating chat title"},
+            },
+            "required": ["url"],
         },
     },
     {
@@ -156,7 +201,12 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
         html = SOURCE_FILE.read_text(encoding="utf-8") if SOURCE_FILE.exists() else ""
         return {"page": meta.get("page", {}), "html": html}
     if name == "kindle_page_publish":
-        return _publish_live_html(str(args.get("html", "")))
+        return _publish_live_html(
+            str(args.get("html", "")),
+            source=str(args.get("source") or ""),
+            session_id=str(args.get("session_id") or args.get("sessionId") or ""),
+            session_title=str(args.get("session_title") or args.get("sessionTitle") or ""),
+        )
     if name == "kindle_page_patch":
         if not SOURCE_FILE.exists():
             raise FileNotFoundError("No editable live-page-source.html exists yet; use kindle_page_publish first.")
@@ -171,7 +221,45 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
             raise ValueError(f"find text occurs {occ} times, fewer than requested count {count}")
         if count == 1 and occ != 1:
             raise ValueError(f"find text occurs {occ} times; provide a more specific snippet")
-        return _publish_live_html(html.replace(find, replace, count))
+        return _publish_live_html(
+            html.replace(find, replace, count),
+            source=str(args.get("source") or ""),
+            session_id=str(args.get("session_id") or args.get("sessionId") or ""),
+            session_title=str(args.get("session_title") or args.get("sessionTitle") or ""),
+            preserve_origin=True,
+        )
+    if name == "kindle_webpage_publish":
+        url = str(args.get("url", "")).strip()
+        if not url:
+            raise ValueError("url is required")
+        body: dict[str, Any] = {
+            "url": url,
+            "title": str(args.get("title") or ""),
+            "mode": str(args.get("mode") or "snapshot"),
+        }
+        src = str(args.get("source") or "").strip()
+        sid = str(args.get("session_id") or args.get("sessionId") or "").strip()
+        stitle = str(args.get("session_title") or args.get("sessionTitle") or "").strip()
+        if src or sid:
+            origin: dict[str, str] = {}
+            if src:
+                origin["source"] = src
+            if sid:
+                origin["sessionId"] = sid
+            if stitle:
+                origin["sessionTitle"] = stitle
+            body["origin"] = origin
+        result = _request("/api/live-page/url", method="POST", body=body)
+        page = result.get("page", {})
+        return {
+            "ok": True,
+            "title": page.get("title"),
+            "revision": page.get("revision"),
+            "url": page.get("sourceUrl") or url,
+            "mode": result.get("mode"),
+            "origin": page.get("origin"),
+            "message": "Published web page to Jeff's Kindle Scribe Live Page.",
+        }
     if name == "kindle_builder_list":
         return _request("/api/builder/pages")
     if name == "kindle_art_publish":

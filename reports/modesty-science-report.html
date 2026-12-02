@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Modesty — Harness, TIR &amp; RSI</title>
+<style>
+  :root {
+    --bg: #0a0d13; --card: #121722; --card-2: #171e2b;
+    --border: rgba(255,255,255,0.08);
+    --text: #edf1f7; --soft: #b6c1d2; --muted: #7d8a9e;
+    --teal: #73daca; --blue: #7aa2f7; --amber: #e0af68; --red: #f7768e; --violet: #c792ea; --green: #9ece6a;
+    --mono: "JetBrains Mono","Fira Code",ui-monospace,SFMono-Regular,Menlo,monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 48px 22px 80px; color: var(--text);
+    font-family: Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    line-height: 1.6;
+    background:
+      radial-gradient(circle at 12% 0%, rgba(115,218,202,0.09), transparent 46%),
+      radial-gradient(circle at 90% 4%, rgba(122,162,247,0.09), transparent 44%),
+      radial-gradient(circle at 55% 112%, rgba(199,146,234,0.05), transparent 52%),
+      var(--bg);
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+  .eyebrow {
+    display:inline-flex; align-items:center; gap:8px; font-family:var(--mono);
+    font-size:0.72rem; color:var(--teal); background:rgba(115,218,202,0.10);
+    border:1px solid rgba(115,218,202,0.28); padding:4px 13px; border-radius:999px; margin-bottom:18px;
+  }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--teal); box-shadow:0 0 9px var(--teal); animation:pulse 1.7s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
+  h1 { margin:0 0 14px; font-size:clamp(2rem,4.6vw,3rem); letter-spacing:-0.03em; font-weight:800; line-height:1.05; }
+  h1 .grad { background:linear-gradient(92deg,var(--teal),var(--blue)); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .subtitle { color:var(--soft); font-size:1.05rem; max-width:840px; margin:0 0 28px; }
+  h2 { font-size:1.45rem; letter-spacing:-0.02em; margin:52px 0 6px; padding-top:22px; border-top:1px solid var(--border); }
+  h2:first-of-type { border-top:none; padding-top:0; }
+  .h2-sub { color:var(--muted); font-size:0.9rem; margin-bottom:18px; }
+  .kpi-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(158px,1fr)); gap:12px; margin-bottom:8px; }
+  .kpi { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px; }
+  .kpi .label { font-size:0.66rem; color:var(--muted); text-transform:uppercase; letter-spacing:0.09em; }
+  .kpi .num { font-family:var(--mono); font-size:1.7rem; font-weight:700; margin-top:6px; color:var(--text); }
+  .kpi .num small { font-size:0.85rem; color:var(--muted); font-weight:400; }
+  .kpi .note { font-size:0.72rem; color:var(--muted); margin-top:5px; line-height:1.4; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:20px 22px; margin-bottom:16px; }
+  .card h3 { font-size:0.95rem; margin:0 0 4px; }
+  .card .card-sub { font-size:0.78rem; color:var(--muted); margin-bottom:12px; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width:880px){ .two { grid-template-columns:1fr; } }
+  .flow { display:flex; align-items:stretch; gap:0; flex-wrap:wrap; }
+  .flow-node { background:var(--card-2); border:1.5px solid var(--border); border-radius:13px; padding:13px 13px; flex:1; min-width:118px; text-align:center; }
+  .flow-node .f-title { font-size:0.8rem; font-weight:700; }
+  .flow-node .f-sub { font-size:0.66rem; color:var(--muted); margin-top:4px; line-height:1.45; }
+  .flow-arrow { display:flex; align-items:center; color:var(--teal); font-size:1.1rem; padding:0 5px; font-weight:700; }
+  .loop-back { text-align:center; margin-top:12px; font-size:0.72rem; color:var(--teal); font-weight:700; letter-spacing:0.09em; text-transform:uppercase; }
+  .crates { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:12px; }
+  .crate { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px; }
+  .crate .c-name { font-family:var(--mono); font-size:0.8rem; color:var(--teal); font-weight:700; }
+  .crate .c-role { font-size:0.78rem; color:var(--soft); margin-top:6px; line-height:1.5; }
+  .badge-row { display:flex; gap:8px; flex-wrap:wrap; margin:18px 0 4px; }
+  .badge { font-family:var(--mono); font-size:0.68rem; color:var(--soft); background:var(--card); border:1px solid var(--border); border-radius:999px; padding:5px 12px; }
+  table.data { width:100%; border-collapse:collapse; font-size:0.82rem; }
+  table.data th { text-align:left; font-size:0.64rem; text-transform:uppercase; letter-spacing:0.09em; color:var(--muted); padding:7px 9px; border-bottom:1px solid var(--border); }
+  table.data td { padding:7px 9px; border-bottom:1px solid var(--border); font-variant-numeric:tabular-nums; }
+  table.data tr:last-child td { border-bottom:none; }
+  .tag { display:inline-block; background:rgba(122,162,247,0.12); border:1px solid rgba(122,162,247,0.3); color:var(--blue); border-radius:6px; padding:2px 8px; font-size:0.68rem; font-weight:600; margin:2px; font-family:var(--mono); }
+  .note { background:rgba(224,175,104,0.08); border:1px solid rgba(224,175,104,0.28); border-radius:12px; padding:12px 15px; font-size:0.8rem; color:#e8d3ab; margin-top:14px; }
+  .formula { font-family:var(--mono); background:var(--card-2); border:1px solid var(--border); border-radius:10px; padding:13px 16px; font-size:0.82rem; color:var(--teal); margin:12px 0; overflow-x:auto; }
+  footer { text-align:center; margin-top:48px; font-size:0.75rem; color:var(--muted); border-top:1px solid var(--border); padding-top:20px; }
+  code { font-family:var(--mono); font-size:0.85em; background:var(--card-2); padding:1px 5px; border-radius:5px; color:var(--teal); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <span class="eyebrow"><span class="dot"></span>Modesty Harness · Basalt TIR v4 · Closed-Loop RSI</span>
+  <h1>A measured <span class="grad">agent loop</span><br>built on an in-kernel brain</h1>
+  <p class="subtitle">Modesty is a Rust + Electron harness that lets <b>Inkling-2-Mini</b> reason over a live workspace. Basalt TIR v4 moves cheap, deterministic work <i>inside</i> the model's execution path. RSI (Recursive Self-Improvement) watches every turn, grades it, and feeds the hard cases back for fine-tuning. Three layers, one loop.</p>
+  <div class="badge-row">
+    <span class="badge">inkling2-mini · RSI-v7-TIR-s5</span>
+    <span class="badge">kernel_merge · TIR v4</span>
+    <span class="badge">Active closed-loop · Experiment 7</span>
+    <span class="badge">Live · rsi.db</span>
+  </div>
+</header>
+
+<h2>The one-paragraph version</h2>
+<p class="h2-sub">Cognition inside the kernel, side effects in the harness, measurement outside both.</p>
+<div class="card">
+  <p style="font-size:0.95rem;color:var(--soft)">A user turn streams from the model. When the model needs to <b>read, search, probe, or compute</b>, Basalt TIR executes that work <b>inside the GPU streaming turn</b> — no HTTP round-trip, no full prompt re-submission. When the model needs to <b>write a file, run a command, or self-rebuild</b>, Modesty's outer Rust membrane executes the effect with policy checks, redaction, and an append-only audit trail. Every turn lands in <code>rsi.db</code>, gets auto-tagged, and rolls up into a scorecard that tells the trainer what to fix next.</p>
+</div>
+
+<div class="flow">
+  <div class="flow-node"><div class="f-title">User turn</div><div class="f-sub">Inkling reasons over request</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-node"><div class="f-title">TIR kernel</div><div class="f-sub">fs_inspect · kb_recall · python_calc · sys_probe · sandbox_*</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-node"><div class="f-title">Outer tools</div><div class="f-sub">edit_file · write_file · terminal · self_rebuild (join_all)</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-node"><div class="f-title">RSI recorder</div><div class="f-sub">TurnTrace → rsi.db</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-node"><div class="f-title">Auto-tagger</div><div class="f-sub">bypass · retry · low tok/s · rollback</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-node"><div class="f-title">Scorecard</div><div class="f-sub">KPIs + prioritized JSONL export</div></div>
+</div>
+<div class="loop-back">↺ &nbsp;feedback loop: better checkpoint → better turns → richer training data</div>
+
+<h2>The harness — thin outer membrane</h2>
+<p class="h2-sub">Eight Rust crates. Modesty handles everything that touches persistent state, credentials, or the network.</p>
+<div class="crates">
+  <div class="crate"><div class="c-name">modesty-core</div><div class="c-role">Typed SSE client, zero-regex TIR parser, KV-prefix preservation, fold_completed_turns_history, parallel outer tools, SQLite sessions (WAL + FTS5).</div></div>
+  <div class="crate"><div class="c-name">modesty-effects</div><div class="c-role">EffectRequest → Auto/Confirm/Deny. Hard-deny patterns, atomic verified-diff applier, append-only audit log.</div></div>
+  <div class="crate"><div class="c-name">modesty-secrets</div><div class="c-role">XChaCha20-Poly1305 vault, scoped <code>secret://</code> handles, zero-regex SecretRedactor.</div></div>
+  <div class="crate"><div class="c-name">modesty-plugins</div><div class="c-role">Concurrent MCP stdio + HTTP servers via JoinSet. Exposed as <code>mcp__&lt;plugin&gt;__&lt;tool&gt;</code>.</div></div>
+  <div class="crate"><div class="c-name">modesty-rsi</div><div class="c-role">Zero-PII TurnTrace store, anomaly tagging, TIR/KV scorecards, prioritized JSONL exporter.</div></div>
+  <div class="crate"><div class="c-name">modesty-gateways</div><div class="c-role">Axum HTTP/SSE API on :8790, embedded Web UI, Telegram / Discord / Twilio bots, OpenAI-compatible /v1.</div></div>
+  <div class="crate"><div class="c-name">modesty-tui</div><div class="c-role">Ratatui cockpit: themes, model picker, thinking cycler, session switcher, GPU/TIR telemetry sidebar.</div></div>
+  <div class="crate"><div class="c-name">modesty-cli</div><div class="c-role">Lazy Tokio init. Sync subcommands spawn zero threads; <code>serve</code> binds in ~11 ms.</div></div>
+</div>
+<div class="note">Hard invariants that never move: <code>deny_command_patterns</code>, <code>SecretRedactor</code>, and the append-only audit triggers. Everything else is negotiable.</div>
+
+<h2>TIR — work inside the kernel</h2>
+<p class="h2-sub">Typed In-Kernel Reasoning. Cheap, deterministic calls execute in the GPU streaming turn.</p>
+<div class="two">
+  <div class="card">
+    <h3>What TIR absorbs</h3>
+    <div class="card-sub">Read-only inspection, math, shadow tests</div>
+    <div>
+      <span class="tag">fs_inspect</span><span class="tag">read_file</span><span class="tag">search_files</span><span class="tag">kb_recall</span>
+      <span class="tag">sys_probe</span><span class="tag">python_calc</span><span class="tag">terminal</span><span class="tag">fork_think</span>
+      <span class="tag">sandbox_shell</span><span class="tag">sandbox_patch</span><span class="tag">sandbox_test</span><span class="tag">sandbox_diff</span>
+    </div>
+  </div>
+  <div class="card">
+    <h3>What stays outer</h3>
+    <div class="card-sub">Anything touching persistent state or policy</div>
+    <div>
+      <span class="tag">edit_file</span><span class="tag">write_file</span><span class="tag">apply_verified_diff</span>
+      <span class="tag">exec_command</span><span class="tag">self_rebuild</span><span class="tag">mcp__*__*</span><span class="tag">send_message</span>
+    </div>
+  </div>
+</div>
+<div class="formula">TIR efficiency = TIR hops ÷ (TIR hops + client tool calls)</div>
+<p style="font-size:0.85rem;color:var(--soft)">The win is latency. A <code>read_file</code> that used to force a full prompt re-submission and round-trip now rides the same streaming turn as the reasoning. Pre-TIR baseline: near 0% efficiency, ~9.9 client tools per turn.</p>
+
+<h2>Live scorecard</h2>
+<p class="h2-sub">Computed from <code>~/.modesty/rsi.db</code> · last 500 turns</p>
+<div class="kpi-grid">
+  <div class="kpi"><div class="label">TIR efficiency</div><div class="num">30.9<small>%</small></div><div class="note">target 70%+ for next checkpoint</div></div>
+  <div class="kpi"><div class="label">TIR hops</div><div class="num">1,255</div><div class="note">1,185 ok · 70 errors</div></div>
+  <div class="kpi"><div class="label">KV cache hit</div><div class="num">96.7<small>%</small></div><div class="note">463 folds · 37 rollbacks</div></div>
+  <div class="kpi"><div class="label">Median decode</div><div class="num">235<small> tok/s</small></div><div class="note">low-speed turns: 122 / 636</div></div>
+  <div class="kpi"><div class="label">Client tools / turn</div><div class="num">5.60</div><div class="note">pre-TIR baseline: 9.9</div></div>
+  <div class="kpi"><div class="label">Anomalous turns</div><div class="num">160</div><div class="note">31.4% of all turns</div></div>
+</div>
+
+<h2>Where the work goes</h2>
+<div class="card">
+  <h3>Top TIR tools by hop count</h3>
+  <div class="card-sub">Latency is avg over recorded hops</div>
+  <table class="data">
+    <thead><tr><th>Tool</th><th>Hops</th><th>Avg latency</th></tr></thead>
+    <tbody>
+      <tr><td><b>terminal</b></td><td>343</td><td>7.1 ms</td></tr>
+      <tr><td><b>read_file</b></td><td>251</td><td>10.6 ms</td></tr>
+      <tr><td><b>fs_inspect</b></td><td>241</td><td>173.0 ms</td></tr>
+      <tr><td><b>search_files</b></td><td>156</td><td>136.7 ms</td></tr>
+      <tr><td><b>sys_probe</b></td><td>96</td><td>35.2 ms</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2>RSI — the closed loop</h2>
+<p class="h2-sub">Recursive Self-Improvement. Every turn is a datapoint. The trainer turns datapoints into better checkpoints.</p>
+<div class="flow">
+  <div class="flow-node"><div class="f-title">rsi.db</div><div class="f-sub">turns + anomaly tags</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-node"><div class="f-title">Co-Evolution Router</div><div class="f-sub">Harness / RLVR / Drafter queues</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-node"><div class="f-title">JSONL export</div><div class="f-sub">negative-feedback first</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-node"><div class="f-title">run_rsi_v7_tir_kernel.py</div><div class="f-sub">offline fine-tune</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-node"><div class="f-title">New checkpoint</div><div class="f-sub">verified on 4 KPIs</div></div>
+  <div class="flow-arrow">→</div>
+  <div class="flow-node"><div class="f-title">Better turns</div><div class="f-sub">more TIR hops, fewer bypasses</div></div>
+</div>
+
+<div class="two" style="margin-top:16px">
+  <div class="card">
+    <h3>Anomaly tags</h3>
+    <div class="card-sub">Auto-applied to every turn</div>
+    <span class="tag">tir_bypass_burst</span><span class="tag">tir_error_retry</span><span class="tag">low_decode_tps</span><span class="tag">kv_rollback_spike</span><span class="tag">counterfactual_fork</span>
+  </div>
+  <div class="card">
+    <h3>The 4 objective KPIs</h3>
+    <div class="card-sub">Verified per checkpoint</div>
+    <span class="tag">TIR Efficiency %</span><span class="tag">Anomalous Turns</span><span class="tag">KV Cache Hit %</span><span class="tag">Median Decode tok/s</span>
+  </div>
+</div>
+
+<div class="card">
+  <h3>Co-Evolution Router — latest triage</h3>
+  <div class="card-sub">639 traces · 126 audit failures · 6 dream events · 4 melange pairs · 7 PII-skips</div>
+  <table class="data">
+    <thead><tr><th>Queue</th><th>Signal</th><th>Count</th></tr></thead>
+    <tbody>
+      <tr><td>Harness / TIR</td><td>TIR bypass bursts, KV rollback spikes, tool_policy denies</td><td>25 proposals</td></tr>
+      <tr><td>RLVR Frontier</td><td>tir_error_retry · tir_bypass_burst · kv_rollback_spike · counterfactual_fork</td><td>76 rows</td></tr>
+      <tr><td>Speculative Draft</td><td>avg 221.8 tok/s · 122 low-speed turns (19.2%)</td><td>needs refresh</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2>How the pieces reinforce each other</h2>
+<div class="card">
+  <p style="font-size:0.9rem;color:var(--soft)"><b style="color:var(--text)">TIR makes RSI measurable.</b> Without in-kernel hops, every tool call was an opaque client round-trip and "efficiency" had no denominator. Now the ratio is concrete: hops vs. client tools.</p>
+  <p style="font-size:0.9rem;color:var(--soft);margin-top:12px"><b style="color:var(--text)">RSI makes TIR durable.</b> A checkpoint that raises TIR efficiency for one day but craters decode speed is rejected on the 4 KPIs. The loop keeps the gains honest.</p>
+  <p style="font-size:0.9rem;color:var(--soft);margin-top:12px"><b style="color:var(--text)">The harness is the referee.</b> Policy, redaction, atomic diffs, and the append-only audit log are what let the model run autonomously without unbounded blast radius. TIR and RSI both depend on that boundary.</p>
+</div>
+
+<footer>
+  Built from live <code>~/.modesty/rsi.db</code> · Modesty Harness · Basalt TIR v4 · Experiment 7 closed-loop RSI<br>
+  500 turns · 1,255 TIR hops · 5.60 client tools/turn · 96.7% cache hit · 30.9% TIR efficiency
+</footer>
+
+</div>
+</body>
+</html>

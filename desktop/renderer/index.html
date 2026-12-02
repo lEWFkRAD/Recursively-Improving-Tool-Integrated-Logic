@@ -13,10 +13,14 @@
       <div class="sidebar-top">
         <div class="brand-left">
           <div class="logo-mark" title="Modesty">
-            <svg viewBox="0 0 28 28" width="18" height="18" aria-hidden="true">
-              <path d="M14 2.5L24.5 8.5V19.5L14 25.5L3.5 19.5V8.5L14 2.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
-              <path d="M14 8.2L20 18.8H8L14 8.2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
-              <circle cx="14" cy="15.3" r="1.7" fill="currentColor"/>
+            <svg class="mouse-mascot" viewBox="0 0 256 256" width="22" height="22" fill="none" aria-hidden="true">
+              <path class="mouse-crown" d="M 106 85 L 101 55 L 117 69 L 128 45 L 139 69 L 155 55 L 150 85 Q 128 90 106 85 Z"
+                    stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+              <path class="mouse-head" d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z"
+                    stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle class="mouse-eye" cx="104" cy="152" r="11.5"/>
+              <circle class="mouse-eye" cx="152" cy="152" r="11.5"/>
+              <path class="mouse-nose" d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z"/>
             </svg>
           </div>
           <span class="brand-name">Modesty</span>
@@ -24,12 +28,13 @@
         </div>
 
         <div class="theme-dots" aria-label="Theme switcher">
-          <button class="theme-dot" data-pick-theme="synthwave" title="Synthwave (Neon Minimal)" style="background:linear-gradient(135deg,#38f2ff,#ff3ea5)"></button>
+          <button class="theme-dot" data-pick-theme="glassos" title="GlassOS (Liquid Glass)" style="background:linear-gradient(135deg,#9bd0ff,#1b2840)"></button>
           <button class="theme-dot" data-pick-theme="fireside" title="Fireside (Warm Dark)" style="background:#e09b52"></button>
           <button class="theme-dot" data-pick-theme="obsidian" title="Obsidian (Grok Dark)" style="background:#e4e4e7"></button>
           <button class="theme-dot" data-pick-theme="matcha" title="Matcha (Deep Sage)" style="background:#8cc29b"></button>
           <button class="theme-dot" data-pick-theme="twilight" title="Twilight (Soft Dusk)" style="background:#a699ed"></button>
           <button class="theme-dot" data-pick-theme="daylight" title="Daylight (Warm Paper)" style="background:#f5efe6"></button>
+          <button class="theme-dot" data-pick-theme="synthwave" title="Synthwave (Neon Minimal)" style="background:linear-gradient(135deg,#38f2ff,#ff3ea5)"></button>
         </div>
       </div>
 
@@ -51,39 +56,18 @@
       </div>
 
       <div class="sidebar-bottom">
-        <nav class="nav" aria-label="Workspace navigation">
+        <button class="nav-item nav-approval-alert hidden" id="sidebar-approvals-alert" data-view="approvals" title="Pending Approvals">
+          <svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 1.8l5.5 2.4v4.1c0 3.2-2.3 5.7-5.5 6.5-3.2-.8-5.5-3.3-5.5-6.5V4.2L8 1.8z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+          <span class="nav-lbl">Approvals</span>
+          <span class="nav-badge warn" id="sidebar-approval-count">0</span>
+        </button>
+
+        <nav class="nav nav-sleek" aria-label="Workspace navigation">
           <button class="nav-item active" data-view="chat" title="Chat">
             <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 3.5h10a1.5 1.5 0 011.5 1.5v6A1.5 1.5 0 0113 12.5H6.5L3 15v-2.5A1.5 1.5 0 011.5 11V5A1.5 1.5 0 013 3.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
             <span class="nav-lbl">Chat</span>
           </button>
-          <button class="nav-item" data-view="approvals" title="Pending Approvals">
-            <svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 1.8l5.5 2.4v4.1c0 3.2-2.3 5.7-5.5 6.5-3.2-.8-5.5-3.3-5.5-6.5V4.2L8 1.8z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
-            <span class="nav-lbl">Approvals</span>
-            <span class="nav-badge warn hidden" id="approval-count">0</span>
-          </button>
-          <button class="nav-item" data-view="memory" title="Soul, User & Memory">
-            <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 2.5h7.5L13 5v8.5H3V2.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M5.5 7.5h5M5.5 10.2h3.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
-            <span class="nav-lbl">Memory</span>
-          </button>
-          <button class="nav-item" data-view="rsi" title="Morning Desk &amp; Active RSI">
-            <svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 12.5L5.5 8l3 2.5L14 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            <span class="nav-lbl">Morning Desk</span>
-            <span class="nav-badge ok hidden" id="morning-nav-badge">0</span>
-          </button>
-          <button class="nav-item" data-view="gateways" title="Messaging Gateways">
-            <svg viewBox="0 0 16 16" width="14" height="14"><circle cx="8" cy="8" r="5.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2.5 8h11M8 2.2c1.8 1.8 1.8 9.8 0 11.6M8 2.2C6.2 4 6.2 12 8 13.8" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
-            <span class="nav-lbl">Gateways</span>
-            <span class="nav-badge ok hidden" id="gw-active-count">0</span>
-          </button>
-          <button class="nav-item" data-view="plugins" title="Vault & MCP">
-            <svg viewBox="0 0 16 16" width="14" height="14"><rect x="3" y="7" width="10" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.3 7V5a2.7 2.7 0 015.4 0v2" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
-            <span class="nav-lbl">Vault &amp; MCP</span>
-          </button>
-          <button class="nav-item" data-view="audit" title="Audit Log">
-            <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 4h10M3 8h10M3 12h6.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-            <span class="nav-lbl">Audit</span>
-          </button>
-          <button class="nav-item" data-view="settings" title="Settings">
+          <button class="nav-item" data-view="settings" title="Settings, Memory, Morning Desk, Vault &amp; Audit">
             <svg viewBox="0 0 16 16" width="14" height="14"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
             <span class="nav-lbl">Settings</span>
           </button>
@@ -97,7 +81,10 @@
           <div class="vram-bar"><div class="vram-fill" id="vram-fill"></div></div>
           <div class="gpu-sub">
             <span id="vram-label">Connecting…</span>
-            <span id="plugins-chip">0 MCP</span>
+            <span class="gpu-sub-chips">
+              <button type="button" class="bg-tasks-chip hidden" id="bg-tasks-btn" aria-haspopup="true" aria-expanded="false" title="Background tasks">0 bg</button>
+              <span id="plugins-chip">0 MCP</span>
+            </span>
           </div>
         </div>
       </div>
@@ -150,11 +137,6 @@
             <svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M8.5 2.5v11" stroke="currentColor" stroke-width="1.35"/></svg>
           </button>
 
-          <!-- Sentinel Pulse Rail Toggle -->
-          <button class="icon-btn" id="pulse-toggle-btn" title="Toggle Sentinel Pulse Rail (Ctrl+E)" aria-label="Toggle Sentinel Pulse Rail">
-            <svg viewBox="0 0 16 16" width="15" height="15"><path d="M2 8.5h2.5l1.6-4 2.3 7 1.8-4.5 1.3 1.5H14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
-
           <button class="chip-btn" id="auto-exec-btn" title="Toggle auto-approval mode (hard-deny safety rules remain active)">
             <span class="chip-dot"></span>
             <span id="auto-exec-label">Confirm</span>
@@ -168,6 +150,28 @@
       <!-- Melange Tamper Warning Banner (hidden unless SHA-256 verification fails) -->
       <div class="audit-tamper-banner hidden" id="audit-tamper-banner" role="alert"></div>
 
+      <!-- UNIFIED SETTINGS SUB-NAVIGATION (shown whenever in Settings / Memory / Morning Desk / Gateways / Vault / Audit / Approvals) -->
+      <nav class="settings-subnav hidden" id="settings-subnav" aria-label="Settings sections">
+        <div class="settings-subnav-inner">
+          <button type="button" class="subnav-tab active" data-subview="settings">General</button>
+          <button type="button" class="subnav-tab" data-subview="memory">Memory</button>
+          <button type="button" class="subnav-tab" data-subview="rsi">
+            <span>Morning Desk</span>
+            <span class="nav-badge ok hidden" id="morning-nav-badge">0</span>
+          </button>
+          <button type="button" class="subnav-tab" data-subview="gateways">
+            <span>Gateways</span>
+            <span class="nav-badge ok hidden" id="gw-active-count">0</span>
+          </button>
+          <button type="button" class="subnav-tab" data-subview="plugins">Vault &amp; MCP</button>
+          <button type="button" class="subnav-tab" data-subview="audit">Audit</button>
+          <button type="button" class="subnav-tab" data-subview="approvals">
+            <span>Approvals</span>
+            <span class="nav-badge warn hidden" id="approval-count">0</span>
+          </button>
+        </div>
+      </nav>
+
       <!-- CHAT VIEW -->
       <section class="view active" id="view-chat">
         <div class="chat-stage" id="chat-stage">
@@ -179,10 +183,14 @@
 
                 <div class="empty-state" id="empty-state">
                   <div class="empty-emblem">
-                    <svg viewBox="0 0 36 36" width="32" height="32" fill="none" aria-hidden="true">
-                      <polygon points="18,3 31,10.5 31,25.5 18,33 5,25.5 5,10.5" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
-                      <polygon points="18,10.5 25.5,23.5 10.5,23.5" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-                      <circle cx="18" cy="19.2" r="2.1" fill="currentColor"/>
+                    <svg class="mouse-mascot" viewBox="0 0 256 256" width="44" height="44" fill="none" aria-hidden="true">
+                      <path class="mouse-crown" d="M 106 85 L 101 55 L 117 69 L 128 45 L 139 69 L 155 55 L 150 85 Q 128 90 106 85 Z"
+                            stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+                      <path class="mouse-head" d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z"
+                            stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+                      <circle class="mouse-eye" cx="104" cy="152" r="10.5"/>
+                      <circle class="mouse-eye" cx="152" cy="152" r="10.5"/>
+                      <path class="mouse-nose" d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z"/>
                     </svg>
                   </div>
                   <h1 class="empty-heading">What shall we build?</h1>
@@ -191,24 +199,7 @@
                     Lightweight Rust agent harness running <strong id="empty-model-name">inkling2-mini</strong> on Basalt TIR v4 (<code id="tir-chip">kernel_merge</code>).
                   </p>
 
-                  <div class="starter-pills">
-                    <button class="starter" data-prompt="Use fs_inspect to map this workspace and highlight any obvious performance or reliability improvements.">
-                      <span class="starter-ico">⚡</span>
-                      <span>Audit workspace architecture</span>
-                    </button>
-                    <button class="starter" data-prompt="Use sys_probe to summarize GPU memory, thermals, disk space, and system health.">
-                      <span class="starter-ico">◈</span>
-                      <span>Check GPU &amp; system health</span>
-                    </button>
-                    <button class="starter" data-prompt="Review recent git commits and open diffs, then suggest next high-impact tasks.">
-                      <span class="starter-ico">⎇</span>
-                      <span>Review recent git changes</span>
-                    </button>
-                    <button class="starter" data-prompt="Use kb_recall or hindsight_recall to summarize our recent notes and active projects.">
-                      <span class="starter-ico">◎</span>
-                      <span>Recall recent memory notes</span>
-                    </button>
-                  </div>
+                  <div class="starter-pills" id="starter-pills"></div>
                 </div>
               </div>
             </div>
@@ -217,6 +208,9 @@
             <div class="composer-dock">
               <!-- 4-Lane Speculative Ghost Tournament Strip (unfolds during Spec x4 runs) -->
               <div class="ghost-race-strip hidden" id="ghost-race-strip" aria-live="polite"></div>
+
+              <!-- Live Task Checklist Strip (Harness Ergonomics) -->
+              <div class="todo-strip hidden" id="todo-strip" aria-live="polite"></div>
 
               <div class="composer-card" id="composer-card">
                 <div class="composer-hairline" id="composer-hairline" aria-hidden="true"></div>
@@ -257,7 +251,7 @@
                   </div>
                 </div>
               </div>
-              <div class="composer-foot">Enter to send · Shift+Enter newline · <code>Ctrl+K</code> Omnibox · <code>Ctrl+R</code> Recording · <code>Ctrl+\</code> Split · <code>/preview</code></div>
+              <div class="composer-foot">Enter to send · <code>Ctrl+K</code> for commands</div>
             </div>
           </div>
 
@@ -620,10 +614,15 @@
                 </div>
               </div>
               <div class="theme-grid">
-                <button class="theme-card" data-pick-theme="synthwave">
-                  <div class="theme-swatch"><span style="background:#0c0a18"></span><span style="background:#38f2ff"></span><span style="background:#ff3ea5"></span></div>
-                  <div class="theme-card-name">Synthwave</div>
-                  <div class="theme-card-sub">Midnight velvet, cyan &amp; laser pink</div>
+                <button class="theme-card" data-pick-theme="glassos">
+                  <div class="theme-swatch"><span style="background:#101726"></span><span style="background:#8ec5ff"></span><span style="background:rgba(255,255,255,0.65)"></span></div>
+                  <div class="theme-card-name">GlassOS</div>
+                  <div class="theme-card-sub">Dark liquid glass &amp; specular rims</div>
+                </button>
+                <button class="theme-card" data-pick-theme="glassos-light">
+                  <div class="theme-swatch"><span style="background:#edf2fa"></span><span style="background:#2563eb"></span><span style="background:#ffffff"></span></div>
+                  <div class="theme-card-name">GlassOS Frost</div>
+                  <div class="theme-card-sub">Airy frosted crystal light glass</div>
                 </button>
                 <button class="theme-card" data-pick-theme="fireside">
                   <div class="theme-swatch"><span style="background:#1c1816"></span><span style="background:#e09b52"></span><span style="background:#8cc29b"></span></div>
@@ -649,6 +648,11 @@
                   <div class="theme-swatch"><span style="background:#fdfcfa"></span><span style="background:#0f766e"></span><span style="background:#e6dfd3"></span></div>
                   <div class="theme-card-name">Daylight</div>
                   <div class="theme-card-sub">Warm alabaster paper</div>
+                </button>
+                <button class="theme-card" data-pick-theme="synthwave">
+                  <div class="theme-swatch"><span style="background:#0c0a18"></span><span style="background:#38f2ff"></span><span style="background:#ff3ea5"></span></div>
+                  <div class="theme-card-name">Synthwave</div>
+                  <div class="theme-card-sub">Midnight velvet, cyan &amp; laser pink</div>
                 </button>
               </div>
 
@@ -687,6 +691,55 @@
                     <div class="toggle-sub">Display real-time TIR hop badges and timings inside the reasoning drawer.</div>
                   </div>
                   <input type="checkbox" id="set-live-tir" checked />
+                </label>
+                <div class="toggle-row" id="glass-window-row">
+                  <div>
+                    <div class="toggle-title">Translucent Desktop Window (GlassOS)</div>
+                    <div class="toggle-sub">Enable true Electron transparency so GlassOS floats softly over your desktop wallpaper.</div>
+                  </div>
+                  <div class="glass-row-controls">
+                    <button type="button" class="btn-primary btn-xs hidden" id="relaunch-glass-btn">Relaunch Window</button>
+                    <input type="checkbox" id="set-glass-window" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>Workspace Chrome</h3>
+                  <div class="card-sub">Keep the main canvas minimal by default. Hidden tools remain instant via <code>Ctrl+K</code> or their keyboard shortcuts.</div>
+                </div>
+              </div>
+              <div class="toggle-list">
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Show Theme Switcher Dots in Sidebar</div>
+                    <div class="toggle-sub">Quick color dots next to the Modesty logo (themes are always available above).</div>
+                  </div>
+                  <input type="checkbox" id="chrome-theme-dots" />
+                </label>
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Show Topbar Studio Toolbar</div>
+                    <div class="toggle-sub">Pin Melange Recording (<code>Ctrl+R</code>) and Split Inspector (<code>Ctrl+\</code>) icons in the topbar.</div>
+                  </div>
+                  <input type="checkbox" id="chrome-topbar-tools" />
+                </label>
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Show Audit Seal &amp; Approval Pill in Topbar</div>
+                    <div class="toggle-sub">Always show SHA-256 verification seal and Auto/Confirm chip (tamper alerts still surface automatically).</div>
+                  </div>
+                  <input type="checkbox" id="chrome-topbar-status" />
+                </label>
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Show Thinking &amp; Trace Controls in Composer</div>
+                    <div class="toggle-sub">Pin the Thinking level selector and Trace toggle inside the message box (also configurable here in Settings).</div>
+                  </div>
+                  <input type="checkbox" id="chrome-composer-extra" />
                 </label>
               </div>
             </div>
@@ -833,48 +886,6 @@
         </div>
       </section>
     </main>
-
-    <!-- QUIET PERIPHERAL SENTINEL PULSE RAIL (36px collapsed / 340px expanded, Ctrl+E) -->
-    <aside class="pulse-rail" id="pulse-rail" aria-label="Sentinel Pulse Rail">
-      <div class="pulse-rail-strip" id="pulse-rail-strip" title="Expand Sentinel Pulse Rail (Ctrl+E)">
-        <div class="pulse-strip-top">
-          <span class="pulse-expand-ico" aria-hidden="true">‹</span>
-        </div>
-        <div class="pulse-dots-col">
-          <span class="pulse-dot-item" id="pulse-dot-code" title="Code: Healthy &amp; quiet">
-            <span class="pulse-dot"></span>
-            <span class="pulse-dot-lbl">C</span>
-          </span>
-          <span class="pulse-dot-item" id="pulse-dot-ledger" title="Ledger: Healthy &amp; quiet">
-            <span class="pulse-dot"></span>
-            <span class="pulse-dot-lbl">L</span>
-          </span>
-          <span class="pulse-dot-item" id="pulse-dot-fleet" title="Fleet: Healthy &amp; quiet">
-            <span class="pulse-dot"></span>
-            <span class="pulse-dot-lbl">F</span>
-          </span>
-        </div>
-        <span class="pulse-count-badge hidden" id="pulse-count-badge">0</span>
-      </div>
-
-      <div class="pulse-drawer" id="pulse-drawer">
-        <div class="pulse-drawer-head">
-          <div>
-            <div class="pulse-drawer-title">Sentinel Immune System</div>
-            <div class="pulse-drawer-sub">Code · Ledger · Fleet</div>
-          </div>
-          <div class="pulse-drawer-head-btns">
-            <button type="button" class="icon-btn-xs" id="pulse-refresh-btn" title="Refresh Sentinel cases" aria-label="Refresh">↻</button>
-            <button type="button" class="icon-btn-xs" id="pulse-collapse-btn" title="Collapse Pulse Rail (Ctrl+E)" aria-label="Collapse">›</button>
-          </div>
-        </div>
-        <div class="pulse-drawer-body" id="pulse-drawer-body"></div>
-        <div class="pulse-drawer-foot">
-          <span class="pulse-lock-ico">🔒</span>
-          <span>Sentinels never edit files or restart services without your Approve click.</span>
-        </div>
-      </div>
-    </aside>
   </div>
 
   <!-- UNIVERSAL CTRL+K OMNIBOX -->
@@ -897,6 +908,9 @@
     </div>
   </div>
 
+  <!-- BACKGROUND TASKS POPOVER (anchored above sidebar .gpu-pill) -->
+  <div class="studio-popover bg-tasks-popover hidden" id="bg-tasks-popover" role="dialog" aria-label="Background tasks"></div>
+
   <!-- CALM EPHEMERAL TOAST STACK -->
   <div class="studio-toast-stack" id="studio-toast-stack" aria-live="polite"></div>
 
@@ -904,9 +918,9 @@
   <script src="modules/scope-frame.js"></script>
   <script src="modules/ghost-race.js"></script>
   <script src="modules/melange-ribbon.js"></script>
-  <script src="modules/pulse-rail.js"></script>
   <script src="modules/morning-desk.js"></script>
   <script src="modules/omnibox.js"></script>
+  <script src="modules/harness-ergonomics.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

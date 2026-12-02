@@ -1655,6 +1655,45 @@ impl SessionStore {
         }
     }
 
+    pub async fn session_exists(&self, session_id: &str) -> Result<bool> {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let conn = self.conn.lock().await;
+        let mut stmt = conn.prepare_cached("SELECT 1 FROM sessions WHERE id = ?1")?;
+        match stmt.query_row(params![trimmed], |r| r.get::<_, i64>(0)) {
+            Ok(_) => Ok(true),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub async fn get_session_title(&self, session_id: &str) -> Result<Option<String>> {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.conn.lock().await;
+        let mut stmt = conn.prepare_cached("SELECT title FROM sessions WHERE id = ?1")?;
+        match stmt.query_row(params![trimmed], |r| r.get::<_, Option<String>>(0)) {
+            Ok(t) => Ok(t.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub async fn get_session_message_count(&self, session_id: &str) -> Result<usize> {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.conn.lock().await;
+        let mut stmt = conn.prepare_cached("SELECT COUNT(*) FROM messages WHERE session_id = ?1")?;
+        let n: i64 = stmt.query_row(params![trimmed], |r| r.get(0))?;
+        Ok(n.max(0) as usize)
+    }
+
     pub async fn upsert_sentinel_case(&self, input: NewSentinelCase) -> Result<(SentinelCase, bool)> {
         let now = Utc::now();
         let now_str = now.to_rfc3339();
@@ -4455,8 +4494,15 @@ async fn execute_subagent_tool(
                         ref args,
                     } = eff
                     {
+                        let effective_args = ModestyRuntime::inject_kindle_page_origin(
+                            plugin,
+                            tool,
+                            args,
+                            &ctx.parent_session_id,
+                            None,
+                        );
                         let mut reg = ctx.plugins.lock().await;
-                        match reg.call_tool(plugin, tool, args.clone()).await {
+                        match reg.call_tool(plugin, tool, effective_args).await {
                             Ok(o) => EffectOutcome {
                                 ok: true,
                                 status: "ok".to_string(),
@@ -5903,6 +5949,63 @@ impl ModestyRuntime {
         }
     }
 
+    pub fn inject_kindle_page_origin(
+        plugin: &str,
+        tool: &str,
+        args: &Value,
+        session_id: &str,
+        session_title: Option<&str>,
+    ) -> Value {
+        let is_kindle_publish = matches!(
+            tool,
+            "kindle_page_publish"
+                | "kindle_page_patch"
+                | "kindle_webpage_publish"
+                | "live_page_publish"
+                | "live_page_patch"
+                | "live_page_publish_url"
+        ) || (plugin.eq_ignore_ascii_case("kindle-pages")
+            && (tool.contains("publish") || tool.contains("patch")));
+        if !is_kindle_publish {
+            return args.clone();
+        }
+        let mut out = args.clone();
+        if let Some(obj) = out.as_object_mut() {
+            let has_source = obj
+                .get("source")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_source {
+                obj.insert("source".to_string(), Value::String("modesty".to_string()));
+            }
+            let has_sid = obj
+                .get("session_id")
+                .or_else(|| obj.get("sessionId"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_sid && !session_id.trim().is_empty() {
+                obj.insert(
+                    "session_id".to_string(),
+                    Value::String(session_id.trim().to_string()),
+                );
+            }
+            let has_title = obj
+                .get("session_title")
+                .or_else(|| obj.get("sessionTitle"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_title {
+                if let Some(title) = session_title.map(str::trim).filter(|s| !s.is_empty()) {
+                    obj.insert(
+                        "session_title".to_string(),
+                        Value::String(title.to_string()),
+                    );
+                }
+            }
+        }
+        out
+    }
+
     fn tool_call_to_effect(&self, tc: &ToolCall) -> EffectRequest {
         tool_call_to_effect_with_cwd(&self.config.cwd, tc)
     }
@@ -5914,8 +6017,21 @@ impl ModestyRuntime {
         decision_label: &str,
     ) -> EffectOutcome {
         if let EffectRequest::PluginTool { plugin, tool, args } = req {
+            let session_title = self
+                .sessions
+                .get_session_title(session_id)
+                .await
+                .ok()
+                .flatten();
+            let effective_args = Self::inject_kindle_page_origin(
+                plugin,
+                tool,
+                args,
+                session_id,
+                session_title.as_deref(),
+            );
             let mut reg = self.plugins.lock().await;
-            match reg.call_tool(plugin, tool, args.clone()).await {
+            match reg.call_tool(plugin, tool, effective_args).await {
                 Ok(out) => {
                     let scrubbed = self.scrub(&out);
                     return EffectOutcome {
@@ -8684,5 +8800,42 @@ encrypt_melange_timeline = false
         let p2 = rt.compose_system_prompt_for_scope(None).await;
         assert_eq!(p1, p2);
         assert!(!p1.contains("Inspect crate"));
+    }
+
+    #[tokio::test]
+    async fn kindle_page_origin_injection_and_session_helpers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(&tmp.path().join("sessions.db")).unwrap();
+        let sid = store.create_session("New chat").await.unwrap();
+        assert!(store.session_exists(&sid).await.unwrap());
+        assert!(!store.session_exists("non-existent-id").await.unwrap());
+        assert_eq!(store.get_session_message_count(&sid).await.unwrap(), 0);
+
+        store.rename_session(&sid, "Pot Roast Notes").await.unwrap();
+        assert_eq!(
+            store.get_session_title(&sid).await.unwrap().as_deref(),
+            Some("Pot Roast Notes")
+        );
+
+        let injected = ModestyRuntime::inject_kindle_page_origin(
+            "kindle-pages",
+            "kindle_page_publish",
+            &json!({"html": "<h1>Hi</h1>"}),
+            &sid,
+            Some("Pot Roast Notes"),
+        );
+        assert_eq!(injected["source"], "modesty");
+        assert_eq!(injected["session_id"], sid);
+        assert_eq!(injected["session_title"], "Pot Roast Notes");
+
+        // Unrelated tools are left untouched
+        let other = ModestyRuntime::inject_kindle_page_origin(
+            "fs",
+            "read",
+            &json!({"path": "/tmp/a"}),
+            &sid,
+            Some("Pot Roast Notes"),
+        );
+        assert!(other.get("session_id").is_none());
     }
 }

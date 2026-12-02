@@ -83,7 +83,7 @@ const splitState = {
   tab: 'screen', // screen | steps | inside | provenance
   title: 'Inspector Stage',
   subtitle: 'Diffs, previews, steps, and provenance',
-  kind: 'empty', // empty | diff | compare | html | image | markdown | melange-screen
+  kind: 'empty', // empty | diff | compare | html | image | markdown | melange-screen | terminal
   diff: '',
   html: '',
   image: '',
@@ -98,6 +98,9 @@ const splitState = {
   provenance: null,
   houseRules: [],
   onApplyDiff: null,
+  terminalTaskId: null,
+  terminalRunning: false,
+  onRefreshTerminal: null,
 };
 
 function renderDiffLines(diffText) {
@@ -202,6 +205,32 @@ function renderSplitCanvas() {
         </div>
         <pre class="split-melange-screen">${escHtml(splitState.screenText || '(Empty screen at this step)')}</pre>
       `;
+    } else if (splitState.kind === 'terminal') {
+      const prevPre = $('#split-terminal-log');
+      const wasNearBottom = !prevPre || (prevPre.scrollHeight - prevPre.scrollTop - prevPre.clientHeight < 48);
+      body.innerHTML = `
+        <div class="split-toolbar">
+          <span class="split-kind-pill">${splitState.terminalRunning ? 'Live Task Output' : 'Task Output'}</span>
+          <div class="split-toolbar-btns">
+            ${splitState.onRefreshTerminal ? '<button type="button" class="btn-ghost btn-xs" id="split-refresh-term">Refresh</button>' : ''}
+            <button type="button" class="btn-ghost btn-xs" id="split-copy-term">Copy Log</button>
+          </div>
+        </div>
+        <pre class="split-terminal-log" id="split-terminal-log">${escHtml(splitState.screenText || '(No output emitted yet)')}</pre>
+      `;
+      const termPre = $('#split-terminal-log');
+      if (termPre && wasNearBottom) {
+        termPre.scrollTop = termPre.scrollHeight;
+      }
+      if ($('#split-copy-term')) {
+        $('#split-copy-term').onclick = () => {
+          navigator.clipboard?.writeText(splitState.screenText || '');
+          showToast('Task log copied to clipboard.', 'ok');
+        };
+      }
+      if (splitState.onRefreshTerminal && $('#split-refresh-term')) {
+        $('#split-refresh-term').onclick = () => splitState.onRefreshTerminal();
+      }
     } else if (splitState.kind === 'markdown' && splitState.markdown) {
       body.innerHTML = `<div class="split-md md">${renderMarkdown(splitState.markdown, false)}</div>`;
     } else {
@@ -312,6 +341,9 @@ function openSplitCanvas(opts) {
     if (opts.provenance !== undefined) splitState.provenance = opts.provenance;
     if (opts.houseRules !== undefined) splitState.houseRules = opts.houseRules;
     if (opts.onApplyDiff !== undefined) splitState.onApplyDiff = opts.onApplyDiff;
+    if (opts.terminalTaskId !== undefined) splitState.terminalTaskId = opts.terminalTaskId;
+    if (opts.terminalRunning !== undefined) splitState.terminalRunning = opts.terminalRunning;
+    if (opts.onRefreshTerminal !== undefined) splitState.onRefreshTerminal = opts.onRefreshTerminal;
   }
   renderSplitCanvas();
   studioEmit('split:opened', splitState);
@@ -752,6 +784,10 @@ document.addEventListener('keydown', (e) => {
       window.StudioModules.Omnibox.close();
       return;
     }
+    if (window.StudioModules?.HarnessErgonomics?.isTasksPopoverOpen?.()) {
+      window.StudioModules.HarnessErgonomics.closeTasksPopover();
+      return;
+    }
     const lb = document.getElementById('modesty-lightbox');
     if (lb?.classList.contains('open')) {
       lb.classList.remove('open');
@@ -792,9 +828,6 @@ document.addEventListener('keydown', (e) => {
     } else if (k === 'r') {
       e.preventDefault();
       window.StudioModules?.MelangeRibbon?.toggle?.();
-    } else if (k === 'e') {
-      e.preventDefault();
-      window.StudioModules?.PulseRail?.toggle?.();
     } else if (e.key === '\\') {
       e.preventDefault();
       toggleSplitCanvas();
@@ -969,6 +1002,7 @@ async function createNewChat() {
   resetChatView();
   switchView('chat');
   $('#header-title').textContent = 'New chat';
+  studioEmit('session:changed', currentSession);
   await refreshSessions();
   $('#msg')?.focus();
 }
@@ -985,8 +1019,17 @@ function resetChatView() {
   }
 }
 
+const SETTINGS_SUBVIEWS = new Set(['settings', 'memory', 'rsi', 'gateways', 'plugins', 'audit', 'approvals']);
+
 function switchView(name) {
-  $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
+  const inSettingsHub = SETTINGS_SUBVIEWS.has(name);
+  $$('.nav-item').forEach((b) => {
+    const v = b.dataset.view;
+    b.classList.toggle('active', v === name || (inSettingsHub && v === 'settings'));
+  });
+  $$('.subnav-tab').forEach((t) => t.classList.toggle('active', t.dataset.subview === name));
+  const subnav = $('#settings-subnav');
+  if (subnav) subnav.classList.toggle('hidden', !inSettingsHub);
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
   if (name !== 'chat' || !currentSession) {
     $('#header-title').textContent = VIEW_TITLES[name] || 'Modesty';
@@ -1099,8 +1142,16 @@ async function pollStatus() {
     autoApproveEnabled = Boolean(d.auto_approve);
     renderAutoExecBtn();
     const badge = $('#approval-count');
-    badge.textContent = pendingCount;
-    badge.classList.toggle('hidden', pendingCount === 0);
+    if (badge) {
+      badge.textContent = pendingCount;
+      badge.classList.toggle('hidden', pendingCount === 0);
+    }
+    const sideAlert = $('#sidebar-approvals-alert');
+    const sideCount = $('#sidebar-approval-count');
+    if (sideAlert && sideCount) {
+      sideCount.textContent = pendingCount;
+      sideAlert.classList.toggle('hidden', pendingCount === 0);
+    }
     updateSysState();
   } catch {
     $('#conn-dot')?.classList.remove('online');
@@ -1182,6 +1233,7 @@ async function refreshSessions() {
           currentSession = null;
           resetChatView();
           $('#header-title').textContent = 'Chat';
+          studioEmit('session:changed', null);
         }
         refreshSessions();
       };
@@ -1395,7 +1447,7 @@ async function ingestDroppedOrPickedFiles(fileList) {
   const list = Array.from(fileList || []);
   for (const file of list) {
     if (pendingAttachments.length >= 8) break;
-    if (file.size > 20 * 1024 * 1024) continue;
+    if (file.size > 100 * 1024 * 1024) continue;
     try {
       const rawUrl = await readFileDataUrl(file);
       const isImg = (file.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
@@ -1522,6 +1574,9 @@ async function consumeSseStream(res, onToolExecuted) {
   let rawReasoning = '';
   let hopCount = 0;
   let hopMs = 0;
+  let subagentCount = 0;
+  let turnCheckpoint = null;
+  let turnFooter = null;
   let collapsedOnContent = false;
   const startedAt = performance.now();
 
@@ -1711,13 +1766,36 @@ async function consumeSseStream(res, onToolExecuted) {
           reasoning.setLabel(`Waiting for approval (${ev.approval.request?.kind || 'effect'})`);
           makeApprovalCard(ev.approval, $('#chat'));
           pollStatus();
+        } else if (kind === 'todo_updated') {
+          window.StudioModules?.HarnessErgonomics?.handleTodoUpdated?.(ev);
+        } else if (kind === 'ask_user') {
+          reasoning.setLabel('Waiting for your clarification…');
+          window.StudioModules?.HarnessErgonomics?.handleAskUser?.(ev, $('#chat'));
+        } else if (kind === 'subagent_start') {
+          subagentCount += 1;
+          lastTurnSteps.push({
+            index: lastTurnSteps.length + 1,
+            kind: 'Subagent',
+            tool: ev.role || ev.agent || ev.specialist || ev.name || 'specialist',
+            ok: true,
+            summary: ev.task || ev.goal || ev.summary || 'running…',
+          });
+          window.StudioModules?.HarnessErgonomics?.handleSubagentStart?.(reasoning, ev);
+        } else if (kind === 'subagent_done') {
+          if (subagentCount === 0) subagentCount = 1;
+          window.StudioModules?.HarnessErgonomics?.handleSubagentDone?.(reasoning, ev);
+        } else if (kind === 'checkpoint_created') {
+          turnCheckpoint = ev;
+          if (turnFooter) {
+            window.StudioModules?.HarnessErgonomics?.attachUndoCheckpointButton?.(turnFooter, turnCheckpoint, currentSession);
+          }
         } else if (kind === 'error') {
           rawMarkdown += `\n\n> **Error:** ${ev.message || 'unknown'}`;
           flushMarkdown(false);
         } else if (kind === 'done' && ev.trace) {
           if (ev.trace.session_id) currentSession = ev.trace.session_id;
           const totalSec = ((performance.now() - startedAt) / 1000).toFixed(1);
-          if (!rawReasoning.trim() && hopCount === 0) {
+          if (!rawReasoning.trim() && hopCount === 0 && subagentCount === 0) {
             reasoning.el.remove();
           } else {
             reasoning.setComplete(null, hopCount, totalSec);
@@ -1736,6 +1814,7 @@ async function consumeSseStream(res, onToolExecuted) {
 
           const foot = document.createElement('div');
           foot.className = 'msg-footer';
+          turnFooter = foot;
           const tokS = Number(ev.trace.decode_tok_s || 0).toFixed(0);
           const meta = document.createElement('span');
           meta.className = 'meta-txt';
@@ -1783,6 +1862,12 @@ async function consumeSseStream(res, onToolExecuted) {
           down.onclick = () => sendFb('bad', down);
           foot.appendChild(up);
           foot.appendChild(down);
+
+          const cp = turnCheckpoint || ev.trace.checkpoint || null;
+          if (cp) {
+            window.StudioModules?.HarnessErgonomics?.attachUndoCheckpointButton?.(foot, cp, currentSession);
+          }
+
           row.appendChild(foot);
 
           studioEmit('turn:completed', ev.trace);
@@ -1799,7 +1884,7 @@ async function consumeSseStream(res, onToolExecuted) {
     if (inkRaf) cancelAnimationFrame(inkRaf);
     if (rawMarkdown && lastRenderedLen < rawMarkdown.length) flushMarkdown(false);
     const totalSec = ((performance.now() - startedAt) / 1000).toFixed(1);
-    if (!rawReasoning.trim() && hopCount === 0 && reasoning.el.parentNode) {
+    if (!rawReasoning.trim() && hopCount === 0 && subagentCount === 0 && reasoning.el.parentNode) {
       reasoning.el.remove();
     } else if (reasoning.el.classList.contains('thinking')) {
       reasoning.setComplete(null, hopCount, totalSec);
@@ -2436,11 +2521,12 @@ async function init() {
   window.StudioModules?.ScopeFrame?.init?.(studioHost);
   window.StudioModules?.GhostRace?.init?.(studioHost);
   window.StudioModules?.MelangeRibbon?.init?.(studioHost);
-  window.StudioModules?.PulseRail?.init?.(studioHost);
   window.StudioModules?.MorningDesk?.init?.(studioHost);
   window.StudioModules?.Omnibox?.init?.(studioHost);
+  window.StudioModules?.HarnessErgonomics?.init?.(studioHost);
 
   $$('.nav-item').forEach((b) => { b.onclick = () => switchView(b.dataset.view); });
+  $$('.subnav-tab').forEach((b) => { b.onclick = () => switchView(b.dataset.subview); });
   $$('.starter').forEach((b) => {
     b.onclick = () => {
       $('#msg').value = b.dataset.prompt;
@@ -2517,7 +2603,7 @@ async function init() {
     btn.onclick = () => selectModelOrThinking(null, btn.dataset.think);
   });
 
-  // Theme selection (dots + settings cards — Fireside default, all themes supported)
+  // Theme selection (dots + settings cards — Fireside default, GlassOS & all themes supported)
   const savedTheme = localStorage.getItem('modesty_theme') || 'fireside';
   applyTheme(savedTheme);
   $$('[data-pick-theme]').forEach((el) => {
@@ -2527,6 +2613,45 @@ async function init() {
       localStorage.setItem('modesty_theme', t);
     };
   });
+
+  // Electron GlassOS Desktop Window Translucency toggle
+  const glassCheckbox = $('#set-glass-window');
+  const glassRelaunchBtn = $('#relaunch-glass-btn');
+  const glassRow = $('#glass-window-row');
+  if (window.modestyDesktop?.getConfig) {
+    window.modestyDesktop.getConfig().then((cfg) => {
+      if (cfg?.glassWindow) document.body.classList.add('glass-window');
+      if (glassCheckbox) glassCheckbox.checked = Boolean(cfg?.glassWindowSaved ?? cfg?.glassWindow);
+      if (glassRelaunchBtn) {
+        glassRelaunchBtn.classList.toggle('hidden', Boolean(cfg?.glassWindowSaved) === Boolean(cfg?.glassWindow));
+      }
+    }).catch(() => {});
+    if (glassCheckbox) {
+      glassCheckbox.onchange = async () => {
+        try {
+          const res = await window.modestyDesktop.setGlassWindow(glassCheckbox.checked);
+          if (glassCheckbox.checked && document.documentElement.dataset.theme !== 'glassos') {
+            applyTheme('glassos');
+            localStorage.setItem('modesty_theme', 'glassos');
+          }
+          if (glassRelaunchBtn) glassRelaunchBtn.classList.toggle('hidden', !res?.needsRelaunch);
+          showToast(
+            res?.needsRelaunch
+              ? 'Saved — click "Relaunch Window" to apply desktop translucency.'
+              : 'Desktop translucency preference updated.',
+            'info'
+          );
+        } catch (err) {
+          showToast(`Could not save window preference: ${err.message}`, 'warn');
+        }
+      };
+    }
+    if (glassRelaunchBtn) {
+      glassRelaunchBtn.onclick = () => window.modestyDesktop?.relaunch?.();
+    }
+  } else if (glassRow) {
+    glassRow.classList.add('hidden');
+  }
 
   // Reading preferences
   const savedFont = localStorage.getItem('modesty_font_size') || '15px';
@@ -2548,6 +2673,34 @@ async function init() {
     localStorage.setItem('modesty_col_width', $('#set-col-width').value);
     applyReadingPrefs($('#set-font-size').value, $('#set-col-width').value, $('#set-live-tir').checked, $('#set-default-trace').checked);
   };
+
+  // Workspace Chrome preferences (minimal resting canvas by default; toggleable in Settings)
+  const CHROME_PREF_KEYS = [
+    ['chrome-theme-dots', 'chromeThemeDots'],
+    ['chrome-topbar-tools', 'chromeTopbarTools'],
+    ['chrome-topbar-status', 'chromeTopbarStatus'],
+    ['chrome-composer-extra', 'chromeComposerExtra'],
+  ];
+  let savedChrome = {};
+  try { savedChrome = JSON.parse(localStorage.getItem('modesty_chrome_prefs') || '{}') || {}; } catch {}
+  const applyChromePrefs = () => {
+    CHROME_PREF_KEYS.forEach(([id, dataKey]) => {
+      const on = Boolean(savedChrome[id]);
+      document.body.dataset[dataKey] = on ? '1' : '0';
+      const el = document.getElementById(id);
+      if (el) el.checked = on;
+    });
+  };
+  applyChromePrefs();
+  CHROME_PREF_KEYS.forEach(([id]) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.onchange = () => {
+      savedChrome[id] = el.checked;
+      localStorage.setItem('modesty_chrome_prefs', JSON.stringify(savedChrome));
+      applyChromePrefs();
+    };
+  });
   $('#set-live-tir').onchange = () => {
     localStorage.setItem('modesty_live_tir', $('#set-live-tir').checked ? '1' : '0');
     liveTirEnabled = $('#set-live-tir').checked;

@@ -1463,9 +1463,13 @@ async function toggleMic() {
 $('#mic-btn').onclick = toggleMic;
 
 /* Status, Sessions & Controls Sync */
-async function pollStatus() {
+let lastRenderedSessionId = null;
+let lastRenderedMsgCount = null;
+let externalSyncInFlight = false;
+async function pollStatus(syncCountOnly = false) {
   try {
-    const r = await fetch(API_PREFIX + '/api/status'); const d = await r.json();
+    const qs = currentSession ? ('?session_id=' + encodeURIComponent(currentSession)) : '';
+    const r = await fetch(API_PREFIX + '/api/status' + qs); const d = await r.json();
     const b = d.basalt || {};
     activeModel = d.active_model || b.model || activeModel;
     activeThink = d.thinking_level || activeThink;
@@ -1484,9 +1488,18 @@ async function pollStatus() {
     $$('#sheet-think .seg-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.think === activeThink));
     $$('#sheet-scope .seg-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.scope === activeScope));
     $('#sheet-auto').checked = Boolean(d.auto_approve);
+    if (currentSession && typeof d.session_message_count === 'number') {
+      if (syncCountOnly || lastRenderedSessionId !== currentSession || lastRenderedMsgCount === null) {
+        lastRenderedSessionId = currentSession;
+        lastRenderedMsgCount = d.session_message_count;
+      } else if (!activeAbort && !externalSyncInFlight && d.session_message_count !== lastRenderedMsgCount) {
+        externalSyncInFlight = true;
+        try { await selectSession(currentSession, true); } finally { externalSyncInFlight = false; }
+      }
+    }
   } catch(e) {}
 }
-setInterval(pollStatus, 3500); pollStatus();
+setInterval(() => pollStatus(false), 3500); pollStatus(true);
 
 async function loadSessions() {
   const r = await fetch(API_PREFIX + '/api/sessions'); const list = await r.json();
@@ -1545,9 +1558,11 @@ function attachReasoningBox(msgDiv, labelText, fullReasoning) {
   msgDiv.insertBefore(box, msgDiv.querySelector('.body'));
 }
 
-async function selectSession(id) {
-  currentSession = id; toggleSidebar(false); await refresh(); refreshGoalPlan(false);
+async function selectSession(id, silent = false) {
+  currentSession = id; if (!silent) toggleSidebar(false); await refresh(); refreshGoalPlan(false);
   const r = await fetch(API_PREFIX + '/api/sessions/' + id + '/messages'); const msgs = await r.json();
+  lastRenderedSessionId = id;
+  lastRenderedMsgCount = Array.isArray(msgs) ? msgs.length : 0;
   const inner = $('#chat-inner'); inner.innerHTML = '';
   const attachedOk = new Set();
   for (const m of msgs) {
@@ -1799,7 +1814,7 @@ function renderAttachTray() {
 async function ingestFiles(fileList) {
   for (const file of Array.from(fileList || [])) {
     if (pendingAttachments.length >= 8) break;
-    if (file.size > 20 * 1024 * 1024) { alert(file.name + ' is larger than 20 MB.'); continue; }
+    if (file.size > 100 * 1024 * 1024) { alert(file.name + ' is larger than 100 MB.'); continue; }
     try {
       const rawUrl = await readAsDataUrl(file);
       const isImg = (file.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
@@ -2008,7 +2023,7 @@ async function send() {
       body.textContent = '(no response)';
     }
     fireHairline('done', 660);
-    refresh(); pollStatus();
+    refresh(); pollStatus(true);
   } catch (e) {
     clearThinking(); foldReasoning();
     if (e && e.name === 'AbortError') {
@@ -2452,7 +2467,10 @@ async fn api_set_model(
     })))
 }
 
-async fn api_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+async fn api_status(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Query(q): Query<ScopeQuery>,
+) -> Json<Value> {
     let basalt: BasaltStatus = rt.basalt.fetch_status().await;
     let pending = rt.effects.pending_count();
     let plugins = rt.plugins.lock().await.tool_count();
@@ -2465,6 +2483,10 @@ async fn api_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
         .await
         .map(|v| v.len())
         .unwrap_or(0);
+    let session_message_count = match q.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sid) => rt.sessions.get_session_message_count(sid).await.ok(),
+        None => None,
+    };
     Json(json!({
         "basalt": basalt,
         "active_model": active_model,
@@ -2475,6 +2497,7 @@ async fn api_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
         "plugins": plugins,
         "auto_approve": auto_approve,
         "persona": rt.config.persona,
+        "session_message_count": session_message_count,
     }))
 }
 
@@ -2718,6 +2741,26 @@ fn extract_openai_text(content: &Value) -> String {
     String::new()
 }
 
+fn extract_openai_images(content: &Value) -> Vec<String> {
+    let mut images = Vec::new();
+    if let Some(arr) = content.as_array() {
+        for item in arr {
+            let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if kind == "image_url" {
+                let url = item
+                    .get("image_url")
+                    .and_then(|v| v.get("url").and_then(|u| u.as_str()).or_else(|| v.as_str()))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(u) = url {
+                    images.push(u.to_string());
+                }
+            }
+        }
+    }
+    images
+}
+
 /// OpenAI-compatible models list (proxies live backend models + active model).
 async fn api_openai_models(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     let models = rt.list_models().await;
@@ -2744,28 +2787,38 @@ async fn api_openai_chat_completions(
     headers: HeaderMap,
     Json(req): Json<OpenAiChatReq>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let user_text = req
-        .messages
-        .iter()
-        .rev()
-        .find(|m| m.role == "user")
+    let last_user_msg = req.messages.iter().rev().find(|m| m.role == "user");
+    let user_text = last_user_msg
         .map(|m| extract_openai_text(&m.content))
         .unwrap_or_default();
+    let user_images = last_user_msg
+        .map(|m| extract_openai_images(&m.content))
+        .unwrap_or_default();
     let trimmed = user_text.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() && user_images.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "no user message provided".into()));
     }
+    let effective_text = if trimmed.is_empty() {
+        "See attached image."
+    } else {
+        trimmed
+    };
 
     let session_key = headers
-        .get("x-hermes-session-key")
-        .or_else(|| headers.get("x-modesty-session-id"))
+        .get("x-modesty-session-id")
+        .or_else(|| headers.get("x-hermes-session-key"))
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| req.user.clone().filter(|s| !s.trim().is_empty()))
         .unwrap_or_else(|| "openai-default".to_string());
 
-    let sid = {
+    // If the caller passed an existing Modesty sessions.db ID (e.g. Kindle Scribe
+    // GamePad send-back to the originating Modesty chat), attach directly to that
+    // exact session instead of creating a separate OpenAI-mapped session.
+    let sid = if rt.sessions.session_exists(&session_key).await.unwrap_or(false) {
+        session_key.clone()
+    } else {
         let now = std::time::Instant::now();
         let mut map = openai_sessions().lock().await;
         map.retain(|_, (_, last_used)| now.duration_since(*last_used) < OPENAI_SESSION_TTL);
@@ -2799,8 +2852,13 @@ async fn api_openai_chat_completions(
     {
         rt.set_thinking_level(lvl).await;
     }
+    let images_opt = if user_images.is_empty() {
+        None
+    } else {
+        Some(user_images)
+    };
     let trace = rt
-        .run_turn_auto(&sid, trimmed, tx)
+        .run_turn_auto_with_images(&sid, effective_text, images_opt, tx)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -5302,7 +5360,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/gateways/discord", post(api_configure_discord))
         .route("/api/gateways/sms", post(api_configure_sms))
         .route("/api/sms/twilio", post(api_sms_twilio))
-        .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
+        .layer(axum::extract::DefaultBodyLimit::max(160 * 1024 * 1024))
         .with_state(runtime)
 }
 
@@ -6584,5 +6642,22 @@ mod tests {
 
         server.abort();
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn extract_openai_images_handles_multimodal_payloads() {
+        let content = json!([
+            {"type": "text", "text": "Check my markup"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+            {"type": "image_url", "image_url": "data:image/png;base64,BBB"}
+        ]);
+        assert_eq!(extract_openai_text(&content), "Check my markup");
+        assert_eq!(
+            extract_openai_images(&content),
+            vec![
+                "data:image/png;base64,AAA".to_string(),
+                "data:image/png;base64,BBB".to_string()
+            ]
+        );
     }
 }

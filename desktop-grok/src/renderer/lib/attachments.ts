@@ -4,7 +4,7 @@ import { uid } from "./sessionUpdate";
 /** Max size for embedding file contents in the prompt (bytes). */
 const MAX_EMBED_BYTES = 2 * 1024 * 1024;
 /** Max size for images attached as vision blocks. */
-const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 100 * 1024 * 1024;
 
 const TEXT_EXT =
   /\.(ts|tsx|js|jsx|mjs|cjs|py|rs|go|md|txt|json|ya?ml|toml|css|scss|html?|svg|sh|bash|zsh|c|cc|cpp|h|hpp|java|kt|rb|php|sql|env|lock|log|xml|csv|ini|cfg|conf|dockerfile|makefile|gradle|properties|proto|graphql|vue|svelte|astro)$/i;

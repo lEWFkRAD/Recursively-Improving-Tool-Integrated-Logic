@@ -72,6 +72,50 @@ function pcmToWav(pcm: Buffer, sampleRate: number): Buffer {
   return buf;
 }
 
+const LOCAL_STT_URL = process.env.MODESTY_STT_URL || "http://127.0.0.1:8120/stt";
+
+/**
+ * Local gpu-sidecar whisper STT fallback. Modesty runs locally against Basalt
+ * with no cloud OAuth, so the xAI token is often absent — fall back to the
+ * local whisper backend instead of failing hard.
+ */
+async function transcribeLocalStt(
+  pcm: Buffer,
+  sampleRate: number,
+): Promise<TranscribeResult> {
+  try {
+    const wav = pcmToWav(pcm, sampleRate);
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([Uint8Array.from(wav)], { type: "audio/wav" }),
+      "recording.wav",
+    );
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 30_000);
+    try {
+      const res = await fetch(LOCAL_STT_URL, {
+        method: "POST",
+        body: form,
+        signal: ac.signal,
+      });
+      if (!res.ok) {
+        return { ok: false, error: `Local STT HTTP ${res.status}` };
+      }
+      const data = (await res.json()) as { text?: string };
+      const text = (data?.text ?? "").trim();
+      if (!text) {
+        return { ok: false, error: "Local STT returned empty transcript." };
+      }
+      return { ok: true, text };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (e) {
+    return { ok: false, error: `Local STT unreachable: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
 function emptyTranscriptError(peak: number): string {
   return peak >= 0.02
     ? "Model returned empty transcript (audio was captured). Try again or speak more clearly."
@@ -85,17 +129,23 @@ function emptyTranscriptError(peak: number): string {
 export async function transcribePcm(
   opts: TranscribePcmOpts,
 ): Promise<TranscribeResult> {
-  const bearer = getGrokAccessToken();
-  if (!bearer) {
-    return {
-      ok: false,
-      error: "Not signed in — run `grok login` or set XAI_API_KEY.",
-    };
-  }
-
   const pcm = Buffer.isBuffer(opts.pcm)
     ? opts.pcm
     : Buffer.from(opts.pcm.buffer, opts.pcm.byteOffset, opts.pcm.byteLength);
+  const sampleRate = opts.sampleRate ?? 16_000;
+
+  const bearer = getGrokAccessToken();
+  if (!bearer) {
+    // Modesty runs locally against Basalt with no cloud OAuth — fall back to
+    // the local gpu-sidecar whisper STT instead of failing hard.
+    const local = await transcribeLocalStt(pcm, sampleRate);
+    if (local.ok) return local;
+    const localErr = "error" in local ? local.error : "unknown";
+    return {
+      ok: false,
+      error: `Not signed in (xAI) and local STT failed: ${localErr}`,
+    };
+  }
 
   if (pcm.byteLength < 3200) {
     // < ~100ms at 16 kHz mono 16-bit
@@ -110,7 +160,6 @@ export async function transcribePcm(
     };
   }
 
-  const sampleRate = opts.sampleRate ?? 16_000;
   // Catalog code, or omit (null) for Chinese free-detect — never "auto"/"zh".
   const language = languageForSttWire(opts.language, opts.localeHint);
 
@@ -119,11 +168,11 @@ export async function transcribePcm(
   );
 
   const rest = await transcribeRest({ pcm, sampleRate, language, bearer, peak });
-  if (rest.ok || !isRetriableRestFailure(rest.error)) {
-    return rest;
-  }
+  if (rest.ok) return rest;
+  const restErr = "error" in rest ? rest.error : "unknown";
+  if (!isRetriableRestFailure(restErr)) return rest;
 
-  console.warn(`[voice-stt] REST failed (${rest.error}); falling back to streaming WS`);
+  console.warn(`[voice-stt] REST failed (${restErr}); falling back to streaming WS`);
   return transcribeStreaming({ pcm, sampleRate, language, bearer, peak });
 }
 
