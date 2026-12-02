@@ -4284,8 +4284,8 @@ async fn public_host_token_gate(
 
 fn is_allowed_origin(origin_raw: &str) -> bool {
     let trimmed = origin_raw.trim();
-    if trimmed.eq_ignore_ascii_case("null") {
-        // Electron file:// renderer sends Origin: null
+    if trimmed.eq_ignore_ascii_case("null") || trimmed.eq_ignore_ascii_case("file://") {
+        // Electron file:// renderer sends Origin: null or Origin: file://
         return true;
     }
     let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
@@ -4348,13 +4348,29 @@ async fn csrf_origin_guard(
             if !is_allowed_origin(orig) {
                 return (StatusCode::FORBIDDEN, "forbidden cross-origin request").into_response();
             }
-            if sec_fetch_site.is_some_and(|s| s.eq_ignore_ascii_case("cross-site"))
-                && !orig.eq_ignore_ascii_case("null")
-            {
+        } else if sec_fetch_site.is_some_and(|s| s.eq_ignore_ascii_case("cross-site")) {
+            let host = req
+                .headers()
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(normalize_host)
+                .unwrap_or_default();
+            let is_loopback_host = host.eq_ignore_ascii_case("127.0.0.1")
+                || host.eq_ignore_ascii_case("localhost")
+                || host == "[::1]";
+            let is_electron_desktop = req
+                .headers()
+                .get(header::USER_AGENT)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ua| ua.contains("Electron/"))
+                || req
+                    .headers()
+                    .get(header::REFERER)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|r| r.starts_with("file://"));
+            if !(is_loopback_host && is_electron_desktop) {
                 return (StatusCode::FORBIDDEN, "forbidden cross-site request").into_response();
             }
-        } else if sec_fetch_site.is_some_and(|s| s.eq_ignore_ascii_case("cross-site")) {
-            return (StatusCode::FORBIDDEN, "forbidden cross-site request").into_response();
         }
     }
 
