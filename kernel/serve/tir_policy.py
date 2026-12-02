@@ -35,7 +35,7 @@ DENIED_DIR_NAMES = frozenset({
     "secrets",
     "credentials",
     "private",
-    "mac-mini-backup",
+    "project-backup",
     "backups",
 })
 
@@ -43,8 +43,8 @@ DENIED_DIR_NAMES = frozenset({
 DENIED_REL_PREFIXES = (
     "client-ledger/clients",
     "client-portal/clients",
-    "va-claims-catalog",
-    "veterans-pipeline",
+    "docs-catalog",
+    "data-pipeline",
     ".claude/backups",
     ".hermes/backups",
     ".hermes/browser-profile",
@@ -337,8 +337,8 @@ BUILTIN_SCOPE_POLICIES: dict[str, dict[str, Any]] = {
         "denied_subpaths": [
             "client-ledger",
             "client-portal",
-            "va-claims-catalog",
-            "veterans-pipeline",
+            "docs-catalog",
+            "data-pipeline",
             ".modesty/vault.enc",
             ".modesty/master.key",
         ],
@@ -368,8 +368,8 @@ BUILTIN_SCOPE_POLICIES: dict[str, dict[str, Any]] = {
         "denied_subpaths": [
             "client-ledger",
             "client-portal",
-            "va-claims-catalog",
-            "veterans-pipeline",
+            "docs-catalog",
+            "data-pipeline",
             ".modesty/vault.enc",
             ".modesty/master.key",
         ],
@@ -382,8 +382,8 @@ BUILTIN_SCOPE_POLICIES: dict[str, dict[str, Any]] = {
         "denied_subpaths": [
             "client-ledger",
             "client-portal",
-            "va-claims-catalog",
-            "veterans-pipeline",
+            "docs-catalog",
+            "data-pipeline",
             ".modesty/vault.enc",
             ".modesty/master.key",
         ],

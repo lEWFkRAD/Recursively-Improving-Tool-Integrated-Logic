@@ -12,7 +12,7 @@ let busy = false;
 let activeAbort = null;
 let frameSeq = 0;
 
-const VALID_THEMES = ['fireside', 'obsidian', 'matcha', 'twilight', 'daylight', 'synthwave'];
+const VALID_THEMES = ['glassos', 'glassos-light', 'fireside', 'obsidian', 'matcha', 'twilight', 'daylight', 'synthwave'];
 
 const VIEW_TITLES = {
   chat: 'Chat',
@@ -83,7 +83,7 @@ const splitState = {
   tab: 'screen', // screen | steps | inside | provenance
   title: 'Inspector Stage',
   subtitle: 'Diffs, previews, steps, and provenance',
-  kind: 'empty', // empty | diff | compare | html | image | markdown | melange-screen
+  kind: 'empty', // empty | diff | compare | html | image | markdown | melange-screen | terminal
   diff: '',
   html: '',
   image: '',
@@ -98,6 +98,9 @@ const splitState = {
   provenance: null,
   houseRules: [],
   onApplyDiff: null,
+  terminalTaskId: null,
+  terminalRunning: false,
+  onRefreshTerminal: null,
 };
 
 function renderDiffLines(diffText) {
@@ -202,6 +205,32 @@ function renderSplitCanvas() {
         </div>
         <pre class="split-melange-screen">${escHtml(splitState.screenText || '(Empty screen at this step)')}</pre>
       `;
+    } else if (splitState.kind === 'terminal') {
+      const prevPre = $('#split-terminal-log');
+      const wasNearBottom = !prevPre || (prevPre.scrollHeight - prevPre.scrollTop - prevPre.clientHeight < 48);
+      body.innerHTML = `
+        <div class="split-toolbar">
+          <span class="split-kind-pill">${splitState.terminalRunning ? 'Live Task Output' : 'Task Output'}</span>
+          <div class="split-toolbar-btns">
+            ${splitState.onRefreshTerminal ? '<button type="button" class="btn-ghost btn-xs" id="split-refresh-term">Refresh</button>' : ''}
+            <button type="button" class="btn-ghost btn-xs" id="split-copy-term">Copy Log</button>
+          </div>
+        </div>
+        <pre class="split-terminal-log" id="split-terminal-log">${escHtml(splitState.screenText || '(No output emitted yet)')}</pre>
+      `;
+      const termPre = $('#split-terminal-log');
+      if (termPre && wasNearBottom) {
+        termPre.scrollTop = termPre.scrollHeight;
+      }
+      if ($('#split-copy-term')) {
+        $('#split-copy-term').onclick = () => {
+          navigator.clipboard?.writeText(splitState.screenText || '');
+          showToast('Task log copied to clipboard.', 'ok');
+        };
+      }
+      if (splitState.onRefreshTerminal && $('#split-refresh-term')) {
+        $('#split-refresh-term').onclick = () => splitState.onRefreshTerminal();
+      }
     } else if (splitState.kind === 'markdown' && splitState.markdown) {
       body.innerHTML = `<div class="split-md md">${renderMarkdown(splitState.markdown, false)}</div>`;
     } else {
@@ -230,7 +259,7 @@ function renderSplitCanvas() {
         return `
           <div class="split-step-row ${isCurrent ? 'current' : ''}">
             <div class="split-step-head">
-              <span class="split-step-num">Step ${stepNum}</span>
+              <span class="split-step-num">Step ${escHtml(stepNum)}</span>
               <span class="split-step-kind">${escHtml(s.kind || s.tool || 'step')}</span>
               ${s.ms != null ? `<span class="split-step-ms">${Number(s.ms).toFixed(1)}ms</span>` : ''}
             </div>
@@ -279,7 +308,7 @@ function renderSplitCanvas() {
               const broken = r.status === 'broken' || r.ok === false;
               const holding = r.status === 'holding' || r.ok === true;
               const badge = broken
-                ? `<span class="rule-chip bad">Broken${r.broken_at != null ? ` at step ${r.broken_at}` : ''}</span>`
+                ? `<span class="rule-chip bad">Broken${r.broken_at != null ? ` at step ${escHtml(r.broken_at)}` : ''}</span>`
                 : holding
                   ? '<span class="rule-chip ok">Holding ✓</span>'
                   : '<span class="rule-chip">Not checked</span>';
@@ -312,6 +341,9 @@ function openSplitCanvas(opts) {
     if (opts.provenance !== undefined) splitState.provenance = opts.provenance;
     if (opts.houseRules !== undefined) splitState.houseRules = opts.houseRules;
     if (opts.onApplyDiff !== undefined) splitState.onApplyDiff = opts.onApplyDiff;
+    if (opts.terminalTaskId !== undefined) splitState.terminalTaskId = opts.terminalTaskId;
+    if (opts.terminalRunning !== undefined) splitState.terminalRunning = opts.terminalRunning;
+    if (opts.onRefreshTerminal !== undefined) splitState.onRefreshTerminal = opts.onRefreshTerminal;
   }
   renderSplitCanvas();
   studioEmit('split:opened', splitState);
@@ -333,6 +365,42 @@ function setSplitTab(tab) {
   renderSplitCanvas();
 }
 
+function getSplitState() {
+  return {
+    open: splitState.open,
+    tab: splitState.tab,
+    kind: splitState.kind,
+    terminalTaskId: splitState.terminalTaskId,
+    terminalRunning: splitState.terminalRunning,
+  };
+}
+
+function updateTerminalOutput(taskId, text, subtitle, running) {
+  if (!splitState.open || splitState.kind !== 'terminal' || splitState.terminalTaskId !== taskId) {
+    return false;
+  }
+  splitState.screenText = text || '(No output emitted yet)';
+  if (subtitle !== undefined) splitState.subtitle = subtitle;
+  if (running !== undefined) splitState.terminalRunning = Boolean(running);
+
+  if ($('#split-subtitle') && subtitle !== undefined) {
+    $('#split-subtitle').textContent = splitState.subtitle;
+  }
+  if (splitState.tab === 'screen') {
+    const pre = $('#split-terminal-log');
+    if (pre) {
+      const wasNearBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 48;
+      pre.textContent = splitState.screenText;
+      if (wasNearBottom) pre.scrollTop = pre.scrollHeight;
+    }
+    const pill = $('#split-inspector-body .split-kind-pill');
+    if (pill) {
+      pill.textContent = splitState.terminalRunning ? 'Live Task Output' : 'Task Output';
+    }
+  }
+  return true;
+}
+
 function escHtml(s) {
   return String(s)
     .replace(/&/g, '&amp;')
@@ -348,6 +416,7 @@ function resolveAssetSrc(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
   if (/^(https?:|data:image\/|file:\/\/)/i.test(s)) return s;
+  if (/^\/api\//i.test(s)) return `${API}${s}`;
   if (s.startsWith('~/') && HOME_DIR) return 'file://' + encodeURI(HOME_DIR + s.slice(1));
   if (s.startsWith('/')) return 'file://' + encodeURI(s);
   return s;
@@ -687,13 +756,13 @@ function safeStyleAttr(style) {
 }
 
 function inlineMd(s) {
-  let e = allowInlineHtml(s);
   const codeSlots = [];
-  e = e.replace(/`([^`\n]+)`/g, (_m, inner) => {
+  const withCodeSlots = String(s).replace(/`([^`\n]+)`/g, (_m, inner) => {
     const idx = codeSlots.length;
-    codeSlots.push(`<code>${inner}</code>`);
+    codeSlots.push(`<code>${escHtml(inner)}</code>`);
     return `\u0000CODE${idx}\u0000`;
   });
+  let e = allowInlineHtml(withCodeSlots);
 
   e = e.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m, alt, rawSrc) => {
     const src = resolveAssetSrc(rawSrc);
@@ -724,7 +793,7 @@ window.addEventListener('message', (ev) => {
   const d = ev.data;
   if (!d || !d.__modestyFrameId || !d.height) return;
   const iframe = document.getElementById('frame_' + d.__modestyFrameId);
-  if (!iframe || iframe.dataset.expanded === '1') return;
+  if (!iframe || ev.source !== iframe.contentWindow || iframe.dataset.expanded === '1') return;
   iframe.style.height = Math.max(120, Math.min(720, Number(d.height) + 16)) + 'px';
 });
 
@@ -750,6 +819,10 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (window.StudioModules?.Omnibox?.isOpen?.()) {
       window.StudioModules.Omnibox.close();
+      return;
+    }
+    if (window.StudioModules?.HarnessErgonomics?.isTasksPopoverOpen?.()) {
+      window.StudioModules.HarnessErgonomics.closeTasksPopover();
       return;
     }
     const lb = document.getElementById('modesty-lightbox');
@@ -792,9 +865,6 @@ document.addEventListener('keydown', (e) => {
     } else if (k === 'r') {
       e.preventDefault();
       window.StudioModules?.MelangeRibbon?.toggle?.();
-    } else if (k === 'e') {
-      e.preventDefault();
-      window.StudioModules?.PulseRail?.toggle?.();
     } else if (e.key === '\\') {
       e.preventDefault();
       toggleSplitCanvas();
@@ -902,7 +972,7 @@ function toggleSidebar() {
 }
 
 function applyTheme(name) {
-  const t = VALID_THEMES.includes(name) ? name : 'synthwave';
+  const t = VALID_THEMES.includes(name) ? name : 'fireside';
   document.documentElement.dataset.theme = t;
   document.body.dataset.theme = t;
   $$('[data-pick-theme]').forEach((el) => el.classList.toggle('active', el.dataset.pickTheme === t));
@@ -925,11 +995,12 @@ function renderAutoExecBtn() {
 
 async function setAutoApprove(enabled) {
   try {
-    const r = await fetch(`${API}/api/policy/auto-approve`, {
+    const r = await apiFetch('/api/policy/auto-approve', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ enabled }),
     });
+    if (!r.ok) return;
     const d = await r.json();
     autoApproveEnabled = Boolean(d.auto_approve);
     renderAutoExecBtn();
@@ -960,15 +1031,20 @@ function updateSysState() {
 
 async function createNewChat() {
   try {
-    const r = await fetch(`${API}/api/sessions`, { method: 'POST' });
-    const d = await r.json();
-    currentSession = d.id;
+    const r = await apiFetch('/api/sessions', { method: 'POST' });
+    if (r.ok) {
+      const d = await r.json();
+      currentSession = d.id;
+    } else {
+      currentSession = null;
+    }
   } catch {
     currentSession = null;
   }
   resetChatView();
   switchView('chat');
   $('#header-title').textContent = 'New chat';
+  studioEmit('session:changed', currentSession);
   await refreshSessions();
   $('#msg')?.focus();
 }
@@ -985,8 +1061,17 @@ function resetChatView() {
   }
 }
 
+const SETTINGS_SUBVIEWS = new Set(['settings', 'memory', 'rsi', 'gateways', 'plugins', 'audit', 'approvals']);
+
 function switchView(name) {
-  $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
+  const inSettingsHub = SETTINGS_SUBVIEWS.has(name);
+  $$('.nav-item').forEach((b) => {
+    const v = b.dataset.view;
+    b.classList.toggle('active', v === name || (inSettingsHub && v === 'settings'));
+  });
+  $$('.subnav-tab').forEach((t) => t.classList.toggle('active', t.dataset.subview === name));
+  const subnav = $('#settings-subnav');
+  if (subnav) subnav.classList.toggle('hidden', !inSettingsHub);
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
   if (name !== 'chat' || !currentSession) {
     $('#header-title').textContent = VIEW_TITLES[name] || 'Modesty';
@@ -1035,16 +1120,22 @@ function renderModelAndThinking() {
   }
 }
 
-async function loadModels() {
+let loadModelsInFlight = false;
+async function loadModels(force = false) {
+  if (!force && document.hidden) return;
+  if (loadModelsInFlight) return;
+  loadModelsInFlight = true;
   try {
-    const r = await fetch(`${API}/api/models`);
+    const r = await apiFetch('/api/models');
     if (!r.ok) return;
     const d = await r.json();
     if (d.active_model) activeModel = d.active_model;
     if (d.thinking_level) activeThinkingLevel = d.thinking_level;
     if (Array.isArray(d.models)) availableModels = d.models;
     renderModelAndThinking();
-  } catch {}
+  } catch {} finally {
+    loadModelsInFlight = false;
+  }
 }
 
 async function selectModelOrThinking(model, thinkingLevel) {
@@ -1059,7 +1150,7 @@ async function selectModelOrThinking(model, thinkingLevel) {
   }
   renderModelAndThinking();
   try {
-    const r = await fetch(`${API}/api/model`, {
+    const r = await apiFetch('/api/model', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1073,9 +1164,14 @@ async function selectModelOrThinking(model, thinkingLevel) {
   } catch {}
 }
 
-async function pollStatus() {
+let pollStatusInFlight = false;
+async function pollStatus(force = false) {
+  if (!force && document.hidden) return;
+  if (pollStatusInFlight) return;
+  pollStatusInFlight = true;
   try {
-    const r = await fetch(`${API}/api/status`);
+    const r = await apiFetch('/api/status');
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const d = await r.json();
     const b = d.basalt || {};
     if (d.active_model) activeModel = d.active_model;
@@ -1099,12 +1195,22 @@ async function pollStatus() {
     autoApproveEnabled = Boolean(d.auto_approve);
     renderAutoExecBtn();
     const badge = $('#approval-count');
-    badge.textContent = pendingCount;
-    badge.classList.toggle('hidden', pendingCount === 0);
+    if (badge) {
+      badge.textContent = pendingCount;
+      badge.classList.toggle('hidden', pendingCount === 0);
+    }
+    const sideAlert = $('#sidebar-approvals-alert');
+    const sideCount = $('#sidebar-approval-count');
+    if (sideAlert && sideCount) {
+      sideCount.textContent = pendingCount;
+      sideAlert.classList.toggle('hidden', pendingCount === 0);
+    }
     updateSysState();
   } catch {
     $('#conn-dot')?.classList.remove('online');
     $('#vram-label').textContent = 'Offline';
+  } finally {
+    pollStatusInFlight = false;
   }
 }
 
@@ -1182,6 +1288,7 @@ async function refreshSessions() {
           currentSession = null;
           resetChatView();
           $('#header-title').textContent = 'Chat';
+          studioEmit('session:changed', null);
         }
         refreshSessions();
       };
@@ -1196,35 +1303,113 @@ async function refreshSessions() {
   } catch {}
 }
 
+function extractMessageTextAndImages(m) {
+  let text = '';
+  const images = [];
+  const rawContent = m?.content;
+  if (typeof rawContent === 'string') {
+    text = rawContent;
+  } else if (Array.isArray(rawContent)) {
+    const textParts = [];
+    for (const part of rawContent) {
+      if (typeof part === 'string') {
+        textParts.push(part);
+      } else if (part && typeof part === 'object') {
+        if (part.type === 'text' && typeof part.text === 'string') {
+          textParts.push(part.text);
+        } else if (part.type === 'image_url') {
+          const url = typeof part.image_url === 'string'
+            ? part.image_url
+            : part.image_url?.url;
+          if (url) images.push(url);
+        } else if (part.type === 'image' && (part.url || part.data)) {
+          images.push(part.url || part.data);
+        }
+      }
+    }
+    text = textParts.join('\n');
+  } else if (rawContent != null) {
+    text = String(rawContent);
+  }
+  if (Array.isArray(m?.images)) {
+    for (const img of m.images) {
+      const url = typeof img === 'string' ? img : (img?.url || img?.image_url?.url);
+      if (url && !images.includes(url)) images.push(url);
+    }
+  }
+  return { text, images };
+}
+
 async function selectSession(id, label) {
   currentSession = id;
   switchView('chat');
   if (label) $('#header-title').textContent = label;
   await refreshSessions();
-  const r = await apiFetch(`/api/sessions/${encodeURIComponent(id)}/messages`);
-  const msgs = await r.json();
+  let msgs = [];
+  try {
+    const r = await apiFetch(`/api/sessions/${encodeURIComponent(id)}/messages`);
+    if (r.ok) {
+      const parsed = await r.json().catch(() => []);
+      if (Array.isArray(parsed)) msgs = parsed;
+    }
+  } catch {}
+  if (currentSession !== id) return;
   const banner = $('#morning-brief-banner');
   const chat = $('#chat');
   chat.innerHTML = '';
   if (banner) chat.appendChild(banner);
   let rendered = 0;
+  const assistantRows = [];
   for (const m of msgs) {
     if (m.role === 'system' || m.role === 'tool') continue;
-    const body = (m.content || '').trim();
+    const { text: rawText, images: imgs } = extractMessageTextAndImages(m);
+    const body = rawText.trim();
     const reasoning = (m.reasoning_content || '').trim();
-    const imgs = Array.isArray(m.images) ? m.images : [];
-    if (m.role === 'assistant' && !body && !reasoning) continue;
-    const atts = imgs.map((url, idx) => ({ kind: 'image', name: `image-${idx + 1}`, dataUrl: url }));
-    const row = addMessage(m.role === 'user' ? 'user' : 'assistant', m.content || '', false, atts);
-    if (m.role === 'assistant' && reasoning) {
-      const panel = createReasoningPanel(false);
-      panel.setComplete(reasoning, 0, null);
-      row.insertBefore(panel.el, row.querySelector('.bubble'));
+    if (m.role === 'assistant' && !body && !reasoning && imgs.length === 0) continue;
+    const atts = imgs.map((url, idx) => ({
+      kind: 'image',
+      name: `image-${idx + 1}`,
+      dataUrl: resolveAssetSrc(url),
+    }));
+    const row = addMessage(m.role === 'user' ? 'user' : 'assistant', rawText, false, atts);
+    if (m.role === 'assistant') {
+      if (reasoning) {
+        const panel = createReasoningPanel(false);
+        panel.setComplete(reasoning, 0, null);
+        row.insertBefore(panel.el, row.querySelector('.bubble'));
+      }
+      assistantRows.push(row);
     }
     rendered++;
   }
   if (rendered === 0) resetChatView();
   studioEmit('session:changed', id);
+
+  // Restore Undo Turn checkpoint buttons across session reloads
+  if (assistantRows.length > 0) {
+    try {
+      const cpRes = await apiFetch(`/api/checkpoints/${encodeURIComponent(id)}`);
+      if (cpRes.ok && currentSession === id) {
+        const cpData = await cpRes.json().catch(() => ({}));
+        const cps = Array.isArray(cpData) ? cpData : (Array.isArray(cpData.checkpoints) ? cpData.checkpoints : []);
+        if (cps.length > 0) {
+          const count = Math.min(cps.length, assistantRows.length);
+          const cpSlice = cps.slice(cps.length - count);
+          const rowSlice = assistantRows.slice(assistantRows.length - count);
+          for (let i = 0; i < count; i++) {
+            const row = rowSlice[i];
+            let foot = row.querySelector('.msg-footer');
+            if (!foot) {
+              foot = document.createElement('div');
+              foot.className = 'msg-footer';
+              row.appendChild(foot);
+            }
+            window.StudioModules?.HarnessErgonomics?.attachUndoCheckpointButton?.(foot, cpSlice[i], id);
+          }
+        }
+      }
+    } catch {}
+  }
 }
 
 /* ── Chat UI Components (ReasoningPanel, TIR Pills, Approvals) ──────────── */
@@ -1395,7 +1580,7 @@ async function ingestDroppedOrPickedFiles(fileList) {
   const list = Array.from(fileList || []);
   for (const file of list) {
     if (pendingAttachments.length >= 8) break;
-    if (file.size > 20 * 1024 * 1024) continue;
+    if (file.size > 100 * 1024 * 1024) continue;
     try {
       const rawUrl = await readFileDataUrl(file);
       const isImg = (file.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
@@ -1513,6 +1698,27 @@ function ensureTirBar(row) {
 }
 
 async function consumeSseStream(res, onToolExecuted) {
+  if (!res || !res.ok) {
+    let detail = res ? `HTTP ${res.status}` : 'No response from backend';
+    try {
+      const txt = await res.text();
+      if (txt) {
+        try {
+          const parsed = JSON.parse(txt);
+          detail = parsed.error || parsed.message || detail;
+        } catch {
+          detail = txt.trim().slice(0, 300) || detail;
+        }
+      }
+    } catch {}
+    addMessage('assistant', `> **Request failed:** ${detail}`);
+    return;
+  }
+  if (!res.body) {
+    addMessage('assistant', '> **Stream error:** Backend returned an empty response body.');
+    return;
+  }
+
   const row = addMessage('assistant', '');
   const showThinking = Boolean($('#show-thinking')?.checked);
   const reasoning = createReasoningPanel(showThinking);
@@ -1522,6 +1728,9 @@ async function consumeSseStream(res, onToolExecuted) {
   let rawReasoning = '';
   let hopCount = 0;
   let hopMs = 0;
+  let subagentCount = 0;
+  let turnCheckpoint = null;
+  let turnFooter = null;
   let collapsedOnContent = false;
   const startedAt = performance.now();
 
@@ -1616,7 +1825,7 @@ async function consumeSseStream(res, onToolExecuted) {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      buf += dec.decode(value, { stream: true });
+      buf += dec.decode(value, { stream: true }).replace(/\r\n/g, '\n');
       let start = 0;
       let idx;
       while ((idx = buf.indexOf('\n\n', start)) !== -1) {
@@ -1684,6 +1893,18 @@ async function consumeSseStream(res, onToolExecuted) {
             chip.textContent = `⤓ KV fold -${ev.tokens_saved || 0} tok`;
             bar.appendChild(chip);
           }
+        } else if (kind === 'file_attached') {
+          if (liveTirEnabled) {
+            const bar = ensureTirBar(row);
+            const chip = document.createElement('a');
+            chip.className = 'tir-chip ok';
+            chip.href = `${API}/api/file?path=${encodeURIComponent(ev.path || '')}`;
+            chip.target = '_blank';
+            chip.rel = 'noopener';
+            chip.textContent = '📎 ' + (ev.label || ev.name || 'file');
+            chip.title = ev.path || '';
+            bar.appendChild(chip);
+          }
         } else if (kind === 'tool_executed' && ev.outcome) {
           if (onToolExecuted) {
             onToolExecuted(ev.tool, ev.outcome);
@@ -1698,23 +1919,55 @@ async function consumeSseStream(res, onToolExecuted) {
         } else if (kind === 'tool_call_pending' && ev.approval) {
           reasoning.setLabel(`Waiting for approval (${ev.approval.request?.kind || 'effect'})`);
           makeApprovalCard(ev.approval, $('#chat'));
-          pollStatus();
+          pollStatus(true);
+        } else if (kind === 'todo_updated') {
+          window.StudioModules?.HarnessErgonomics?.handleTodoUpdated?.(ev);
+        } else if (kind === 'ask_user') {
+          reasoning.setLabel('Waiting for your clarification…');
+          window.StudioModules?.HarnessErgonomics?.handleAskUser?.(ev, $('#chat'));
+        } else if (kind === 'subagent_start') {
+          subagentCount += 1;
+          lastTurnSteps.push({
+            index: lastTurnSteps.length + 1,
+            kind: 'Subagent',
+            tool: ev.role || ev.agent || ev.specialist || ev.name || 'specialist',
+            ok: true,
+            summary: ev.prompt_preview || ev.task || ev.goal || ev.summary || 'running…',
+          });
+          window.StudioModules?.HarnessErgonomics?.handleSubagentStart?.(reasoning, ev);
+        } else if (kind === 'subagent_done') {
+          if (subagentCount === 0) subagentCount = 1;
+          window.StudioModules?.HarnessErgonomics?.handleSubagentDone?.(reasoning, ev);
+        } else if (kind === 'checkpoint_created') {
+          turnCheckpoint = ev;
+          if (turnFooter) {
+            window.StudioModules?.HarnessErgonomics?.attachUndoCheckpointButton?.(turnFooter, turnCheckpoint, currentSession);
+          }
         } else if (kind === 'error') {
           rawMarkdown += `\n\n> **Error:** ${ev.message || 'unknown'}`;
           flushMarkdown(false);
         } else if (kind === 'done' && ev.trace) {
           if (ev.trace.session_id) currentSession = ev.trace.session_id;
           const totalSec = ((performance.now() - startedAt) / 1000).toFixed(1);
-          if (!rawReasoning.trim() && hopCount === 0) {
+          if (!rawReasoning.trim() && hopCount === 0 && subagentCount === 0) {
             reasoning.el.remove();
           } else {
             reasoning.setComplete(null, hopCount, totalSec);
           }
           if (rawMarkdown) {
             streamFinished = true;
-            if (revealedPos < rawMarkdown.length && rawMarkdown.length - revealedPos <= 160) {
+            if (!document.hidden && revealedPos < rawMarkdown.length && rawMarkdown.length - revealedPos <= 160) {
               await new Promise((resolve) => {
-                onRevealComplete = resolve;
+                let settled = false;
+                const finish = () => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(guard);
+                  onRevealComplete = null;
+                  resolve();
+                };
+                const guard = setTimeout(finish, 500);
+                onRevealComplete = finish;
                 scheduleMarkdownRender();
               });
             }
@@ -1724,6 +1977,7 @@ async function consumeSseStream(res, onToolExecuted) {
 
           const foot = document.createElement('div');
           foot.className = 'msg-footer';
+          turnFooter = foot;
           const tokS = Number(ev.trace.decode_tok_s || 0).toFixed(0);
           const meta = document.createElement('span');
           meta.className = 'meta-txt';
@@ -1771,13 +2025,19 @@ async function consumeSseStream(res, onToolExecuted) {
           down.onclick = () => sendFb('bad', down);
           foot.appendChild(up);
           foot.appendChild(down);
+
+          const cp = turnCheckpoint || ev.trace.checkpoint || null;
+          if (cp) {
+            window.StudioModules?.HarnessErgonomics?.attachUndoCheckpointButton?.(foot, cp, currentSession);
+          }
+
           row.appendChild(foot);
 
           studioEmit('turn:completed', ev.trace);
           if (splitState.open && (splitState.tab === 'steps' || splitState.tab === 'inside')) {
             renderSplitCanvas();
           }
-          await Promise.all([refreshSessions(), loadRsi(), pollStatus()]);
+          await Promise.all([refreshSessions(), loadRsi(), pollStatus(true)]);
         }
       }
       if (start > 0) buf = buf.slice(start);
@@ -1787,7 +2047,7 @@ async function consumeSseStream(res, onToolExecuted) {
     if (inkRaf) cancelAnimationFrame(inkRaf);
     if (rawMarkdown && lastRenderedLen < rawMarkdown.length) flushMarkdown(false);
     const totalSec = ((performance.now() - startedAt) / 1000).toFixed(1);
-    if (!rawReasoning.trim() && hopCount === 0 && reasoning.el.parentNode) {
+    if (!rawReasoning.trim() && hopCount === 0 && subagentCount === 0 && reasoning.el.parentNode) {
       reasoning.el.remove();
     } else if (reasoning.el.classList.contains('thinking')) {
       reasoning.setComplete(null, hopCount, totalSec);
@@ -1824,7 +2084,7 @@ function makeApprovalCard(ap, container) {
     activeAbort = new AbortController();
     setStreamingUi(true);
     try {
-      const r = await fetch(`${API}/api/approvals/${ap.id}/decide-stream`, {
+      const r = await apiFetch(`/api/approvals/${encodeURIComponent(ap.id)}/decide-stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ approve }),
@@ -1843,7 +2103,7 @@ function makeApprovalCard(ap, container) {
     } finally {
       activeAbort = null;
       setStreamingUi(false);
-      pollStatus();
+      pollStatus(true);
     }
   };
   ok.onclick = () => decide(true, false);
@@ -1958,7 +2218,8 @@ async function send() {
 
 async function loadMemory() {
   try {
-    const r = await fetch(`${API}/api/memory`);
+    const r = await apiFetch('/api/memory');
+    if (!r.ok) return;
     const m = await r.json();
     $('#mem-soul').value = m.soul || '';
     $('#mem-user').value = m.user || '';
@@ -1978,7 +2239,7 @@ async function saveMemory() {
   const msg = $('#mem-msg');
   msg.textContent = 'Saving…';
   try {
-    const r = await fetch(`${API}/api/memory`, {
+    const r = await apiFetch('/api/memory', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1997,7 +2258,8 @@ async function saveMemory() {
 
 async function loadGateways() {
   try {
-    const r = await fetch(`${API}/api/gateways`);
+    const r = await apiFetch('/api/gateways');
+    if (!r.ok) return;
     const g = await r.json();
     let active = 0;
 
@@ -2062,7 +2324,7 @@ async function saveTelegram(enable) {
   const msg = $('#tg-msg');
   msg.textContent = enable ? 'Validating token…' : 'Disconnecting…';
   try {
-    const r = await fetch(`${API}/api/gateways/telegram`, {
+    const r = await apiFetch('/api/gateways/telegram', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2074,9 +2336,13 @@ async function saveTelegram(enable) {
     });
     const d = await r.json().catch(() => ({ ok: false }));
     $('#tg-token').value = '';
-    msg.textContent = d.running
-      ? (d.bot_username ? `Connected as @${d.bot_username}` : 'Connected!')
-      : (!enable ? 'Disconnected' : `⚠ ${d.error || 'Connection failed'}`);
+    if (!r.ok) {
+      msg.textContent = `⚠ ${d.error || `HTTP ${r.status}`}`;
+    } else {
+      msg.textContent = d.running
+        ? (d.bot_username ? `Connected as @${d.bot_username}` : 'Connected!')
+        : (!enable ? 'Disconnected' : `⚠ ${d.error || 'Connection failed'}`);
+    }
   } catch (err) {
     msg.textContent = `⚠ ${err.message}`;
   }
@@ -2087,7 +2353,7 @@ async function saveDiscord(enable) {
   const msg = $('#dc-msg');
   msg.textContent = 'Saving…';
   try {
-    const r = await fetch(`${API}/api/gateways/discord`, {
+    const r = await apiFetch('/api/gateways/discord', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2097,9 +2363,13 @@ async function saveDiscord(enable) {
         enable,
       }),
     });
-    const d = await r.json();
+    const d = await r.json().catch(() => ({}));
     $('#dc-token').value = '';
-    msg.textContent = d.running ? 'Connected!' : (enable ? 'Saved' : 'Disconnected');
+    if (!r.ok) {
+      msg.textContent = `⚠ ${d.error || `HTTP ${r.status}`}`;
+    } else {
+      msg.textContent = d.running ? 'Connected!' : (enable ? 'Saved' : 'Disconnected');
+    }
   } catch (err) {
     msg.textContent = `⚠ ${err.message}`;
   }
@@ -2109,19 +2379,28 @@ async function saveDiscord(enable) {
 async function saveSms() {
   const msg = $('#sms-msg');
   msg.textContent = 'Saving…';
-  await fetch(`${API}/api/gateways/sms`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      account_sid: $('#sms-sid').value,
-      auth_token: $('#sms-token').value,
-      from_number: $('#sms-from').value,
-      allowed_from: $('#sms-allowed').value,
-    }),
-  });
-  $('#sms-token').value = '';
-  msg.textContent = 'Saved in encrypted vault!';
-  loadGateways();
+  try {
+    const r = await apiFetch('/api/gateways/sms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        account_sid: $('#sms-sid').value,
+        auth_token: $('#sms-token').value,
+        from_number: $('#sms-from').value,
+        allowed_from: $('#sms-allowed').value,
+      }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) {
+      msg.textContent = `⚠ ${d.error || `Save failed (HTTP ${r.status})`}`;
+      return;
+    }
+    $('#sms-token').value = '';
+    msg.textContent = 'Saved in encrypted vault!';
+    loadGateways();
+  } catch (err) {
+    msg.textContent = `⚠ ${err.message}`;
+  }
 }
 
 /* ── Approvals, RSI, Audit, Vault & Settings ────────────────────────────── */
@@ -2129,28 +2408,37 @@ async function saveSms() {
 async function loadApprovals() {
   const el = $('#approvals-list');
   el.innerHTML = '';
-  const r = await fetch(`${API}/api/approvals`);
-  const list = await r.json();
-  if (!list.length) {
-    el.innerHTML = '<div class="panel-card muted">No pending approvals. Verified shadow diffs auto-apply with backup snapshots.</div>';
-    return;
+  try {
+    const r = await apiFetch('/api/approvals');
+    if (!r.ok) {
+      el.innerHTML = `<div class="panel-card muted">Could not load approvals (HTTP ${escHtml(r.status)}).</div>`;
+      return;
+    }
+    const list = await r.json().catch(() => []);
+    if (!Array.isArray(list) || !list.length) {
+      el.innerHTML = '<div class="panel-card muted">No pending approvals. Verified shadow diffs auto-apply with backup snapshots.</div>';
+      return;
+    }
+    for (const ap of list) makeApprovalCard(ap, el);
+  } catch (err) {
+    el.innerHTML = `<div class="panel-card muted">Could not load approvals: ${escHtml(err.message)}</div>`;
   }
-  for (const ap of list) makeApprovalCard(ap, el);
 }
 
 async function loadRsi() {
   try {
-    const r = await fetch(`${API}/api/rsi`);
+    const r = await apiFetch('/api/rsi');
+    if (!r.ok) return;
     const sc = await r.json();
     const topTools = (sc.top_tir_tools || []).map(([t, n]) => `${t} (${n})`).join(' · ') || 'none yet';
     $('#rsi-body').innerHTML = `
       <div class="stat-grid">
-        <div class="stat-card"><div class="k">Total Turns</div><div class="v">${sc.total_turns || 0}</div><div class="s">👍 ${sc.feedback_good || 0} · 👎 ${sc.feedback_bad || 0}</div></div>
-        <div class="stat-card"><div class="k">TIR Efficiency</div><div class="v">${Number(sc.tir_efficiency_pct || 0).toFixed(1)}%</div><div class="s">${sc.total_tir_hops || 0} TIR hops (${sc.tir_ok_hops || 0} ok)</div></div>
-        <div class="stat-card"><div class="k">KV Cache Hit</div><div class="v">${Number(sc.kv_cache_hit_pct || 0).toFixed(1)}%</div><div class="s">${sc.total_kv_folds || 0} folds · ${sc.total_kv_rollbacks || 0} rollbacks</div></div>
-        <div class="stat-card"><div class="k">Median Decode</div><div class="v">${Number(sc.median_decode_tok_s || 0).toFixed(0)} tok/s</div><div class="s">Verified diffs: ${sc.verified_diffs_applied || 0}</div></div>
-        <div class="stat-card"><div class="k">Client Tools / Turn</div><div class="v">${Number(sc.mean_client_tools_per_turn || 0).toFixed(2)}</div><div class="s">Pre-TIR 9.9 · p90 ${sc.p90_client_tools_per_turn || 0}</div></div>
-        <div class="stat-card"><div class="k">Anomalies Tagged</div><div class="v">${sc.anomalous_turns || 0}</div><div class="s">Prioritized for RSI export</div></div>
+        <div class="stat-card"><div class="k">Total Turns</div><div class="v">${Number(sc.total_turns || 0)}</div><div class="s">👍 ${Number(sc.feedback_good || 0)} · 👎 ${Number(sc.feedback_bad || 0)}</div></div>
+        <div class="stat-card"><div class="k">TIR Efficiency</div><div class="v">${Number(sc.tir_efficiency_pct || 0).toFixed(1)}%</div><div class="s">${Number(sc.total_tir_hops || 0)} TIR hops (${Number(sc.tir_ok_hops || 0)} ok)</div></div>
+        <div class="stat-card"><div class="k">KV Cache Hit</div><div class="v">${Number(sc.kv_cache_hit_pct || 0).toFixed(1)}%</div><div class="s">${Number(sc.total_kv_folds || 0)} folds · ${Number(sc.total_kv_rollbacks || 0)} rollbacks</div></div>
+        <div class="stat-card"><div class="k">Median Decode</div><div class="v">${Number(sc.median_decode_tok_s || 0).toFixed(0)} tok/s</div><div class="s">Verified diffs: ${Number(sc.verified_diffs_applied || 0)}</div></div>
+        <div class="stat-card"><div class="k">Client Tools / Turn</div><div class="v">${Number(sc.mean_client_tools_per_turn || 0).toFixed(2)}</div><div class="s">Pre-TIR 9.9 · p90 ${Number(sc.p90_client_tools_per_turn || 0)}</div></div>
+        <div class="stat-card"><div class="k">Anomalies Tagged</div><div class="v">${Number(sc.anomalous_turns || 0)}</div><div class="s">Prioritized for RSI export</div></div>
       </div>
       <div class="panel-card">
         <div class="card-sub">Top In-GPU TIR Tools</div>
@@ -2172,9 +2460,12 @@ async function exportRsi() {
   out.innerHTML = '<div class="card-sub">Exporting zero-PII traces…</div>';
   try {
     const r = await apiFetch('/api/rsi/export', { method: 'POST' });
-    const d = await r.json();
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) {
+      throw new Error(d.locked_reason || d.error || `HTTP ${r.status}`);
+    }
     out.innerHTML = `
-      <div class="card-head"><h3>Exported ${d.exported_traces || 0} Traces</h3><span class="state-pill live">Dry-Run Ready</span></div>
+      <div class="card-head"><h3>Exported ${Number(d.exported_traces || 0)} Traces</h3><span class="state-pill live">Dry-Run Ready</span></div>
       <div class="card-sub">Dataset: <code>${escHtml(d.dataset_path || '')}</code></div>
       <div class="code-wrap"><div class="code-head"><span>Trainer Command</span><button class="copy-btn" data-copy="rsi_cmd_code">Copy</button></div><pre><code id="rsi_cmd_code">${escHtml(d.dry_run_command || '')}</code></pre></div>
     `;
@@ -2186,26 +2477,39 @@ async function exportRsi() {
 async function loadAudit() {
   const el = $('#audit-list');
   el.innerHTML = '';
-  const r = await fetch(`${API}/api/audit`);
-  const rows = await r.json();
-  if (!rows.length) {
-    el.innerHTML = '<div class="panel-card muted">No audit records yet.</div>';
-    return;
-  }
-  for (const row of rows) {
-    const div = document.createElement('div');
-    div.className = 'audit-row';
-    div.innerHTML = `<div class="audit-head"><span>[${escHtml(row.decision)}] ${escHtml(row.kind)} (${row.ok ? 'ok' : 'err'})</span><span class="muted">${escHtml(row.ts)}</span></div><div class="muted"></div>`;
-    div.querySelectorAll('.muted')[1].textContent = row.summary;
-    el.appendChild(div);
+  try {
+    const r = await apiFetch('/api/audit');
+    if (!r.ok) {
+      el.innerHTML = `<div class="panel-card muted">Could not load audit log (HTTP ${escHtml(r.status)}).</div>`;
+      return;
+    }
+    const rows = await r.json().catch(() => []);
+    if (!Array.isArray(rows) || !rows.length) {
+      el.innerHTML = '<div class="panel-card muted">No audit records yet.</div>';
+      return;
+    }
+    for (const row of rows) {
+      const div = document.createElement('div');
+      div.className = 'audit-row';
+      div.innerHTML = `<div class="audit-head"><span>[${escHtml(row.decision)}] ${escHtml(row.kind)} (${row.ok ? 'ok' : 'err'})</span><span class="muted">${escHtml(row.ts)}</span></div><div class="muted"></div>`;
+      div.querySelectorAll('.muted')[1].textContent = row.summary;
+      el.appendChild(div);
+    }
+  } catch (err) {
+    el.innerHTML = `<div class="panel-card muted">Could not load audit log: ${escHtml(err.message)}</div>`;
   }
 }
 
 async function loadPluginsAndVault() {
   try {
+    const [pRes, sRes] = await Promise.all([
+      apiFetch('/api/plugins'),
+      apiFetch('/api/secrets'),
+    ]);
+    if (!pRes.ok || !sRes.ok) return;
     const [pr, sr] = await Promise.all([
-      fetch(`${API}/api/plugins`).then((r) => r.json()),
-      fetch(`${API}/api/secrets`).then((r) => r.json()),
+      pRes.json().catch(() => ({})),
+      sRes.json().catch(() => ({})),
     ]);
     const sl = $('#secrets-list');
     sl.innerHTML = '';
@@ -2222,11 +2526,22 @@ async function loadPluginsAndVault() {
         del.className = 'btn-ghost';
         del.textContent = 'Revoke';
         del.onclick = async () => {
-          const rest = h.replace(/^secret:\/\//, '');
-          const [scope, name] = rest.split('/');
-          await fetch(`${API}/api/secrets/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`, { method: 'DELETE' });
-          loadPluginsAndVault();
-          loadGateways();
+          del.disabled = true;
+          try {
+            const rest = h.replace(/^secret:\/\//, '');
+            const [scope, name] = rest.split('/');
+            const r = await apiFetch(`/api/secrets/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`, { method: 'DELETE' });
+            if (!r.ok) {
+              const d = await r.json().catch(() => ({}));
+              throw new Error(d.error || `HTTP ${r.status}`);
+            }
+            showToast(`Revoked ${h}.`, 'ok');
+            loadPluginsAndVault();
+            loadGateways();
+          } catch (err) {
+            del.disabled = false;
+            showToast(`Failed to revoke secret: ${err.message}`, 'err');
+          }
         };
         row.appendChild(span);
         row.appendChild(del);
@@ -2261,7 +2576,7 @@ async function saveSecretHandle() {
   const msg = $('#sec-msg');
   msg.textContent = 'Sealing…';
   try {
-    const r = await fetch(`${API}/api/secrets`, {
+    const r = await apiFetch('/api/secrets', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2271,13 +2586,13 @@ async function saveSecretHandle() {
       }),
     });
     const d = await r.json().catch(() => ({ ok: false }));
-    if (d.ok) {
+    if (r.ok && d.ok) {
       $('#sec-value').value = '';
       msg.textContent = `Sealed ${d.handle}`;
       loadPluginsAndVault();
       loadGateways();
     } else {
-      msg.textContent = `⚠ ${d.error || 'Failed'}`;
+      msg.textContent = `⚠ ${d.error || `Failed (HTTP ${r.status})`}`;
     }
   } catch (err) {
     msg.textContent = `⚠ ${err.message}`;
@@ -2286,7 +2601,8 @@ async function saveSecretHandle() {
 
 async function loadSettings() {
   try {
-    const r = await fetch(`${API}/api/settings`);
+    const r = await apiFetch('/api/settings');
+    if (!r.ok) return;
     const d = await r.json();
     const cfg = d.config || {};
     const pol = cfg.policy || {};
@@ -2317,7 +2633,7 @@ async function saveModelSettings() {
   const msg = $('#set-model-msg');
   msg.textContent = 'Saving…';
   try {
-    const r = await fetch(`${API}/api/settings`, {
+    const r = await apiFetch('/api/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2329,8 +2645,12 @@ async function saveModelSettings() {
         system_prompt: $('#set-system-prompt').value,
       }),
     });
-    const d = await r.json();
-    await loadModels();
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      msg.textContent = `⚠ ${d.error || `Save failed (HTTP ${r.status})`}`;
+      return;
+    }
+    await loadModels(true);
     msg.textContent = d.restart_needed
       ? 'Saved (restart modesty service to apply endpoint/TIR changes)'
       : 'Saved & applied live!';
@@ -2344,7 +2664,7 @@ async function savePolicySettings() {
   msg.textContent = 'Saving…';
   const splitLines = (s) => s.split('\n').map((x) => x.trim()).filter(Boolean);
   try {
-    const r = await fetch(`${API}/api/settings`, {
+    const r = await apiFetch('/api/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2358,7 +2678,11 @@ async function savePolicySettings() {
         deny_command_patterns: splitLines($('#set-deny-patterns').value),
       }),
     });
-    const d = await r.json();
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      msg.textContent = `⚠ ${d.error || `Save failed (HTTP ${r.status})`}`;
+      return;
+    }
     autoApproveEnabled = Boolean(d.auto_approve);
     renderAutoExecBtn();
     msg.textContent = 'Safety policy applied live & saved!';
@@ -2405,13 +2729,15 @@ async function init() {
     createNewChat,
     getSessions: () => cachedSessions,
     refreshSessions,
-    pollStatus,
+    pollStatus: () => pollStatus(true),
     loadRsi,
     loadAudit,
     openSplitCanvas,
     closeSplitCanvas,
     toggleSplitCanvas,
     setSplitTab,
+    getSplitState,
+    updateTerminalOutput,
     isSplitOpen: () => splitState.open,
     addMessage,
     scrollChat,
@@ -2424,17 +2750,12 @@ async function init() {
   window.StudioModules?.ScopeFrame?.init?.(studioHost);
   window.StudioModules?.GhostRace?.init?.(studioHost);
   window.StudioModules?.MelangeRibbon?.init?.(studioHost);
-  window.StudioModules?.PulseRail?.init?.(studioHost);
   window.StudioModules?.MorningDesk?.init?.(studioHost);
   window.StudioModules?.Omnibox?.init?.(studioHost);
+  window.StudioModules?.HarnessErgonomics?.init?.(studioHost);
 
   $$('.nav-item').forEach((b) => { b.onclick = () => switchView(b.dataset.view); });
-  $$('.starter').forEach((b) => {
-    b.onclick = () => {
-      $('#msg').value = b.dataset.prompt;
-      send();
-    };
-  });
+  $$('.subnav-tab').forEach((b) => { b.onclick = () => switchView(b.dataset.subview); });
 
   $('#new-session').onclick = createNewChat;
   $('#top-new-chat').onclick = createNewChat;
@@ -2505,7 +2826,7 @@ async function init() {
     btn.onclick = () => selectModelOrThinking(null, btn.dataset.think);
   });
 
-  // Theme selection (dots + settings cards — Fireside default, all themes supported)
+  // Theme selection (dots + settings cards — Fireside default, GlassOS & all themes supported)
   const savedTheme = localStorage.getItem('modesty_theme') || 'fireside';
   applyTheme(savedTheme);
   $$('[data-pick-theme]').forEach((el) => {
@@ -2515,6 +2836,45 @@ async function init() {
       localStorage.setItem('modesty_theme', t);
     };
   });
+
+  // Electron GlassOS Desktop Window Translucency toggle
+  const glassCheckbox = $('#set-glass-window');
+  const glassRelaunchBtn = $('#relaunch-glass-btn');
+  const glassRow = $('#glass-window-row');
+  if (window.modestyDesktop?.getConfig) {
+    window.modestyDesktop.getConfig().then((cfg) => {
+      if (cfg?.glassWindow) document.body.classList.add('glass-window');
+      if (glassCheckbox) glassCheckbox.checked = Boolean(cfg?.glassWindowSaved ?? cfg?.glassWindow);
+      if (glassRelaunchBtn) {
+        glassRelaunchBtn.classList.toggle('hidden', Boolean(cfg?.glassWindowSaved) === Boolean(cfg?.glassWindow));
+      }
+    }).catch(() => {});
+    if (glassCheckbox) {
+      glassCheckbox.onchange = async () => {
+        try {
+          const res = await window.modestyDesktop.setGlassWindow(glassCheckbox.checked);
+          if (glassCheckbox.checked && document.documentElement.dataset.theme !== 'glassos') {
+            applyTheme('glassos');
+            localStorage.setItem('modesty_theme', 'glassos');
+          }
+          if (glassRelaunchBtn) glassRelaunchBtn.classList.toggle('hidden', !res?.needsRelaunch);
+          showToast(
+            res?.needsRelaunch
+              ? 'Saved — click "Relaunch Window" to apply desktop translucency.'
+              : 'Desktop translucency preference updated.',
+            'info'
+          );
+        } catch (err) {
+          showToast(`Could not save window preference: ${err.message}`, 'warn');
+        }
+      };
+    }
+    if (glassRelaunchBtn) {
+      glassRelaunchBtn.onclick = () => window.modestyDesktop?.relaunch?.();
+    }
+  } else if (glassRow) {
+    glassRow.classList.add('hidden');
+  }
 
   // Reading preferences
   const savedFont = localStorage.getItem('modesty_font_size') || '15px';
@@ -2536,6 +2896,34 @@ async function init() {
     localStorage.setItem('modesty_col_width', $('#set-col-width').value);
     applyReadingPrefs($('#set-font-size').value, $('#set-col-width').value, $('#set-live-tir').checked, $('#set-default-trace').checked);
   };
+
+  // Workspace Chrome preferences (minimal resting canvas by default; toggleable in Settings)
+  const CHROME_PREF_KEYS = [
+    ['chrome-theme-dots', 'chromeThemeDots'],
+    ['chrome-topbar-tools', 'chromeTopbarTools'],
+    ['chrome-topbar-status', 'chromeTopbarStatus'],
+    ['chrome-composer-extra', 'chromeComposerExtra'],
+  ];
+  let savedChrome = {};
+  try { savedChrome = JSON.parse(localStorage.getItem('modesty_chrome_prefs') || '{}') || {}; } catch {}
+  const applyChromePrefs = () => {
+    CHROME_PREF_KEYS.forEach(([id, dataKey]) => {
+      const on = Boolean(savedChrome[id]);
+      document.body.dataset[dataKey] = on ? '1' : '0';
+      const el = document.getElementById(id);
+      if (el) el.checked = on;
+    });
+  };
+  applyChromePrefs();
+  CHROME_PREF_KEYS.forEach(([id]) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.onchange = () => {
+      savedChrome[id] = el.checked;
+      localStorage.setItem('modesty_chrome_prefs', JSON.stringify(savedChrome));
+      applyChromePrefs();
+    };
+  });
   $('#set-live-tir').onchange = () => {
     localStorage.setItem('modesty_live_tir', $('#set-live-tir').checked ? '1' : '0');
     liveTirEnabled = $('#set-live-tir').checked;
@@ -2578,9 +2966,14 @@ async function init() {
   $('#dc-stop').onclick = () => saveDiscord(false);
   $('#sms-save').onclick = saveSms;
 
-  await Promise.all([pollStatus(), loadModels(), refreshSessions(), loadGateways(), loadRsi()]);
-  setInterval(pollStatus, 3000);
-  setInterval(loadModels, 15000);
+  await Promise.all([pollStatus(true), loadModels(true), refreshSessions(), loadGateways(), loadRsi()]);
+  setInterval(() => pollStatus(false), 3000);
+  setInterval(() => loadModels(false), 15000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      pollStatus(true);
+    }
+  });
 }
 
 init();

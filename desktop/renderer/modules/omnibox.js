@@ -95,15 +95,6 @@
         },
         {
           group: 'Actions',
-          icon: '●',
-          title: 'Toggle Sentinel Rail',
-          sub: 'Expand or collapse the ambient Code / Ledger / Fleet Pulse Rail',
-          shortcut: 'Ctrl+E',
-          search: 'toggle sentinel rail pulse cases immune system',
-          run: () => window.StudioModules.PulseRail?.toggle(),
-        },
-        {
-          group: 'Actions',
           icon: '▥',
           title: 'Toggle Split Inspector',
           sub: 'Open or close the 50/50 Split-Canvas (Diff, Preview, Steps, Provenance)',

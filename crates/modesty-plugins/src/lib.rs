@@ -1,16 +1,24 @@
 //! MCP client support (stdio + Streamable HTTP) and plugin registry
 //! with scoped `secret://` injection.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::sync::Mutex as AsyncMutex;
 
 use modesty_secrets::SecretVault;
+
+const MCP_STDIO_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const MCP_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const MCP_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+const MAX_MCP_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Manifest types
@@ -84,12 +92,53 @@ impl PluginToolDef {
 // Stdio client
 // ---------------------------------------------------------------------------
 
+async fn read_line_bounded<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> Result<usize> {
+    out.clear();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(out.len());
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if out.len() + take > max_bytes {
+                return Err(anyhow!(
+                    "MCP stdio response exceeded {} byte limit",
+                    max_bytes
+                ));
+            }
+            out.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return Ok(out.len());
+        }
+        let avail_len = available.len();
+        if out.len() + avail_len > max_bytes {
+            return Err(anyhow!(
+                "MCP stdio response exceeded {} byte limit",
+                max_bytes
+            ));
+        }
+        out.extend_from_slice(available);
+        reader.consume(avail_len);
+    }
+}
+
 pub struct McpStdioClient {
     plugin_name: String,
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
+}
+
+impl Drop for McpStdioClient {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+    }
 }
 
 impl McpStdioClient {
@@ -104,7 +153,8 @@ impl McpStdioClient {
         }
         cmd.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
 
         let mut child = cmd
             .spawn()
@@ -133,40 +183,69 @@ impl McpStdioClient {
         });
         let mut line = serde_json::to_string(&request)?;
         line.push('\n');
-        self.stdin.write_all(line.as_bytes()).await?;
-        self.stdin.flush().await?;
 
-        let mut buf = String::with_capacity(256);
-        loop {
-            buf.clear();
-            let n = self.stdout.read_line(&mut buf).await?;
-            if n == 0 {
-                return Err(anyhow!("plugin '{}' stdout closed", self.plugin_name));
-            }
-            let trimmed = buf.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let msg: Value = match serde_json::from_str(trimmed) {
-                Ok(v) => v,
-                Err(_) => continue, // ignore non-JSON noise
-            };
-            if msg.get("id").and_then(|v| v.as_u64()) == Some(id) {
-                if let Some(err) = msg.get("error") {
-                    return Err(anyhow!("RPC error from '{}': {}", self.plugin_name, err));
+        let plugin_name = self.plugin_name.clone();
+        let stdin = &mut self.stdin;
+        let stdout = &mut self.stdout;
+
+        tokio::time::timeout(MCP_STDIO_RPC_TIMEOUT, async move {
+            stdin.write_all(line.as_bytes()).await?;
+            stdin.flush().await?;
+
+            let mut raw = Vec::with_capacity(256);
+            loop {
+                let n = read_line_bounded(stdout, &mut raw, MAX_MCP_MESSAGE_BYTES).await?;
+                if n == 0 {
+                    return Err(anyhow!("plugin '{}' stdout closed", plugin_name));
                 }
-                return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+                let text = String::from_utf8_lossy(&raw);
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let msg: Value = match serde_json::from_str(trimmed) {
+                    Ok(v) => v,
+                    Err(_) => continue, // ignore non-JSON noise
+                };
+                if msg.get("id").and_then(|v| v.as_u64()) == Some(id) {
+                    if let Some(err) = msg.get("error") {
+                        return Err(anyhow!("RPC error from '{}': {}", plugin_name, err));
+                    }
+                    return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+                }
+                // else: notification/unrelated message, keep reading
             }
-            // else: notification/unrelated message, keep reading
-        }
+        })
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "RPC '{}' to plugin '{}' timed out after {}s",
+                method,
+                self.plugin_name,
+                MCP_STDIO_RPC_TIMEOUT.as_secs()
+            )
+        })?
     }
 
     async fn notify(&mut self, method: &str) -> Result<()> {
         let msg = json!({ "jsonrpc": "2.0", "method": method });
         let mut line = serde_json::to_string(&msg)?;
         line.push('\n');
-        self.stdin.write_all(line.as_bytes()).await?;
-        self.stdin.flush().await?;
+        let stdin = &mut self.stdin;
+        tokio::time::timeout(MCP_STDIO_RPC_TIMEOUT, async move {
+            stdin.write_all(line.as_bytes()).await?;
+            stdin.flush().await?;
+            Ok::<(), anyhow::Error>(())
+        })
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "notify '{}' to plugin '{}' timed out after {}s",
+                method,
+                self.plugin_name,
+                MCP_STDIO_RPC_TIMEOUT.as_secs()
+            )
+        })??;
         Ok(())
     }
 
@@ -228,11 +307,16 @@ pub struct McpHttpClient {
 
 impl McpHttpClient {
     pub fn new(plugin: String, url: String, headers: BTreeMap<String, String>) -> Self {
+        let client = reqwest::Client::builder()
+            .connect_timeout(MCP_HTTP_CONNECT_TIMEOUT)
+            .timeout(MCP_HTTP_REQUEST_TIMEOUT)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             plugin,
             url,
             headers,
-            client: reqwest::Client::new(),
+            client,
             session_id: None,
             next_id: 0,
         }
@@ -257,7 +341,9 @@ impl McpHttpClient {
             req = req.header("Mcp-Session-Id", sid);
         }
 
-        let resp = req.send().await
+        let mut resp = req
+            .send()
+            .await
             .with_context(|| format!("HTTP request to plugin '{}' failed", self.plugin))?;
 
         if let Some(sid) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
@@ -271,7 +357,33 @@ impl McpHttpClient {
             .unwrap_or("")
             .to_string();
 
-        let text = resp.text().await?;
+        if let Some(cl) = resp.content_length() {
+            if cl > MAX_MCP_MESSAGE_BYTES as u64 {
+                return Err(anyhow!(
+                    "HTTP response from plugin '{}' exceeded {} byte limit (Content-Length={})",
+                    self.plugin,
+                    MAX_MCP_MESSAGE_BYTES,
+                    cl
+                ));
+            }
+        }
+
+        let mut raw_body: Vec<u8> = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .with_context(|| format!("reading HTTP response from plugin '{}'", self.plugin))?
+        {
+            if raw_body.len().saturating_add(chunk.len()) > MAX_MCP_MESSAGE_BYTES {
+                return Err(anyhow!(
+                    "HTTP response from plugin '{}' exceeded {} byte limit",
+                    self.plugin,
+                    MAX_MCP_MESSAGE_BYTES
+                ));
+            }
+            raw_body.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8_lossy(&raw_body);
 
         let msg: Value = if content_type.contains("text/event-stream") {
             // Parse SSE: take the last `data:` payload
@@ -379,7 +491,7 @@ impl McpClient {
 
 pub struct PluginRegistry {
     manifests: Vec<PluginManifest>,
-    clients: HashMap<String, McpClient>,
+    clients: HashMap<String, Arc<AsyncMutex<McpClient>>>,
     tools: Vec<PluginToolDef>,
 }
 
@@ -468,7 +580,7 @@ impl PluginRegistry {
                         let count = tools.len();
                         self.tools.retain(|t| t.plugin != name);
                         self.tools.extend(tools);
-                        self.clients.insert(name.clone(), client);
+                        self.clients.insert(name.clone(), Arc::new(AsyncMutex::new(client)));
                         results.push((name, Ok(count)));
                     }
                     Err(err) => results.push((name, Err(err))),
@@ -514,29 +626,88 @@ impl PluginRegistry {
         self.manifests.clone()
     }
 
-    pub async fn call_qualified(&mut self, qualified_name: &str, arguments: Value) -> Result<String> {
-        // Find plugin by prefix match: mcp__<plugin>__<tool>
-        let prefix = "mcp__";
-        if !qualified_name.starts_with(prefix) {
-            return Err(anyhow!("invalid qualified name '{}'", qualified_name));
+    /// Return the per-plugin client lock so callers can drop any outer registry lock
+    /// before awaiting network or stdio RPC I/O.
+    pub fn get_client(&self, plugin: &str) -> Option<Arc<AsyncMutex<McpClient>>> {
+        self.clients.get(plugin).cloned()
+    }
+
+    /// Resolve a qualified tool name (`mcp__<plugin>__<tool>`) into `(plugin, tool)`.
+    /// Checks registered tool specs first, then matches plugin names sorted by descending
+    /// length so prefix-overlapping names (e.g. `fs` vs `fs__local`) never misroute.
+    pub fn resolve_qualified(&self, qualified_name: &str) -> Result<(String, String)> {
+        if let Some(td) = self.tools.iter().find(|t| t.qualified_name == qualified_name) {
+            return Ok((td.plugin.clone(), td.name.clone()));
         }
-        let rest = &qualified_name[prefix.len()..];
-        let mut matched: Option<(String, String)> = None;
-        for manifest in &self.manifests {
-            let pat = format!("{}__", manifest.name);
+        let prefix = "mcp__";
+        let rest = qualified_name
+            .strip_prefix(prefix)
+            .ok_or_else(|| anyhow!("invalid qualified name '{}'", qualified_name))?;
+
+        let mut names_set: HashSet<&str> = HashSet::new();
+        for m in &self.manifests {
+            names_set.insert(m.name.as_str());
+        }
+        for k in self.clients.keys() {
+            names_set.insert(k.as_str());
+        }
+        let mut names: Vec<&str> = names_set.into_iter().collect();
+        names.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+
+        for name in names {
+            let pat = format!("{}__", name);
             if let Some(tool) = rest.strip_prefix(&pat) {
-                matched = Some((manifest.name.clone(), tool.to_string()));
-                break;
+                if !tool.is_empty() {
+                    return Ok((name.to_string(), tool.to_string()));
+                }
             }
         }
-        let (plugin, tool) = matched.ok_or_else(|| anyhow!("no plugin found for '{}'", qualified_name))?;
+        Err(anyhow!("no plugin found for '{}'", qualified_name))
+    }
+
+    /// Resolve a qualified tool name and return `(plugin, tool, client_arc)` so callers
+    /// can execute the RPC without holding any outer `PluginRegistry` lock.
+    pub fn resolve_qualified_client(
+        &self,
+        qualified_name: &str,
+    ) -> Result<(String, String, Arc<AsyncMutex<McpClient>>)> {
+        let (plugin, tool) = self.resolve_qualified(qualified_name)?;
+        let client = self
+            .get_client(&plugin)
+            .ok_or_else(|| anyhow!("plugin '{}' not started", plugin))?;
+        Ok((plugin, tool, client))
+    }
+
+    /// Invoke a tool on a detached per-plugin client handle without holding any registry lock.
+    pub async fn call_tool_detached(
+        client: Arc<AsyncMutex<McpClient>>,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<String> {
+        let mut guard = client.lock().await;
+        guard.call_tool(tool, arguments).await
+    }
+
+    pub async fn call_qualified(&mut self, qualified_name: &str, arguments: Value) -> Result<String> {
+        let (plugin, tool) = self.resolve_qualified(qualified_name)?;
         self.call_tool(&plugin, &tool, arguments).await
     }
 
     pub async fn call_tool(&mut self, plugin: &str, tool: &str, arguments: Value) -> Result<String> {
-        let client = self.clients.get_mut(plugin)
+        let client = self
+            .clients
+            .get(plugin)
+            .cloned()
             .ok_or_else(|| anyhow!("plugin '{}' not started", plugin))?;
-        client.call_tool(tool, arguments).await
+        Self::call_tool_detached(client, tool, arguments).await
+    }
+
+    pub async fn shutdown_all(&mut self) {
+        let clients: Vec<Arc<AsyncMutex<McpClient>>> = self.clients.drain().map(|(_, c)| c).collect();
+        for client in clients {
+            let mut guard = client.lock().await;
+            guard.shutdown().await;
+        }
     }
 
     pub fn openai_tool_specs(&self) -> Vec<Value> {
@@ -663,5 +834,58 @@ for line in sys.stdin:
         assert_eq!(out, "pong");
 
         client.shutdown().await;
+    }
+
+    #[test]
+    fn resolve_qualified_prefers_longest_matching_plugin_name() {
+        let mut reg = PluginRegistry::new();
+        // Register shorter prefix first to verify descending-length matching
+        reg.register_manifest(PluginManifest {
+            name: "fs".into(),
+            transport: PluginTransport::Stdio,
+            command: "true".into(),
+            args: vec![],
+            url: None,
+            headers: BTreeMap::new(),
+            env: BTreeMap::new(),
+            secret_scopes: vec![],
+            description: "short".into(),
+            enabled: true,
+        });
+        reg.register_manifest(PluginManifest {
+            name: "fs__local".into(),
+            transport: PluginTransport::Stdio,
+            command: "true".into(),
+            args: vec![],
+            url: None,
+            headers: BTreeMap::new(),
+            env: BTreeMap::new(),
+            secret_scopes: vec![],
+            description: "longer prefix".into(),
+            enabled: true,
+        });
+
+        let (p1, t1) = reg.resolve_qualified("mcp__fs__local__read").unwrap();
+        assert_eq!(p1, "fs__local");
+        assert_eq!(t1, "read");
+
+        let (p2, t2) = reg.resolve_qualified("mcp__fs__read").unwrap();
+        assert_eq!(p2, "fs");
+        assert_eq!(t2, "read");
+    }
+
+    #[tokio::test]
+    async fn read_line_bounded_rejects_oversized_messages() {
+        let oversized = vec![b'a'; 128];
+        let mut reader = BufReader::new(&oversized[..]);
+        let mut out = Vec::new();
+        let err = read_line_bounded(&mut reader, &mut out, 64).await.unwrap_err();
+        assert!(err.to_string().contains("exceeded"));
+
+        let small = b"{\"ok\":true}\n";
+        let mut reader2 = BufReader::new(&small[..]);
+        let n = read_line_bounded(&mut reader2, &mut out, 64).await.unwrap();
+        assert_eq!(n, small.len());
+        assert_eq!(&out[..], small);
     }
 }

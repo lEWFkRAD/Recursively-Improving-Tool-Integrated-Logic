@@ -3076,7 +3076,7 @@ diff -ruN -x __pycache__ -x '*.pyc' /home/user/model-tests/basalt-inkling-202611
 +    "secrets",
 +    "credentials",
 +    "private",
-+    "mac-mini-backup",
++    "project-backup",
 +    "backups",
 +})
 +
@@ -3084,8 +3084,8 @@ diff -ruN -x __pycache__ -x '*.pyc' /home/user/model-tests/basalt-inkling-202611
 +DENIED_REL_PREFIXES = (
 +    "client-ledger/clients",
 +    "client-ledger-portal/clients",
-+    "va-claims-catalog",
-+    "veterans-pipeline",
++    "docs-catalog",
++    "data-pipeline",
 +    ".claude/backups",
 +    ".hermes/backups",
 +    ".hermes/browser-profile",

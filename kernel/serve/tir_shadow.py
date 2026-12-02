@@ -416,9 +416,9 @@ class ShadowWorkspaceManager:
             if not target:
                 return "ERROR: runner='beancount' requires 'target' .beancount file"
             f_path, work_path = _shadow_target_path(target)
-            bearden_py = Path.home() / "client-ledger/.venv/bin/python"
-            if bearden_py.exists():
-                py_exe = str(bearden_py)
+            ledger_py = Path.home() / "client-ledger/.venv/bin/python"
+            if ledger_py.exists():
+                py_exe = str(ledger_py)
             check_code = (
                 "import sys; from beancount import loader; "
                 "entries, errs, _ = loader.load_file(sys.argv[1]); "

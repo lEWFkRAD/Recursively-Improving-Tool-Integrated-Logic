@@ -59,6 +59,7 @@ DRAFTER_QUEUE_JSON = MODESTY_DIR / "drafter_queue.json"
 MELANGE_DIR = MODESTY_DIR / "melange"
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+RSI_VENV_PY = REPO_ROOT / ".venv" / "bin" / "python"
 RSI_V8_SCRIPT = REPO_ROOT / "scripts" / "run_rsi_v8_tir_kernel.py"
 COEVOLUTION_SCRIPT = HOME / "modesty" / "scripts" / "coevolution_router.py"
 MELANGE_SRC_DIR = HOME / "melange" / "src"
@@ -72,6 +73,14 @@ LIVE_NGRAM_BNG = NGRAM_TOOLS_DIR / "inkling_code_tax_corpus.bng"
 TOKENIZER_DIR = HOME / "models" / "Inkling-2-Mini-Uncensored-hf"
 BASALT_VENV_PY = BASALT_ROOT / "venv" / "bin" / "python3"
 DEFAULT_TOKEN_FILE = BASALT_ROOT / ".tir_kernel_token"
+
+
+def select_ml_python() -> str:
+    """Prefer the RSI repo .venv python (has torch+transformers+tokenizers), falling back to Basalt venv then sys.executable."""
+    for cand in (RSI_VENV_PY, BASALT_VENV_PY):
+        if cand.exists() and os.access(cand, os.X_OK):
+            return str(cand)
+    return sys.executable
 
 DEFAULT_BASALT_URL = "http://127.0.0.1:8010"
 DEFAULT_MODESTY_URL = "http://127.0.0.1:8790"
@@ -134,6 +143,19 @@ def atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
+def _expand_blocked_path_variants(raw_root: str) -> list[str]:
+    s = raw_root.strip()
+    if not s:
+        return []
+    variants = {s.lower()}
+    expanded = os.path.expanduser(s)
+    variants.add(expanded.lower())
+    home_str = str(HOME).rstrip("/")
+    if expanded == home_str or expanded.startswith(home_str + "/"):
+        variants.add(("~" + expanded[len(home_str):]).lower())
+    return sorted(variants)
+
+
 def load_scope_policy(scopes_path: Path = SCOPES_TOML) -> dict[str, Any]:
     blocked_scopes = set(HARD_NO_EXPORT_SCOPES)
     encrypted_scopes = set(HARD_NO_EXPORT_SCOPES)
@@ -153,7 +175,7 @@ def load_scope_policy(scopes_path: Path = SCOPES_TOML) -> dict[str, Any]:
                         blocked_scopes.add(sname)
                         for root in cfg.get("allowed_roots", []) or []:
                             if isinstance(root, str) and root.strip():
-                                blocked_paths.append(root.strip().lower())
+                                blocked_paths.extend(_expand_blocked_path_variants(root))
                     if cfg.get("encrypt_melange_timeline") is True:
                         encrypted_scopes.add(sname)
         except Exception:
@@ -166,29 +188,63 @@ def load_scope_policy(scopes_path: Path = SCOPES_TOML) -> dict[str, Any]:
     }
 
 
+def _iter_obj_strings(obj: Any):
+    if isinstance(obj, str):
+        if obj:
+            yield obj
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            yield from _iter_obj_strings(v)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            yield from _iter_obj_strings(item)
+
+
 def row_violates_pii(row: dict[str, Any], policy: dict[str, Any]) -> bool:
+    if not isinstance(row, dict):
+        return False
     trace = row.get("trace") if isinstance(row.get("trace"), dict) else row
-    for candidate in (row.get("scope"), trace.get("scope"), (row.get("metadata") or {}).get("scope") if isinstance(row.get("metadata"), dict) else None):
+    meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    if row.get("no_rsi_export") is True or trace.get("no_rsi_export") is True or meta.get("no_rsi_export") is True:
+        return True
+    for candidate in (row.get("scope"), trace.get("scope"), meta.get("scope")):
         if isinstance(candidate, str) and candidate.strip().lower() in policy["blocked_scopes"]:
             return True
 
-    texts: list[str] = []
-    for key in ("prompt_preview", "response_preview", "prompt", "response", "chosen", "rejected"):
-        val = trace.get(key) or row.get(key)
-        if isinstance(val, str):
-            texts.append(val)
-    msgs = row.get("messages")
-    if isinstance(msgs, list):
-        for m in msgs[:20]:
-            if isinstance(m, dict) and isinstance(m.get("content"), str):
-                texts.append(m["content"][:1000])
-    hops = trace.get("tir_hops")
-    if isinstance(hops, list):
-        for h in hops:
-            if isinstance(h, dict) and isinstance(h.get("summary"), str):
-                texts.append(h["summary"])
+    def _scan_strings():
+        for key in (
+            "prompt_preview",
+            "response_preview",
+            "prompt",
+            "response",
+            "chosen",
+            "rejected",
+            "chosen_response",
+            "rejected_response",
+            "chosen_diff",
+            "rejected_diff",
+            "counterexample",
+        ):
+            for src in (trace, row):
+                val = src.get(key)
+                if isinstance(val, str) and val:
+                    yield val
+        for ev_key in ("messages", "chosen_events", "rejected_events", "tir_hops"):
+            for src in (row, trace):
+                items = src.get(ev_key)
+                if isinstance(items, list):
+                    for item in items:
+                        if isinstance(item, dict):
+                            if item.get("no_rsi_export") is True:
+                                yield "__no_rsi_export_sentinel__"
+                            sc = item.get("scope")
+                            if isinstance(sc, str) and sc.strip().lower() in policy["blocked_scopes"]:
+                                yield "__blocked_scope_sentinel__"
+                        yield from _iter_obj_strings(item)
 
-    for txt in texts:
+    for txt in _scan_strings():
+        if txt in ("__no_rsi_export_sentinel__", "__blocked_scope_sentinel__"):
+            return True
         low = txt.lower()
         for marker in policy["blocked_paths"]:
             if marker in low:
@@ -454,15 +510,19 @@ def export_modesty_trajectories(
     # Live run: invoke `modesty rsi export` into staging temp file, then strictly filter
     if modesty_bin:
         source_used = f"{modesty_bin} rsi export"
-        res = subprocess.run(
-            [modesty_bin, "rsi", "export", str(raw_export_path), "--limit", str(limit)],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-        if res.returncode != 0 or not raw_export_path.exists():
-            source_used = f"fallback (modesty rsi export rc={res.returncode})"
+        try:
+            res = subprocess.run(
+                [modesty_bin, "rsi", "export", str(raw_export_path), "--limit", str(limit)],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            if res.returncode != 0 or not raw_export_path.exists():
+                source_used = f"fallback (modesty rsi export rc={res.returncode})"
+        except subprocess.TimeoutExpired:
+            source_used = "fallback (modesty rsi export timed out after 120s)"
+            raw_export_path.unlink(missing_ok=True)
     else:
         source_used = "modesty binary not found"
 
@@ -505,18 +565,50 @@ def export_modesty_trajectories(
     }
 
 
-def _try_import_melange_exporter():
+def _try_import_melange_exporter() -> tuple[Any | None, Any | None]:
     if MELANGE_SRC_DIR.exists() and str(MELANGE_SRC_DIR) not in sys.path:
         sys.path.insert(0, str(MELANGE_SRC_DIR))
-    for mod_name in ("living_replay.gspo", "living_replay.export", "living_replay.store", "living_replay"):
-        try:
-            mod = __import__(mod_name, fromlist=["export_counterfactual_gspo"])
-            fn = getattr(mod, "export_counterfactual_gspo", None)
-            if callable(fn):
-                return fn
-        except Exception:
-            continue
-    return None
+    exporter_fn = None
+    store_cls = None
+    try:
+        from living_replay.basalt_parallel_runner import export_counterfactual_gspo
+        from living_replay.store import TimelineStore
+        if callable(export_counterfactual_gspo):
+            exporter_fn = export_counterfactual_gspo
+            store_cls = TimelineStore
+    except Exception:
+        pass
+    return exporter_fn, store_cls
+
+
+def _melange_rows_block_export(rows: list[Any], policy: dict[str, Any]) -> bool:
+    """Fail-closed inspection of Melange SQLite event rows for no_rsi_export, blocked scope, or PII paths."""
+    blocked_all = policy["blocked_scopes"] | policy["encrypted_scopes"]
+    for r in rows:
+        raw_payload = str(r["payload"] or "")
+        low = raw_payload.lower()
+        for marker in policy["blocked_paths"]:
+            if marker in low:
+                return True
+        if raw_payload:
+            try:
+                parsed = json.loads(raw_payload)
+            except Exception:
+                return True
+            if isinstance(parsed, dict):
+                if parsed.get("no_rsi_export") is True:
+                    return True
+                sc = str(parsed.get("scope") or "").strip().lower()
+                if sc and sc in blocked_all:
+                    return True
+                edit = parsed.get("edit")
+                if isinstance(edit, dict):
+                    if edit.get("no_rsi_export") is True:
+                        return True
+                    esc = str(edit.get("scope") or "").strip().lower()
+                    if esc and esc in blocked_all:
+                        return True
+    return False
 
 
 def collect_melange_counterfactual_gspo(
@@ -542,13 +634,28 @@ def collect_melange_counterfactual_gspo(
             "used_melange_api": False,
         }
 
-    exporter_fn = _try_import_melange_exporter()
+    exporter_fn, timeline_store_cls = _try_import_melange_exporter()
     used_api = False
 
-    candidates: list[Path] = sorted(melange_dir.glob("*.db")) + sorted(melange_dir.glob("*/timeline.sqlite"))
-    for db_path in candidates:
-        parent = db_path.parent
-        scope_hint = (parent.name if db_path.name == "timeline.sqlite" else db_path.stem).lower()
+    # Deduplicate Melange stores: directory stores (<name>.db/timeline.sqlite) and standalone *.db files
+    candidate_entries: list[tuple[Path, Path | None]] = []
+    seen_db_paths: set[Path] = set()
+    for p in sorted(melange_dir.glob("*/timeline.sqlite")):
+        if p.is_file():
+            rp = p.resolve()
+            if rp not in seen_db_paths:
+                seen_db_paths.add(rp)
+                candidate_entries.append((p, p.parent))
+    for p in sorted(melange_dir.glob("*.db")):
+        if p.is_file():
+            rp = p.resolve()
+            if rp not in seen_db_paths:
+                seen_db_paths.add(rp)
+                candidate_entries.append((p, None))
+
+    for db_path, store_dir in candidate_entries:
+        parent = store_dir if store_dir is not None else db_path.parent
+        scope_hint = (store_dir.name if store_dir is not None else db_path.stem).lower()
 
         # Hard skip encrypted timelines or blocked scopes before reading payloads
         if (parent / "key.json").exists():
@@ -558,68 +665,111 @@ def collect_melange_counterfactual_gspo(
             skipped_encrypted += 1
             continue
 
-        # Verify SQLite does not contain encrypted payloads
+        # Verify SQLite does not contain encrypted payloads or blocked main-branch metadata (fail closed)
         try:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3.0)
             conn.row_factory = sqlite3.Row
+        except sqlite3.Error:
+            continue
+
+        try:
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             if "events" in tables:
                 enc = conn.execute("SELECT 1 FROM events WHERE payload LIKE '%\"__enc__\"%' LIMIT 1").fetchone()
                 if enc is not None:
-                    conn.close()
                     skipped_encrypted += 1
                     continue
-        except sqlite3.Error:
-            continue
+                main_meta = conn.execute(
+                    "SELECT kind, payload FROM events WHERE branch = 'main' "
+                    "AND kind IN ('session_meta', 'context_note', 'fork') ORDER BY id ASC"
+                ).fetchall()
+                if _melange_rows_block_export(main_meta, policy):
+                    skipped_encrypted += 1
+                    continue
 
-        stores_scanned += 1
-        extracted: list[dict[str, Any]] = []
+            stores_scanned += 1
+            extracted: list[dict[str, Any]] = []
+            api_skipped_encrypted = False
 
-        # Prefer Melange's native `export_counterfactual_gspo` when installed
-        if exporter_fn is not None:
-            try:
-                sig = inspect.signature(exporter_fn)
-                target_arg = parent if db_path.name == "timeline.sqlite" else db_path
-                res = exporter_fn(target_arg) if len(sig.parameters) >= 1 else exporter_fn()
-                if isinstance(res, list):
-                    extracted = [x for x in res if isinstance(x, dict)]
-                    used_api = True
-            except Exception:
-                extracted = []
+            # Prefer Melange's native `export_counterfactual_gspo(store, out_jsonl, skip_encrypted=True)`
+            if exporter_fn is not None and timeline_store_cls is not None and store_dir is not None:
+                store = None
+                tmp_out_path = None
+                try:
+                    store = timeline_store_cls(store_dir, key_provider=None)
+                    with tempfile.NamedTemporaryFile(prefix="melange_gspo_", suffix=".jsonl", delete=False) as tf:
+                        tmp_out_path = Path(tf.name)
+                    summary = exporter_fn(store, tmp_out_path, skip_encrypted=True)
+                    if isinstance(summary, dict) and summary.get("skipped_encrypted"):
+                        api_skipped_encrypted = True
+                        skipped_encrypted += 1
+                    else:
+                        used_api = True
+                        if tmp_out_path.exists():
+                            with tmp_out_path.open("r", encoding="utf-8", errors="replace") as fh:
+                                for ln in fh:
+                                    ln = ln.strip()
+                                    if not ln:
+                                        continue
+                                    try:
+                                        obj = json.loads(ln)
+                                    except json.JSONDecodeError:
+                                        continue
+                                    if isinstance(obj, dict):
+                                        extracted.append(obj)
+                except Exception:
+                    extracted = []
+                finally:
+                    if store is not None:
+                        db_conn = getattr(store, "db", None)
+                        if db_conn is not None:
+                            try:
+                                db_conn.close()
+                            except Exception:
+                                pass
+                    if tmp_out_path is not None:
+                        tmp_out_path.unlink(missing_ok=True)
 
-        # Built-in read-only fallback parser for Melange fork branches
-        if not extracted and "events" in tables:
-            try:
-                branches = [
-                    r[0]
-                    for r in conn.execute("SELECT DISTINCT branch FROM events WHERE branch != 'main'").fetchall()
-                ]
-                for br in branches:
-                    br_rows = conn.execute(
-                        "SELECT id, parent_event, kind, payload FROM events WHERE branch = ? ORDER BY id ASC LIMIT 64",
-                        (br,),
-                    ).fetchall()
-                    if not br_rows:
-                        continue
-                    parent_ev = br_rows[0]["parent_event"]
-                    base_rows = []
-                    if parent_ev is not None:
-                        base_rows = conn.execute(
-                            "SELECT id, kind, payload FROM events WHERE branch = 'main' AND id >= ? ORDER BY id ASC LIMIT 32",
-                            (parent_ev,),
+            if api_skipped_encrypted:
+                continue
+
+            # Built-in read-only fallback parser for Melange fork branches (when native exporter is unavailable)
+            if not extracted and not used_api and "events" in tables:
+                try:
+                    branches = [
+                        r[0]
+                        for r in conn.execute("SELECT DISTINCT branch FROM events WHERE branch != 'main'").fetchall()
+                    ]
+                    for br in branches:
+                        br_rows = conn.execute(
+                            "SELECT id, parent_event, kind, payload FROM events WHERE branch = ? ORDER BY id ASC",
+                            (br,),
                         ).fetchall()
-                    pair_id = "melange_gspo_" + hashlib.sha256(f"{db_path.name}:{br}:{br_rows[0]['id']}".encode()).hexdigest()[:12]
-                    extracted.append({
-                        "id": pair_id,
-                        "source": "melange_counterfactual",
-                        "branch": br,
-                        "checkpoint_event": parent_ev,
-                        "chosen_events": [dict(r) for r in br_rows[:8]],
-                        "rejected_events": [dict(r) for r in base_rows[:8]],
-                    })
-            except sqlite3.Error:
-                pass
-        conn.close()
+                        if not br_rows:
+                            continue
+                        parent_ev = br_rows[0]["parent_event"]
+                        base_rows = []
+                        if parent_ev is not None:
+                            base_rows = conn.execute(
+                                "SELECT id, kind, payload FROM events WHERE branch = 'main' AND id >= ? ORDER BY id ASC",
+                                (parent_ev,),
+                            ).fetchall()
+                        if _melange_rows_block_export(br_rows, policy) or _melange_rows_block_export(base_rows, policy):
+                            skipped_pii += 1
+                            continue
+                        pair_id = "melange_gspo_" + hashlib.sha256(f"{db_path.name}:{br}:{br_rows[0]['id']}".encode()).hexdigest()[:12]
+                        extracted.append({
+                            "id": pair_id,
+                            "source": "melange_counterfactual",
+                            "branch": br,
+                            "checkpoint_event": parent_ev,
+                            "chosen_events": [dict(r) for r in br_rows],
+                            "rejected_events": [dict(r) for r in base_rows],
+                        })
+                except sqlite3.Error:
+                    pass
+        finally:
+            conn.close()
 
         for item in extracted:
             if row_violates_pii(item, policy):
@@ -717,7 +867,7 @@ def refresh_ngram_table(
             "drafter_recommends": drafter_recommends,
         }
 
-    py_bin = str(BASALT_VENV_PY) if BASALT_VENV_PY.exists() else sys.executable
+    py_bin = select_ml_python()
     cand_bng = NGRAM_TOOLS_DIR / f".candidate_sleep_{int(time.time())}.bng"
     try:
         build_cmd = [
@@ -829,6 +979,36 @@ def run_coevolution_triage(dataset_path: Path | None, dry_run: bool) -> dict[str
         return {"ok": False, "error": str(exc)}
 
 
+def _to_pct(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    if f <= 1.0:
+        f *= 100.0
+    return round(f, 2)
+
+
+def _compute_tir_pass_pct(tir_summary: Any) -> float | None:
+    if not isinstance(tir_summary, dict):
+        return None
+    total_correct = 0
+    total_n = 0
+    for split_key in ("gate", "blind"):
+        sp = tir_summary.get(split_key)
+        if isinstance(sp, dict) and isinstance(sp.get("correct"), (int, float)) and isinstance(sp.get("total"), (int, float)):
+            total_correct += int(sp["correct"])
+            total_n += int(sp["total"])
+    if total_n > 0:
+        return round(100.0 * total_correct / total_n, 2)
+    gate = tir_summary.get("gate")
+    if isinstance(gate, dict):
+        return _to_pct(gate.get("accuracy"))
+    return None
+
+
 def stage_winning_pack(
     train_report: dict[str, Any],
     report_path: Path,
@@ -851,10 +1031,38 @@ def stage_winning_pack(
                 h.update(chunk)
         pack_sha256 = h.hexdigest()
 
+    tir_summary = winner.get("tir_summary") if isinstance(winner.get("tir_summary"), dict) else {}
+    bfcl_summary = winner.get("bfcl_summary") if isinstance(winner.get("bfcl_summary"), dict) else {}
+    baseline_tir = train_report.get("baseline_tir") if isinstance(train_report.get("baseline_tir"), dict) else {}
+
+    bfcl_600 = _to_pct(winner.get("bfcl_600") if winner.get("bfcl_600") is not None else bfcl_summary.get("accuracy"))
+    tir_blind = tir_summary.get("blind") if isinstance(tir_summary.get("blind"), dict) else {}
+    blind192 = _to_pct(winner.get("blind192") if winner.get("blind192") is not None else tir_blind.get("accuracy"))
+    blind192_rep = winner.get("blind192_rep")
+    if blind192_rep is None and isinstance(tir_blind.get("rep_loops"), (int, float)):
+        blind_total = int(tir_blind.get("total") or 0)
+        blind192_rep = round(100.0 * float(tir_blind["rep_loops"]) / max(blind_total, 1), 2)
+    tir_pass = _to_pct(winner.get("tir_pass")) if winner.get("tir_pass") is not None else _compute_tir_pass_pct(tir_summary)
+    tir_baseline = (
+        _to_pct(train_report.get("tir_baseline"))
+        if train_report.get("tir_baseline") is not None
+        else _compute_tir_pass_pct(baseline_tir)
+    )
+
+    draft_tok_s = winner.get("draft_tok_s")
+    if draft_tok_s is None and DRAFTER_QUEUE_JSON.exists():
+        try:
+            dq = json.loads(DRAFTER_QUEUE_JSON.read_text(encoding="utf-8"))
+            if isinstance(dq, dict) and isinstance(dq.get("avg_tok_s"), (int, float)) and float(dq["avg_tok_s"]) > 0:
+                draft_tok_s = round(float(dq["avg_tok_s"]), 2)
+        except Exception:
+            pass
+
     staged_meta = {
         "staged_at": utc_now_iso(),
         "status": "promoted" if auto_promote else "staged_pending_approval",
         "auto_promoted": bool(auto_promote),
+        "name": pack_path.name,
         "pack_path": str(pack_path),
         "pack_name": pack_path.name,
         "pack_size_bytes": pack_size,
@@ -862,6 +1070,18 @@ def stage_winning_pack(
         "scale": winner.get("scale"),
         "composite_score": winner.get("composite_score"),
         "accepted": bool(winner.get("accepted")),
+        "bfcl_600": bfcl_600,
+        "blind192": blind192,
+        "blind192_rep": blind192_rep,
+        "tir_pass": tir_pass,
+        "tir_baseline": tir_baseline,
+        "draft_tok_s": draft_tok_s,
+        "gates": {
+            "tir_v41": tir_pass,
+            "bfcl_600": bfcl_600,
+            "blind192": blind192,
+            "draft_tok_s": draft_tok_s,
+        },
         "tir_summary": winner.get("tir_summary"),
         "bfcl_summary": winner.get("bfcl_summary"),
         "baseline_tir": train_report.get("baseline_tir"),
@@ -920,23 +1140,63 @@ def append_dream_journal(entry_md: str, journal_path: Path = DREAM_JOURNAL) -> N
 
 
 def post_webhook_summary(modesty_url: str, summary_md: str, payload_meta: dict[str, Any]) -> dict[str, Any]:
-    url = modesty_url.rstrip("/") + "/api/webhook/sleep"
+    """Never POST to /api/webhook/sleep (which triggers an LLM turn); only POST if MODESTY_SLEEP_NOTIFY_URL is set."""
+    notify_url = os.environ.get("MODESTY_SLEEP_NOTIFY_URL", "").strip()
+    if not notify_url:
+        print(
+            "[sleep-consolidate] --notify logged cleanly to dream-journal.md "
+            "(MODESTY_SLEEP_NOTIFY_URL not configured; skipped /api/webhook/sleep LLM turn)",
+            file=sys.stderr,
+        )
+        return {
+            "sent": False,
+            "skipped": True,
+            "reason": "MODESTY_SLEEP_NOTIFY_URL not configured (avoided triggering LLM webhook)",
+        }
+    if notify_url.rstrip("/").endswith("/api/webhook/sleep"):
+        return {
+            "sent": False,
+            "skipped": True,
+            "reason": "refused to POST to /api/webhook/sleep (triggers LLM turn)",
+        }
     body = json.dumps({
         "message": summary_md,
-        "session_id": None,
         "sleep_consolidation": payload_meta,
     }).encode("utf-8")
     req = urllib.request.Request(
-        url,
+        notify_url,
         data=body,
         headers={"Content-Type": "application/json"},
         method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=8.0) as resp:
-            return {"ok": 200 <= resp.status < 300, "status": resp.status}
+            return {"sent": 200 <= resp.status < 300, "ok": 200 <= resp.status < 300, "status": resp.status}
     except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"sent": False, "ok": False, "error": str(exc)}
+
+
+def prune_old_merged_datasets(modesty_dir: Path, keep: int = 3) -> int:
+    """Keep only the latest `keep` sleep_merged_*.jsonl files under ~/.modesty/."""
+    if not modesty_dir.is_dir():
+        return 0
+    files: list[tuple[float, Path]] = []
+    for p in modesty_dir.glob("sleep_merged_*.jsonl"):
+        try:
+            files.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
+    if len(files) <= keep:
+        return 0
+    files.sort(key=lambda item: item[0], reverse=True)
+    removed = 0
+    for _mtime, old_path in files[keep:]:
+        try:
+            old_path.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 def format_journal_entry(report: dict[str, Any]) -> str:
@@ -1072,11 +1332,12 @@ def main(argv: list[str] | None = None) -> int:
         staging_result: dict[str, Any] = {"staged": False, "reason": "lightweight_consolidation"}
 
         if would_full_train:
+            py_exec = select_ml_python()
             if args.dry_run:
                 rsi_v8_result = {
                     "executed": False,
                     "dry_run_command": [
-                        str(BASALT_VENV_PY if BASALT_VENV_PY.exists() else sys.executable),
+                        py_exec,
                         str(RSI_V8_SCRIPT),
                         "--dataset", str(merged_dataset),
                         "--out-dir", str(nightly_dir),
@@ -1089,7 +1350,6 @@ def main(argv: list[str] | None = None) -> int:
                     "reason": "dry_run (would stage winning .basalt pack into ~/.modesty/staged_pack.json)",
                 }
             else:
-                py_exec = str(BASALT_VENV_PY) if BASALT_VENV_PY.exists() else sys.executable
                 cmd = [
                     py_exec,
                     str(RSI_V8_SCRIPT),
@@ -1097,30 +1357,44 @@ def main(argv: list[str] | None = None) -> int:
                     "--out-dir", str(nightly_dir),
                     "--execute",
                 ]
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=6600, check=False)
                 report_path = nightly_dir / "rsi_v8_tir_kernel_train_report.json"
-                rsi_v8_result = {
-                    "executed": True,
-                    "returncode": proc.returncode,
-                    "out_dir": str(nightly_dir),
-                    "report_path": str(report_path),
-                }
-                if proc.returncode == 0 and report_path.exists():
-                    try:
-                        train_report = json.loads(report_path.read_text(encoding="utf-8"))
-                        staging_result = stage_winning_pack(
-                            train_report,
-                            report_path,
-                            auto_promote=args.auto_promote,
-                        )
-                    except Exception as exc:
-                        staging_result = {"staged": False, "reason": f"failed to parse train report: {exc}"}
-                else:
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=6600, check=False)
+                except subprocess.TimeoutExpired:
+                    rsi_v8_result = {
+                        "executed": True,
+                        "returncode": -1,
+                        "timed_out": True,
+                        "out_dir": str(nightly_dir),
+                        "report_path": str(report_path),
+                    }
                     staging_result = {
                         "staged": False,
-                        "reason": f"RSI-v8 exited rc={proc.returncode}",
-                        "stderr_tail": proc.stderr[-400:],
+                        "reason": "RSI-v8 timed out after 6600s",
                     }
+                else:
+                    rsi_v8_result = {
+                        "executed": True,
+                        "returncode": proc.returncode,
+                        "out_dir": str(nightly_dir),
+                        "report_path": str(report_path),
+                    }
+                    if proc.returncode == 0 and report_path.exists():
+                        try:
+                            train_report = json.loads(report_path.read_text(encoding="utf-8"))
+                            staging_result = stage_winning_pack(
+                                train_report,
+                                report_path,
+                                auto_promote=args.auto_promote,
+                            )
+                        except Exception as exc:
+                            staging_result = {"staged": False, "reason": f"failed to parse train report: {exc}"}
+                    else:
+                        staging_result = {
+                            "staged": False,
+                            "reason": f"RSI-v8 exited rc={proc.returncode}",
+                            "stderr_tail": proc.stderr[-400:],
+                        }
 
         # Refresh .bng corpus n-gram table (both modes can refresh when stale/recommended)
         ngram_result = refresh_ngram_table(
@@ -1129,9 +1403,11 @@ def main(argv: list[str] | None = None) -> int:
             force_refresh=False,
         )
 
-        # Clean up ephemeral merged dataset file if lightweight mode
-        if not args.dry_run and not would_full_train:
-            merged_dataset.unlink(missing_ok=True)
+        # Clean up ephemeral merged dataset file if lightweight mode, and retain at most 3 merged files
+        if not args.dry_run:
+            if not would_full_train:
+                merged_dataset.unlink(missing_ok=True)
+            prune_old_merged_datasets(MODESTY_DIR, keep=3)
 
         report = {
             "timestamp": utc_now_iso(),

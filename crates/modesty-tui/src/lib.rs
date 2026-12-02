@@ -37,8 +37,9 @@ use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 
 use modesty_core::{
-    BasaltStatus, ModestyConfig, ModestyRuntime, ModelInfo, MorningDeskSnapshot, ScopeDefinition,
-    SentinelCase, SessionSummary, SpeculateEvent, SpeculateLaneResult, StreamEvent, ThinkingLevel,
+    BackgroundTaskInfo, BackgroundTaskOutput, BasaltStatus, ModestyConfig, ModestyRuntime,
+    ModelInfo, MorningDeskSnapshot, ScopeDefinition, SentinelCase, SessionSummary, SpeculateEvent,
+    SpeculateLaneResult, StreamEvent, ThinkingLevel, TodoItem,
 };
 use modesty_effects::{AuditVerifyReport, PendingApproval};
 use modesty_rsi::RsiStore;
@@ -398,6 +399,10 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/motion", "Toggle liquid-ink & reactive hairline motion"),
     ("/auto", "Toggle auto-approval mode (hard-deny always active)"),
     ("/new", "Start a new conversation session"),
+    ("/goal", "Set or show the standing goal (/goal <text>, /goal done)"),
+    ("/plan", "Plan a task (/plan <task>, /plan go, /plan step)"),
+    ("/tasks", "Open Background Tasks modal (tail output or kill)"),
+    ("/undo", "Restore latest workspace checkpoint (/undo [list|<turn_id>])"),
     ("/thinking", "Toggle expanded reasoning & effect trace"),
     ("/rsi", "Show Active RSI telemetry scorecard"),
     ("/good", "Mark last turn as good for RSI"),
@@ -433,12 +438,34 @@ struct EffectEntry {
     output: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SubagentChip {
+    id: String,
+    role: String,
+    persona: String,
+    prompt_preview: String,
+    running: bool,
+    status: String,
+    elapsed_ms: u64,
+    tir_hops: usize,
+    summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LatestCheckpoint {
+    session_id: String,
+    turn_id: String,
+    tree_hash: String,
+    label: String,
+}
+
 #[derive(Default)]
 struct Message {
     role: Option<Role>,
     text: String,
     thinking: Option<String>,
     tir: Vec<String>,
+    subagents: Vec<SubagentChip>,
     effects: Vec<EffectEntry>,
     footer: Option<String>,
     created_at: Option<Instant>,
@@ -527,7 +554,11 @@ impl GhostRaceState {
             reason: String::new(),
         });
         self.lanes.sort_by_key(|l| l.lane);
-        let idx = self.lanes.iter().position(|l| l.lane == lane).unwrap();
+        let idx = self
+            .lanes
+            .iter()
+            .position(|l| l.lane == lane)
+            .unwrap_or_else(|| self.lanes.len().saturating_sub(1));
         &mut self.lanes[idx]
     }
 }
@@ -663,6 +694,21 @@ enum ActiveModal {
         snapshot: MorningDeskSnapshot,
         scroll: usize,
     },
+    AskUser {
+        id: String,
+        question: String,
+        options: Vec<String>,
+        multi_select: bool,
+        cursor: usize,
+        checked: Vec<bool>,
+        custom_input: String,
+    },
+    BackgroundTasks {
+        tasks: Vec<BackgroundTaskInfo>,
+        selected: usize,
+        output_preview: Option<BackgroundTaskOutput>,
+        output_scroll: usize,
+    },
 }
 
 struct AppState {
@@ -687,6 +733,8 @@ struct AppState {
     speculate_mode: bool,
     ghost_race: Option<GhostRaceState>,
     melange: MelangeState,
+    active_todos: Vec<TodoItem>,
+    latest_checkpoint: Option<LatestCheckpoint>,
     pending: Option<PendingApproval>,
     modal: Option<ActiveModal>,
     basalt: Option<BasaltStatus>,
@@ -736,6 +784,8 @@ impl Default for AppState {
             speculate_mode: false,
             ghost_race: None,
             melange: MelangeState::default(),
+            active_todos: Vec::new(),
+            latest_checkpoint: None,
             pending: None,
             modal: None,
             basalt: None,
@@ -773,7 +823,7 @@ impl AppState {
     }
 
     fn note_keystroke(&mut self) {
-        let byte_idx = self.cursor_byte_idx();
+        let byte_idx = self.input.floor_char_boundary(self.cursor_byte_idx());
         let col = self.input[..byte_idx]
             .rsplit('\n')
             .next()
@@ -900,7 +950,7 @@ impl AppState {
         if self.cursor >= len {
             return;
         }
-        let start = self.cursor_byte_idx();
+        let start = self.input.floor_char_boundary(self.cursor_byte_idx());
         if let Some(ch) = self.input[start..].chars().next() {
             self.input.replace_range(start..start + ch.len_utf8(), "");
         }
@@ -966,7 +1016,14 @@ impl AppState {
                 ..Default::default()
             });
         }
-        self.messages.last_mut().unwrap()
+        let idx = self.messages.len() - 1;
+        &mut self.messages[idx]
+    }
+
+    fn fmt_size(&self, n: u64) -> String {
+        if n < 1024 { format!("{n} B") }
+        else if n < 1024*1024 { format!("{:.1} KB", n as f64/1024.0) }
+        else { format!("{:.1} MB", n as f64/(1024.0*1024.0)) }
     }
 
     fn apply_event(&mut self, ev: &StreamEvent) {
@@ -1085,6 +1142,123 @@ impl AppState {
                     }
                     last.footer = Some(parts.join(" · "));
                 }
+            }
+            StreamEvent::FileAttached { name, size, label, .. } => {
+                let l = label.as_deref().unwrap_or(name);
+                let line = format!("📎 {} ({})", l, self.fmt_size(*size));
+                let m = self.ensure_assistant();
+                m.tir.push(line.clone());
+                self.live_status = Some(line);
+            }
+            StreamEvent::TodoUpdated { items } => {
+                self.active_todos = items.clone();
+            }
+            StreamEvent::AskUser {
+                id,
+                question,
+                options,
+                multi_select,
+            } => {
+                self.live_status = Some("waiting for your answer".to_string());
+                let m = self.ensure_assistant();
+                m.tir.push(format!("❓ {question}"));
+                let checked = vec![false; options.len()];
+                self.modal = Some(ActiveModal::AskUser {
+                    id: id.clone(),
+                    question: question.clone(),
+                    options: options.clone(),
+                    multi_select: *multi_select,
+                    cursor: 0,
+                    checked,
+                    custom_input: String::new(),
+                });
+            }
+            StreamEvent::SubagentStart {
+                id,
+                role,
+                persona,
+                prompt_preview,
+            } => {
+                self.live_status = Some(format!("⚡ {role} · running…"));
+                let m = self.ensure_assistant();
+                if let Some(existing) = m.subagents.iter_mut().find(|c| c.id == *id) {
+                    existing.role = role.clone();
+                    existing.persona = persona.clone();
+                    existing.prompt_preview = prompt_preview.clone();
+                    existing.running = true;
+                    existing.status = "running".to_string();
+                } else {
+                    m.subagents.push(SubagentChip {
+                        id: id.clone(),
+                        role: role.clone(),
+                        persona: persona.clone(),
+                        prompt_preview: prompt_preview.clone(),
+                        running: true,
+                        status: "running".to_string(),
+                        elapsed_ms: 0,
+                        tir_hops: 0,
+                        summary: String::new(),
+                    });
+                }
+            }
+            StreamEvent::SubagentDone {
+                id,
+                role,
+                status,
+                elapsed_ms,
+                tir_hops,
+                summary,
+            } => {
+                let updated_chip = SubagentChip {
+                    id: id.clone(),
+                    role: role.clone(),
+                    persona: String::new(),
+                    prompt_preview: String::new(),
+                    running: false,
+                    status: status.clone(),
+                    elapsed_ms: *elapsed_ms,
+                    tir_hops: *tir_hops,
+                    summary: summary.clone(),
+                };
+                self.live_status = Some(format_subagent_chip(&updated_chip));
+                let mut found = false;
+                for msg in self.messages.iter_mut().rev() {
+                    if let Some(existing) = msg.subagents.iter_mut().find(|c| c.id == *id) {
+                        existing.role = role.clone();
+                        existing.running = false;
+                        existing.status = status.clone();
+                        existing.elapsed_ms = *elapsed_ms;
+                        existing.tir_hops = *tir_hops;
+                        existing.summary = summary.clone();
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    let m = self.ensure_assistant();
+                    m.subagents.push(updated_chip);
+                }
+            }
+            StreamEvent::CheckpointCreated {
+                session_id,
+                turn_id,
+                tree_hash,
+                label,
+            } => {
+                self.latest_checkpoint = Some(LatestCheckpoint {
+                    session_id: session_id.clone(),
+                    turn_id: turn_id.clone(),
+                    tree_hash: tree_hash.clone(),
+                    label: label.clone(),
+                });
+                let short_hash: String = tree_hash.chars().take(8).collect();
+                let hint = if label.trim().is_empty() {
+                    format!("⟲ checkpoint {short_hash} · /undo restores checkpoint")
+                } else {
+                    format!("⟲ checkpoint {short_hash} ({label}) · /undo restores checkpoint")
+                };
+                let m = self.ensure_assistant();
+                m.tir.push(hint);
             }
             StreamEvent::Error { message } => {
                 self.live_status = None;
@@ -1248,6 +1422,9 @@ impl AppState {
         if let Some(h) = self.active_turn.take() {
             h.abort();
         }
+        if matches!(self.modal, Some(ActiveModal::AskUser { .. })) {
+            self.modal = None;
+        }
         if let Some(race) = &mut self.ghost_race {
             race.active = false;
         }
@@ -1276,6 +1453,25 @@ async fn load_session_into_state(
 ) {
     state.session_id = Some(session_id.to_string());
     state.active_scope = runtime.resolve_scope(Some(session_id)).await;
+    state.active_todos = runtime
+        .get_session_todos(session_id)
+        .await
+        .unwrap_or_default();
+    state.latest_checkpoint = runtime
+        .list_checkpoints(session_id)
+        .ok()
+        .and_then(|cps| {
+            cps.iter()
+                .find(|c| !c.turn_id.starts_with("pre-restore-"))
+                .or_else(|| cps.first())
+                .cloned()
+        })
+        .map(|c| LatestCheckpoint {
+            session_id: c.session_id,
+            turn_id: c.turn_id,
+            tree_hash: c.tree_hash,
+            label: c.label,
+        });
     state.messages.clear();
     state.scroll = 0;
     if let Ok(msgs) = runtime.sessions.get_messages(session_id).await {
@@ -2148,6 +2344,226 @@ async fn handle_key(
                     return;
                 }
             },
+            ActiveModal::AskUser {
+                id,
+                question: _,
+                options,
+                multi_select,
+                cursor,
+                checked,
+                custom_input,
+            } => {
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && matches!(key.code, KeyCode::Char('c'))
+                {
+                    let ask_id = id.clone();
+                    let _ = runtime.resolve_ask_user(&ask_id, String::new(), Vec::new()).await;
+                    state.cancel_active_turn();
+                    return;
+                }
+                match key.code {
+                    KeyCode::Esc => {
+                        let ask_id = id.clone();
+                        let _ = runtime.resolve_ask_user(&ask_id, String::new(), Vec::new()).await;
+                        state.live_status = Some("continuing".to_string());
+                        state.push_system("· Dismissed question");
+                        return;
+                    }
+                    KeyCode::Up => {
+                        *cursor = cursor.saturating_sub(1);
+                        state.modal = Some(modal);
+                        return;
+                    }
+                    KeyCode::Down => {
+                        if *cursor < options.len() {
+                            *cursor += 1;
+                        }
+                        state.modal = Some(modal);
+                        return;
+                    }
+                    KeyCode::Tab => {
+                        if *cursor < options.len() {
+                            *cursor = options.len();
+                        } else {
+                            *cursor = 0;
+                        }
+                        state.modal = Some(modal);
+                        return;
+                    }
+                    KeyCode::Char(' ') => {
+                        if *cursor < options.len() && *multi_select {
+                            if let Some(slot) = checked.get_mut(*cursor) {
+                                *slot = !*slot;
+                            }
+                        } else if *cursor >= options.len() || options.is_empty() || !custom_input.is_empty() {
+                            *cursor = options.len();
+                            custom_input.push(' ');
+                        }
+                        state.modal = Some(modal);
+                        return;
+                    }
+                    KeyCode::Backspace => {
+                        custom_input.pop();
+                        state.modal = Some(modal);
+                        return;
+                    }
+                    KeyCode::Enter => {
+                        let ask_id = id.clone();
+                        let (answer, selected) = build_ask_user_submission(
+                            options,
+                            *multi_select,
+                            *cursor,
+                            checked,
+                            custom_input,
+                        );
+                        let display = if !answer.is_empty() {
+                            answer.clone()
+                        } else if !selected.is_empty() {
+                            selected.join(", ")
+                        } else {
+                            "(empty)".to_string()
+                        };
+                        let resolved = runtime
+                            .resolve_ask_user(&ask_id, answer, selected)
+                            .await;
+                        state.live_status = Some("continuing".to_string());
+                        let m = state.ensure_assistant();
+                        if resolved {
+                            m.tir.push(format!("✓ Answered: {display}"));
+                        } else {
+                            m.tir.push(format!("⚠ Answer timed out before submit: {display}"));
+                        }
+                        return;
+                    }
+                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        *cursor = options.len();
+                        custom_input.push(c);
+                        state.modal = Some(modal);
+                        return;
+                    }
+                    _ => {
+                        state.modal = Some(modal);
+                        return;
+                    }
+                }
+            }
+            ActiveModal::BackgroundTasks {
+                tasks,
+                selected,
+                output_preview,
+                output_scroll,
+            } => match key.code {
+                KeyCode::Esc => return,
+                KeyCode::Up => {
+                    *selected = selected.saturating_sub(1);
+                    *output_scroll = 0;
+                    state.modal = Some(modal);
+                    return;
+                }
+                KeyCode::Down => {
+                    if *selected + 1 < tasks.len() {
+                        *selected += 1;
+                        *output_scroll = 0;
+                    }
+                    state.modal = Some(modal);
+                    return;
+                }
+                KeyCode::PageUp => {
+                    *output_scroll = output_scroll.saturating_sub(6);
+                    state.modal = Some(modal);
+                    return;
+                }
+                KeyCode::PageDown => {
+                    *output_scroll = output_scroll.saturating_add(6);
+                    state.modal = Some(modal);
+                    return;
+                }
+                KeyCode::Enter => {
+                    if let Some(target) = tasks.get(*selected).cloned() {
+                        match runtime.read_bg_task_output(&target.id, 40).await {
+                            Ok(out) => {
+                                *output_preview = Some(out);
+                                *output_scroll = 0;
+                            }
+                            Err(e) => {
+                                state.push_system(format!(
+                                    "⚠ Failed to read output for {}: {e}",
+                                    short_id(&target.id)
+                                ));
+                            }
+                        }
+                        *tasks = runtime.list_bg_tasks().await;
+                        if !tasks.is_empty() && *selected >= tasks.len() {
+                            *selected = tasks.len() - 1;
+                        }
+                    }
+                    state.modal = Some(modal);
+                    return;
+                }
+                KeyCode::Char('k') | KeyCode::Char('K') => {
+                    if let Some(target) = tasks.get(*selected).cloned() {
+                        match runtime.kill_bg_task(&target.id).await {
+                            Ok(info) => {
+                                state.push_system(format!(
+                                    "✗ Killed background task {} ({}) [{}]",
+                                    short_id(&info.id),
+                                    info.label,
+                                    info.status
+                                ));
+                                state.audit_report = runtime.effects.audit_verify().ok();
+                                if output_preview
+                                    .as_ref()
+                                    .is_some_and(|o| o.id == target.id)
+                                {
+                                    *output_preview = runtime
+                                        .read_bg_task_output(&target.id, 40)
+                                        .await
+                                        .ok();
+                                }
+                            }
+                            Err(e) => {
+                                state.push_system(format!(
+                                    "⚠ Kill failed for {}: {e}",
+                                    short_id(&target.id)
+                                ));
+                            }
+                        }
+                        *tasks = runtime.list_bg_tasks().await;
+                        if tasks.is_empty() {
+                            *selected = 0;
+                        } else if *selected >= tasks.len() {
+                            *selected = tasks.len() - 1;
+                        }
+                    }
+                    state.modal = Some(modal);
+                    return;
+                }
+                KeyCode::Char('r') | KeyCode::Char('R') => {
+                    *tasks = runtime.list_bg_tasks().await;
+                    if tasks.is_empty() {
+                        *selected = 0;
+                        *output_preview = None;
+                    } else {
+                        if *selected >= tasks.len() {
+                            *selected = tasks.len() - 1;
+                        }
+                        if output_preview.is_some() {
+                            if let Some(target) = tasks.get(*selected) {
+                                *output_preview = runtime
+                                    .read_bg_task_output(&target.id, 40)
+                                    .await
+                                    .ok();
+                            }
+                        }
+                    }
+                    state.modal = Some(modal);
+                    return;
+                }
+                _ => {
+                    state.modal = Some(modal);
+                    return;
+                }
+            },
             _ => {}
         }
 
@@ -2304,6 +2720,8 @@ async fn handle_key(
                 let id = runtime.create_session().await;
                 state.session_id = Some(id.clone());
                 state.active_scope = runtime.resolve_scope(Some(&id)).await;
+                state.active_todos.clear();
+                state.latest_checkpoint = None;
                 state.messages.clear();
                 state.scroll = 0;
                 state.push_system(format!("── New session {} ──", short_id(&id)));
@@ -2779,6 +3197,139 @@ fn open_morning_desk(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {
     });
 }
 
+async fn open_bg_tasks_modal(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {
+    let tasks = runtime.list_bg_tasks().await;
+    state.modal = Some(ActiveModal::BackgroundTasks {
+        tasks,
+        selected: 0,
+        output_preview: None,
+        output_scroll: 0,
+    });
+}
+
+fn build_ask_user_submission(
+    options: &[String],
+    multi_select: bool,
+    cursor: usize,
+    checked: &[bool],
+    custom_input: &str,
+) -> (String, Vec<String>) {
+    let custom = custom_input.trim();
+    if multi_select {
+        let mut selected: Vec<String> = options
+            .iter()
+            .enumerate()
+            .filter_map(|(i, opt)| {
+                checked
+                    .get(i)
+                    .copied()
+                    .unwrap_or(false)
+                    .then(|| opt.clone())
+            })
+            .collect();
+        if selected.is_empty() && custom.is_empty() {
+            if let Some(opt) = options.get(cursor) {
+                selected.push(opt.clone());
+            }
+        }
+        let answer = if !custom.is_empty() {
+            custom.to_string()
+        } else {
+            selected.join(", ")
+        };
+        (answer, selected)
+    } else if cursor >= options.len() || options.is_empty() {
+        (custom.to_string(), Vec::new())
+    } else if !custom.is_empty() {
+        (custom.to_string(), Vec::new())
+    } else if let Some(opt) = options.get(cursor) {
+        (opt.clone(), vec![opt.clone()])
+    } else {
+        (String::new(), Vec::new())
+    }
+}
+
+fn handle_undo_command(state: &mut AppState, arg: Option<&str>, runtime: &Arc<ModestyRuntime>) {
+    let Some(sid) = state.session_id.clone() else {
+        state.push_system("No active session.");
+        return;
+    };
+    let checkpoints = match runtime.list_checkpoints(&sid) {
+        Ok(list) => list,
+        Err(e) => {
+            state.push_system(format!("⚠ /undo failed to list checkpoints: {e}"));
+            return;
+        }
+    };
+    if checkpoints.is_empty() {
+        state.push_system("No workspace checkpoints recorded for this session yet.");
+        return;
+    }
+
+    let trimmed = arg.map(|s| s.trim()).filter(|s| !s.is_empty());
+    if matches!(trimmed, Some("list") | Some("ls")) {
+        let mut out = format!("── Checkpoints for #{} ({}) ──", short_id(&sid), checkpoints.len());
+        for cp in &checkpoints {
+            let short_tree: String = cp.tree_hash.chars().take(12).collect();
+            out.push_str(&format!(
+                "\n• {} · tree {} · {}",
+                cp.turn_id, short_tree, cp.ref_name
+            ));
+        }
+        out.push_str("\nRun `/undo` to restore the latest checkpoint or `/undo <turn_id>`.");
+        state.push_system(out);
+        return;
+    }
+
+    let target_turn_id = if let Some(explicit) = trimmed {
+        explicit.to_string()
+    } else if let Some(latest) = state
+        .latest_checkpoint
+        .as_ref()
+        .filter(|cp| cp.session_id == sid)
+        .filter(|cp| checkpoints.iter().any(|c| c.turn_id == cp.turn_id))
+    {
+        latest.turn_id.clone()
+    } else if let Some(cp) = checkpoints
+        .iter()
+        .find(|c| !c.turn_id.starts_with("pre-restore-"))
+        .or_else(|| checkpoints.first())
+    {
+        cp.turn_id.clone()
+    } else {
+        state.push_system("No restorable workspace checkpoint found.");
+        return;
+    };
+
+    match runtime.restore_checkpoint(&sid, &target_turn_id) {
+        Ok(res) => {
+            let backup = res.backup_ref.as_deref().unwrap_or("(none)");
+            let short_tree: String = res.tree_hash.chars().take(12).collect();
+            let mut msg = format!(
+                "⟲ Restored checkpoint '{}' · tree {short_tree}\n  Backup ref: {backup}",
+                res.turn_id
+            );
+            if checkpoints.len() > 1 {
+                msg.push_str(&format!(
+                    "\n  ({} checkpoints available — use `/undo list` or `/undo <turn_id>`)",
+                    checkpoints.len()
+                ));
+            }
+            state.latest_checkpoint = Some(LatestCheckpoint {
+                session_id: res.session_id,
+                turn_id: res.turn_id,
+                tree_hash: res.tree_hash,
+                label: "restored".to_string(),
+            });
+            state.audit_report = runtime.effects.audit_verify().ok();
+            state.push_system(msg);
+        }
+        Err(e) => {
+            state.push_system(format!("⚠ /undo restore failed for '{target_turn_id}': {e}"));
+        }
+    }
+}
+
 async fn handle_command(
     state: &mut AppState,
     cmd: &str,
@@ -2799,11 +3350,15 @@ async fn handle_command(
             let id = runtime.create_session().await;
             state.session_id = Some(id.clone());
             state.active_scope = runtime.resolve_scope(Some(&id)).await;
+            state.active_todos.clear();
+            state.latest_checkpoint = None;
             state.messages.clear();
             state.ghost_race = None;
             state.scroll = 0;
             state.push_system(format!("── New session {} ──", short_id(&id)));
         }
+        "/tasks" | "/bg" => open_bg_tasks_modal(state, runtime).await,
+        "/undo" => handle_undo_command(state, parts.get(1).copied(), runtime),
         "/sessions" => open_session_picker(state, runtime).await,
         "/scope" => {
             if let Some(arg) = parts.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) {
@@ -3239,6 +3794,82 @@ fn sanitize_effect_line(raw: &str) -> String {
     }
 }
 
+fn format_subagent_chip(chip: &SubagentChip) -> String {
+    if chip.running {
+        format!("⚡ {} · running…", chip.role)
+    } else {
+        let is_ok = chip.status.eq_ignore_ascii_case("ok")
+            || chip.status.eq_ignore_ascii_case("completed")
+            || chip.status.eq_ignore_ascii_case("done");
+        let mark = if is_ok { "✓" } else { "⚠" };
+        let hops = if chip.tir_hops == 1 {
+            "1 hop".to_string()
+        } else {
+            format!("{} hops", chip.tir_hops)
+        };
+        let secs = format!("{:.1}s", chip.elapsed_ms as f64 / 1000.0);
+        format!("{mark} {} · {hops} · {secs}", chip.role)
+    }
+}
+
+fn push_subagent_lines(
+    lines: &mut Vec<Line<'static>>,
+    subagents: &[SubagentChip],
+    expanded: bool,
+    pal: Palette,
+) {
+    for chip in subagents {
+        let chip_text = format_subagent_chip(chip);
+        let style = if chip.running {
+            Style::default()
+                .fg(pal.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            let is_ok = chip.status.eq_ignore_ascii_case("ok")
+                || chip.status.eq_ignore_ascii_case("completed")
+                || chip.status.eq_ignore_ascii_case("done");
+            if is_ok {
+                Style::default().fg(pal.ok)
+            } else {
+                Style::default().fg(pal.warn)
+            }
+        };
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(chip_text, style),
+        ]));
+        if expanded {
+            if chip.running && !chip.prompt_preview.trim().is_empty() {
+                let prefix = if chip.persona.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("{}: ", chip.persona.trim())
+                };
+                lines.push(Line::from(vec![
+                    Span::styled("  │ ", Style::default().fg(pal.border)),
+                    Span::styled(
+                        sanitize_effect_line(&format!("{prefix}{}", chip.prompt_preview.trim())),
+                        Style::default().fg(pal.muted).add_modifier(Modifier::ITALIC),
+                    ),
+                ]));
+            } else if !chip.running && !chip.summary.trim().is_empty() {
+                let first_line = chip
+                    .summary
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or(chip.summary.trim());
+                lines.push(Line::from(vec![
+                    Span::styled("  │ ", Style::default().fg(pal.border)),
+                    Span::styled(
+                        sanitize_effect_line(first_line),
+                        Style::default().fg(pal.muted),
+                    ),
+                ]));
+            }
+        }
+    }
+}
+
 fn push_effect_lines(
     lines: &mut Vec<Line<'static>>,
     effects: &[EffectEntry],
@@ -3626,6 +4257,7 @@ fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
                         Style::default().fg(pal.tir),
                     );
                 }
+                push_subagent_lines(&mut lines, &m.subagents, state.thinking_visible, pal);
                 push_effect_lines(&mut lines, &m.effects, state.thinking_visible, pal);
                 if !visible_text.is_empty() {
                     let start_idx = lines.len();
@@ -3716,6 +4348,7 @@ fn render(f: &mut Frame, state: &mut AppState) {
     let input_height = (input_lines + 2).min(7);
     let seal_broken = state.audit_report.as_ref().is_some_and(|r| !r.ok);
     let show_ghost = state.ghost_race.is_some() && area.height >= 10;
+    let show_todos = !state.active_todos.is_empty() && area.height >= 8;
     let melange_rows: u16 = if state.melange.open {
         if area.height >= 13 {
             3
@@ -3735,6 +4368,9 @@ fn render(f: &mut Frame, state: &mut AppState) {
     constraints.push(Constraint::Min(4));
     if show_ghost {
         constraints.push(Constraint::Length(2));
+    }
+    if show_todos {
+        constraints.push(Constraint::Length(1));
     }
     constraints.push(Constraint::Length(input_height));
     if melange_rows > 0 {
@@ -3770,6 +4406,11 @@ fn render(f: &mut Frame, state: &mut AppState) {
 
     if show_ghost {
         render_ghost_race(f, rows[idx], state);
+        idx += 1;
+    }
+
+    if show_todos {
+        render_todo_strip(f, rows[idx], state);
         idx += 1;
     }
 
@@ -4074,6 +4715,83 @@ fn render_ghost_race(f: &mut Frame, area: Rect, state: &AppState) {
 
     let rows = vec![header_line, Line::from(lane_spans)];
     f.render_widget(Paragraph::new(rows), area);
+}
+
+fn format_todo_summary(items: &[TodoItem]) -> Option<(usize, usize, String)> {
+    if items.is_empty() {
+        return None;
+    }
+    let total = items.len();
+    let done = items
+        .iter()
+        .filter(|it| {
+            it.status.eq_ignore_ascii_case("completed") || it.status.eq_ignore_ascii_case("done")
+        })
+        .count();
+    let active = items
+        .iter()
+        .find(|it| it.status.eq_ignore_ascii_case("in_progress"))
+        .or_else(|| {
+            items.iter().find(|it| {
+                !it.status.eq_ignore_ascii_case("completed")
+                    && !it.status.eq_ignore_ascii_case("done")
+            })
+        })
+        .map(|it| it.content.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "all done".to_string());
+    Some((done, total, active))
+}
+
+fn render_todo_strip(f: &mut Frame, area: Rect, state: &AppState) {
+    let Some((done, total, active)) = format_todo_summary(&state.active_todos) else {
+        return;
+    };
+    let pal = state.theme.palette();
+    let pad_x: usize = if area.width >= 20 { 2 } else { 1 };
+    let usable = (area.width as usize).saturating_sub(pad_x * 2);
+    if usable < 6 {
+        return;
+    }
+
+    let count_label = format!("✓ {done}/{total} tasks");
+    let sep = " · ";
+    let prefix_w = Span::raw(&count_label).width() + Span::raw(sep).width();
+    let max_active_chars = usable.saturating_sub(prefix_w);
+
+    let active_display = if max_active_chars == 0 {
+        String::new()
+    } else {
+        let cleaned = active.replace('\n', " ");
+        let chars: Vec<char> = cleaned.chars().collect();
+        if chars.len() > max_active_chars {
+            let take = max_active_chars.saturating_sub(1);
+            let mut s: String = chars.into_iter().take(take).collect();
+            s.push('…');
+            s
+        } else {
+            cleaned
+        }
+    };
+
+    let count_color = if done == total { pal.ok } else { pal.accent };
+    let mut spans = vec![
+        Span::raw(" ".repeat(pad_x)),
+        Span::styled(
+            count_label,
+            Style::default()
+                .fg(count_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if !active_display.is_empty() {
+        spans.push(Span::styled(sep, Style::default().fg(pal.border)));
+        spans.push(Span::styled(
+            active_display,
+            Style::default().fg(if done == total { pal.ok } else { pal.text }),
+        ));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn render_melange_ribbon(f: &mut Frame, area: Rect, state: &AppState) {
@@ -4518,6 +5236,25 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
         }
     }
 
+    if let Some(cp) = &state.latest_checkpoint {
+        let short_tree: String = cp.tree_hash.chars().take(8).collect();
+        let label_preview: String = cp.label.chars().take(14).collect();
+        items.push(ListItem::from(Line::from("")));
+        items.push(ListItem::from(Line::from(Span::styled(
+            "checkpoint (/undo)",
+            Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
+        ))));
+        items.push(ListItem::from(Line::from(vec![
+            Span::styled("  ⟲ ", Style::default().fg(pal.ok)),
+            Span::styled(short_tree, Style::default().fg(pal.muted)),
+            if label_preview.is_empty() {
+                Span::raw("")
+            } else {
+                Span::styled(format!(" · {label_preview}"), Style::default().fg(pal.dim))
+            },
+        ])));
+    }
+
     items.push(ListItem::from(Line::from("")));
     items.push(ListItem::from(Line::from(Span::styled(
         "keys",
@@ -4571,6 +5308,8 @@ fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppState) {
         format!("  {spec_prefix}{orb} {st}{elapsed} · esc")
     } else if state.scroll > 0 {
         format!("  {spec_prefix}↑{} · end", state.scroll)
+    } else if state.latest_checkpoint.is_some() {
+        format!("  {spec_prefix}↵ send · /undo · /help")
     } else {
         format!("  {spec_prefix}↵ send · /help")
     };
@@ -4782,7 +5521,7 @@ fn render_input(f: &mut Frame, area: Rect, state: &AppState) {
         && text_area.width > 0
         && text_area.height > 0
     {
-        let byte_idx = state.cursor_byte_idx();
+        let byte_idx = state.input.floor_char_boundary(state.cursor_byte_idx());
         let before = &state.input[..byte_idx];
         let mut row: u16 = 0;
         let mut col: u16 = 0;
@@ -4855,6 +5594,43 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &ActiveModal, state: &AppState
         }
         ActiveModal::MorningDesk { snapshot, scroll } => {
             render_morning_desk_modal(f, area, snapshot, *scroll, state.theme.palette());
+        }
+        ActiveModal::AskUser {
+            question,
+            options,
+            multi_select,
+            cursor,
+            checked,
+            custom_input,
+            ..
+        } => {
+            render_ask_user_modal(
+                f,
+                area,
+                question,
+                options,
+                *multi_select,
+                *cursor,
+                checked,
+                custom_input,
+                state.theme.palette(),
+            );
+        }
+        ActiveModal::BackgroundTasks {
+            tasks,
+            selected,
+            output_preview,
+            output_scroll,
+        } => {
+            render_bg_tasks_modal(
+                f,
+                area,
+                tasks,
+                *selected,
+                output_preview.as_ref(),
+                *output_scroll,
+                state.theme.palette(),
+            );
         }
     }
 }
@@ -5526,6 +6302,297 @@ fn render_approval_modal(f: &mut Frame, area: Rect, p: &PendingApproval, pal: Pa
     f.render_widget(para, inner);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_ask_user_modal(
+    f: &mut Frame,
+    area: Rect,
+    question: &str,
+    options: &[String],
+    multi_select: bool,
+    cursor: usize,
+    checked: &[bool],
+    custom_input: &str,
+    pal: Palette,
+) {
+    let w = (area.width * 72 / 100)
+        .clamp(46, 86)
+        .min(area.width.saturating_sub(2))
+        .max(12);
+    let desired_h = (options.len() as u16 + 10)
+        .clamp(10, 24)
+        .min(area.height.saturating_sub(2))
+        .max(6);
+    let x = area.x + (area.width.saturating_sub(w)) / 2;
+    let y = area.y + (area.height.saturating_sub(desired_h)) / 2;
+    let rect = Rect::new(x, y, w, desired_h);
+    f.render_widget(Clear, rect);
+
+    let title = if multi_select {
+        " ❓ Question (↑/↓ select · Space toggle · Enter submit · Esc dismiss) "
+    } else {
+        " ❓ Question (↑/↓ select · Enter submit · type custom · Esc dismiss) "
+    };
+    let block = Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(pal.accent));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+
+    let mut lines: Vec<Line<'static>> = vec![
+        Line::from(Span::styled(
+            format!(" {question}"),
+            Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+    ];
+
+    for (idx, opt) in options.iter().enumerate() {
+        let is_cur = idx == cursor;
+        let is_checked = checked.get(idx).copied().unwrap_or(false);
+        let marker = if multi_select {
+            if is_checked { "[✓]" } else { "[ ]" }
+        } else if is_cur {
+            "●"
+        } else {
+            "○"
+        };
+        let pointer = if is_cur { "▸ " } else { "  " };
+        let style = if is_cur {
+            Style::default()
+                .fg(pal.accent_fg)
+                .bg(pal.accent)
+                .add_modifier(Modifier::BOLD)
+        } else if is_checked {
+            Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(pal.text)
+        };
+        lines.push(Line::from(Span::styled(
+            format!(" {pointer}{marker} {opt}"),
+            style,
+        )));
+    }
+
+    if !options.is_empty() {
+        lines.push(Line::from(""));
+    }
+
+    let on_custom = cursor >= options.len() || options.is_empty();
+    let custom_pointer = if on_custom { "▸ " } else { "  " };
+    let mut custom_spans = vec![
+        Span::styled(
+            format!(" {custom_pointer}Custom: "),
+            Style::default()
+                .fg(if on_custom { pal.accent } else { pal.dim })
+                .add_modifier(if on_custom {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
+        ),
+    ];
+    if custom_input.is_empty() {
+        custom_spans.push(Span::styled(
+            if on_custom {
+                "type answer…".to_string()
+            } else {
+                "(optional — start typing or press Tab)".to_string()
+            },
+            Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
+        ));
+    } else {
+        custom_spans.push(Span::styled(
+            custom_input.to_string(),
+            Style::default().fg(pal.text),
+        ));
+    }
+    if on_custom {
+        custom_spans.push(Span::styled("▍", Style::default().fg(pal.accent)));
+    }
+    lines.push(Line::from(custom_spans));
+
+    lines.push(Line::from(""));
+    let footer = if multi_select {
+        " [↑/↓] move  ·  [Space] toggle  ·  [Enter] submit  ·  [Esc] dismiss"
+    } else {
+        " [↑/↓] move  ·  [Tab] custom  ·  [Enter] submit  ·  [Esc] dismiss"
+    };
+    lines.push(Line::from(Span::styled(
+        footer,
+        Style::default().fg(pal.dim),
+    )));
+
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+fn render_bg_tasks_modal(
+    f: &mut Frame,
+    area: Rect,
+    tasks: &[BackgroundTaskInfo],
+    selected: usize,
+    output_preview: Option<&BackgroundTaskOutput>,
+    output_scroll: usize,
+    pal: Palette,
+) {
+    let w = (area.width * 80 / 100)
+        .clamp(48, 98)
+        .min(area.width.saturating_sub(2))
+        .max(12);
+    let h = (area.height * 80 / 100)
+        .clamp(12, 30)
+        .min(area.height.saturating_sub(2))
+        .max(6);
+    let x = area.x + (area.width.saturating_sub(w)) / 2;
+    let y = area.y + (area.height.saturating_sub(h)) / 2;
+    let rect = Rect::new(x, y, w, h);
+    f.render_widget(Clear, rect);
+
+    let running_count = tasks.iter().filter(|t| t.running).count();
+    let title = format!(
+        " Background Tasks · {} running / {} total (↑/↓ select · Enter tail · k kill · r refresh · Esc close) ",
+        running_count,
+        tasks.len()
+    );
+    let block = Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(if running_count > 0 { pal.accent } else { pal.muted }));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+
+    if tasks.is_empty() {
+        let empty = vec![
+            Line::from(""),
+            Line::from(Span::styled(
+                "  No background tasks running or recorded yet.",
+                Style::default().fg(pal.muted),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                "  Background shell commands started by Modesty appear here for live tailing and termination.",
+                Style::default().fg(pal.dim),
+            )),
+        ];
+        f.render_widget(Paragraph::new(empty).wrap(Wrap { trim: false }), inner);
+        return;
+    }
+
+    let list_h = (tasks.len() as u16)
+        .clamp(1, 7)
+        .min(inner.height.saturating_sub(4).max(1));
+    let chunks = Layout::vertical([
+        Constraint::Length(list_h),
+        Constraint::Length(1),
+        Constraint::Min(2),
+    ])
+    .split(inner);
+
+    let list_items: Vec<ListItem> = tasks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let is_sel = i == selected;
+            let badge = if t.running {
+                "●"
+            } else if t.exit_code == Some(0) {
+                "✓"
+            } else {
+                "✗"
+            };
+            let cmd_preview: String = t.command.chars().take(42).collect();
+            let pid_str = t
+                .pid
+                .map(|p| format!(" pid:{p}"))
+                .unwrap_or_default();
+            let row = format!(
+                "  {badge} {} · {} [{} · {:.1}s{pid_str}] — {cmd_preview}",
+                short_id(&t.id),
+                t.label,
+                t.status,
+                t.elapsed_secs
+            );
+            let style = if is_sel {
+                Style::default()
+                    .fg(pal.accent_fg)
+                    .bg(pal.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else if t.running {
+                Style::default().fg(pal.ok)
+            } else if t.exit_code == Some(0) {
+                Style::default().fg(pal.text)
+            } else {
+                Style::default().fg(pal.warn)
+            };
+            ListItem::from(Line::from(Span::styled(row, style)))
+        })
+        .collect();
+    f.render_widget(List::new(list_items), chunks[0]);
+
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "─".repeat(chunks[1].width as usize),
+            Style::default().fg(pal.border),
+        )),
+        chunks[1],
+    );
+
+    if let Some(out) = output_preview {
+        let mut lines: Vec<Line<'static>> = vec![Line::from(vec![
+            Span::styled(" Output ", Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
+            Span::styled(short_id(&out.id), Style::default().fg(pal.text)),
+            Span::styled(
+                format!(" [{} · {:.1}s]  (PgUp/PgDn scroll · k kill)", out.status, out.elapsed_s),
+                Style::default().fg(pal.dim),
+            ),
+        ])];
+        if out.output.trim().is_empty() {
+            lines.push(Line::from(Span::styled(
+                "  (no output captured yet)",
+                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
+            )));
+        } else {
+            for raw in out.output.lines() {
+                lines.push(Line::from(Span::styled(
+                    format!("  {}", sanitize_effect_line(raw)),
+                    Style::default().fg(pal.code_fg),
+                )));
+            }
+        }
+        let max_scroll = lines.len().saturating_sub(chunks[2].height as usize);
+        let scroll_y = output_scroll.min(max_scroll) as u16;
+        f.render_widget(
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .scroll((scroll_y, 0)),
+            chunks[2],
+        );
+    } else if let Some(t) = tasks.get(selected) {
+        let detail = vec![
+            Line::from(vec![
+                Span::styled(" Command: ", Style::default().fg(pal.dim)),
+                Span::styled(t.command.clone(), Style::default().fg(pal.text)),
+            ]),
+            Line::from(vec![
+                Span::styled(" CWD:     ", Style::default().fg(pal.dim)),
+                Span::styled(t.cwd.clone(), Style::default().fg(pal.muted)),
+            ]),
+            Line::from(vec![
+                Span::styled(" Log:     ", Style::default().fg(pal.dim)),
+                Span::styled(t.log_path.clone(), Style::default().fg(pal.muted)),
+            ]),
+            Line::from(""),
+            Line::from(Span::styled(
+                " Press Enter to view tail output · k to kill · r to refresh · Esc to close",
+                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
+            )),
+        ];
+        f.render_widget(Paragraph::new(detail).wrap(Wrap { trim: false }), chunks[2]);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -6194,5 +7261,300 @@ mod tests {
         let (st2, body2) = parse_http_response(chunked).unwrap();
         assert_eq!(st2, 200);
         assert_eq!(body2, "{\"ok\":true}");
+    }
+
+    #[test]
+    fn todo_updated_renders_compact_strip_above_prompt() {
+        use ratatui::backend::TestBackend;
+
+        let mut state = AppState::default();
+        assert!(format_todo_summary(&state.active_todos).is_none());
+
+        state.apply_event(&StreamEvent::TodoUpdated {
+            items: vec![
+                TodoItem {
+                    id: "1".into(),
+                    content: "Audit core stream events".into(),
+                    status: "completed".into(),
+                },
+                TodoItem {
+                    id: "2".into(),
+                    content: "Wire TUI modal handlers".into(),
+                    status: "completed".into(),
+                },
+                TodoItem {
+                    id: "3".into(),
+                    content: "Verify workspace release build".into(),
+                    status: "in_progress".into(),
+                },
+                TodoItem {
+                    id: "4".into(),
+                    content: "Report wave summary".into(),
+                    status: "pending".into(),
+                },
+            ],
+        });
+
+        assert_eq!(state.active_todos.len(), 4);
+        assert_eq!(
+            format_todo_summary(&state.active_todos),
+            Some((2, 4, "Verify workspace release build".into()))
+        );
+
+        let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        term.draw(|f| render(f, &mut state)).unwrap();
+        let txt = buffer_text(&term);
+        assert!(
+            txt.contains("✓ 2/4 tasks · Verify workspace release build"),
+            "got:\n{txt}"
+        );
+
+        // When all tasks are completed, strip reflects 4/4 · all done
+        state.apply_event(&StreamEvent::TodoUpdated {
+            items: vec![
+                TodoItem {
+                    id: "1".into(),
+                    content: "Step 1".into(),
+                    status: "completed".into(),
+                },
+                TodoItem {
+                    id: "2".into(),
+                    content: "Step 2".into(),
+                    status: "done".into(),
+                },
+            ],
+        });
+        term.draw(|f| render(f, &mut state)).unwrap();
+        let done_txt = buffer_text(&term);
+        assert!(done_txt.contains("✓ 2/2 tasks · all done"), "got:\n{done_txt}");
+
+        // Clearing todos hides the strip
+        state.apply_event(&StreamEvent::TodoUpdated { items: Vec::new() });
+        term.draw(|f| render(f, &mut state)).unwrap();
+        let empty_txt = buffer_text(&term);
+        assert!(!empty_txt.contains("tasks"), "got:\n{empty_txt}");
+    }
+
+    #[test]
+    fn ask_user_event_opens_modal_renders_and_builds_submissions() {
+        use ratatui::backend::TestBackend;
+
+        let mut state = AppState::default();
+        state.apply_event(&StreamEvent::AskUser {
+            id: "ask-42".into(),
+            question: "Which target environments should we deploy?".into(),
+            options: vec!["staging".into(), "canary".into(), "production".into()],
+            multi_select: true,
+        });
+
+        assert_eq!(state.live_status.as_deref(), Some("waiting for your answer"));
+        match &mut state.modal {
+            Some(ActiveModal::AskUser {
+                id,
+                options,
+                multi_select,
+                cursor,
+                checked,
+                custom_input,
+                ..
+            }) => {
+                assert_eq!(id, "ask-42");
+                assert!(*multi_select);
+                assert_eq!(options.len(), 3);
+                checked[0] = true;
+                checked[2] = true;
+                *cursor = 2;
+                let (ans, sel) =
+                    build_ask_user_submission(options, *multi_select, *cursor, checked, custom_input);
+                assert_eq!(sel, vec!["staging".to_string(), "production".to_string()]);
+                assert_eq!(ans, "staging, production");
+            }
+            _ => panic!("expected AskUser modal"),
+        }
+
+        let mut term = Terminal::new(TestBackend::new(110, 26)).unwrap();
+        term.draw(|f| render(f, &mut state)).unwrap();
+        let txt = buffer_text(&term);
+        assert!(
+            txt.contains("Which target environments should we deploy?"),
+            "got:\n{txt}"
+        );
+        assert!(txt.contains("[✓] staging"), "got:\n{txt}");
+        assert!(txt.contains("[ ] canary"), "got:\n{txt}");
+        assert!(txt.contains("[✓] production"), "got:\n{txt}");
+        assert!(txt.contains("Custom:"), "got:\n{txt}");
+
+        // Single-select option vs custom answer submission
+        let opts = vec!["Alpha".to_string(), "Beta".to_string()];
+        assert_eq!(
+            build_ask_user_submission(&opts, false, 1, &[false, false], ""),
+            ("Beta".to_string(), vec!["Beta".to_string()])
+        );
+        assert_eq!(
+            build_ask_user_submission(&opts, false, 2, &[false, false], "Gamma custom"),
+            ("Gamma custom".to_string(), Vec::new())
+        );
+        assert_eq!(
+            build_ask_user_submission(&[], false, 0, &[], "Freeform reply"),
+            ("Freeform reply".to_string(), Vec::new())
+        );
+    }
+
+    #[test]
+    fn subagent_start_and_done_render_live_chips_in_activity_feed() {
+        let mut state = AppState::default();
+        state.apply_event(&StreamEvent::SubagentStart {
+            id: "sub-1".into(),
+            role: "research".into(),
+            persona: "code-analyst".into(),
+            prompt_preview: "Inspect crate dependencies".into(),
+        });
+
+        assert_eq!(state.live_status.as_deref(), Some("⚡ research · running…"));
+        let running_lines: Vec<String> = build_conversation_lines(&state)
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert!(
+            running_lines.iter().any(|l| l.contains("⚡ research · running…")),
+            "got: {running_lines:?}"
+        );
+
+        state.apply_event(&StreamEvent::SubagentDone {
+            id: "sub-1".into(),
+            role: "research".into(),
+            status: "ok".into(),
+            elapsed_ms: 1200,
+            tir_hops: 4,
+            summary: "Found 8 workspace crates cleanly wired.".into(),
+        });
+
+        assert_eq!(
+            state.live_status.as_deref(),
+            Some("✓ research · 4 hops · 1.2s")
+        );
+        let done_lines: Vec<String> = build_conversation_lines(&state)
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert!(
+            done_lines.iter().any(|l| l.contains("✓ research · 4 hops · 1.2s")),
+            "got: {done_lines:?}"
+        );
+        assert!(
+            !done_lines.iter().any(|l| l.contains("running…")),
+            "running chip should transition in-place: {done_lines:?}"
+        );
+
+        // Expanded trace reveals summary underneath chip
+        state.thinking_visible = true;
+        let expanded: Vec<String> = build_conversation_lines(&state)
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert!(
+            expanded
+                .iter()
+                .any(|l| l.contains("Found 8 workspace crates cleanly wired.")),
+            "got: {expanded:?}"
+        );
+    }
+
+    #[test]
+    fn checkpoint_created_records_latest_and_surfaces_undo_hint() {
+        use ratatui::backend::TestBackend;
+
+        let mut state = AppState {
+            session_id: Some("sess-cp1".into()),
+            sidebar_visible: true,
+            ..Default::default()
+        };
+        state.apply_event(&StreamEvent::CheckpointCreated {
+            session_id: "sess-cp1".into(),
+            turn_id: "turn-007".into(),
+            tree_hash: "deadbeef1234567890abcdef".into(),
+            label: "before edit".into(),
+        });
+
+        let cp = state
+            .latest_checkpoint
+            .as_ref()
+            .expect("latest checkpoint recorded");
+        assert_eq!(cp.session_id, "sess-cp1");
+        assert_eq!(cp.turn_id, "turn-007");
+        assert_eq!(cp.tree_hash, "deadbeef1234567890abcdef");
+
+        let lines: Vec<String> = build_conversation_lines(&state)
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("deadbeef") && l.contains("/undo restores checkpoint")),
+            "got: {lines:?}"
+        );
+
+        let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        term.draw(|f| render(f, &mut state)).unwrap();
+        let txt = buffer_text(&term);
+        assert!(txt.contains("/undo"), "got:\n{txt}");
+        assert!(txt.contains("checkpoint (/undo)"), "got:\n{txt}");
+    }
+
+    #[test]
+    fn bg_tasks_modal_renders_list_and_tail_output() {
+        use ratatui::backend::TestBackend;
+
+        let mut term = Terminal::new(TestBackend::new(120, 26)).unwrap();
+        let mut state = AppState::default();
+
+        // Empty state
+        state.modal = Some(ActiveModal::BackgroundTasks {
+            tasks: Vec::new(),
+            selected: 0,
+            output_preview: None,
+            output_scroll: 0,
+        });
+        term.draw(|f| render(f, &mut state)).unwrap();
+        let empty_txt = buffer_text(&term);
+        assert!(
+            empty_txt.contains("No background tasks running"),
+            "got:\n{empty_txt}"
+        );
+
+        // Populated task list with tail output preview
+        state.modal = Some(ActiveModal::BackgroundTasks {
+            tasks: vec![BackgroundTaskInfo {
+                id: "bg-abcdef12".into(),
+                label: "cargo-watch".into(),
+                command: "cargo test --offline".into(),
+                cwd: "/path/to/modesty".into(),
+                status: "running".into(),
+                running: true,
+                pid: Some(4242),
+                exit_code: None,
+                started_at: "2026-12-01T00:00:00Z".into(),
+                finished_at: None,
+                elapsed_secs: 4.5,
+                log_path: "/tmp/bg-abcdef12.log".into(),
+            }],
+            selected: 0,
+            output_preview: Some(BackgroundTaskOutput {
+                id: "bg-abcdef12".into(),
+                status: "running".into(),
+                running: true,
+                exit_code: None,
+                elapsed_s: 4.5,
+                output: "running 18 tests\ntest result: ok. 18 passed".into(),
+                log_path: "/tmp/bg-abcdef12.log".into(),
+            }),
+            output_scroll: 0,
+        });
+        term.draw(|f| render(f, &mut state)).unwrap();
+        let txt = buffer_text(&term);
+        assert!(txt.contains("Background Tasks · 1 running / 1 total"), "got:\n{txt}");
+        assert!(txt.contains("cargo-watch"), "got:\n{txt}");
+        assert!(txt.contains("test result: ok. 18 passed"), "got:\n{txt}");
     }
 }

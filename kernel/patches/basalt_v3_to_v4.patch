@@ -604,7 +604,7 @@
      why = remote_reason(client_address, headers)
 -    fleet_door = False
      if why:
--        # Fleet path (2026-11-29, Jeff's order): fleet Hermes reaches the
+-        # Fleet path (2026-11-29, operator order): fleet Hermes reaches the
 -        # engine through the local door (:8010) from the tailnet, and the
 -        # door adds X-Forwarded-For, so strict loopback fails with
 -        # "forwarded". remote_reason returns "forwarded" only after its

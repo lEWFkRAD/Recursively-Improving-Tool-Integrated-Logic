@@ -7,7 +7,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use modesty_core::{
-    BasaltClient, ModestyConfig, ModestyRuntime, ScopesFile, StreamEvent, ThinkingLevel,
+    BasaltClient, CheckpointManager, ModestyConfig, ModestyRuntime, ScopesFile, StreamEvent,
+    ThinkingLevel,
 };
 use modesty_effects::AuditLog;
 use modesty_gateways::serve_web;
@@ -165,6 +166,18 @@ enum Command {
         #[command(subcommand)]
         action: ScopeAction,
     },
+    /// List or restore git tree workspace checkpoints for a session
+    Checkpoint {
+        #[command(subcommand)]
+        action: CheckpointAction,
+    },
+    /// Launch the Sovereign Studio Electron desktop UI
+    #[command(alias = "gui", alias = "desktop")]
+    Ui {
+        /// Optional extra arguments forwarded to desktop/launch.sh
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// List discovered plugin manifests and active MCP tools
     Plugins,
     /// List built-in personas (mirroring Hermes profiles)
@@ -244,6 +257,22 @@ enum ScopeAction {
     },
 }
 
+#[derive(Clone, Subcommand)]
+enum CheckpointAction {
+    /// List saved git tree checkpoints for a session
+    List {
+        session: String,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore workspace files to a saved session checkpoint (saves a safety backup ref first)
+    Restore {
+        session: String,
+        turn: String,
+    },
+}
+
 fn passphrase(cli: &Cli) -> Option<String> {
     std::env::var(&cli.passphrase_env)
         .ok()
@@ -313,9 +342,11 @@ async fn build_runtime(
     let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
     std::fs::create_dir_all(&data_dir).context("failed to create modesty data dir")?;
 
-    let vault = SecretVault::open_or_create_auto(&data_dir, passphrase(cli).as_deref())
+    let pw = passphrase(cli);
+    let vault = SecretVault::open_or_create_auto(&data_dir, pw.as_deref())
         .context("failed to open secrets vault")?;
-    let runtime = ModestyRuntime::init(cfg, vault).context("failed to initialize runtime")?;
+    let runtime = ModestyRuntime::init_with_passphrase(cfg, vault, pw)
+        .context("failed to initialize runtime")?;
 
     // Auto-load plugins from <data_dir>/plugins
     if load_plugins {
@@ -472,6 +503,67 @@ fn cmd_portable(dir: PathBuf, base_url: Option<&str>, desktop: bool, binary: Opt
     Ok(())
 }
 
+async fn prompt_ask_user_stdin(
+    question: String,
+    options: Vec<String>,
+    multi_select: bool,
+) -> Result<(String, Vec<String>)> {
+    tokio::task::spawn_blocking(move || {
+        eprintln!("\n[QUESTION] {question}");
+        for (idx, opt) in options.iter().enumerate() {
+            eprintln!("  {}. {opt}", idx + 1);
+        }
+        if multi_select && !options.is_empty() {
+            eprint!("Answer (comma-separated numbers or text): ");
+        } else {
+            eprint!("Answer: ");
+        }
+        io::stderr().flush()?;
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line)?;
+        let trimmed = line.trim().to_string();
+        let selected: Vec<String> = if multi_select && !options.is_empty() {
+            trimmed
+                .split(',')
+                .filter_map(|part| part.trim().parse::<usize>().ok())
+                .filter(|&n| n >= 1 && n <= options.len())
+                .map(|n| options[n - 1].clone())
+                .collect()
+        } else if let Ok(n) = trimmed.parse::<usize>() {
+            if n >= 1 && n <= options.len() {
+                vec![options[n - 1].clone()]
+            } else {
+                vec![]
+            }
+        } else {
+            vec![]
+        };
+        let answer = if !selected.is_empty() {
+            selected.join(", ")
+        } else {
+            trimmed
+        };
+        Ok::<(String, Vec<String>), anyhow::Error>((answer, selected))
+    })
+    .await
+    .context("stdin reader task failed")?
+}
+
+async fn prompt_approve_stdin(pid: String) -> Result<bool> {
+    tokio::task::spawn_blocking(move || {
+        eprint!("Approve pending effect {pid}? [y/N]: ");
+        io::stderr().flush()?;
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line)?;
+        Ok::<bool, anyhow::Error>(matches!(
+            line.trim().to_ascii_lowercase().as_str(),
+            "y" | "yes"
+        ))
+    })
+    .await
+    .context("approval stdin task failed")?
+}
+
 async fn cmd_ask(
     cli: &Cli,
     prompt: Vec<String>,
@@ -547,6 +639,53 @@ async fn cmd_ask(
             StreamEvent::ToolExecuted { tool, outcome } => {
                 eprintln!("\n[EFFECT {tool} -> {}] {}", outcome.status, outcome.output);
             }
+            StreamEvent::FileAttached { name, size, label, .. } => {
+                let l = label.as_deref().unwrap_or(name.as_str());
+                eprintln!("\n[ATTACHED] {} ({})", l, size);
+            }
+            StreamEvent::TodoUpdated { items } => {
+                let done = items.iter().filter(|i| i.status == "done").count();
+                eprintln!("\n[CHECKLIST] {done}/{} items", items.len());
+            }
+            StreamEvent::AskUser {
+                id,
+                question,
+                options,
+                multi_select,
+            } => {
+                let (answer, selected) =
+                    prompt_ask_user_stdin(question, options, multi_select).await?;
+                let _ = runtime.resolve_ask_user(&id, answer, selected).await;
+            }
+            StreamEvent::SubagentStart {
+                id,
+                role,
+                persona,
+                prompt_preview,
+            } => {
+                eprintln!("\n[SUBAGENT START {id} {role}/{persona}] {prompt_preview}");
+            }
+            StreamEvent::SubagentDone {
+                id,
+                role,
+                status,
+                elapsed_ms,
+                tir_hops,
+                ..
+            } => {
+                eprintln!(
+                    "\n[SUBAGENT DONE {id} {role}] status={status} tir_hops={tir_hops} elapsed={elapsed_ms}ms"
+                );
+            }
+            StreamEvent::CheckpointCreated {
+                turn_id,
+                tree_hash,
+                ..
+            } => {
+                let end = tree_hash.floor_char_boundary(tree_hash.len().min(10));
+                let short = &tree_hash[..end];
+                eprintln!("\n[CHECKPOINT] turn={turn_id} tree={short}");
+            }
             StreamEvent::Done { trace } => {
                 eprintln!(
                     "\n--- session={} tir_hops={} rollbacks={} decode={:.1} tok/s ---",
@@ -569,11 +708,7 @@ async fn cmd_ask(
         let batch = std::mem::take(&mut pending_ids);
         let mut any_decided = false;
         for pid in batch {
-            eprint!("Approve pending effect {pid}? [y/N]: ");
-            io::stderr().flush()?;
-            let mut line = String::new();
-            io::stdin().lock().read_line(&mut line)?;
-            let approve = matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+            let approve = prompt_approve_stdin(pid.clone()).await?;
             let (dtx, _drx) = tokio::sync::mpsc::unbounded_channel();
             let out = runtime.decide_approval(&pid, approve, dtx).await?;
             eprintln!("[EFFECT {}] {}", out.status, out.output);
@@ -598,8 +733,35 @@ async fn cmd_ask(
                         stdout.write_all(text.as_bytes())?;
                         stdout.flush()?;
                     }
+                    StreamEvent::ReasoningDelta { text } => {
+                        if show_thinking {
+                            eprint!("{}", text);
+                        }
+                    }
+                    StreamEvent::TirHop {
+                        tool,
+                        summary,
+                        latency_ms,
+                        ok,
+                        ..
+                    } => {
+                        let mark = if ok { "⚡" } else { "⚠" };
+                        eprintln!("\n[TIR {mark} {tool} {latency_ms:.1}ms] {summary}");
+                    }
+                    StreamEvent::KvRollback {
+                        tokens_reclaimed,
+                        tool,
+                    } => {
+                        eprintln!("\n[KV-ROLLBACK -{tokens_reclaimed} tok after {tool}]");
+                    }
+                    StreamEvent::KvFold {
+                        hops_compressed,
+                        tokens_saved,
+                    } => {
+                        eprintln!("\n[KV-FOLD {hops_compressed} hops, -{tokens_saved} tok]");
+                    }
                     StreamEvent::ToolCallProgress { .. } => {}
-            StreamEvent::ToolCallPending { approval } => {
+                    StreamEvent::ToolCallPending { approval } => {
                         eprintln!(
                             "\n[APPROVAL REQUIRED {:?}] {} — {}",
                             approval.risk,
@@ -607,6 +769,56 @@ async fn cmd_ask(
                             approval.summary
                         );
                         pending_ids.push(approval.id);
+                    }
+                    StreamEvent::ToolExecuted { tool, outcome } => {
+                        eprintln!("\n[EFFECT {tool} -> {}] {}", outcome.status, outcome.output);
+                    }
+                    StreamEvent::FileAttached { name, size, label, .. } => {
+                        let l = label.as_deref().unwrap_or(name.as_str());
+                        eprintln!("\n[ATTACHED] {} ({})", l, size);
+                    }
+                    StreamEvent::TodoUpdated { items } => {
+                        let done = items.iter().filter(|i| i.status == "done").count();
+                        eprintln!("\n[CHECKLIST] {done}/{} items", items.len());
+                    }
+                    StreamEvent::AskUser {
+                        id,
+                        question,
+                        options,
+                        multi_select,
+                    } => {
+                        let (answer, selected) =
+                            prompt_ask_user_stdin(question, options, multi_select).await?;
+                        let _ = runtime.resolve_ask_user(&id, answer, selected).await;
+                    }
+                    StreamEvent::SubagentStart {
+                        id,
+                        role,
+                        persona,
+                        prompt_preview,
+                    } => {
+                        eprintln!("\n[SUBAGENT START {id} {role}/{persona}] {prompt_preview}");
+                    }
+                    StreamEvent::SubagentDone {
+                        id,
+                        role,
+                        status,
+                        elapsed_ms,
+                        tir_hops,
+                        ..
+                    } => {
+                        eprintln!(
+                            "\n[SUBAGENT DONE {id} {role}] status={status} tir_hops={tir_hops} elapsed={elapsed_ms}ms"
+                        );
+                    }
+                    StreamEvent::CheckpointCreated {
+                        turn_id,
+                        tree_hash,
+                        ..
+                    } => {
+                        let end = tree_hash.floor_char_boundary(tree_hash.len().min(10));
+                        let short = &tree_hash[..end];
+                        eprintln!("\n[CHECKPOINT] turn={turn_id} tree={short}");
                     }
                     StreamEvent::Done { trace } => {
                         eprintln!(
@@ -620,7 +832,6 @@ async fn cmd_ask(
                     StreamEvent::Error { message } => {
                         eprintln!("\n[ERROR] {message}");
                     }
-                    _ => {}
                 }
             }
             let _ = ch.await;
@@ -755,12 +966,18 @@ fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
         RsiAction::Triage { dry_run, input } => {
             let repo_dir = std::env::var("MODESTY_REPO_DIR")
                 .map(PathBuf::from)
-                .unwrap_or_else(|_| PathBuf::from("/home/user/modesty"));
+                .unwrap_or_else(|_| {
+                    dirs::home_dir()
+                        .unwrap_or_else(|| PathBuf::from("."))
+                        .join("modesty")
+                });
             let mut script = repo_dir.join("scripts/coevolution_router.py");
             if !script.exists() {
-                let fallback = PathBuf::from("/home/user/modesty/scripts/coevolution_router.py");
-                if fallback.exists() {
-                    script = fallback;
+                if let Some(home) = dirs::home_dir() {
+                    let fallback = home.join("modesty/scripts/coevolution_router.py");
+                    if fallback.exists() {
+                        script = fallback;
+                    }
                 }
             }
             if !script.exists() {
@@ -883,6 +1100,79 @@ fn cmd_scope(cli: &Cli, action: ScopeAction) -> Result<()> {
     Ok(())
 }
 
+fn cmd_checkpoint(cli: &Cli, action: CheckpointAction) -> Result<()> {
+    let cfg = load_config(cli);
+    match action {
+        CheckpointAction::List { session, json } => {
+            let mgr = CheckpointManager::new(PathBuf::from(&cfg.cwd));
+            let items = mgr.list_checkpoints(&session)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&items)?);
+            } else if items.is_empty() {
+                println!("(no checkpoints for session '{session}')");
+            } else {
+                println!("{:<28} {:<12} REF", "TURN_ID", "TREE");
+                for cp in items {
+                    let end = cp.tree_hash.floor_char_boundary(cp.tree_hash.len().min(10));
+                    let short = &cp.tree_hash[..end];
+                    println!("{:<28} {:<12} {}", cp.turn_id, short, cp.ref_name);
+                }
+            }
+        }
+        CheckpointAction::Restore { session, turn } => {
+            let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
+            std::fs::create_dir_all(&data_dir)?;
+            let vault = SecretVault::open_or_create_auto(&data_dir, passphrase(cli).as_deref())
+                .context("failed to open secrets vault")?;
+            let runtime = ModestyRuntime::init(cfg, vault)?;
+            let res = runtime.restore_checkpoint(&session, &turn)?;
+            println!("{}", res.message);
+            if let Some(ref backup) = res.backup_ref {
+                println!("  safety_backup: {backup}");
+            }
+            println!("  tree_hash:     {}", res.tree_hash);
+        }
+    }
+    Ok(())
+}
+
+fn cmd_ui(args: &[String]) -> Result<()> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(repo) = std::env::var("MODESTY_REPO_DIR") {
+        let trimmed = repo.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed).join("desktop/launch.sh"));
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        candidates.push(home.join("modesty/desktop/launch.sh"));
+    }
+    candidates.push(PathBuf::from("./desktop/launch.sh"));
+
+    let launcher = candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Modesty desktop launcher not found (checked $MODESTY_REPO_DIR/desktop/launch.sh and ~/modesty/desktop/launch.sh)"
+            )
+        })?;
+
+    let child = std::process::Command::new(&launcher)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .with_context(|| format!("failed to spawn {}", launcher.display()))?;
+    println!(
+        "Launched Sovereign Studio UI (pid={}) via {}",
+        child.id(),
+        launcher.display()
+    );
+    Ok(())
+}
+
 async fn cmd_plugins(runtime: &Arc<ModestyRuntime>) -> Result<()> {
     let reg = runtime.plugins.lock().await;
     let manifests = reg.list_manifests();
@@ -918,6 +1208,8 @@ fn main() -> Result<()> {
         Some(Command::Rsi { action }) => return cmd_rsi(&cli, action),
         Some(Command::Audit { limit, action }) => return cmd_audit(&cli, limit, action),
         Some(Command::Scope { action }) => return cmd_scope(&cli, action),
+        Some(Command::Checkpoint { action }) => return cmd_checkpoint(&cli, action),
+        Some(Command::Ui { args }) => return cmd_ui(&args),
         Some(Command::Portable { dir, base_url, desktop, binary }) => {
             return cmd_portable(dir, base_url.as_deref(), desktop, binary.as_deref());
         }
@@ -985,6 +1277,8 @@ fn main() -> Result<()> {
             | Command::Rsi { .. }
             | Command::Audit { .. }
             | Command::Scope { .. }
+            | Command::Checkpoint { .. }
+            | Command::Ui { .. }
             | Command::Portable { .. },
         ) => {
             unreachable!()
@@ -1032,5 +1326,30 @@ mod tests {
                 action: None
             })
         ));
+
+        let c5 = Cli::try_parse_from(["modesty", "checkpoint", "list", "sess-1", "--json"]).unwrap();
+        assert!(matches!(
+            c5.command,
+            Some(Command::Checkpoint {
+                action: CheckpointAction::List { ref session, json: true }
+            }) if session == "sess-1"
+        ));
+
+        let c6 = Cli::try_parse_from(["modesty", "checkpoint", "restore", "sess-1", "turn-2"]).unwrap();
+        assert!(matches!(
+            c6.command,
+            Some(Command::Checkpoint {
+                action: CheckpointAction::Restore { ref session, ref turn }
+            }) if session == "sess-1" && turn == "turn-2"
+        ));
+
+        let c7 = Cli::try_parse_from(["modesty", "ui"]).unwrap();
+        assert!(matches!(c7.command, Some(Command::Ui { .. })));
+
+        let c8 = Cli::try_parse_from(["modesty", "gui"]).unwrap();
+        assert!(matches!(c8.command, Some(Command::Ui { .. })));
+
+        let c9 = Cli::try_parse_from(["modesty", "desktop"]).unwrap();
+        assert!(matches!(c9.command, Some(Command::Ui { .. })));
     }
 }

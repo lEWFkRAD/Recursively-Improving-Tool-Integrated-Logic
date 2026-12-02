@@ -369,7 +369,7 @@
       </div>
       <div class="finding">
         <h3>2. Hidden <code>/tmp</code> Penalty Exposed</h3>
-        <p>Basalt TIR's <code>fs_inspect</code> sandbox restricts reads to <code>/home/jeffrey-watts</code>. Putting Phase 1 fixtures in <code>/tmp</code> triggered 12 TIR rollbacks across Tasks 2–5 as Modesty fell back to <code>exec</code> — yet Modesty still won every task. Phase 2 fixtures will live under <code>~/modesty-bench</code> to measure native zero-rollback TIR speed.</p>
+        <p>Basalt TIR's <code>fs_inspect</code> sandbox restricts reads to <code>$HOME</code>. Putting Phase 1 fixtures in <code>/tmp</code> triggered 12 TIR rollbacks across Tasks 2–5 as Modesty fell back to <code>exec</code> — yet Modesty still won every task. Phase 2 fixtures will live under <code>~/modesty-bench</code> to measure native zero-rollback TIR speed.</p>
       </div>
       <div class="finding">
         <h3>3. Live KV-Fold Observed</h3>
@@ -380,7 +380,7 @@
 
   <footer>
     <span>Generated 2026-11-30 · Source: bench_results.json</span>
-    <span>Workspace: /home/jeffrey-watts/modesty · Basalt TIR v4</span>
+    <span>Workspace: ~/modesty · Basalt TIR v4</span>
   </footer>
 </div>
 </body>

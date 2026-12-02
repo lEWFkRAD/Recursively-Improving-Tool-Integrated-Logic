@@ -121,6 +121,7 @@
       const strip = $('#ghost-race-strip');
       if (!strip) return;
       const esc = host.escHtml;
+      const escA = host.escAttr;
 
       const elapsed = startedAt ? ((performance.now() - startedAt) / 1000).toFixed(1) : '0.0';
       const kvText = kvHitPct != null ? ` · Shared prefix cached (${Math.round(kvHitPct)}% KV hit)` : '';
@@ -154,7 +155,7 @@
         const metricsLine = `${lane.tir_hops} hop${lane.tir_hops === 1 ? '' : 's'} · ${lane.tok_s > 0 ? Math.round(lane.tok_s) + ' t/s' : '— t/s'}`;
 
         return `
-          <button type="button" class="ghost-lane ${statusClass}" data-ghost-lane="${esc(lane.id)}" title="Click to inspect Ghost ${esc(lane.id)} in Split View">
+          <button type="button" class="ghost-lane ${statusClass}" data-ghost-lane="${escA(lane.id)}" title="${escA(`Click to inspect Ghost ${lane.id} in Split View`)}">
             <div class="ghost-lane-top">
               <span class="ghost-lane-name">Ghost ${esc(lane.id)}</span>
               ${badgeHtml}
@@ -181,7 +182,7 @@
               : 'No branch passed deterministic verification — click any lane to inspect counterexamples.'}
           </span>
           <div class="ghost-action-btns">
-            ${winner ? `<button type="button" class="btn-primary btn-xs ${hasDiff ? '' : 'btn-locked'}" id="ghost-apply-diff-btn" title="${hasDiff ? 'Queue verified diff for safe application' : 'This branch returned prose without a unified patch diff'}">${hasDiff ? 'Apply Verified Diff' : '🔒 Apply Verified Diff'}</button>` : ''}
+            ${winner ? `<button type="button" class="btn-primary btn-xs ${hasDiff ? '' : 'btn-locked'}" id="ghost-apply-diff-btn" title="${escA(hasDiff ? 'Queue verified diff for safe application' : 'This branch returned prose without a unified patch diff')}">${hasDiff ? 'Apply Verified Diff' : '🔒 Apply Verified Diff'}</button>` : ''}
             <button type="button" class="btn-ghost btn-xs" id="ghost-compare-btn">Compare in Split View</button>
             <button type="button" class="btn-ghost btn-xs" id="ghost-open-melange-btn">Open in Melange</button>
           </div>
@@ -296,15 +297,16 @@
             diff: winner.diff,
           }),
         });
-        if (res.ok) {
-          const d = await res.json().catch(() => ({}));
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || d.ok === false) {
+          const reason = d.locked_reason || d.error || d.message
+            || (res.status === 404
+              ? 'Backend /api/speculate/apply is not available on this gateway yet. Inspect the diff in Split View or approve via Approvals.'
+              : `Backend did not auto-apply (HTTP ${res.status}). Inspect the diff in Split View or approve via Approvals.`);
+          host.showToast(reason, 'warn');
+        } else {
           host.showToast(d.message || `Verified diff from Ghost ${winner.id} applied safely with backup.`, 'ok');
           host.pollStatus();
-        } else {
-          host.showToast(
-            `Backend did not auto-apply (HTTP ${res.status}). Inspect the diff in Split View or approve via Approvals.`,
-            'warn'
-          );
         }
       } catch {
         host.showToast('Could not reach /api/speculate/apply — inspect the verified diff in Split View.', 'warn');
@@ -324,7 +326,9 @@
       if (raw.verify_ms != null || raw.latency_ms != null || raw.elapsed_ms != null) {
         target.verify_ms = Number(raw.verify_ms ?? raw.latency_ms ?? raw.elapsed_ms);
       }
-      if (raw.summary || raw.reason) target.summary = raw.summary || raw.reason;
+      if (raw.summary || raw.reason || raw.delta_preview) {
+        target.summary = raw.summary || raw.reason || raw.delta_preview;
+      }
       if (raw.counterexample || raw.error) target.counterexample = raw.counterexample || raw.error;
       if (raw.diff || raw.unified_diff || raw.diff_preview) {
         target.diff = raw.diff || raw.unified_diff || raw.diff_preview;
@@ -489,7 +493,7 @@
               buf += dec.decode();
               break;
             }
-            buf += dec.decode(value, { stream: true });
+            buf += dec.decode(value, { stream: true }).replace(/\r\n/g, '\n');
             let start = 0;
             let idx;
             while ((idx = buf.indexOf('\n\n', start)) !== -1) {

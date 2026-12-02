@@ -61,7 +61,30 @@ fn encrypt_payload(key: &[u8; 32], payload: &[u8]) -> Result<([u8; 24], Vec<u8>)
     Ok((nonce_bytes, ct))
 }
 
+fn zeroize_bytes(bytes: &mut [u8]) {
+    for b in bytes.iter_mut() {
+        // SAFETY: `b` is a valid, aligned, mutable reference to a single byte owned by `bytes`.
+        unsafe {
+            std::ptr::write_volatile(b as *mut u8, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+fn zeroize_string(s: &mut String) {
+    // SAFETY: Overwriting UTF-8 bytes with ASCII NUL (0x00) preserves valid UTF-8.
+    let bytes = unsafe { s.as_bytes_mut() };
+    zeroize_bytes(bytes);
+    s.clear();
+}
+
 fn decrypt_payload(key: &[u8; 32], nonce_bytes: &[u8], ct: &[u8]) -> Result<Vec<u8>, SecretError> {
+    if nonce_bytes.len() != 24 {
+        return Err(SecretError::Other(format!(
+            "corrupted vault nonce: expected 24 bytes, got {}",
+            nonce_bytes.len()
+        )));
+    }
     let cipher = XChaCha20Poly1305::new_from_slice(key)
         .map_err(|e| SecretError::Other(e.to_string()))?;
     let nonce = XNonce::from_slice(nonce_bytes);
@@ -71,18 +94,61 @@ fn decrypt_payload(key: &[u8; 32], nonce_bytes: &[u8], ct: &[u8]) -> Result<Vec<
 }
 
 fn write_atomic_private(path: &Path, data: &[u8]) -> Result<(), SecretError> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let base_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("vault");
+
+    let mut rng = rand::rngs::OsRng;
+    let (mut file, tmp_path) = {
+        let mut attempt = 0u32;
+        loop {
+            let mut rand_bytes = [0u8; 8];
+            rng.fill_bytes(&mut rand_bytes);
+            let suffix = u64::from_ne_bytes(rand_bytes);
+            let candidate = parent.join(format!(".{base_name}.{suffix:016x}.tmp"));
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            match opts.open(&candidate) {
+                Ok(f) => break (f, candidate),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => {
+                    attempt += 1;
+                    continue;
+                }
+                Err(e) => return Err(SecretError::Io(e)),
+            }
+        }
+    };
+
+    if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(SecretError::Io(e));
     }
-    std::fs::rename(&tmp, path)?;
+    drop(file);
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        if let Err(e) = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600)) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(SecretError::Io(e));
+        }
+    }
+
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(SecretError::Io(e));
     }
     Ok(())
 }
@@ -93,6 +159,17 @@ pub struct SecretVault {
     salt: [u8; 16],
     kdf: String,
     entries: BTreeMap<String, String>,
+}
+
+impl Drop for SecretVault {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.key);
+        zeroize_bytes(&mut self.salt);
+        for (_, v) in self.entries.iter_mut() {
+            zeroize_string(v);
+        }
+        self.entries.clear();
+    }
 }
 
 impl std::fmt::Debug for SecretVault {
@@ -135,9 +212,11 @@ impl SecretVault {
                 .map_err(|e| SecretError::Other(e.to_string()))?;
             let nonce = B64.decode(&env.nonce_b64)
                 .map_err(|e| SecretError::Other(e.to_string()))?;
-            let plain = decrypt_payload(&key, &nonce, &ct)?;
-            let payload: VaultPayload = serde_json::from_slice(&plain)
-                .map_err(|e| SecretError::Other(e.to_string()))?;
+            let mut plain = decrypt_payload(&key, &nonce, &ct)?;
+            let parsed = serde_json::from_slice::<VaultPayload>(&plain)
+                .map_err(|e| SecretError::Other(e.to_string()));
+            zeroize_bytes(&mut plain);
+            let payload = parsed?;
             Ok(Self { path: Some(path), key, salt, kdf: env.kdf, entries: payload.entries })
         } else {
             let mut salt = [0u8; 16];
@@ -180,9 +259,11 @@ impl SecretVault {
                 .map_err(|e| SecretError::Other(e.to_string()))?;
             let nonce = B64.decode(&env.nonce_b64)
                 .map_err(|e| SecretError::Other(e.to_string()))?;
-            let plain = decrypt_payload(&key, &nonce, &ct)?;
-            let payload: VaultPayload = serde_json::from_slice(&plain)
-                .map_err(|e| SecretError::Other(e.to_string()))?;
+            let mut plain = decrypt_payload(&key, &nonce, &ct)?;
+            let parsed = serde_json::from_slice::<VaultPayload>(&plain)
+                .map_err(|e| SecretError::Other(e.to_string()));
+            zeroize_bytes(&mut plain);
+            let payload = parsed?;
             let salt: [u8; 16] = B64.decode(&env.salt_b64)
                 .ok()
                 .and_then(|v| v.try_into().ok())
@@ -200,9 +281,11 @@ impl SecretVault {
     pub fn save(&self) -> Result<(), SecretError> {
         let Some(path) = &self.path else { return Ok(()) };
         let payload = VaultPayload { entries: self.entries.clone() };
-        let plain = serde_json::to_vec(&payload)
+        let mut plain = serde_json::to_vec(&payload)
             .map_err(|e| SecretError::Other(e.to_string()))?;
-        let (nonce, ct) = encrypt_payload(&self.key, &plain)?;
+        let enc_res = encrypt_payload(&self.key, &plain);
+        zeroize_bytes(&mut plain);
+        let (nonce, ct) = enc_res?;
         let env = Envelope {
             version: 1,
             kdf: self.kdf.clone(),
@@ -224,14 +307,21 @@ impl SecretVault {
         if scope.is_empty() || name.is_empty() || scope.contains('/') || name.contains('/') {
             return Err(SecretError::InvalidHandle(format!("{}/{}", scope, name)));
         }
-        self.entries.insert(Self::key_for(scope, name), value.to_string());
+        if let Some(mut prev) = self.entries.insert(Self::key_for(scope, name), value.to_string()) {
+            zeroize_string(&mut prev);
+        }
         self.save()?;
         Ok(())
     }
 
     pub fn remove(&mut self, scope: &str, name: &str) -> Result<bool, SecretError> {
         let k = Self::key_for(scope, name);
-        let existed = self.entries.remove(&k).is_some();
+        let existed = if let Some(mut prev) = self.entries.remove(&k) {
+            zeroize_string(&mut prev);
+            true
+        } else {
+            false
+        };
         if existed {
             self.save()?;
         }
@@ -354,13 +444,83 @@ fn match_pem_private_key(s: &str, pos: usize) -> Option<usize> {
     None
 }
 
+fn is_word_boundary_before(bytes: &[u8], i: usize) -> bool {
+    i == 0 || !bytes[i - 1].is_ascii_alphanumeric()
+}
+
+fn looks_like_basic_b64_token(tok: &[u8]) -> bool {
+    if tok.len() < 8 {
+        return false;
+    }
+    if let Ok(decoded) = B64.decode(tok) {
+        if decoded.contains(&b':')
+            && decoded
+                .iter()
+                .all(|&b| b == b'\t' || (0x20..=0x7e).contains(&b))
+        {
+            return true;
+        }
+    }
+    if tok.len() >= 12 {
+        let has_b64_punct = tok.iter().any(|&b| matches!(b, b'=' | b'+' | b'/'));
+        let has_upper = tok.iter().any(|b| b.is_ascii_uppercase());
+        let has_lower = tok.iter().any(|b| b.is_ascii_lowercase());
+        let has_digit = tok.iter().any(|b| b.is_ascii_digit());
+        if has_b64_punct || (has_upper && has_lower && has_digit) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Match `user:pass` immediately after `<scheme>://` up to the `@` before the host.
+fn match_url_credentials_at(bytes: &[u8], i: usize) -> Option<usize> {
+    if i < 4 || &bytes[i - 3..i] != b"://" || !bytes[i - 4].is_ascii_alphanumeric() {
+        return None;
+    }
+    let mut j = i;
+    let mut last_at: Option<usize> = None;
+    while j < bytes.len() {
+        let b = bytes[j];
+        if b.is_ascii_whitespace()
+            || matches!(
+                b,
+                b'/' | b'?' | b'#' | b'<' | b'>' | b'"' | b'\'' | b'\\' | b')' | b']' | b'`'
+            )
+        {
+            break;
+        }
+        if b == b'@' {
+            last_at = Some(j);
+        }
+        j += 1;
+    }
+    let at_pos = last_at?;
+    let userinfo = &bytes[i..at_pos];
+    let colon = userinfo.iter().position(|&b| b == b':')?;
+    // Require a non-empty password after ':'
+    if colon + 1 < userinfo.len() {
+        Some(at_pos)
+    } else {
+        None
+    }
+}
+
 /// Single-pass zero-regex scanner for built-in secret token patterns:
 /// - `sk-[A-Za-z0-9_\-]{16,}`
-/// - `ghp_[A-Za-z0-9]{20,}`
+/// - `gh[pousr]_[A-Za-z0-9_]{20,}` and `github_pat_[A-Za-z0-9_]{20,}`
 /// - `xox[baprs]-[A-Za-z0-9\-]{10,}`
-/// - `Bearer\s+[A-Za-z0-9._\-]{16,}`
+/// - `(AKIA|ASIA)[A-Z0-9]{16,}`
+/// - `AIza[A-Za-z0-9_\-]{20,}`
+/// - `(?i)bearer\s+[A-Za-z0-9._\-+/=]{16,}`
+/// - `(?i)basic\s+<base64-creds>`
+/// - `<scheme>://user:pass@host` (scrubs `user:pass`)
 /// - `-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`
 fn match_pattern_at(s: &str, bytes: &[u8], i: usize) -> Option<usize> {
+    if let Some(end) = match_url_credentials_at(bytes, i) {
+        return Some(end);
+    }
+
     match bytes[i] {
         b's' if bytes[i..].starts_with(b"sk-") => {
             let mut j = i + 3;
@@ -371,9 +531,21 @@ fn match_pattern_at(s: &str, bytes: &[u8], i: usize) -> Option<usize> {
             }
             if j - (i + 3) >= 16 { Some(j) } else { None }
         }
-        b'g' if bytes[i..].starts_with(b"ghp_") => {
+        b'g' if bytes[i..].starts_with(b"github_pat_") => {
+            let start = i + "github_pat_".len();
+            let mut j = start;
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                j += 1;
+            }
+            if j - start >= 20 { Some(j) } else { None }
+        }
+        b'g' if bytes.len() >= i + 4
+            && bytes[i + 1] == b'h'
+            && matches!(bytes[i + 2], b'p' | b'o' | b'u' | b's' | b'r')
+            && bytes[i + 3] == b'_' =>
+        {
             let mut j = i + 4;
-            while j < bytes.len() && bytes[j].is_ascii_alphanumeric() {
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
                 j += 1;
             }
             if j - (i + 4) >= 20 { Some(j) } else { None }
@@ -389,7 +561,31 @@ fn match_pattern_at(s: &str, bytes: &[u8], i: usize) -> Option<usize> {
             }
             if j - (i + 5) >= 10 { Some(j) } else { None }
         }
-        b'B' if bytes[i..].starts_with(b"Bearer") => {
+        b'A' if is_word_boundary_before(bytes, i)
+            && (bytes[i..].starts_with(b"AKIA") || bytes[i..].starts_with(b"ASIA")) =>
+        {
+            let mut j = i + 4;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_uppercase() || bytes[j].is_ascii_digit())
+            {
+                j += 1;
+            }
+            if j - (i + 4) >= 16 { Some(j) } else { None }
+        }
+        b'A' if is_word_boundary_before(bytes, i) && bytes[i..].starts_with(b"AIza") => {
+            let mut j = i + 4;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'-')
+            {
+                j += 1;
+            }
+            if j - (i + 4) >= 20 { Some(j) } else { None }
+        }
+        b'B' | b'b'
+            if is_word_boundary_before(bytes, i)
+                && bytes.len() >= i + 6
+                && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer") =>
+        {
             let after = s.get(i + 6..)?;
             let mut ws_len = 0usize;
             for ch in after.chars() {
@@ -406,13 +602,42 @@ fn match_pattern_at(s: &str, bytes: &[u8], i: usize) -> Option<usize> {
             let mut j = tok_start;
             while j < bytes.len()
                 && (bytes[j].is_ascii_alphanumeric()
-                    || bytes[j] == b'.'
-                    || bytes[j] == b'_'
-                    || bytes[j] == b'-')
+                    || matches!(bytes[j], b'.' | b'_' | b'-' | b'+' | b'/' | b'='))
             {
                 j += 1;
             }
             if j - tok_start >= 16 { Some(j) } else { None }
+        }
+        b'B' | b'b'
+            if is_word_boundary_before(bytes, i)
+                && bytes.len() >= i + 5
+                && bytes[i..i + 5].eq_ignore_ascii_case(b"basic") =>
+        {
+            let after = s.get(i + 5..)?;
+            let mut ws_len = 0usize;
+            for ch in after.chars() {
+                if ch.is_whitespace() {
+                    ws_len += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if ws_len == 0 {
+                return None;
+            }
+            let tok_start = i + 5 + ws_len;
+            let mut j = tok_start;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_alphanumeric()
+                    || matches!(bytes[j], b'+' | b'/' | b'=' | b'_' | b'-'))
+            {
+                j += 1;
+            }
+            if looks_like_basic_b64_token(&bytes[tok_start..j]) {
+                Some(j)
+            } else {
+                None
+            }
         }
         b'-' if bytes[i..].starts_with(b"-----BEGIN ") => match_pem_private_key(s, i),
         _ => None,
@@ -536,5 +761,137 @@ mod tests {
         assert!(!out.contains("eyJhbGciOiJIUzI1NiJ9"));
         assert!(!out.contains("MIIEpAIBAAKCAQEA"));
         assert_eq!(out, "⚡ [REDACTED] | [REDACTED] | [REDACTED] | [REDACTED] | tail");
+    }
+
+    #[test]
+    fn corrupt_vault_nonce_returns_err_without_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_path = dir.path().join("vault.enc");
+        {
+            let mut v = SecretVault::open_or_create_with_passphrase(&vault_path, "pw").unwrap();
+            v.set("app", "k", "secret123").unwrap();
+        }
+        // Corrupt nonce_b64 to a 4-byte nonce instead of 24 bytes
+        let raw = std::fs::read_to_string(&vault_path).unwrap();
+        let mut val: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        val["nonce_b64"] = serde_json::Value::String(B64.encode([1u8, 2, 3, 4]));
+        std::fs::write(&vault_path, serde_json::to_string_pretty(&val).unwrap()).unwrap();
+
+        let err = SecretVault::open_or_create_with_passphrase(&vault_path, "pw").unwrap_err();
+        assert!(
+            err.to_string().contains("nonce"),
+            "expected nonce error, got: {}",
+            err
+        );
+
+        // Also verify auto/keyfile vault path rejects bad nonce without panicking
+        let auto_dir = tempfile::tempdir().unwrap();
+        {
+            let mut v = SecretVault::open_or_create_auto(auto_dir.path(), None).unwrap();
+            v.set("app", "k", "secret123").unwrap();
+        }
+        let auto_vault = auto_dir.path().join("vault.enc");
+        let raw2 = std::fs::read_to_string(&auto_vault).unwrap();
+        let mut val2: serde_json::Value = serde_json::from_str(&raw2).unwrap();
+        val2["nonce_b64"] = serde_json::Value::String(B64.encode([9u8; 32]));
+        std::fs::write(&auto_vault, serde_json::to_string_pretty(&val2).unwrap()).unwrap();
+
+        let err2 = SecretVault::open_or_create_auto(auto_dir.path(), None).unwrap_err();
+        assert!(
+            err2.to_string().contains("nonce"),
+            "expected nonce error on auto vault, got: {}",
+            err2
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_private_writes_with_0600_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = SecretVault::open_or_create_auto(dir.path(), None).unwrap();
+        v.set("app", "tok", "supersecret").unwrap();
+
+        let key_mode = std::fs::metadata(dir.path().join("master.key"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let vault_mode = std::fs::metadata(dir.path().join("vault.enc"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(key_mode, 0o600);
+        assert_eq!(vault_mode, 0o600);
+    }
+
+    #[test]
+    fn zeroize_clears_key_and_secret_buffers() {
+        let mut buf = [0xAAu8; 32];
+        zeroize_bytes(&mut buf);
+        assert_eq!(buf, [0u8; 32]);
+
+        let mut s = String::from("top-secret-password");
+        zeroize_string(&mut s);
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn redactor_scrubs_expanded_secret_patterns() {
+        let r = SecretRedactor::default_patterns();
+
+        // Case-insensitive bearer including +, /, =
+        let out_bearer = r.scrub("Authorization: bearer abcDEF0123456789+/== end");
+        assert_eq!(out_bearer, "Authorization: [REDACTED] end");
+        let out_bearer_upper = r.scrub("BEARER AbCdEfGhIjKlMnOpQrSt+1/2=");
+        assert_eq!(out_bearer_upper, "[REDACTED]");
+
+        // Basic <b64> credentials (and ensure prose like "Basic authentication" is NOT redacted)
+        let out_basic = r.scrub("Authorization: Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==");
+        assert_eq!(out_basic, "Authorization: [REDACTED]");
+        let out_basic_short = r.scrub("header: basic dXNlcjpwYXNz");
+        assert_eq!(out_basic_short, "header: [REDACTED]");
+        let benign_basic = "Basic authentication and basic configuration are supported";
+        assert!(matches!(r.scrub_cow(benign_basic), Cow::Borrowed(_)));
+
+        // AWS AKIA & ASIA keys
+        let aws1 = "AKIAIOSFODNN7EXAMPLE";
+        let aws2 = "ASIA1234567890ABCDEF";
+        let out_aws = r.scrub(&format!("aws={aws1} temp={aws2}"));
+        assert_eq!(out_aws, "aws=[REDACTED] temp=[REDACTED]");
+
+        // GitHub tokens (github_pat_, gho_, ghu_, ghs_, ghr_)
+        let gh_pat = "github_pat_11ABCDEFG0123456789_abcdefghijklmnop";
+        let gho = "gho_1234567890abcdefghij";
+        let ghu = "ghu_1234567890abcdefghij";
+        let ghs = "ghs_1234567890abcdefghij";
+        let ghr = "ghr_1234567890abcdefghij";
+        let out_gh = r.scrub(&format!("{gh_pat} {gho} {ghu} {ghs} {ghr}"));
+        assert_eq!(
+            out_gh,
+            "[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]"
+        );
+
+        // Google API key AIza
+        let gkey = "AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe";
+        assert_eq!(r.scrub(&format!("key={gkey}")), "key=[REDACTED]");
+
+        // URL credentials
+        assert_eq!(
+            r.scrub("curl https://alice:s3cr3tPass@api.example.com/v1"),
+            "curl https://[REDACTED]@api.example.com/v1"
+        );
+        assert_eq!(
+            r.scrub("db=postgres://admin:p@ssw0rd@db.internal:5432/app"),
+            "db=postgres://[REDACTED]@db.internal:5432/app"
+        );
+        assert_eq!(
+            r.scrub("cache=redis://:mysecretpw@127.0.0.1:6379/0"),
+            "cache=redis://[REDACTED]@127.0.0.1:6379/0"
+        );
+        // Benign URLs without credentials must NOT be redacted
+        let benign_url = "https://example.com:8080/users/alice@example.com";
+        assert!(matches!(r.scrub_cow(benign_url), Cow::Borrowed(_)));
     }
 }

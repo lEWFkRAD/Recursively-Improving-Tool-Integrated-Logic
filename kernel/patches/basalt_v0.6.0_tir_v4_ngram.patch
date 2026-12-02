@@ -1,3 +1,207 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 42c288797..8376a456e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2047,7 +2047,7 @@ endif()
+ #     worse opt-out.  `cpu_require_expert_support()` therefore refuses at startup on a CPU without the
+ #     features, and the fallback exists for tests.
+ # speculation components that need no GPU.
+-add_library(spec STATIC src/spec/suffix_drafter.cpp src/spec/controller.cpp src/spec/draft_policy.cpp)
++add_library(spec STATIC src/spec/suffix_drafter.cpp src/spec/corpus_ngram.cpp src/spec/controller.cpp src/spec/draft_policy.cpp)
+ target_include_directories(spec PUBLIC include)
+ if(BUILD_TESTING)
+   add_executable(suffix_drafter_test tests/spec/suffix_drafter_test.cpp)
+diff --git a/include/basalt/spec/suffix_drafter.hpp b/include/basalt/spec/suffix_drafter.hpp
+index 5f0d8ec48..037327afc 100644
+--- a/include/basalt/spec/suffix_drafter.hpp
++++ b/include/basalt/spec/suffix_drafter.hpp
+@@ -16,6 +16,8 @@
+ #include <cstdint>
+ #include <vector>
+ 
++#include "basalt/spec/corpus_ngram.hpp"
++
+ namespace basalt::spec {
+ 
+ class SuffixDrafter {
+@@ -26,6 +28,11 @@ public:
+     explicit SuffixDrafter(int min_match = 3, int max_match = 32, size_t capacity_tokens = 1u << 19);
+ 
+     void reset();
++    /// Attach an optional read-only domain corpus n-gram table (non-owning; must outlive this drafter).
++    void set_corpus(const CorpusNgramTable* corpus, int guided_min_match = 6) {
++        corpus_ = corpus;
++        corpus_min_match_ = guided_min_match;
++    }
+     /// Synchronize the history to `tokens[0..n)`: extends incrementally if the current history is a prefix, else resets.
+     void sync(const int32_t* tokens, size_t n);
+     /// Add tokens to the history (the prompt, then every accepted token).
+@@ -33,12 +40,15 @@ public:
+     void append(int32_t token) { append(&token, 1); }
+ 
+     /// Write up to `max_k` proposed next tokens to `out`; returns how many (0 = no match of at least min_match).
+-    int propose(int max_k, int32_t* out);
++    /// When `hint_first >= 0` (e.g., neural drafter's top-1 draft token), multi-candidate lookup prefers
++    /// continuations starting with `hint_first`.
++    int propose(int max_k, int32_t* out, int32_t hint_first = -1);
+     /// Propose next tokens as if `extra[0..extra_n)` were appended to the history, without mutating the index.
+     int propose_after(const int32_t* extra, size_t extra_n, int max_k, int32_t* out, int* match_out = nullptr) const;
+ 
+     /// Length of the match behind the last proposal (0 if none).
+     int last_match() const { return last_match_; }
++    bool last_from_corpus() const { return last_from_corpus_; }
+     size_t size() const { return hist_.size(); }
+ 
+ private:
+@@ -64,6 +74,9 @@ private:
+     size_t max_cap_ = 1;
+     size_t used_[2] = {0, 0};   // the slots in use in table_ and long_
+     int last_match_ = 0;
++    bool last_from_corpus_ = false;
++    int corpus_min_match_ = 6;
++    const CorpusNgramTable* corpus_ = nullptr;
+ };
+ 
+ }  // namespace basalt::spec
+diff --git a/serve/config.py b/serve/config.py
+index 6fd1bd842..ff36f85ff 100644
+--- a/serve/config.py
++++ b/serve/config.py
+@@ -22,7 +22,7 @@ CONFIG_PATHS = ("model", "tokenizer", "image-dir")       # relative to the confi
+ ENTRY_OPTIONS = frozenset({"model", "alias"})
+ MODEL_OPTIONS = frozenset({
+     "gpu", "gpu-mode", "gpu-share", "vision", "parallel", "kv-pool", "idle-sleep", "idle-unload", "min-free-vram-mib", "fit-max-tokens",
+-    "grammar", "reasoning-effort", "reasoning-budget-tokens", "thinking-loop-tokens", "answer-room", "temperature", "top-p", "top-k", "min-p",
++    "grammar", "reasoning-effort", "reasoning-budget-tokens", "thinking-loop-tokens", "answer-room", "python-calc", "python-calc-max-calls", "temperature", "top-p", "top-k", "min-p",
+     "presence-penalty", "frequency-penalty", "repetition-penalty", "penalty-last-n", "seed", "video-max-tokens"})
+ GRAMMAR_DEFAULT = True                      # the `grammar` option when neither the file nor the command line sets it
+ 
+@@ -742,4 +742,25 @@ def build_parser() -> argparse.ArgumentParser:
+                     help="price per million new (cache-write) input tokens (default: same as --cost-in)")
+     ap.add_argument("--cost-cache-hit", type=cost_rate, default=None, metavar="USD",
+                     help="price per million reused (cache-hit) input tokens (default: same as --cost-in)")
++    ap.add_argument("--python-calc", choices=("off", "tag", "auto"), default="off",
++                    help="mid-thought sandboxed Python calculator (<calc>...</calc>): off (default), tag (execute "
++                         "when emitted without altering prompts), or auto (also hint requests that pass no tools)")
++    ap.add_argument("--python-calc-max-calls", type=int, default=8, metavar="N",
++                    help="maximum mid-thought <calc> executions per request (default 8)")
++    ap.add_argument("--tir-kernel-token-file", default=None, metavar="PATH",
++                    help="file holding the local-only Tier 1 TIR kernel token (chmod 0600); unset disables Tier 1")
++    ap.add_argument("--tir-local-mode", choices=("off", "kernel", "intercept", "both", "kernel_merge"), default="off",
++                    help="default Tier 1 TIR mode for authenticated loopback requests (default: off)")
++    ap.add_argument("--tir-worker-socket", default=None, metavar="PATH",
++                    help="Unix domain socket of an external tir_worker daemon (auto-spawns isolated worker if unset)")
++    ap.add_argument("--tir-allowed-root", action="append", dest="tir_allowed_roots", default=None, metavar="DIR",
++                    help="allowed read-only workspace root for Tier 1 TIR (repeatable; default $HOME)")
++    ap.add_argument("--tir-max-calls", type=int, default=16, metavar="N",
++                    help="maximum Tier 1 TIR executions per request (default 16)")
++    ap.add_argument("--tir-sidecar-url", default=None, metavar="URL",
++                    help="optional local reranker sidecar URL for kb_recall (e.g. http://127.0.0.1:8120)")
++    ap.add_argument("--tir-hindsight-url", default=None, metavar="URL",
++                    help="optional local Hindsight read-only recall API URL (e.g. http://127.0.0.1:9177)")
++    ap.add_argument("--tir-hindsight-bank", default="hermes", metavar="BANK",
++                    help="default Hindsight memory bank ID for kb_recall (default: hermes)")
+     return ap
+diff --git a/serve/handler.py b/serve/handler.py
+index b7eba84f8..55362ad91 100644
+--- a/serve/handler.py
++++ b/serve/handler.py
+@@ -32,10 +32,11 @@ from serve.api.openai import checked_return_progress, openai_chunks, openai_coll
+ from serve.api.responses import ResponsesError
+ from serve.prompt import CTX_SLACK, PromptText, primed
+ from serve.security import host_allowed, host_names_for, key_matches, origin_allowed, peer_of, remote_reason
++from serve.tir_kernel import build_tir_context
+ from serve.live import AnswerNowRefused
+ from serve.monitor import clear as clear_monitor, gather
+ from serve.router import Router
+-from serve.service import LOG_FIRST_LINES, LOG_MAX_LINES, QUEUE_BEAT_S, Service, _debug_req
++from serve.service import LOG_FIRST_LINES, LOG_MAX_LINES, QUEUE_BEAT_S, TIR_CTX_KEY, Service, _debug_req
+ from serve.api.structured import anthropic_format, check_format
+ from serve.util.text import stop_strings
+ from serve.util.ui_state import UIState, stream_state
+@@ -280,6 +281,18 @@ def make_handler(target: Service | Router):
+             why = "remote-only" if svc.image_sources.remote_only else remote_reason(self.client_address, self.headers)
+             return replace(svc.image_sources, local=not why, why=why, peer=peer_of(self.client_address))
+ 
++        def _attach_tir_ctx(self, req, messages):
++            """Compute per-request Tier 0/1 TIR context strictly from transport + headers (never JSON body)."""
++            if isinstance(req, dict):
++                req[TIR_CTX_KEY] = build_tir_context(
++                    self.client_address,
++                    self.headers,
++                    expected_token=getattr(self.svc, "tir_kernel_token", ""),
++                    policy=self.svc.tir_policy,
++                    default_mode=getattr(self.svc, "tir_local_mode", "both"),
++                    messages=messages,
++                )
++
+         def _client_cancel(self) -> threading.Event:
+             """The event set when this request's client hangs up, watched from the first call."""
+             if self.cancel is None:
+@@ -899,8 +912,9 @@ def make_handler(target: Service | Router):
+                 tools, req.get("tool_choice"), req.get("tools"), req.get("response_format")))
+             self.svc.reasoning_budget(req)                         # a bad value is a 400 before streaming
+             stop_strings(req)                                 # likewise a bad stop
++            self._attach_tir_ctx(req, messages)
+             ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
+-                                                 image_access=self._image_access())
++                                                 image_access=self._image_access(), req=req)
+             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
+             cancel = self._client_cancel()
+             chunks = primed(self.svc.monitor.capture(
+@@ -1081,9 +1095,10 @@ def make_handler(target: Service | Router):
+             self._open_live(responses_api.new_id("resp"), req)
+             self._take_turn(bool(req.get("stream")))
+             self.svc.load()
++            self._attach_tir_ctx(req, messages)
+             try:
+                 ids, thinking, max_new = self.svc.prepare(messages, tools, kw, req.get("max_output_tokens") or 0, force=force,
+-                                                     image_access=self._image_access())
++                                                     image_access=self._image_access(), req=req)
+             except ResponsesError:
+                 raise
+             except ValueError as e:                          # too long for the context, or an image without vision
+@@ -1386,8 +1401,9 @@ def make_handler(target: Service | Router):
+             self._open_live("msg_" + uuid.uuid4().hex[:24], req)
+             self._take_turn(bool(req.get("stream")))
+             self.svc.load()
++            self._attach_tir_ctx(req, messages)
+             ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
+-                                                 image_access=self._image_access())
++                                                 image_access=self._image_access(), req=req)
+             _debug_req("anthropic", req, messages, tools, max_new, thinking, len(ids))
+             cancel = self._client_cancel()
+             events = primed(self.svc.monitor.capture(
+diff --git a/serve/server.py b/serve/server.py
+index b6a8b09a6..ef973c12e 100644
+--- a/serve/server.py
++++ b/serve/server.py
+@@ -326,6 +326,25 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
+     svc.answer_room = a.answer_room
+     svc.reasoning_effort = a.reasoning_effort
+     svc.thinking_loop_tokens = a.thinking_loop_tokens
++    svc.python_calc = a.python_calc
++    svc.python_calc_max_calls = a.python_calc_max_calls
++    if getattr(a, "tir_kernel_token_file", None):
++        from serve.security import api_key_from_file
++        from serve.tir_policy import TirPolicy
++        from serve.tir_worker import TirWorkerClient
++        svc.tir_kernel_token = api_key_from_file(a.tir_kernel_token_file).strip()
++        svc.tir_local_mode = getattr(a, "tir_local_mode", "both")
++        svc.tir_max_calls = max(1, int(getattr(a, "tir_max_calls", 16) or 16))
++        roots = getattr(a, "tir_allowed_roots", None)
++        svc.tir_policy = TirPolicy.from_roots(roots) if roots else TirPolicy()
++        svc.tir_worker = TirWorkerClient(
++            socket_path=getattr(a, "tir_worker_socket", None),
++            auto_spawn=not bool(getattr(a, "tir_worker_socket", None)),
++            allowed_roots=tuple(str(r) for r in svc.tir_policy.allowed_roots),
++            sidecar_url=getattr(a, "tir_sidecar_url", None),
++            hindsight_url=getattr(a, "tir_hindsight_url", None),
++            hindsight_bank=getattr(a, "tir_hindsight_bank", "hermes") or "hermes",
++        )
+     svc.gpu_indices = gpus_in_play(cfg, engine_args(cfg) if not a.mock_engine else [])   # the cards /metrics reads
+     svc.gpu_index = svc.gpu_indices[0]
+     if multi:
 diff --git a/serve/service.py b/serve/service.py
 index b19af9e22..d09a85148 100644
 --- a/serve/service.py

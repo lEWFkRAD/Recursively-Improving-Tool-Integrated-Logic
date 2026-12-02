@@ -27,6 +27,7 @@ import sqlite3
 import statistics
 import sys
 import tempfile
+import time
 import tomllib
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -85,6 +86,19 @@ def scrub_text(text: str, max_len: int = 320) -> str:
     return cleaned
 
 
+def _expand_blocked_path_variants(raw_root: str) -> list[str]:
+    s = raw_root.strip()
+    if not s:
+        return []
+    variants = {s.lower()}
+    expanded = os.path.expanduser(s)
+    variants.add(expanded.lower())
+    home_str = str(HOME).rstrip("/")
+    if expanded == home_str or expanded.startswith(home_str + "/"):
+        variants.add(("~" + expanded[len(home_str):]).lower())
+    return sorted(variants)
+
+
 def load_scope_policy(scopes_path: Path) -> dict[str, Any]:
     """Load ~/.modesty/scopes.toml and return blocked scopes, encrypted scopes, and blocked paths."""
     blocked_scopes = set(HARD_NO_EXPORT_SCOPES)
@@ -105,7 +119,7 @@ def load_scope_policy(scopes_path: Path) -> dict[str, Any]:
                         blocked_scopes.add(sname)
                         for root in cfg.get("allowed_roots", []) or []:
                             if isinstance(root, str) and root.strip():
-                                blocked_paths.append(root.strip().lower())
+                                blocked_paths.extend(_expand_blocked_path_variants(root))
                     if cfg.get("encrypt_melange_timeline") is True:
                         encrypted_scopes.add(sname)
         except Exception:
@@ -139,12 +153,86 @@ def is_pii_or_blocked_scope(
     return False
 
 
+def _iter_obj_strings(obj: Any) -> Iterable[str]:
+    """Yield all string values recursively from event dicts/lists without truncation."""
+    if isinstance(obj, str):
+        if obj:
+            yield obj
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            yield from _iter_obj_strings(v)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            yield from _iter_obj_strings(item)
+
+
+def row_violates_pii(row: dict[str, Any], policy: dict[str, Any]) -> bool:
+    """Inspect a full trace/GSPO row (including messages, chosen_events, rejected_events) with zero truncation."""
+    if not isinstance(row, dict):
+        return False
+    trace = row.get("trace") if isinstance(row.get("trace"), dict) else row
+    if row.get("no_rsi_export") is True or trace.get("no_rsi_export") is True:
+        return True
+    meta = row.get("metadata")
+    if isinstance(meta, dict) and meta.get("no_rsi_export") is True:
+        return True
+
+    for candidate in (
+        row.get("scope"),
+        trace.get("scope"),
+        meta.get("scope") if isinstance(meta, dict) else None,
+    ):
+        if isinstance(candidate, str) and candidate.strip().lower() in policy["blocked_scopes"]:
+            return True
+
+    def _scan_strings() -> Iterable[str]:
+        for key in (
+            "prompt_preview",
+            "response_preview",
+            "prompt",
+            "response",
+            "chosen",
+            "rejected",
+            "chosen_response",
+            "rejected_response",
+            "chosen_diff",
+            "rejected_diff",
+            "counterexample",
+            "_extra_text",
+        ):
+            for src in (trace, row):
+                val = src.get(key)
+                if isinstance(val, str) and val:
+                    yield val
+        for ev_key in ("messages", "chosen_events", "rejected_events", "tir_hops"):
+            for src in (row, trace):
+                items = src.get(ev_key)
+                if isinstance(items, list):
+                    for item in items:
+                        if isinstance(item, dict):
+                            if item.get("no_rsi_export") is True:
+                                yield "__no_rsi_export_sentinel__"
+                            sc = item.get("scope")
+                            if isinstance(sc, str) and sc.strip().lower() in policy["blocked_scopes"]:
+                                yield "__blocked_scope_sentinel__"
+                        yield from _iter_obj_strings(item)
+
+    for txt in _scan_strings():
+        if txt in ("__no_rsi_export_sentinel__", "__blocked_scope_sentinel__"):
+            return True
+        low = txt.lower()
+        for marker in policy["blocked_paths"]:
+            if marker in low:
+                return True
+    return False
+
+
 def infer_domain(prompt: str, response: str, tir_hops: list[dict[str, Any]]) -> str:
     combined = f"{prompt} {response}".lower()
     tool_names = {str(h.get("tool", "")).lower() for h in tir_hops if isinstance(h, dict)}
     if '"arguments"' in response or '"args"' in response or "function_call" in combined or "bfcl" in combined:
         return "bfcl_schema"
-    if any(k in combined for k in ("systemctl", "tailscale", "fleet", "shatner", "systemd", "journalctl")):
+    if any(k in combined for k in ("systemctl", "tailscale", "fleet", "homelab", "systemd", "journalctl")):
         return "fleet"
     if tool_names & {"python_calc", "sandbox_test", "read_file", "rg_search", "sys_probe", "patch_file"}:
         return "tir_tool"
@@ -180,7 +268,7 @@ def atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
-def iter_jsonl_traces(path: Path) -> Iterable[dict[str, Any]]:
+def iter_jsonl_traces(path: Path, policy: dict[str, Any] | None = None) -> Iterable[dict[str, Any]]:
     """Stream JSONL rows without loading large files (e.g., 80MB+ exports) into memory."""
     if not path or not path.exists():
         return
@@ -200,20 +288,25 @@ def iter_jsonl_traces(path: Path) -> Iterable[dict[str, Any]]:
             merged = dict(trace)
             if "scope" not in merged and "scope" in obj:
                 merged["scope"] = obj["scope"]
+            if "no_rsi_export" not in merged and "no_rsi_export" in obj:
+                merged["no_rsi_export"] = obj["no_rsi_export"]
+            if "metadata" not in merged and isinstance(obj.get("metadata"), dict):
+                merged["metadata"] = obj["metadata"]
             if "messages" in obj and isinstance(obj["messages"], list):
-                # Only extract concise preview snippets to keep RAM flat
                 merged["_has_full_trajectory"] = bool(obj.get("has_full_trajectory") or len(obj["messages"]) > 0)
                 if not merged.get("prompt_preview"):
                     for m in obj["messages"]:
                         if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str):
                             merged["prompt_preview"] = m["content"][:400]
                             break
-                # Check messages text for PII path markers without retaining whole message blobs
-                msg_sample = []
-                for m in obj["messages"][:12]:
-                    if isinstance(m, dict) and isinstance(m.get("content"), str):
-                        msg_sample.append(m["content"][:600])
-                merged["_extra_text"] = " ".join(msg_sample)
+            if policy is not None:
+                # Inspect FULL message bodies, chosen_events, and rejected_events with zero truncation
+                # before dropping large message payloads so RAM remains flat.
+                merged["_pii_blocked"] = row_violates_pii(obj, policy)
+            else:
+                for ev_key in ("messages", "chosen_events", "rejected_events"):
+                    if ev_key in obj and ev_key not in merged:
+                        merged[ev_key] = obj[ev_key]
             merged["_source"] = f"jsonl:{path.name}"
             yield merged
 
@@ -320,6 +413,35 @@ def parse_dream_journal(journal_path: Path) -> list[dict[str, Any]]:
     return events
 
 
+def _melange_events_block_export(rows: Iterable[Any], policy: dict[str, Any]) -> bool:
+    """Inspect Melange SQLite event rows for no_rsi_export, blocked scope, or PII paths (fail-closed)."""
+    blocked_all = policy["blocked_scopes"] | policy["encrypted_scopes"]
+    for r in rows:
+        raw_payload = str(r["payload"] or "")
+        if is_pii_or_blocked_scope(policy, texts=[raw_payload]):
+            return True
+        if raw_payload:
+            try:
+                parsed = json.loads(raw_payload)
+            except Exception:
+                # Fail closed on unreadable/corrupt payload
+                return True
+            if isinstance(parsed, dict):
+                if parsed.get("no_rsi_export") is True:
+                    return True
+                sc = str(parsed.get("scope") or "").strip().lower()
+                if sc and sc in blocked_all:
+                    return True
+                edit = parsed.get("edit")
+                if isinstance(edit, dict):
+                    if edit.get("no_rsi_export") is True:
+                        return True
+                    esc = str(edit.get("scope") or "").strip().lower()
+                    if esc and esc in blocked_all:
+                        return True
+    return False
+
+
 def iter_melange_counterfactuals(melange_dir: Path, policy: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
     """Read unencrypted Melange timelines for counterfactual branch forks; skip encrypted/PII stores."""
     pairs: list[dict[str, Any]] = []
@@ -360,21 +482,30 @@ def iter_melange_counterfactuals(melange_dir: Path, policy: dict[str, Any]) -> t
                 skipped_encrypted += 1
                 continue
 
+            # Fail-closed inspection of 'main' branch session_meta / context_note / fork events
+            main_meta_rows = conn.execute(
+                "SELECT kind, payload FROM events WHERE branch = 'main' "
+                "AND kind IN ('session_meta', 'context_note', 'fork') ORDER BY id ASC"
+            ).fetchall()
+            if _melange_events_block_export(main_meta_rows, policy):
+                skipped_encrypted += 1
+                continue
+
             branches = [
                 r[0]
                 for r in conn.execute("SELECT DISTINCT branch FROM events WHERE branch != 'main'").fetchall()
             ]
             for branch in branches:
                 rows = conn.execute(
-                    "SELECT id, parent_event, kind, payload FROM events WHERE branch = ? ORDER BY id ASC LIMIT 64",
+                    "SELECT id, parent_event, kind, payload FROM events WHERE branch = ? ORDER BY id ASC",
                     (branch,),
                 ).fetchall()
                 if not rows:
                     continue
-                payload_texts = [str(r["payload"] or "") for r in rows[:8]]
-                if is_pii_or_blocked_scope(policy, scope=stem_low, texts=payload_texts):
+                if is_pii_or_blocked_scope(policy, scope=stem_low) or _melange_events_block_export(rows, policy):
                     skipped_encrypted += 1
                     continue
+                payload_texts = [str(r["payload"] or "") for r in rows]
                 first_payload = {}
                 try:
                     first_payload = json.loads(rows[0]["payload"])
@@ -400,6 +531,37 @@ def iter_melange_counterfactuals(melange_dir: Path, policy: dict[str, Any]) -> t
             conn.close()
 
     return pairs, skipped_encrypted
+
+
+def prune_stale_proposals(proposals_dir: Path, *, max_age_days: int = 14, max_files: int = 50) -> int:
+    """Prune stale prop_*.json files older than max_age_days and cap directory to max_files newest."""
+    if not proposals_dir.is_dir():
+        return 0
+    cutoff = time.time() - max_age_days * 86400.0
+    kept: list[tuple[float, Path]] = []
+    removed = 0
+    for p in proposals_dir.glob("prop_*.json"):
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            continue
+        if mtime < cutoff:
+            try:
+                p.unlink()
+                removed += 1
+            except OSError:
+                pass
+        else:
+            kept.append((mtime, p))
+    if len(kept) > max_files:
+        kept.sort(key=lambda item: item[0], reverse=True)
+        for _mtime, stale_path in kept[max_files:]:
+            try:
+                stale_path.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
 
 
 def route_coevolution(
@@ -475,12 +637,9 @@ def route_coevolution(
 
         prompt = str(trace.get("prompt_preview") or "")
         response = str(trace.get("response_preview") or "")
-        extra_text = str(trace.get("_extra_text") or "")
         tir_hops = trace.get("tir_hops") if isinstance(trace.get("tir_hops"), list) else []
-        hop_texts = [str(h.get("summary") or "") for h in tir_hops if isinstance(h, dict)]
-        scope = trace.get("scope") if isinstance(trace.get("scope"), str) else None
 
-        if is_pii_or_blocked_scope(policy, scope=scope, texts=[prompt, response, extra_text, *hop_texts]):
+        if trace.get("_pii_blocked") or row_violates_pii(trace, policy):
             skipped_pii_rows += 1
             return
 
@@ -623,7 +782,7 @@ def route_coevolution(
 
     # 1. Ingest --input JSONL (if provided) and rsi.db
     if input_jsonl is not None:
-        for tr in iter_jsonl_traces(input_jsonl):
+        for tr in iter_jsonl_traces(input_jsonl, policy=policy):
             ingest_trace(tr)
     for tr in iter_rsi_db_traces(rsi_db):
         ingest_trace(tr)
@@ -766,6 +925,8 @@ def route_coevolution(
             prop.setdefault("created_at", now_iso)
             atomic_write_text(p_path, json.dumps(prop, indent=2) + "\n")
             written_files.append(str(p_path))
+
+        prune_stale_proposals(proposals_dir, max_age_days=14, max_files=50)
 
         frontier_lines = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in frontier_list)
         atomic_write_text(frontier_path, frontier_lines)

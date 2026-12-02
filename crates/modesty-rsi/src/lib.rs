@@ -213,7 +213,7 @@ impl RsiStore {
         }
         let hops_json = serde_json::to_string(&t.tir_hops)?;
         let tags_json = serde_json::to_string(&t.anomaly_tags)?;
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare_cached(
             "INSERT OR REPLACE INTO turns (id, ts, session_id, model, prompt_preview, response_preview,
                 prompt_tokens, completion_tokens, cached_prompt_tokens, cache_tracked, reasoning_tokens, decode_tok_s,
@@ -234,7 +234,7 @@ impl RsiStore {
     }
 
     pub fn set_feedback(&self, trace_id: &str, feedback: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let n = conn.execute(
             "UPDATE turns SET feedback = ?1 WHERE id = ?2",
             params![feedback, trace_id],
@@ -247,7 +247,7 @@ impl RsiStore {
         session_id: &str,
         feedback: &str,
     ) -> Result<Option<String>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let row: Option<String> = conn
             .query_row(
                 "SELECT id FROM turns WHERE session_id = ?1 ORDER BY ts DESC, rowid DESC LIMIT 1",
@@ -264,7 +264,7 @@ impl RsiStore {
     }
 
     fn load_traces_with_cache_flag(&self, limit: usize) -> Result<Vec<(TurnTrace, bool)>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare_cached(
             "SELECT id, ts, session_id, model, prompt_preview, response_preview, prompt_tokens,
                     completion_tokens, cached_prompt_tokens, reasoning_tokens, decode_tok_s,

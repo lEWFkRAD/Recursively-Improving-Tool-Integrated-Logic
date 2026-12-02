@@ -3,9 +3,9 @@
     "benchmarks": "bfcl",
     "download_only": false,
     "url": "http://127.0.0.1:8010",
-    "api_key_file": "/home/jeffrey-watts/model-tests/basalt-inkling-20261121/.api_key",
+    "api_key_file": "$HOME/model-tests/basalt-inkling-20261121/.api_key",
     "concurrency": 8,
-    "out_json": "/home/jeffrey-watts/modesty/reports/bench_20261130_bfcl.json"
+    "out_json": "$HOME/modesty/reports/bench_20261130_bfcl.json"
   },
   "results": {
     "bfcl": {

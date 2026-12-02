@@ -18,7 +18,7 @@
       "tir_hops": 3,
       "decode_tps": 352.4,
       "diff_lines": 17,
-      "f2p_tail": "ns\n\nTraceback (most recent call last):\n  File \"<string>\", line 21, in <module>\n  File \"/home/jeffrey-watts/modesty-bench/swebench/work/sympy__sympy-24909/sympy/physics/units/tests/test_prefixes.py\", line 20, in test_prefix_operations\n    assert m * k is S.One\n           ^^^^^^^^^^^^^^\nAssertionError",
+      "f2p_tail": "ns\n\nTraceback (most recent call last):\n  File \"<string>\", line 21, in <module>\n  File \"$HOME/modesty-bench/swebench/work/sympy__sympy-24909/sympy/physics/units/tests/test_prefixes.py\", line 20, in test_prefix_operations\n    assert m * k is S.One\n           ^^^^^^^^^^^^^^\nAssertionError",
       "p2p_tail": "PASS: test_prefix_unit\nPASS: test_bases\nALL_OK 2/2"
     },
     {
@@ -57,7 +57,7 @@
       "tir_hops": 8,
       "decode_tps": 353.3,
       "diff_lines": 13,
-      "f2p_tail": ":\n  File \"<string>\", line 21, in <module>\n  File \"/home/jeffrey-watts/modesty-bench/swebench/work/sympy__sympy-24102/sympy/parsing/tests/test_mathematica.py\", line 74, in test_mathematica\n    assert parse_mathematica(e) == sympify(d[e])\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError",
+      "f2p_tail": ":\n  File \"<string>\", line 21, in <module>\n  File \"$HOME/modesty-bench/swebench/work/sympy__sympy-24102/sympy/parsing/tests/test_mathematica.py\", line 74, in test_mathematica\n    assert parse_mathematica(e) == sympify(d[e])\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError",
       "p2p_tail": "no p2p"
     },
     {

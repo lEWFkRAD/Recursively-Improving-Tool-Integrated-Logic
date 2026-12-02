@@ -3,14 +3,14 @@
     "benchmarks": "humaneval",
     "download_only": false,
     "url": "http://127.0.0.1:8010",
-    "api_key_file": "/home/jeffrey-watts/model-tests/basalt-inkling-20261121/.api_key",
+    "api_key_file": "$HOME/model-tests/basalt-inkling-20261121/.api_key",
     "model": null,
     "max_tokens": 8192,
     "reasoning_budget_tokens": 0,
     "effort": null,
     "concurrency": 8,
     "limit": 0,
-    "out_json": "/home/jeffrey-watts/modesty/reports/bench_20261130_humaneval.json"
+    "out_json": "$HOME/modesty/reports/bench_20261130_humaneval.json"
   },
   "results": {
     "humaneval": {

@@ -1,21 +1,27 @@
 //! Modesty gateways: embedded Web UI + Axum HTTP/SSE/Webhook API + Telegram gateway.
+use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Component, Path as FsPath, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::{
+    body::{Body, Bytes},
     extract::{Form, Path, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{
         Html, IntoResponse,
-        sse::{Event, Sse},
+        sse::{Event, KeepAlive, Sse},
     },
     routing::{delete, get, patch, post},
     Json, Router,
 };
 use modesty_core::{
     BasaltStatus, ChatMessage, MemorySnapshot, ModestyConfig, ModestyRuntime, MorningDeskSnapshot,
-    NewSentinelCase, SentinelCase, SessionSummary, SpeculateEvent, StreamEvent, ThinkingLevel,
+    NewSentinelCase, SentinelCase, SessionSummary, SpeculateEvent, SpeculateOptions, StreamEvent,
+    ThinkingLevel,
 };
 use modesty_effects::{
     AuditRecord, AuditVerifyReport, EffectDecision, EffectOutcome, EffectPolicy, PendingApproval,
@@ -23,79 +29,93 @@ use modesty_effects::{
 use modesty_rsi::{RsiScorecard, RsiTrainConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::sync::OnceLock;
 use tokio::sync::Mutex as TokioMutex;
+
+mod push;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
-/// Self-contained Synthwave mobile-first single-page PWA Web UI (zero CDN/build step).
+/// Self-contained mobile-first single-page PWA Web UI (zero CDN/build step).
 pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
-<html lang="en" data-theme="synthwave">
+<html lang="en" data-theme="glassos">
 <head>
 <meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover"/>
-<meta name="theme-color" content="#080612"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+<meta name="theme-color" content="#0a0f1a"/>
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="Modesty"/>
-<link rel="manifest" href="/manifest.webmanifest"/>
-<link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
-<link rel="icon" type="image/svg+xml" href="/icon.svg"/>
+<link rel="manifest" href="./manifest.webmanifest"/>
+<link rel="apple-touch-icon" href="./apple-touch-icon.png"/>
+<link rel="icon" type="image/svg+xml" href="./icon.svg"/>
 <title>Modesty</title>
 <style>
-  :root, html[data-theme="synthwave"] {
-    --bg:#0c0a18; --bg-deep:#080612; --panel:rgba(18,13,35,.88); --panel-2:rgba(26,20,50,.9);
-    --border:rgba(164,158,206,.13); --border-strong:rgba(164,158,206,.24);
-    --text:#eef0fc; --muted:rgba(210,206,242,.74); --dim:rgba(164,158,206,.5);
-    --accent:#38f2ff; --secondary:#ff3ea5; --tir:#b278ff;
-    --green:#42f5b9; --red:#ff4c7c; --amber:#ffc65c;
-    --user-bg:linear-gradient(135deg, rgba(30,22,62,.94), rgba(20,16,44,.94));
-    --code-bg:#070512; --code-fg:#7ef9ff;
-    --shadow:0 14px 40px rgba(4,2,14,.62);
-    --glow-a:rgba(56,242,255,.09); --glow-b:rgba(255,62,165,.085); --glow-c:rgba(178,120,255,.07);
+  :root, html[data-theme="glassos"] {
+    color-scheme:dark;
+    --bg:#0a0f1a; --bg-deep:#080d16; --panel:rgba(20,29,46,.76); --panel-2:rgba(26,38,60,.82);
+    --border:rgba(222,236,255,.12); --border-strong:rgba(222,236,255,.22);
+    --text:#f1f5fb; --muted:rgba(232,240,252,.76); --dim:rgba(214,228,248,.5);
+    --accent:#84c5ff; --accent-fg:#08121f; --secondary:#b9d7ff; --tir:#7dd3fc;
+    --green:#6ee7b7; --red:#fb7185; --amber:#f3c978;
+    --user-bg:linear-gradient(135deg, rgba(44,68,104,.62), rgba(28,44,72,.7));
+    --code-bg:rgba(9,14,24,.9); --code-fg:#a5d8ff; --code-pre:#dbeafe;
+    --shadow:0 16px 42px rgba(2,6,14,.46);
+    --glass-rim:inset 0 1px 0 0 rgba(255,255,255,.15);
+    --glow-a:rgba(110,175,255,.13); --glow-b:rgba(92,148,225,.09); --glow-c:rgba(165,210,255,.05);
     --font:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Roboto,sans-serif;
     --mono:'JetBrains Mono','Fira Code',ui-monospace,SFMono-Regular,Menlo,monospace;
   }
-  html[data-theme="twilight"] {
-    --bg:#161522; --bg-deep:#100f1a; --panel:rgba(28,26,42,.9); --panel-2:rgba(38,35,56,.92);
-    --border:rgba(220,216,248,.11); --border-strong:rgba(220,216,248,.22);
-    --text:#eceaf6; --muted:rgba(236,234,246,.72); --dim:rgba(236,234,246,.46);
-    --accent:#a699ed; --secondary:#ec82c4; --tir:#93c5fd;
-    --green:#89d4bc; --red:#eb727e; --amber:#e6be78;
-    --user-bg:linear-gradient(135deg, rgba(44,40,68,.94), rgba(32,29,52,.94));
-    --code-bg:#0e0d17; --code-fg:#c4b5fd;
-    --glow-a:rgba(166,153,237,.08); --glow-b:rgba(236,130,196,.065); --glow-c:rgba(147,197,253,.05);
+  html[data-theme="glassos-light"] {
+    color-scheme:light;
+    --bg:#e8eff8; --bg-deep:#dfe8f5; --panel:rgba(255,255,255,.78); --panel-2:rgba(246,250,255,.88);
+    --border:rgba(22,38,68,.11); --border-strong:rgba(22,38,68,.2);
+    --text:#0f172a; --muted:rgba(15,23,42,.7); --dim:rgba(15,23,42,.48);
+    --accent:#2563eb; --accent-fg:#ffffff; --secondary:#3b82f6; --tir:#0284c7;
+    --green:#059669; --red:#dc2626; --amber:#b45309;
+    --user-bg:linear-gradient(135deg, rgba(37,99,235,.13), rgba(59,130,246,.08));
+    --code-bg:#edf2fa; --code-fg:#1d4ed8; --code-pre:#1e293b;
+    --shadow:0 12px 32px rgba(15,28,56,.11);
+    --glass-rim:inset 0 1px 0 0 rgba(255,255,255,.85);
+    --glow-a:rgba(147,197,253,.34); --glow-b:rgba(191,219,254,.28); --glow-c:rgba(186,230,253,.2);
   }
   html[data-theme="fireside"] {
+    color-scheme:dark;
     --bg:#1a1614; --bg-deep:#13100e; --panel:rgba(34,28,24,.92); --panel-2:rgba(44,37,32,.92);
     --border:rgba(242,228,212,.1); --border-strong:rgba(242,228,212,.2);
     --text:#efe6dd; --muted:rgba(239,230,221,.72); --dim:rgba(239,230,221,.46);
-    --accent:#e09b52; --secondary:#eb765c; --tir:#8abce6;
+    --accent:#e09b52; --accent-fg:#14100d; --secondary:#eb765c; --tir:#8abce6;
     --green:#7cc496; --red:#e86b66; --amber:#eab367;
     --user-bg:linear-gradient(135deg, rgba(50,40,33,.94), rgba(38,31,26,.94));
-    --code-bg:#110e0d; --code-fg:#e2b86b;
+    --code-bg:#110e0d; --code-fg:#e2b86b; --code-pre:#efe6dd;
+    --shadow:0 14px 36px rgba(6,4,2,.52);
+    --glass-rim:inset 0 1px 0 0 rgba(255,236,216,.08);
     --glow-a:rgba(224,155,82,.07); --glow-b:rgba(235,118,92,.05); --glow-c:rgba(138,188,230,.04);
   }
-  html[data-theme="matcha"] {
-    --bg:#141b17; --bg-deep:#0f1511; --panel:rgba(24,33,28,.92); --panel-2:rgba(32,44,38,.92);
-    --border:rgba(224,240,230,.1); --border-strong:rgba(224,240,230,.2);
-    --text:#e6efe9; --muted:rgba(230,239,233,.72); --dim:rgba(230,239,233,.46);
-    --accent:#8cc29b; --secondary:#dfc074; --tir:#8ac9c6;
-    --green:#8cc29b; --red:#e67474; --amber:#dfc074;
-    --user-bg:linear-gradient(135deg, rgba(35,48,41,.94), rgba(26,36,31,.94));
-    --code-bg:#0d1310; --code-fg:#b4debf;
-    --glow-a:rgba(140,194,155,.075); --glow-b:rgba(223,192,116,.05); --glow-c:rgba(138,201,198,.04);
+  html[data-theme="daylight"] {
+    color-scheme:light;
+    --bg:#fdfcfa; --bg-deep:#f4f0e8; --panel:rgba(255,255,255,.94); --panel-2:rgba(247,244,238,.96);
+    --border:rgba(24,22,19,.1); --border-strong:rgba(24,22,19,.19);
+    --text:#1b1917; --muted:rgba(27,25,23,.68); --dim:rgba(27,25,23,.46);
+    --accent:#0f766e; --accent-fg:#ffffff; --secondary:#0d9488; --tir:#4f46e5;
+    --green:#15803d; --red:#dc2626; --amber:#b45309;
+    --user-bg:#efeae0;
+    --code-bg:#f5f2eb; --code-fg:#9a3412; --code-pre:#1b1917;
+    --shadow:0 10px 28px rgba(24,22,19,.08);
+    --glass-rim:inset 0 1px 0 0 rgba(255,255,255,.75);
+    --glow-a:rgba(15,118,110,.05); --glow-b:rgba(217,119,6,.04); --glow-c:transparent;
   }
-  html[data-theme="obsidian"] {
-    --bg:#0e0f12; --bg-deep:#090a0c; --panel:rgba(22,23,28,.92); --panel-2:rgba(30,32,39,.92);
-    --border:rgba(255,255,255,.09); --border-strong:rgba(255,255,255,.2);
-    --text:#f2f2f5; --muted:rgba(242,242,245,.7); --dim:rgba(242,242,245,.44);
-    --accent:#f4f4f5; --secondary:#93c5fd; --tir:#93c5fd;
-    --green:#4ade80; --red:#f87171; --amber:#fbbf24;
-    --user-bg:linear-gradient(135deg, rgba(34,36,44,.94), rgba(24,26,32,.94));
-    --code-bg:#08090b; --code-fg:#93c5fd;
-    --glow-a:rgba(255,255,255,.04); --glow-b:rgba(147,197,253,.04); --glow-c:rgba(147,197,253,.03);
+  html[data-theme="synthwave"] {
+    color-scheme:dark;
+    --bg:#0c0a18; --bg-deep:#080612; --panel:rgba(18,13,35,.88); --panel-2:rgba(26,20,50,.9);
+    --border:rgba(164,158,206,.13); --border-strong:rgba(164,158,206,.24);
+    --text:#eef0fc; --muted:rgba(210,206,242,.74); --dim:rgba(164,158,206,.5);
+    --accent:#38f2ff; --accent-fg:#0b0718; --secondary:#ff3ea5; --tir:#b278ff;
+    --green:#42f5b9; --red:#ff4c7c; --amber:#ffc65c;
+    --user-bg:linear-gradient(135deg, rgba(30,22,62,.94), rgba(20,16,44,.94));
+    --code-bg:#070512; --code-fg:#7ef9ff; --code-pre:#d8e6ff;
+    --shadow:0 14px 40px rgba(4,2,14,.62);
+    --glass-rim:inset 0 1px 0 0 rgba(255,255,255,.08);
+    --glow-a:rgba(56,242,255,.09); --glow-b:rgba(255,62,165,.085); --glow-c:rgba(178,120,255,.07);
   }
 
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -112,15 +132,16 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
   }
   ::-webkit-scrollbar { width:6px; height:6px; }
-  ::-webkit-scrollbar-thumb { background:rgba(124,102,186,.38); border-radius:99px; }
+  ::-webkit-scrollbar-thumb { background:var(--border-strong); border-radius:99px; }
   ::-webkit-scrollbar-track { background:transparent; }
 
   /* Sidebar Drawer */
   #sidebar {
     width:282px; background:linear-gradient(180deg, var(--panel) 0%, var(--bg-deep) 100%);
     border-right:1px solid var(--border); display:flex; flex-direction:column; flex-shrink:0;
-    backdrop-filter:blur(22px); -webkit-backdrop-filter:blur(22px);
+    backdrop-filter:blur(24px) saturate(160%); -webkit-backdrop-filter:blur(24px) saturate(160%);
     padding-top:env(safe-area-inset-top);
+    padding-left:env(safe-area-inset-left);
   }
   #sidebar h1 {
     font-size:1.08rem; font-weight:700; letter-spacing:.01em; padding:16px 16px 12px; margin:0;
@@ -128,25 +149,35 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   }
   .brand-emblem {
     width:28px; height:28px; border-radius:9px; display:grid; place-items:center; flex-shrink:0;
-    background:radial-gradient(circle, rgba(56,242,255,.16), rgba(255,62,165,.08));
-    border:1px solid rgba(56,242,255,.32); box-shadow:0 0 14px rgba(56,242,255,.2);
+    background:color-mix(in srgb, var(--accent) 14%, transparent);
+    border:1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+    box-shadow:var(--glass-rim);
   }
-  .brand-word {
+  html[data-theme="synthwave"] .brand-emblem {
+    background:radial-gradient(circle, rgba(56,242,255,.16), rgba(255,62,165,.08));
+    border-color:rgba(56,242,255,.32); box-shadow:0 0 14px rgba(56,242,255,.22);
+  }
+  .brand-word { color:var(--text); }
+  html[data-theme="synthwave"] .brand-word {
     background:linear-gradient(90deg, var(--accent), var(--tir), var(--secondary));
     -webkit-background-clip:text; background-clip:text; color:transparent;
   }
   #sidebar h1 .dot {
     width:7px; height:7px; border-radius:50%; background:var(--green);
-    box-shadow:0 0 10px var(--green); animation:pulse-dot 2.6s ease-in-out infinite;
+    animation:pulse-dot 2.6s ease-in-out infinite;
   }
+  html[data-theme="synthwave"] #sidebar h1 .dot { box-shadow:0 0 10px var(--green); }
   @keyframes pulse-dot { 0%,100% { opacity:1; transform:scale(1); } 50% { opacity:.35; transform:scale(.85); } }
 
   #new-session {
     margin:2px 14px 12px; padding:11px 14px; font-size:.84rem; font-weight:650;
-    background:linear-gradient(135deg, var(--accent) 0%, var(--secondary) 100%);
-    color:#0b0718; border:none; border-radius:12px; cursor:pointer;
-    box-shadow:0 4px 18px color-mix(in srgb, var(--accent) 28%, transparent);
+    background:var(--accent); color:var(--accent-fg); border:none; border-radius:12px; cursor:pointer;
+    box-shadow:var(--glass-rim);
     transition:transform .18s cubic-bezier(.22,1,.36,1), filter .18s ease;
+  }
+  html[data-theme="synthwave"] #new-session {
+    background:linear-gradient(135deg, var(--accent) 0%, var(--secondary) 100%);
+    box-shadow:0 4px 18px color-mix(in srgb, var(--accent) 28%, transparent);
   }
   #new-session:active { transform:scale(.97); }
 
@@ -157,10 +188,10 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     font-size:.84rem; color:var(--muted); border:1px solid transparent;
     transition:background .16s ease, color .16s ease, border-color .16s ease;
   }
-  .session:hover { background:rgba(164,158,206,.09); color:var(--text); }
+  .session:hover { background:color-mix(in srgb, var(--text) 7%, transparent); color:var(--text); }
   .session.active {
-    background:color-mix(in srgb, var(--accent) 12%, transparent); color:var(--text);
-    border-color:color-mix(in srgb, var(--accent) 32%, transparent);
+    background:color-mix(in srgb, var(--accent) 13%, transparent); color:var(--text);
+    border-color:color-mix(in srgb, var(--accent) 30%, transparent);
     box-shadow:inset 2.5px 0 0 var(--accent);
   }
   .session-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -170,7 +201,7 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     font-size:.78rem; padding:0; flex-shrink:0; opacity:.72;
     transition:background .14s ease, color .14s ease, opacity .14s ease;
   }
-  .sess-act:hover { background:rgba(255,255,255,.08); color:var(--text); opacity:1; }
+  .sess-act:hover { background:color-mix(in srgb, var(--text) 8%, transparent); color:var(--text); opacity:1; }
   .sess-act.del:hover { color:var(--red); }
 
   #sidebar .footer {
@@ -183,34 +214,58 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   #main { flex:1; display:flex; flex-direction:column; min-width:0; height:100%; min-height:0; position:relative; }
   #statusbar {
     display:flex; gap:7px; align-items:center;
-    padding:calc(10px + env(safe-area-inset-top)) 14px 10px;
+    padding:calc(10px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) 10px calc(14px + env(safe-area-inset-left));
     border-bottom:1px solid var(--border);
     background:color-mix(in srgb, var(--bg) 74%, transparent);
-    backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px);
-    overflow-x:auto; scrollbar-width:none; flex-shrink:0;
+    backdrop-filter:blur(20px) saturate(150%); -webkit-backdrop-filter:blur(20px) saturate(150%);
+    overflow:hidden; scrollbar-width:none; flex-shrink:0;
   }
   #statusbar::-webkit-scrollbar { display:none; }
   .pill {
     background:var(--panel); border:1px solid var(--border); border-radius:999px;
-    padding:5px 11px; font-size:.7rem; color:var(--muted); font-family:var(--mono);
+    padding:4px 9px; font-size:.68rem; color:var(--muted); font-family:var(--mono);
     display:inline-flex; align-items:center; gap:6px; white-space:nowrap; flex-shrink:0;
+    box-shadow:var(--glass-rim);
   }
+  #statusbar .spacer { flex:1 1 auto; }
+  #basalt-pill { min-width:0; flex:0 1 auto; }
+  .pill-txt { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .pill.hbtn { font-family:var(--font); font-size:.88rem; padding:4px 8px; }
   .pill.btn { cursor:pointer; transition:border-color .16s ease, color .16s ease, transform .12s ease; }
   .pill.btn:active { transform:scale(.96); }
   .pill.ok { border-color:color-mix(in srgb, var(--accent) 36%, transparent); color:var(--accent); }
   .pill.auto-on { border-color:color-mix(in srgb, var(--amber) 45%, transparent); color:var(--amber); }
-  .pill .dot { width:6px; height:6px; border-radius:50%; background:var(--green); box-shadow:0 0 8px var(--green); }
+  .pill .dot { width:6px; height:6px; border-radius:50%; background:var(--green); }
+  html[data-theme="synthwave"] .pill .dot { box-shadow:0 0 8px var(--green); }
   #ctrl-btn {
-    margin-left:auto; width:34px; height:34px; border-radius:10px; flex-shrink:0;
+    width:34px; height:34px; border-radius:10px; flex-shrink:0;
     background:var(--panel); color:var(--muted); border:1px solid var(--border);
     display:grid; place-items:center; cursor:pointer; font-size:.95rem;
     transition:border-color .16s ease, color .16s ease;
   }
   #ctrl-btn:hover { border-color:var(--accent); color:var(--accent); }
 
+  /* Live Todo Checklist Strip */
+  #todo-strip {
+    display:none; border-bottom:1px solid var(--border); background:var(--panel);
+    padding:6px calc(14px + env(safe-area-inset-right)) 6px calc(14px + env(safe-area-inset-left));
+    font-size:.76rem; flex-shrink:0;
+  }
+  #todo-strip.show { display:block; }
+  #todo-toggle {
+    width:100%; border:none; background:transparent; color:var(--muted); font:inherit;
+    display:flex; align-items:center; gap:8px; cursor:pointer; padding:2px 0; text-align:left;
+  }
+  #todo-toggle .t-prog { font-family:var(--mono); color:var(--accent); font-size:.72rem; }
+  #todo-list { display:none; margin-top:6px; padding-top:6px; border-top:1px solid var(--border); max-height:140px; overflow-y:auto; }
+  #todo-strip.open #todo-list { display:block; }
+  .todo-row { display:flex; gap:7px; padding:2px 0; color:var(--text); font-size:.78rem; }
+  .todo-row.done { color:var(--dim); text-decoration:line-through; }
+
   /* Chat Canvas */
   #chat {
-    flex:1; min-height:0; overflow-y:auto; padding:20px 16px 16px;
+    flex:1; min-height:0; overflow-y:auto;
+    padding:20px calc(16px + env(safe-area-inset-right)) 16px calc(16px + env(safe-area-inset-left));
     display:flex; flex-direction:column; gap:16px;
     overscroll-behavior:contain; -webkit-overflow-scrolling:touch;
   }
@@ -221,19 +276,19 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
 
   /* Jump to Latest Floating Pill */
   #jump-bottom {
-    position:absolute; right:18px; bottom:86px; z-index:20;
+    position:absolute; right:calc(18px + env(safe-area-inset-right)); bottom:86px; z-index:20;
     width:38px; height:38px; border-radius:999px;
-    border:1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    border:1px solid color-mix(in srgb, var(--accent) 40%, transparent);
     background:var(--panel-2); color:var(--accent); font-size:1rem; font-weight:700;
     display:grid; place-items:center; cursor:pointer;
-    box-shadow:0 8px 24px rgba(0,0,0,.55), 0 0 14px color-mix(in srgb, var(--accent) 22%, transparent);
+    box-shadow:var(--shadow);
     backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
     opacity:0; transform:translateY(10px) scale(.9); pointer-events:none;
     transition:opacity .2s ease, transform .2s cubic-bezier(.22,1,.36,1);
   }
   #jump-bottom.show { opacity:1; transform:none; pointer-events:auto; }
 
-  /* Zen Synthwave Empty State */
+  /* Empty State */
   .empty-hint {
     margin:auto; padding:36px 16px; text-align:center;
     display:flex; flex-direction:column; align-items:center; gap:12px;
@@ -242,27 +297,32 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   @keyframes fade-in { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
   .empty-emblem {
     width:68px; height:68px; border-radius:20px; display:grid; place-items:center;
-    background:radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--accent) 16%, transparent), color-mix(in srgb, var(--secondary) 8%, transparent) 72%, transparent);
-    border:1px solid color-mix(in srgb, var(--accent) 34%, transparent);
-    box-shadow:0 0 32px color-mix(in srgb, var(--accent) 18%, transparent);
+    background:color-mix(in srgb, var(--accent) 12%, transparent);
+    border:1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+    box-shadow:var(--glass-rim), var(--shadow);
     animation:emblemFloat 5s ease-in-out infinite;
   }
-  @keyframes emblemFloat {
-    0%,100% { transform:translateY(0); }
-    50% { transform:translateY(-3px); }
+  html[data-theme="synthwave"] .empty-emblem {
+    background:radial-gradient(circle at 50% 45%, rgba(56,242,255,.16), rgba(255,62,165,.08) 72%, transparent);
+    border-color:rgba(56,242,255,.34); box-shadow:0 0 32px rgba(56,242,255,.18);
   }
+  @keyframes emblemFloat { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-3px); } }
   .empty-title {
     font-size:1.35rem; font-weight:700; letter-spacing:.18em; text-transform:lowercase;
+    color:var(--text);
+  }
+  html[data-theme="synthwave"] .empty-title {
     background:linear-gradient(90deg, var(--accent), var(--text) 48%, var(--secondary));
     background-size:200% auto; -webkit-background-clip:text; background-clip:text; color:transparent;
     animation:shimmer 8s linear infinite;
   }
   @keyframes shimmer { 0% { background-position:0% center; } 100% { background-position:200% center; } }
   .synth-horizon { width:min(240px, 66vw); display:flex; align-items:center; gap:10px; }
-  .synth-horizon::before, .synth-horizon::after { content:''; flex:1; height:1px; }
-  .synth-horizon::before { background:linear-gradient(90deg, transparent, var(--tir) 45%, var(--accent)); }
-  .synth-horizon::after { background:linear-gradient(90deg, var(--secondary), var(--tir) 55%, transparent); }
-  .synth-horizon span { font-size:11px; color:var(--accent); text-shadow:0 0 12px var(--accent); animation:pulse-dot 3.4s ease-in-out infinite; }
+  .synth-horizon::before, .synth-horizon::after { content:''; flex:1; height:1px; background:var(--border-strong); }
+  html[data-theme="synthwave"] .synth-horizon::before { background:linear-gradient(90deg, transparent, var(--tir) 45%, var(--accent)); }
+  html[data-theme="synthwave"] .synth-horizon::after { background:linear-gradient(90deg, var(--secondary), var(--tir) 55%, transparent); }
+  .synth-horizon span { font-size:11px; color:var(--accent); animation:pulse-dot 3.4s ease-in-out infinite; }
+  html[data-theme="synthwave"] .synth-horizon span { text-shadow:0 0 12px var(--accent); }
   .empty-sub { color:var(--dim); font-size:.86rem; font-style:italic; }
 
   /* Messages */
@@ -270,13 +330,13 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   .msg.user {
     align-self:flex-end; padding:11px 16px; border-radius:18px 18px 5px 18px;
     background:var(--user-bg); border:1px solid color-mix(in srgb, var(--accent) 24%, transparent);
-    box-shadow:var(--shadow); position:relative; overflow:hidden; white-space:pre-wrap;
+    box-shadow:var(--glass-rim), var(--shadow); position:relative; overflow:hidden; white-space:pre-wrap;
   }
   .msg.user.entering { animation:msg-in .32s cubic-bezier(.22,1,.36,1) both; }
   @keyframes msg-in { from { opacity:0; transform:translateY(8px) scale(.985); } to { opacity:1; transform:none; } }
-  .msg.user.entering::after {
+  html[data-theme="synthwave"] .msg.user.entering::after {
     content:''; position:absolute; inset:0; pointer-events:none;
-    background:linear-gradient(105deg, transparent 15%, color-mix(in srgb, var(--accent) 28%, transparent) 44%, color-mix(in srgb, var(--secondary) 28%, transparent) 58%, transparent 85%);
+    background:linear-gradient(105deg, transparent 15%, rgba(56,242,255,.28) 44%, rgba(255,62,165,.28) 58%, transparent 85%);
     transform:translateX(-115%); animation:laserSweep .55s cubic-bezier(.22,1,.36,1) forwards;
   }
   @keyframes laserSweep { 0% { transform:translateX(-115%); opacity:1; } 100% { transform:translateX(115%); opacity:0; } }
@@ -288,15 +348,18 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   }
   .think-orb {
     display:inline-block; width:8px; height:8px; border-radius:50%; flex-shrink:0;
+    background:var(--accent); animation:pulse-dot 1.15s ease-in-out infinite;
+  }
+  html[data-theme="synthwave"] .think-orb {
     background:linear-gradient(135deg, var(--accent), var(--tir), var(--secondary));
-    box-shadow:0 0 10px var(--tir); animation:pulse-dot 1.15s ease-in-out infinite;
+    box-shadow:0 0 10px var(--tir);
   }
   .think-whisper { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dim); }
 
   /* Collapsible Reasoning Drawer */
   .reason-box {
     margin-bottom:8px; border-radius:12px; border:1px solid var(--border);
-    background:var(--panel); overflow:hidden;
+    background:var(--panel); overflow:hidden; box-shadow:var(--glass-rim);
   }
   .reason-toggle {
     width:100%; border:none; background:transparent; color:var(--dim);
@@ -320,7 +383,11 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   .body p { margin:0 0 10px; }
   .body p:last-child { margin-bottom:0; }
   .body h1, .body h2, .body h3 {
-    margin:14px 0 6px; font-weight:650; line-height:1.3; width:fit-content;
+    margin:14px 0 6px; font-weight:650; line-height:1.3; width:fit-content; color:var(--text);
+  }
+  html[data-theme="synthwave"] .body h1,
+  html[data-theme="synthwave"] .body h2,
+  html[data-theme="synthwave"] .body h3 {
     background:linear-gradient(90deg, var(--accent), var(--tir) 55%, var(--secondary));
     -webkit-background-clip:text; background-clip:text; color:transparent;
   }
@@ -338,7 +405,7 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   .code-head {
     display:flex; align-items:center; justify-content:space-between;
     padding:5px 10px; border-bottom:1px solid var(--border);
-    background:rgba(255,255,255,.025); font-family:var(--mono); font-size:.7rem; color:var(--dim);
+    background:color-mix(in srgb, var(--text) 3%, transparent); font-family:var(--mono); font-size:.7rem; color:var(--dim);
   }
   .code-copy {
     border:1px solid var(--border); background:transparent; color:var(--muted);
@@ -349,29 +416,47 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     margin:0; padding:11px 13px; overflow-x:auto;
     font-family:var(--mono); font-size:.81rem; line-height:1.5;
   }
-  .code-block pre code { background:none; border:none; padding:0; color:#d8e6ff; font-size:inherit; }
+  .code-block pre code { background:none; border:none; padding:0; color:var(--code-pre); font-size:inherit; }
+  .html-frame { width:100%; height:min(440px, 62dvh); border:0; display:block; }
+  .html-card.collapsed .html-preview, .html-card.collapsed .html-source { display:none; }
+  .html-close { border:1px solid var(--border); background:transparent; color:var(--muted); border-radius:6px; padding:2px 8px; font-family:var(--font); font-size:.7rem; cursor:pointer; }
+  .attach-preview { position:relative; }
+  .attach-close { position:absolute; top:6px; right:6px; z-index:3; width:28px; height:28px; border-radius:999px; border:1px solid var(--border-strong); background:rgba(10,6,24,.72); color:#fff; cursor:pointer; display:grid; place-items:center; font-size:.8rem; backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); }
+  .html-tabs { display:inline-flex; gap:6px; align-items:center; }
+  .html-tab { border:1px solid var(--border); background:transparent; color:var(--muted); border-radius:6px; padding:2px 8px; font-family:var(--font); font-size:.7rem; cursor:pointer; }
+  .html-tab.active { border-color:var(--accent); color:var(--accent); }
+  .html-source.hidden, .html-preview.hidden { display:none; }
+  .html-wait { padding:14px; color:var(--dim); font-size:.8rem; }
+  .html-attach-preview { margin:8px 0 4px; border:1px solid var(--border); border-radius:12px; overflow:hidden; }
+  .attach-preview { margin:8px 0 4px; border:1px solid var(--border); border-radius:12px; overflow:hidden; }
+  .attach-img { width:100%; display:block; }
+  .attach-video { width:100%; display:block; max-height:480px; background:#000; }
+  .attach-audio { width:calc(100% - 16px); display:block; margin:8px; }
   .body blockquote {
     margin:8px 0; padding:6px 12px; border-left:2.5px solid var(--accent);
     background:var(--panel); border-radius:0 8px 8px 0; color:var(--muted);
   }
   .body a { color:var(--accent); text-decoration:none; border-bottom:1px solid color-mix(in srgb, var(--accent) 40%, transparent); }
 
-  /* Liquid-Ink Prism Wake & Cursor */
-  .ink-wake {
+  /* Ink Wake & Cursor */
+  .ink-wake { color:var(--text); }
+  html[data-theme="synthwave"] .ink-wake {
     background:linear-gradient(90deg, var(--text) 0%, var(--tir) 30%, var(--secondary) 64%, var(--accent) 88%, #fff 100%);
     -webkit-background-clip:text; background-clip:text; color:transparent;
     filter:drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 42%, transparent));
   }
-  .ink-wake.cooling { animation:inkCool .85s cubic-bezier(.22,1,.36,1) forwards; }
+  html[data-theme="synthwave"] .ink-wake.cooling { animation:inkCool .85s cubic-bezier(.22,1,.36,1) forwards; }
   @keyframes inkCool {
     0% { color:transparent; filter:drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 42%, transparent)); }
     100% { color:var(--text); filter:drop-shadow(0 0 0 transparent); }
   }
   .ink-cursor {
     display:inline-block; width:2.5px; height:1.05em; margin-left:2px; vertical-align:-.14em; border-radius:2px;
+    background:var(--accent); animation:curPulse .75s ease-in-out infinite;
+  }
+  html[data-theme="synthwave"] .ink-cursor {
     background:linear-gradient(180deg, #fff, var(--accent) 45%, var(--secondary));
     box-shadow:0 0 8px var(--accent), 0 0 14px color-mix(in srgb, var(--secondary) 65%, transparent);
-    animation:curPulse .75s ease-in-out infinite;
   }
   @keyframes curPulse { 0%,100% { opacity:1; transform:scaleY(1); } 50% { opacity:.4; transform:scaleY(.82); } }
 
@@ -379,12 +464,20 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   .meta { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:7px; }
   .meta:empty { display:none; }
   .tir-pill {
-    background:color-mix(in srgb, var(--tir) 16%, transparent); border:1px solid color-mix(in srgb, var(--tir) 36%, transparent);
+    background:color-mix(in srgb, var(--tir) 15%, transparent); border:1px solid color-mix(in srgb, var(--tir) 34%, transparent);
     color:var(--tir); border-radius:999px; padding:2px 9px; font-size:.69rem; font-family:var(--mono);
   }
   .badge { border-radius:999px; padding:2px 9px; font-size:.69rem; font-family:var(--mono); }
-  .badge.rollback { background:rgba(46,32,16,.8); color:var(--amber); border:1px solid rgba(255,198,92,.35); }
-  .badge.fold { background:rgba(16,38,32,.8); color:var(--green); border:1px solid rgba(66,245,185,.32); }
+  .badge.rollback { background:color-mix(in srgb, var(--amber) 14%, transparent); color:var(--amber); border:1px solid color-mix(in srgb, var(--amber) 35%, transparent); }
+  .badge.fold { background:color-mix(in srgb, var(--green) 14%, transparent); color:var(--green); border:1px solid color-mix(in srgb, var(--green) 32%, transparent); }
+  .badge.subagent { background:color-mix(in srgb, var(--accent) 13%, transparent); color:var(--accent); border:1px solid color-mix(in srgb, var(--accent) 32%, transparent); }
+  .file-chip {
+    background:color-mix(in srgb, var(--accent) 14%, transparent);
+    border:1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+    color:var(--accent); border-radius:999px; padding:2px 10px; font-size:.7rem; font-family:var(--mono);
+    text-decoration:none; cursor:pointer; transition:all .14s ease;
+  }
+  .file-chip:hover { background:color-mix(in srgb, var(--accent) 24%, transparent); }
 
   .feedback { margin-top:8px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
   .feedback button {
@@ -393,51 +486,75 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     transition:all .16s ease;
   }
   .feedback button:hover, .feedback button.speaking { color:var(--accent); border-color:var(--accent); }
+  .feedback .undo-btn { color:var(--amber); border-color:color-mix(in srgb, var(--amber) 36%, transparent); }
   .feedback .meta-stats { font-family:var(--mono); font-size:.68rem; color:var(--dim); margin-left:auto; }
 
-  /* Approval Card */
-  .approval {
-    background:linear-gradient(180deg, rgba(36,24,48,.92), rgba(22,15,34,.94));
-    border:1px solid rgba(255,198,92,.4); border-radius:16px; padding:13px 15px;
-    max-width:100%; align-self:stretch; backdrop-filter:blur(14px);
+  /* Approval & Ask-User Cards */
+  .approval, .ask-card {
+    background:var(--panel-2);
+    border:1px solid color-mix(in srgb, var(--amber) 42%, transparent); border-radius:16px; padding:13px 15px;
+    max-width:100%; align-self:stretch; backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+    box-shadow:var(--glass-rim), var(--shadow);
     animation:msg-in .3s cubic-bezier(.22,1,.36,1);
   }
+  .ask-card { border-color:color-mix(in srgb, var(--accent) 42%, transparent); }
   .approval strong { color:var(--amber); font-size:.86rem; }
-  .approval .row { display:flex; gap:8px; margin-top:10px; }
-  .approval button {
-    border:none; border-radius:10px; padding:9px 18px; font-weight:650; cursor:pointer; font-size:.84rem;
-    transition:transform .14s ease, opacity .14s ease;
+  .ask-card strong { color:var(--accent); font-size:.86rem; }
+  .approval .row, .ask-card .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+  .approval button, .ask-card .ask-opt, .ask-card .ask-submit {
+    border:1px solid var(--border-strong); border-radius:10px; padding:9px 14px; font-weight:600; cursor:pointer; font-size:.84rem;
+    background:var(--panel); color:var(--text);
+    transition:transform .14s ease, opacity .14s ease, border-color .14s ease;
   }
-  .approval button:active { transform:scale(.97); }
-  .approval button.approve { background:var(--green); color:#081018; }
-  .approval button.deny { background:var(--red); color:#fff; }
-  .approval button:disabled { opacity:.5; cursor:default; }
+  .approval button:active, .ask-card button:active { transform:scale(.97); }
+  .approval button.approve { background:var(--green); color:#081018; border-color:transparent; }
+  .approval button.deny { background:var(--red); color:#fff; border-color:transparent; }
+  .ask-card .ask-opt.selected { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 18%, transparent); color:var(--accent); }
+  .ask-card .ask-submit { background:var(--accent); color:var(--accent-fg); border-color:transparent; }
+  .ask-card .ask-input {
+    flex:1; min-width:140px; padding:9px 11px; border-radius:10px; border:1px solid var(--border-strong);
+    background:var(--bg-deep); color:var(--text); font:inherit; font-size:15px; outline:none;
+  }
+  .approval button:disabled, .ask-card button:disabled, .ask-card input:disabled { opacity:.5; cursor:default; }
 
   /* Reactive Hairline Multiline Composer */
   #inputwrap {
-    position:relative; padding:8px 14px calc(12px + env(safe-area-inset-bottom));
+    position:relative;
+    padding:8px calc(14px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));
     background:linear-gradient(to top, var(--bg-deep) 74%, transparent);
     flex-shrink:0;
   }
+  body.kb-open #inputwrap { padding-bottom:8px; }
   #inputbar {
     position:relative; max-width:780px; margin:0 auto; overflow:hidden;
     display:flex; gap:7px; align-items:flex-end; padding:8px 8px 8px 10px;
     border-radius:22px; border:1px solid var(--border-strong);
-    background:var(--panel); backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px);
-    box-shadow:var(--shadow); transition:border-color .2s ease, box-shadow .22s ease;
+    background:var(--panel); backdrop-filter:blur(22px) saturate(165%); -webkit-backdrop-filter:blur(22px) saturate(165%);
+    box-shadow:var(--glass-rim), var(--shadow); transition:border-color .2s ease, box-shadow .22s ease;
   }
   #inputbar:focus-within {
-    border-color:color-mix(in srgb, var(--accent) 45%, transparent);
-    box-shadow:0 0 0 1px color-mix(in srgb, var(--secondary) 20%, transparent), 0 12px 34px color-mix(in srgb, var(--accent) 12%, transparent), var(--shadow);
+    border-color:color-mix(in srgb, var(--accent) 46%, transparent);
+    box-shadow:var(--glass-rim), 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent), var(--shadow);
+  }
+  html[data-theme="synthwave"] #inputbar:focus-within {
+    box-shadow:0 0 0 1px color-mix(in srgb, var(--secondary) 20%, transparent), 0 12px 34px color-mix(in srgb, var(--accent) 14%, transparent), var(--shadow);
   }
   #hairline {
     position:absolute; top:0; left:0; right:0; height:2px; pointer-events:none;
+    background:linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 40%, transparent) 50%, transparent);
+    opacity:.45; transition:opacity .25s ease;
+  }
+  html[data-theme="synthwave"] #hairline {
     background:linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 36%, transparent) 25%, color-mix(in srgb, var(--tir) 38%, transparent) 52%, color-mix(in srgb, var(--secondary) 36%, transparent) 78%, transparent);
-    opacity:.6; transition:opacity .25s ease;
+    opacity:.65;
   }
   #inputbar:focus-within #hairline { opacity:.95; }
   #hairline::before, #hairline::after { content:''; position:absolute; inset:0; opacity:0; pointer-events:none; }
   #hairline.ripple-a::before, #hairline.ripple-b::before {
+    background:radial-gradient(100px 6px at var(--rx, 25%) 50%, var(--accent) 0%, transparent 100%);
+  }
+  html[data-theme="synthwave"] #hairline.ripple-a::before,
+  html[data-theme="synthwave"] #hairline.ripple-b::before {
     background:radial-gradient(100px 6px at var(--rx, 25%) 50%, #fff 0%, var(--accent) 28%, var(--secondary) 60%, transparent 100%);
   }
   #hairline.ripple-a::before { animation:hlRippleA .42s cubic-bezier(.22,1,.36,1) forwards; }
@@ -445,18 +562,24 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   @keyframes hlRippleA { 0% { opacity:1; transform:scaleX(.65); } 100% { opacity:0; transform:scaleX(1.35); } }
   @keyframes hlRippleB { 0% { opacity:1; transform:scaleX(.65); } 100% { opacity:0; transform:scaleX(1.35); } }
   #hairline.sweep::after {
-    background:linear-gradient(90deg, transparent, var(--tir) 22%, var(--secondary) 54%, var(--accent) 82%, #fff 95%, transparent);
+    background:linear-gradient(90deg, transparent, var(--accent) 55%, transparent);
     animation:hlSweep .48s cubic-bezier(.22,1,.36,1) forwards;
+  }
+  html[data-theme="synthwave"] #hairline.sweep::after {
+    background:linear-gradient(90deg, transparent, var(--tir) 22%, var(--secondary) 54%, var(--accent) 82%, #fff 95%, transparent);
   }
   @keyframes hlSweep { 0% { opacity:1; transform:translateX(-100%); } 100% { opacity:.1; transform:translateX(100%); } }
   body.busy #hairline, body.recording #hairline {
     opacity:1;
-    background:linear-gradient(90deg, transparent, var(--tir) 18%, var(--accent) 40%, #fff 50%, var(--secondary) 64%, var(--tir) 84%, transparent);
+    background:linear-gradient(90deg, transparent, var(--accent) 45%, var(--tir) 65%, transparent);
     background-size:220% 100%; animation:hlAurora 2s linear infinite;
+  }
+  html[data-theme="synthwave"] body.busy #hairline {
+    background:linear-gradient(90deg, transparent, var(--tir) 18%, var(--accent) 40%, #fff 50%, var(--secondary) 64%, var(--tir) 84%, transparent);
     box-shadow:0 0 12px color-mix(in srgb, var(--accent) 45%, transparent);
   }
   body.recording #hairline {
-    background:linear-gradient(90deg, transparent, var(--secondary) 25%, #fff 50%, var(--red) 75%, transparent);
+    background:linear-gradient(90deg, transparent, var(--red) 50%, transparent);
     background-size:200% 100%; animation:hlAurora 1.2s linear infinite;
   }
   @keyframes hlAurora { 0% { background-position:200% 0; } 100% { background-position:-200% 0; } }
@@ -497,7 +620,7 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   }
   .msg-att-chip {
     display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px;
-    background:rgba(12,9,26,.7); border:1px solid color-mix(in srgb, var(--tir) 32%, transparent);
+    background:var(--panel-2); border:1px solid color-mix(in srgb, var(--tir) 32%, transparent);
     font-size:.74rem; color:var(--muted); font-family:var(--mono);
   }
 
@@ -510,8 +633,7 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   .composer-ico-btn:hover { border-color:var(--accent); color:var(--accent); }
   .composer-ico-btn:active { transform:scale(.93); }
   #mic-btn.recording {
-    background:linear-gradient(135deg, var(--red), var(--secondary)); color:#fff;
-    border-color:transparent; box-shadow:0 0 18px color-mix(in srgb, var(--secondary) 55%, transparent);
+    background:var(--red); color:#fff; border-color:transparent;
     animation:pulse-dot 1s ease-in-out infinite;
   }
   #mic-btn.transcribing { border-color:var(--tir); color:var(--tir); }
@@ -524,38 +646,65 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   #msg::placeholder { color:var(--dim); font-style:italic; }
   #send {
     width:38px; height:38px; border-radius:999px; border:none; flex-shrink:0;
-    background:linear-gradient(135deg, var(--accent) 0%, var(--secondary) 100%);
-    color:#0b0718; display:grid; place-items:center; cursor:pointer; font-weight:800; font-size:1rem;
-    box-shadow:0 4px 16px color-mix(in srgb, var(--accent) 32%, transparent);
+    background:var(--accent); color:var(--accent-fg);
+    display:grid; place-items:center; cursor:pointer; font-weight:800; font-size:1rem;
+    box-shadow:var(--glass-rim);
     transition:transform .16s cubic-bezier(.22,1,.36,1), box-shadow .16s ease, background .16s ease;
   }
-  #send.streaming {
-    background:linear-gradient(135deg, var(--red), var(--secondary)); color:#fff;
-    box-shadow:0 4px 18px color-mix(in srgb, var(--red) 45%, transparent);
+  html[data-theme="synthwave"] #send {
+    background:linear-gradient(135deg, var(--accent) 0%, var(--secondary) 100%);
+    box-shadow:0 4px 16px color-mix(in srgb, var(--accent) 32%, transparent);
   }
+  #send.streaming { background:var(--red); color:#fff; }
   #send:active { transform:scale(.94); }
 
-  /* Bottom Control Sheet */
+  /* Bottom Control Sheets & Auth Modal */
   #sheet-scrim {
     display:none; position:fixed; inset:0; z-index:50;
-    background:rgba(4,2,14,.62); backdrop-filter:blur(5px); -webkit-backdrop-filter:blur(5px);
+    background:rgba(4,8,18,.58); backdrop-filter:blur(5px); -webkit-backdrop-filter:blur(5px);
   }
   #sheet-scrim.show { display:block; }
-  #control-sheet {
+  #control-sheet, #gp-sheet {
     position:fixed; left:0; right:0; bottom:0; z-index:55; max-width:560px; margin:0 auto;
     border-radius:24px 24px 0 0; border:1px solid var(--border-strong); border-bottom:none;
     background:linear-gradient(180deg, var(--panel-2) 0%, var(--bg-deep) 100%);
-    backdrop-filter:blur(26px); -webkit-backdrop-filter:blur(26px);
-    padding:10px 18px calc(20px + env(safe-area-inset-bottom));
-    box-shadow:0 -18px 60px rgba(0,0,0,.72);
+    backdrop-filter:blur(26px) saturate(165%); -webkit-backdrop-filter:blur(26px) saturate(165%);
+    padding:10px calc(18px + env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) calc(18px + env(safe-area-inset-left));
+    box-shadow:var(--glass-rim), 0 -18px 60px rgba(0,0,0,.55);
     transform:translateY(105%); transition:transform .28s cubic-bezier(.22,1,.36,1);
     max-height:82dvh; overflow-y:auto;
   }
-  #control-sheet.open { transform:translateY(0); }
+  #control-sheet.open, #gp-sheet.open { transform:translateY(0); }
+  #auth-modal {
+    display:none; position:fixed; inset:0; z-index:80; place-items:center; padding:20px;
+    background:rgba(4,8,18,.78); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+  }
+  #auth-modal.show { display:grid; }
+  .auth-card {
+    width:min(380px, 92vw); padding:22px; border-radius:20px;
+    background:var(--panel-2); border:1px solid var(--border-strong); box-shadow:var(--glass-rim), var(--shadow);
+    display:flex; flex-direction:column; gap:12px;
+  }
+  .auth-card h2 { margin:0; font-size:1.08rem; color:var(--text); }
+  .auth-card p { margin:0; font-size:.82rem; color:var(--muted); line-height:1.45; }
+  .auth-card input {
+    width:100%; padding:11px 12px; border-radius:12px; border:1px solid var(--border-strong);
+    background:var(--bg-deep); color:var(--text); font:inherit; font-size:16px; outline:none;
+  }
+  .auth-card button {
+    padding:11px 16px; border-radius:12px; border:none; font:inherit; font-weight:650;
+    background:var(--accent); color:var(--accent-fg); cursor:pointer;
+  }
+  .auth-err { font-size:.78rem; color:var(--red); min-height:1.1em; }
+  .gp-text { font-size:.92rem; line-height:1.5; color:var(--text); white-space:pre-wrap; }
+  .gp-step { display:flex; gap:10px; align-items:flex-start; width:100%; text-align:left; padding:9px 10px; margin-top:6px; border:1px solid var(--border); border-radius:10px; background:var(--panel); color:var(--text); font:inherit; font-size:.88rem; cursor:pointer; }
+  .gp-step .gp-mark { flex:0 0 auto; }
+  .gp-step.done { color:var(--muted); }
+  .gp-hint { font-size:.75rem; color:var(--dim); margin-top:10px; }
   .sheet-handle { width:40px; height:4px; border-radius:99px; background:var(--border-strong); margin:0 auto 14px; }
   .sheet-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
-  .sheet-title {
-    font-size:1rem; font-weight:700;
+  .sheet-title { font-size:1rem; font-weight:700; color:var(--text); }
+  html[data-theme="synthwave"] .sheet-title {
     background:linear-gradient(90deg, var(--accent), var(--secondary));
     -webkit-background-clip:text; background-clip:text; color:transparent;
   }
@@ -578,6 +727,8 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   .seg-btn.active {
     border-color:var(--accent); color:var(--accent);
     background:color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  html[data-theme="synthwave"] .seg-btn.active {
     box-shadow:0 0 12px color-mix(in srgb, var(--accent) 18%, transparent);
   }
   .toggle-line {
@@ -604,6 +755,7 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     cursor:zoom-out;
   }
   #img-modal.show { display:grid; }
+  #img-modal .modal-close { position:absolute; top:calc(12px + env(safe-area-inset-top)); right:calc(12px + env(safe-area-inset-right)); z-index:71; width:36px; height:36px; border-radius:999px; border:1px solid var(--border-strong); background:rgba(10,6,24,.78); color:#fff; font-size:1.05rem; cursor:pointer; display:grid; place-items:center; }
   #img-modal img { max-width:94vw; max-height:88dvh; border-radius:14px; border:1px solid color-mix(in srgb, var(--accent) 32%, transparent); }
 
   #badge { background:var(--red); color:#fff; border-radius:999px; padding:1px 7px; font-size:.68rem; margin-left:auto; font-weight:700; }
@@ -619,18 +771,19 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     #sidebar {
       position:fixed; top:0; left:0; bottom:0; width:min(300px, 84vw); z-index:40;
       transform:translateX(-105%); transition:transform .28s cubic-bezier(.22,1,.36,1);
-      box-shadow:0 0 60px rgba(0,0,0,.72);
+      box-shadow:0 0 60px rgba(0,0,0,.6);
     }
     #sidebar.open { transform:translateX(0); }
     #scrim.show {
       display:block; position:fixed; inset:0; z-index:30;
-      background:rgba(4,2,14,.58); backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px);
+      background:rgba(4,8,18,.56); backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px);
     }
     #menu-btn { display:grid; }
-    #statusbar { padding:calc(8px + env(safe-area-inset-top)) 10px 8px; }
-    #chat { padding:14px 12px 12px; }
+    #statusbar { padding:calc(8px + env(safe-area-inset-top)) calc(10px + env(safe-area-inset-right)) 8px calc(10px + env(safe-area-inset-left)); }
+    #chat { padding:14px calc(12px + env(safe-area-inset-right)) 12px calc(12px + env(safe-area-inset-left)); }
     .msg.user { max-width:88%; }
-    #inputwrap { padding:8px 10px calc(10px + env(safe-area-inset-bottom)); }
+    #inputwrap { padding:8px calc(10px + env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left)); }
+    body.kb-open #inputwrap { padding-bottom:8px; }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation:none !important; transition-duration:.01ms !important; }
@@ -638,19 +791,30 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
 </style>
 </head>
 <body>
+<audio id="tts-player" playsinline preload="none" style="display:none"></audio>
 <div id="scrim"></div>
 <div id="sheet-scrim"></div>
 <div id="drop-veil"><span>✦ drop files or images to attach</span></div>
-<div id="img-modal" onclick="this.classList.remove('show')"><img id="img-modal-src" alt="Preview"/></div>
+<div id="img-modal" onclick="this.classList.remove('show')"><button type="button" class="modal-close" aria-label="Close">×</button><img id="img-modal-src" alt="Preview"/></div>
+
+<div id="auth-modal" role="dialog" aria-modal="true" aria-label="Sign in to Modesty">
+  <form class="auth-card" id="auth-form">
+    <h2>Sign in to Modesty</h2>
+    <p>Enter your gateway access token to establish a secure HttpOnly session cookie on this device.</p>
+    <input type="password" id="auth-token-input" autocomplete="current-password" placeholder="Access token" required/>
+    <div class="auth-err" id="auth-err"></div>
+    <button type="submit" id="auth-submit">Sign In</button>
+  </form>
+</div>
 
 <aside id="sidebar">
   <h1>
     <span class="brand-emblem">
       <svg viewBox="0 0 256 256" width="20" height="20" fill="none" aria-hidden="true">
         <path d="M 106 85 L 101 55 L 117 69 L 128 45 L 139 69 L 155 55 L 150 85 Q 128 90 106 85 Z" stroke="#ffd25a" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
-        <path d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z" stroke="#3af3ff" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z" stroke="var(--accent)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
         <circle cx="104" cy="152" r="11" fill="#d7fdff"/><circle cx="152" cy="152" r="11" fill="#d7fdff"/>
-        <path d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z" fill="#ff3ea5"/>
+        <path d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z" fill="var(--secondary)"/>
       </svg>
     </span>
     <span class="brand-word">Modesty</span>
@@ -665,12 +829,18 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
 <main id="main">
   <header id="statusbar">
     <button id="menu-btn" title="Sessions" aria-label="Sessions">☰</button>
-    <button type="button" class="pill ok btn" id="basalt-pill" title="Open Controls"><span class="dot"></span>Basalt: …</button>
-    <span class="pill" id="think-pill">think:…</span>
-    <span class="pill" id="vram-pill">VRAM: …</span>
-    <span class="pill" id="temp-pill">Temp: …</span>
+    <button type="button" class="pill ok btn" id="basalt-pill" title="Open Controls"><span class="dot"></span><span class="pill-txt">Basalt: …</span></button>
+    <span class="pill" id="think-pill" title="Thinking level">…</span>
+    <span class="spacer"></span>
+    <button type="button" class="pill btn hbtn" id="goal-pill" title="Standing goal" style="display:none">🎯</button>
+    <button type="button" class="pill btn hbtn" id="plan-pill" title="Session plan" style="display:none">📋</button>
     <button type="button" id="ctrl-btn" title="Controls &amp; Settings" aria-label="Controls">⚙</button>
   </header>
+
+  <div id="todo-strip" aria-label="Task checklist">
+    <button type="button" id="todo-toggle"><span id="todo-summary">Checklist</span><span class="t-prog" id="todo-prog"></span></button>
+    <div id="todo-list"></div>
+  </div>
 
   <div id="chat"><div class="chat-inner" id="chat-inner"></div></div>
   <button type="button" id="jump-bottom" title="Jump to latest" aria-label="Jump to latest">↓</button>
@@ -691,6 +861,25 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
 </main>
 
 <!-- Thumb-Friendly Bottom Control Sheet -->
+<section id="gp-sheet" aria-label="Goal and Plan">
+  <div class="sheet-handle"></div>
+  <div class="sheet-head">
+    <span class="sheet-title">🎯 Goal &amp; 📋 Plan</span>
+    <button type="button" class="sheet-close" id="gp-close" aria-label="Close">×</button>
+  </div>
+  <div class="sheet-group">
+    <div class="sheet-lbl">Standing goal</div>
+    <div id="gp-goal-body" class="gp-text">No goal set.</div>
+  </div>
+  <div class="sheet-group">
+    <div class="sheet-lbl">Session plan</div>
+    <div id="gp-plan-body" class="gp-text">No plan in this session.</div>
+    <div id="gp-steps"></div>
+    <button type="button" class="seg-btn" id="gp-go" style="display:none;margin-top:10px;width:100%">▶ Execute plan (/plan go)</button>
+    <div class="gp-hint">Tap a step to cycle its status: pending → active → done → skipped.</div>
+  </div>
+</section>
+
 <section id="control-sheet" aria-label="Modesty Controls">
   <div class="sheet-handle"></div>
   <div class="sheet-head">
@@ -698,6 +887,10 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     <button type="button" class="sheet-close" id="sheet-close" aria-label="Close">×</button>
   </div>
 
+  <div class="sheet-group">
+    <div class="sheet-lbl">Engine</div>
+    <div class="seg-row"><span class="pill" id="vram-pill">VRAM: …</span><span class="pill" id="temp-pill">Temp: …</span></div>
+  </div>
   <div class="sheet-group">
     <div class="sheet-lbl">Model</div>
     <select id="sheet-model" class="sheet-select"></select>
@@ -717,21 +910,18 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   <div class="sheet-group">
     <div class="sheet-lbl">Scope</div>
     <div class="seg-row" id="sheet-scope">
-      <button type="button" class="seg-btn" data-scope="code">Code</button>
-      <button type="button" class="seg-btn" data-scope="accounting">Ledger</button>
-      <button type="button" class="seg-btn" data-scope="fleet">Fleet</button>
-      <button type="button" class="seg-btn" data-scope="personal">Personal</button>
+      <button type="button" class="seg-btn" data-scope="default">Default</button>
     </div>
   </div>
 
   <div class="sheet-group">
     <div class="sheet-lbl">Theme</div>
     <div class="seg-row" id="sheet-theme">
-      <button type="button" class="seg-btn" data-theme="synthwave">Synth</button>
-      <button type="button" class="seg-btn" data-theme="twilight">Twilight</button>
+      <button type="button" class="seg-btn" data-theme="glassos">GlassOS</button>
+      <button type="button" class="seg-btn" data-theme="glassos-light">Frost</button>
       <button type="button" class="seg-btn" data-theme="fireside">Fireside</button>
-      <button type="button" class="seg-btn" data-theme="matcha">Matcha</button>
-      <button type="button" class="seg-btn" data-theme="obsidian">Obsidian</button>
+      <button type="button" class="seg-btn" data-theme="daylight">Daylight</button>
+      <button type="button" class="seg-btn" data-theme="synthwave">Synth</button>
     </div>
   </div>
 
@@ -757,38 +947,107 @@ const $$ = s => Array.from(document.querySelectorAll(s));
 let currentSession = null;
 let activeModel = 'inkling2-mini';
 let activeThink = 'high';
-let activeScope = 'code';
+let activeScope = 'default';
 let activeAbort = null;
 let isBusy = false;
+let authPromptOpen = false;
 let autoSpeak = localStorage.getItem('modesty_mob_autospeak') === '1';
 let autoSendVoice = localStorage.getItem('modesty_mob_autosend_voice') !== '0';
 const API_PREFIX = location.pathname.startsWith('/modesty') ? '/modesty' : '';
 const IS_TOUCH = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+const SILENT_WAV_URL = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register(API_PREFIX + '/sw.js').catch(() => {});
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 
 function haptic(ms) {
   try { navigator.vibrate && navigator.vibrate(ms || 10); } catch (e) {}
 }
 
+function showAuthModal(msg) {
+  const modal = $('#auth-modal');
+  const err = $('#auth-err');
+  if (err) err.textContent = msg || '';
+  if (!modal) return;
+  authPromptOpen = true;
+  modal.classList.add('show');
+  setTimeout(() => { $('#auth-token-input')?.focus(); }, 60);
+}
+
+function hideAuthModal() {
+  authPromptOpen = false;
+  $('#auth-modal')?.classList.remove('show');
+}
+
+async function apiFetch(path, opts) {
+  const res = await fetch(API_PREFIX + path, opts);
+  if (res.status === 401 && !path.startsWith('/api/auth/')) {
+    if (!authPromptOpen) showAuthModal('Authentication required. Enter your gateway access token.');
+  }
+  return res;
+}
+
+$('#auth-form')?.addEventListener('submit', async e => {
+  e.preventDefault();
+  const inp = $('#auth-token-input');
+  const btn = $('#auth-submit');
+  const err = $('#auth-err');
+  const token = (inp?.value || '').trim();
+  if (!token) { if (err) err.textContent = 'Please enter a token.'; return; }
+  if (btn) btn.disabled = true;
+  if (err) err.textContent = '';
+  try {
+    const r = await fetch(API_PREFIX + '/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token })
+    });
+    if (r.ok) {
+      if (inp) inp.value = '';
+      hideAuthModal();
+      // Strip any ?token= from URL cleanly without leaving token in history
+      if (location.search && location.search.includes('token=')) {
+        try { history.replaceState(null, '', location.pathname); } catch (_) {}
+      }
+      location.reload();
+      return;
+    }
+    const d = await r.json().catch(() => ({}));
+    if (err) err.textContent = d.error || ('Sign-in failed (HTTP ' + r.status + ')');
+  } catch (ex) {
+    if (err) err.textContent = 'Network error: ' + (ex.message || ex);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+const THEME_COLORS = {
+  'glassos': '#0a0f1a',
+  'glassos-light': '#e8eff8',
+  'fireside': '#1a1614',
+  'daylight': '#fdfcfa',
+  'synthwave': '#080612'
+};
+
 function applyTheme(t) {
-  const valid = ['synthwave','twilight','fireside','matcha','obsidian'];
-  const name = valid.includes(t) ? t : 'synthwave';
+  const valid = Object.keys(THEME_COLORS);
+  const name = valid.includes(t) ? t : 'glassos';
   document.documentElement.dataset.theme = name;
   localStorage.setItem('modesty_mob_theme', name);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', THEME_COLORS[name] || '#0a0f1a');
   $$('#sheet-theme .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.theme === name));
 }
-applyTheme(localStorage.getItem('modesty_mob_theme') || 'synthwave');
+applyTheme(localStorage.getItem('modesty_mob_theme') || 'glassos');
 
 const EMPTY_HTML = `<div class="empty-hint">
   <div class="empty-emblem">
     <svg viewBox="0 0 256 256" width="42" height="42" fill="none" aria-hidden="true">
       <path d="M 106 85 L 101 55 L 117 69 L 128 45 L 139 69 L 155 55 L 150 85 Q 128 90 106 85 Z" stroke="#ffd25a" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z" stroke="#3af3ff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z" stroke="var(--accent)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
       <circle cx="104" cy="152" r="10.5" fill="#d7fdff"/><circle cx="152" cy="152" r="10.5" fill="#d7fdff"/>
-      <path d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z" fill="#ff3ea5"/>
+      <path d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z" fill="var(--secondary)"/>
     </svg>
   </div>
   <div class="empty-title">modesty</div>
@@ -800,9 +1059,82 @@ function esc(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
 
-function renderCodeBlock(lang, code) {
+let livePaint = false;
+
+function escAttr(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function safeHref(raw) {
+  const s = String(raw || '').replace(/&amp;/g, '&').trim();
+  if (!s) return null;
+  if (s.startsWith('/') && !s.startsWith('//')) return escAttr(s);
+  try {
+    const u = new URL(s, location.origin);
+    if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'mailto:') {
+      return escAttr(u.href);
+    }
+  } catch (e) {}
+  return null;
+}
+
+function extractMsgContent(raw) {
+  if (typeof raw === 'string') return { text: raw, images: [] };
+  if (Array.isArray(raw)) {
+    const texts = [], images = [];
+    for (const part of raw) {
+      if (!part) continue;
+      if (typeof part === 'string') { texts.push(part); continue; }
+      if (part.type === 'text' && typeof part.text === 'string') {
+        texts.push(part.text);
+      } else if (part.type === 'image_url') {
+        const u = typeof part.image_url === 'string'
+          ? part.image_url
+          : (part.image_url && typeof part.image_url.url === 'string' ? part.image_url.url : '');
+        if (u) images.push(u);
+      }
+    }
+    return { text: texts.join('\n'), images };
+  }
+  return { text: raw == null ? '' : String(raw), images: [] };
+}
+
+function renderCodeBlock(lang, code, closed) {
+  const l = (lang || '').trim().toLowerCase();
+  if ((l === 'html' || l === 'htm') && closed !== false) {
+    const preview = livePaint
+      ? `<div class="html-wait">Preview renders when the reply finishes…</div>`
+      : `<iframe class="html-frame" sandbox="allow-scripts" srcdoc="${escAttr(code)}"></iframe>`;
+    return `<div class="code-block html-card"><div class="code-head"><span>HTML</span><span class="html-tabs"><button type="button" class="html-tab active" data-mode="preview">Preview</button><button type="button" class="html-tab" data-mode="source">Source</button><button type="button" class="code-copy">Copy</button><button type="button" class="html-close" title="Close artifact">✕</button></span></div><div class="html-preview">${preview}</div><div class="html-source hidden"><pre><code>${esc(code)}</code></pre></div></div>`;
+  }
   const lbl = esc((lang || 'code').trim() || 'code');
   return `<div class="code-block"><div class="code-head"><span>${lbl}</span><button type="button" class="code-copy">Copy</button></div><pre><code>${esc(code)}</code></pre></div>`;
+}
+
+function wireHtmlCards(root) {
+  root.querySelectorAll('.html-card').forEach(card => {
+    card.querySelectorAll('.html-tab').forEach(tab => {
+      if (tab.dataset.wired) return;
+      tab.dataset.wired = '1';
+      tab.onclick = () => {
+        const mode = tab.dataset.mode;
+        card.querySelectorAll('.html-tab').forEach(t => t.classList.toggle('active', t === tab));
+        card.querySelector('.html-preview')?.classList.toggle('hidden', mode !== 'preview');
+        card.querySelector('.html-source')?.classList.toggle('hidden', mode !== 'source');
+        haptic(8);
+      };
+    });
+    const closeBtn = card.querySelector('.html-close');
+    if (closeBtn && !closeBtn.dataset.wired) {
+      closeBtn.dataset.wired = '1';
+      closeBtn.onclick = () => {
+        const collapsed = card.classList.toggle('collapsed');
+        closeBtn.textContent = collapsed ? 'Open' : '✕';
+        closeBtn.title = collapsed ? 'Open artifact' : 'Close artifact';
+        haptic(8);
+      };
+    }
+  });
 }
 
 function renderMd(raw) {
@@ -811,20 +1143,36 @@ function renderMd(raw) {
   let text = String(raw).replace(/\r\n/g, '\n');
   text = text.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
     const id = blocks.length;
-    blocks.push(renderCodeBlock(lang, code));
+    blocks.push(renderCodeBlock(lang, code, true));
     return `\u0000B${id}\u0000`;
   });
+  const liftDoc = (doc) => {
+    const id = blocks.length;
+    blocks.push(renderCodeBlock('html', doc, true));
+    return `\n\u0000B${id}\u0000\n`;
+  };
+  text = text.replace(/<!DOCTYPE html[\s\S]*?<\/html>/gi, liftDoc);
+  text = text.replace(/<html[\s\S]*?<\/html>/gi, liftDoc);
   const openFence = text.match(/```([a-zA-Z0-9_+-]*)\n([\s\S]*)$/);
   if (openFence) {
     const id = blocks.length;
-    blocks.push(renderCodeBlock(openFence[1], openFence[2]));
+    blocks.push(renderCodeBlock(openFence[1], openFence[2], false));
     text = text.slice(0, openFence.index) + `\u0000B${id}\u0000`;
   }
   const inline = s => esc(s)
     .replace(/`([^`\n]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    .replace(/\[([^\]]+)\]\(([^\s)]+)\)/g, (_, label, href) => {
+      const rawUrl = String(href || '').replace(/&amp;/g, '&').trim();
+      if (/^(?:~\/|\/(?!\/))/.test(rawUrl)) {
+        const fileUrl = escAttr(API_PREFIX + '/api/file?path=' + encodeURIComponent(rawUrl));
+        return `<a class="file-chip" href="${fileUrl}" target="_blank" rel="noopener">📎 ${label}</a>`;
+      }
+      const safe = safeHref(rawUrl);
+      if (!safe) return `${label} (${esc(rawUrl)})`;
+      return `<a href="${safe}" target="_blank" rel="noopener">${label}</a>`;
+    });
 
   const out = [];
   let inUl = false;
@@ -842,7 +1190,7 @@ function renderMd(raw) {
     out.push(`<p>${inline(line)}</p>`);
   }
   if (inUl) out.push('</ul>');
-  return out.join('');
+  return out.join('').replace(/<li>\[ \]\s*/g, '<li class="task">☐ ').replace(/<li>\[x\]\s*/gi, '<li class="task">☑ ').replace(/<li>\[~\]\s*/g, '<li class="task">◐ ').replace(/<li>\[-\]\s*/g, '<li class="task">✖ ');
 }
 
 function wireCodeCopies(root) {
@@ -930,6 +1278,8 @@ function syncViewport() {
   const t = vv ? vv.offsetTop : 0;
   document.documentElement.style.setProperty('--vvh', Math.round(h) + 'px');
   document.documentElement.style.setProperty('--vvt', Math.round(t) + 'px');
+  const kbOpen = Boolean(vv && (window.innerHeight - vv.height) > 120);
+  document.body.classList.toggle('kb-open', kbOpen);
   if (window.scrollY !== 0) window.scrollTo(0, 0);
   if (wasBottom && sc) requestAnimationFrame(() => { sc.scrollTop = sc.scrollHeight; });
 }
@@ -943,6 +1293,32 @@ syncViewport();
 function showEmpty() {
   const inner = $('#chat-inner');
   if (inner && !inner.querySelector('.msg')) inner.innerHTML = EMPTY_HTML;
+}
+
+/* Live Todo Strip */
+$('#todo-toggle')?.addEventListener('click', () => {
+  $('#todo-strip')?.classList.toggle('open');
+  haptic(8);
+});
+function renderTodos(items) {
+  const strip = $('#todo-strip'), listEl = $('#todo-list'), progEl = $('#todo-prog'), sumEl = $('#todo-summary');
+  if (!strip || !listEl) return;
+  const arr = Array.isArray(items) ? items : [];
+  if (!arr.length) { strip.classList.remove('show', 'open'); listEl.innerHTML = ''; return; }
+  const done = arr.filter(x => x.status === 'done' || x.status === 'completed' || x.status === 'skipped').length;
+  const active = arr.find(x => x.status === 'active' || x.status === 'in_progress');
+  if (sumEl) sumEl.textContent = active ? ('◐ ' + (active.content || 'Working…')) : '✓ Checklist';
+  if (progEl) progEl.textContent = done + '/' + arr.length;
+  listEl.innerHTML = '';
+  const markMap = { pending: '☐', active: '◐', in_progress: '◐', done: '☑', completed: '☑', skipped: '✖' };
+  for (const it of arr) {
+    const row = document.createElement('div');
+    const st = String(it.status || 'pending').toLowerCase();
+    row.className = 'todo-row' + (st === 'done' || st === 'completed' ? ' done' : '');
+    row.textContent = (markMap[st] || '☐') + ' ' + (it.content || '');
+    listEl.appendChild(row);
+  }
+  strip.classList.add('show');
 }
 
 /* Sidebar + Edge-Swipe Gestures */
@@ -978,16 +1354,193 @@ function toggleSheet(force) {
   const open = force !== undefined ? force : !sheet.classList.contains('open');
   sheet.classList.toggle('open', open);
   scrim.classList.toggle('show', open);
-  if (open) loadSheetModels();
+  if (open) { loadSheetModels(); loadSheetScopes(); }
 }
 $('#basalt-pill').onclick = () => toggleSheet(true);
 $('#ctrl-btn').onclick = () => toggleSheet(true);
 $('#sheet-close').onclick = () => toggleSheet(false);
-$('#sheet-scrim').onclick = () => toggleSheet(false);
+$('#sheet-scrim').onclick = () => { toggleSheet(false); toggleGpSheet(false); };
+
+/* Goal & Plan pills + drawer */
+let gpGoal = null, gpPlan = null;
+const GP_CYCLE = { pending: 'active', active: 'done', done: 'skipped', skipped: 'pending' };
+const GP_MARK = { pending: '☐', active: '◐', done: '☑', skipped: '✖' };
+function toggleGpSheet(force) {
+  const sheet = $('#gp-sheet'), scrim = $('#sheet-scrim');
+  const open = force !== undefined ? force : !sheet.classList.contains('open');
+  if (open) toggleSheet(false);
+  sheet.classList.toggle('open', open);
+  scrim.classList.toggle('show', open);
+  if (open) refreshGoalPlan(true);
+}
+async function refreshGoalPlan(renderSheet) {
+  try {
+    const r = await apiFetch('/api/goal');
+    if (r.ok) { const d = await r.json(); gpGoal = d.goal || null; }
+  } catch (e) { gpGoal = null; }
+  gpPlan = null;
+  if (currentSession) {
+    try {
+      const r = await apiFetch('/api/sessions/' + encodeURIComponent(currentSession) + '/plan');
+      if (r.ok) { const d = await r.json(); gpPlan = d.plan || null; }
+    } catch (e) { gpPlan = null; }
+  }
+  paintGoalPlanPills();
+  if (renderSheet) paintGpSheet();
+}
+function paintGoalPlanPills() {
+  const gp = $('#goal-pill'), pp = $('#plan-pill');
+  if (!gp || !pp) return;
+  if (gpGoal && gpGoal.status === 'active') { gp.style.display = ''; gp.classList.add('ok'); }
+  else gp.style.display = 'none';
+  if (gpPlan && gpPlan.steps && gpPlan.steps.length) {
+    const done = gpPlan.steps.filter(s => s.status === 'done' || s.status === 'skipped').length;
+    pp.textContent = '📋 ' + done + '/' + gpPlan.steps.length;
+    pp.style.display = '';
+    pp.classList.toggle('ok', gpPlan.mode === 'done');
+  } else pp.style.display = 'none';
+}
+function paintGpSheet() {
+  const gb = $('#gp-goal-body');
+  if (gpGoal) {
+    let txt = gpGoal.text + '\n\n' + (gpGoal.status === 'active' ? 'Active' : 'Done') + ' · set ' + String(gpGoal.created_at || '').slice(0, 10);
+    if (gpGoal.log && gpGoal.log.length) txt += '\n' + gpGoal.log.slice(-5).map(e => '· ' + e.note).join('\n');
+    gb.textContent = txt;
+  } else gb.textContent = 'No goal set. Use /goal <text> in the chat.';
+  const pb = $('#gp-plan-body'), stepsEl = $('#gp-steps'), goBtn = $('#gp-go');
+  stepsEl.innerHTML = '';
+  if (gpPlan) {
+    pb.textContent = gpPlan.task + ' (' + gpPlan.mode + ')';
+    gpPlan.steps.forEach((s, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'gp-step' + (s.status === 'done' ? ' done' : '');
+      const mark = document.createElement('span');
+      mark.className = 'gp-mark';
+      mark.textContent = GP_MARK[s.status] || '☐';
+      const label = document.createElement('span');
+      label.textContent = (i + 1) + '. ' + s.text;
+      b.appendChild(mark); b.appendChild(label);
+      b.onclick = () => cycleStep(i + 1, s.status);
+      stepsEl.appendChild(b);
+    });
+    goBtn.style.display = (gpPlan.mode === 'drafting' && gpPlan.steps.length) ? '' : 'none';
+  } else {
+    pb.textContent = 'No plan in this session. Use /plan <task> in the chat.';
+    goBtn.style.display = 'none';
+  }
+}
+async function cycleStep(n, cur) {
+  if (!currentSession) return;
+  const next = GP_CYCLE[cur] || 'done';
+  try {
+    const r = await apiFetch('/api/sessions/' + encodeURIComponent(currentSession) + '/plan/step', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ step: n, status: next }) });
+    if (r.ok) {
+      const d = await r.json();
+      if (d.plan) { gpPlan = d.plan; paintGoalPlanPills(); paintGpSheet(); }
+    }
+  } catch (e) {}
+}
+$('#goal-pill').onclick = () => toggleGpSheet(true);
+$('#plan-pill').onclick = () => toggleGpSheet(true);
+$('#gp-close').onclick = () => toggleGpSheet(false);
+$('#gp-go').onclick = () => { toggleGpSheet(false); const input = $('#msg'); input.value = '/plan go'; send(); };
+refreshGoalPlan(false);
+
+/* Turn recovery */
+let recoveryState = null;
+function noteRecovery(assistantDiv, msg) {
+  let note = assistantDiv.querySelector('.recover-note');
+  if (!note) {
+    note = document.createElement('div');
+    note.className = 'recover-note';
+    note.style.cssText = 'font-size:.8rem;color:var(--amber);margin-top:8px';
+    assistantDiv.appendChild(note);
+  }
+  note.textContent = msg;
+}
+async function resolveSessionByText(text) {
+  try {
+    const r = await apiFetch('/api/sessions');
+    if (!r.ok) return null;
+    const list = await r.json();
+    const sessions = Array.isArray(list) ? list : (list.sessions || []);
+    for (const s of sessions.slice(0, 3)) {
+      const mr = await apiFetch('/api/sessions/' + encodeURIComponent(s.id) + '/messages');
+      if (!mr.ok) continue;
+      const msgs = await mr.json();
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        if (msgs[i].role === 'user') {
+          const parsed = extractMsgContent(msgs[i].content);
+          if (parsed.text.trim() === (text || '').trim()) return s.id;
+          break;
+        }
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+async function startRecovery(assistantDiv, body, sidHint, userText, partialText) {
+  if (partialText) { try { body.innerHTML = renderMd(partialText); } catch (e) {} }
+  noteRecovery(assistantDiv, 'Connection lost. The turn keeps running on the server — checking for its answer…');
+  recoveryState = { assistantDiv, sid: sidHint || null, userText: userText || '', tries: 0, timer: null };
+  if (!recoveryState.sid) recoveryState.sid = await resolveSessionByText(userText);
+  pollRecovery();
+}
+async function pollRecovery() {
+  const st = recoveryState;
+  if (!st) return;
+  st.timer = null;
+  st.tries++;
+  let finished = false;
+  if (st.sid) {
+    try {
+      const r = await apiFetch('/api/sessions/' + encodeURIComponent(st.sid) + '/messages');
+      if (r.ok) {
+        const msgs = await r.json();
+        let lastUser = -1;
+        msgs.forEach((m, i) => { if (m.role === 'user') lastUser = i; });
+        for (let i = msgs.length - 1; i > lastUser; i--) {
+          if (msgs[i].role === 'assistant' && extractMsgContent(msgs[i].content).text.trim()) {
+            finished = true;
+            break;
+          }
+        }
+      }
+    } catch (e) {}
+  } else if (st.tries % 4 === 0) {
+    st.sid = await resolveSessionByText(st.userText);
+  }
+  if (recoveryState !== st) return;
+  if (finished) {
+    const sid = st.sid;
+    recoveryState = null;
+    noteRecovery(st.assistantDiv, 'Answer recovered — reloading the conversation.');
+    if (currentSession === sid) { try { await selectSession(sid); } catch (e) {} }
+    try { refresh(); } catch (e) {}
+    refreshGoalPlan(false);
+    return;
+  }
+  if (st.tries >= 80) {
+    noteRecovery(st.assistantDiv, 'Still no finished answer after 4 minutes. The turn may have failed — reopen the session to see its true state.');
+    recoveryState = null;
+    return;
+  }
+  noteRecovery(st.assistantDiv, 'Connection lost. The turn keeps running on the server — checking for its answer… (' + (st.tries * 3) + 's)');
+  st.timer = setTimeout(pollRecovery, 3000);
+}
+function resumeRecovery() {
+  if (!recoveryState) return;
+  if (recoveryState.timer) { clearTimeout(recoveryState.timer); recoveryState.timer = null; }
+  pollRecovery();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) resumeRecovery(); });
+window.addEventListener('pageshow', resumeRecovery);
 
 async function loadSheetModels() {
   try {
-    const r = await fetch(API_PREFIX + '/api/models');
+    const r = await apiFetch('/api/models');
+    if (!r.ok) return;
     const d = await r.json();
     const list = Array.isArray(d) ? d : (d.models || d.data || []);
     const sel = $('#sheet-model');
@@ -1010,24 +1563,49 @@ async function loadSheetModels() {
   } catch (e) {}
 }
 
+async function loadSheetScopes() {
+  try {
+    const qs = currentSession ? ('?session_id=' + encodeURIComponent(currentSession)) : '';
+    const r = await apiFetch('/api/scopes' + qs);
+    if (!r.ok) return;
+    const d = await r.json();
+    const scopes = Array.isArray(d.scopes) ? d.scopes : [];
+    if (d.active) activeScope = d.active;
+    const row = $('#sheet-scope');
+    if (!row || !scopes.length) return;
+    row.innerHTML = '';
+    for (const sc of scopes) {
+      const name = sc.name || String(sc);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'seg-btn' + (name === activeScope ? ' active' : '');
+      btn.dataset.scope = name;
+      btn.textContent = (sc.no_rsi_export ? '🔒 ' : '') + (sc.label || name);
+      btn.onclick = async () => {
+        activeScope = name;
+        $$('#sheet-scope .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+        await apiFetch('/api/scopes/active', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scope: activeScope, session_id: currentSession })
+        }).catch(() => {});
+        haptic(8); pollStatus();
+      };
+      row.appendChild(btn);
+    }
+  } catch (e) {}
+}
+
 $('#sheet-model').onchange = async e => {
   activeModel = e.target.value;
-  await fetch(API_PREFIX + '/api/model', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ model: activeModel }) }).catch(() => {});
+  await apiFetch('/api/model', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ model: activeModel }) }).catch(() => {});
   pollStatus();
 };
 $$('#sheet-think .seg-btn').forEach(btn => {
   btn.onclick = async () => {
     activeThink = btn.dataset.think;
     $$('#sheet-think .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
-    await fetch(API_PREFIX + '/api/model', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ thinking_level: activeThink }) }).catch(() => {});
-    haptic(8); pollStatus();
-  };
-});
-$$('#sheet-scope .seg-btn').forEach(btn => {
-  btn.onclick = async () => {
-    activeScope = btn.dataset.scope;
-    $$('#sheet-scope .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
-    await fetch(API_PREFIX + '/api/scopes/active', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ scope: activeScope, session_id: currentSession }) }).catch(() => {});
+    await apiFetch('/api/model', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ thinking_level: activeThink }) }).catch(() => {});
     haptic(8); pollStatus();
   };
 });
@@ -1035,7 +1613,7 @@ $$('#sheet-theme .seg-btn').forEach(btn => {
   btn.onclick = () => { applyTheme(btn.dataset.theme); haptic(8); };
 });
 $('#sheet-auto').onchange = async e => {
-  await fetch(API_PREFIX + '/api/policy/auto-approve', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ enabled: e.target.checked }) }).catch(() => {});
+  await apiFetch('/api/policy/auto-approve', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ enabled: e.target.checked }) }).catch(() => {});
   haptic(10); pollStatus();
 };
 $('#sheet-voice-send').checked = autoSendVoice;
@@ -1043,38 +1621,60 @@ $('#sheet-voice-send').onchange = e => { autoSendVoice = e.target.checked; local
 $('#sheet-voice-speak').checked = autoSpeak;
 $('#sheet-voice-speak').onchange = e => { autoSpeak = e.target.checked; localStorage.setItem('modesty_mob_autospeak', autoSpeak ? '1' : '0'); };
 
-/* Voice Input (Local GPU Whisper STT + Web Speech Fallback) & Spoken Replies (TTS) */
-let mediaRec = null, recChunks = [], recStream = null, speechRec = null, activeAudio = null;
+/* Voice Input (Local GPU Whisper STT + Web Speech Fallback) & Spoken Replies (iOS-Unlocked TTS) */
+let mediaRec = null, recChunks = [], recStream = null, speechRec = null;
+let ttsUnlocked = false, activeAudioUrl = null;
+const ttsPlayer = $('#tts-player');
+
+function unlockTtsAudio() {
+  if (ttsUnlocked || !ttsPlayer) return;
+  try {
+    ttsPlayer.src = SILENT_WAV_URL;
+    const p = ttsPlayer.play();
+    if (p && typeof p.then === 'function') {
+      p.then(() => { ttsPlayer.pause(); ttsPlayer.currentTime = 0; ttsUnlocked = true; }).catch(() => {});
+    } else {
+      ttsUnlocked = true;
+    }
+  } catch (e) {}
+}
+
 function stopVoicePlayback() {
-  if (activeAudio) { try { activeAudio.pause(); } catch (e) {} activeAudio = null; }
+  if (ttsPlayer) {
+    try { ttsPlayer.pause(); ttsPlayer.currentTime = 0; ttsPlayer.removeAttribute('src'); ttsPlayer.load(); } catch (e) {}
+  }
+  if (activeAudioUrl) {
+    try { URL.revokeObjectURL(activeAudioUrl); } catch (e) {}
+    activeAudioUrl = null;
+  }
   try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch (e) {}
   $$('.speak-btn.speaking').forEach(b => b.classList.remove('speaking'));
 }
+
 async function speakText(text, btn) {
+  unlockTtsAudio();
   if (btn && btn.classList.contains('speaking')) { stopVoicePlayback(); return; }
   stopVoicePlayback();
   if (!text || !text.trim()) return;
   if (btn) btn.classList.add('speaking');
   try {
-    const r = await fetch(API_PREFIX + '/api/voice/tts', {
+    const r = await apiFetch('/api/voice/tts', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ text })
     });
-    if (r.ok) {
+    if (r.ok && ttsPlayer) {
       const blob = await r.blob();
       const url = URL.createObjectURL(blob);
-      const audio = new Audio(url);
-      activeAudio = audio;
-      audio.onended = audio.onerror = () => {
-        URL.revokeObjectURL(url);
+      activeAudioUrl = url;
+      ttsPlayer.src = url;
+      ttsPlayer.onended = ttsPlayer.onerror = () => {
+        if (activeAudioUrl === url) { URL.revokeObjectURL(url); activeAudioUrl = null; }
         if (btn) btn.classList.remove('speaking');
-        activeAudio = null;
       };
-      await audio.play();
+      await ttsPlayer.play();
       return;
     }
   } catch (e) {}
-  // Fallback to native iOS/Android/browser speech synthesis
   if (window.speechSynthesis) {
     const clean = text.replace(/```[\s\S]*?```/g, ' ').replace(/[#*`>_]/g, '').slice(0, 1200);
     const u = new SpeechSynthesisUtterance(clean);
@@ -1097,7 +1697,7 @@ async function finishRecording(blob, mime) {
       r.onerror = () => reject(r.error);
       r.readAsDataURL(blob);
     });
-    const res = await fetch(API_PREFIX + '/api/voice/stt', {
+    const res = await apiFetch('/api/voice/stt', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ audio: dataUrl, mime })
     });
@@ -1118,6 +1718,7 @@ async function finishRecording(blob, mime) {
 }
 
 async function toggleMic() {
+  unlockTtsAudio();
   const mic = $('#mic-btn');
   if (mediaRec && mediaRec.state === 'recording') {
     haptic(12);
@@ -1141,20 +1742,30 @@ async function toggleMic() {
       recChunks = [];
       mediaRec.ondataavailable = ev => { if (ev.data && ev.data.size) recChunks.push(ev.data); };
       mediaRec.onstop = () => {
-        const finalMime = mediaRec.mimeType || mime || 'audio/webm';
+        const finalMime = (mediaRec && mediaRec.mimeType) || mime || 'audio/webm';
         const blob = new Blob(recChunks, { type: finalMime });
         if (recStream) { recStream.getTracks().forEach(t => t.stop()); recStream = null; }
         mediaRec = null;
         if (blob.size > 0) finishRecording(blob, finalMime);
+        else { mic.classList.remove('recording'); document.body.classList.remove('recording'); }
       };
-      mediaRec.start();
+      mediaRec.start(250);
       haptic(14);
       mic.classList.add('recording');
       document.body.classList.add('recording');
       return;
-    } catch (e) {}
+    } catch (e) {
+      const name = (e && e.name) || '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+        alert('Microphone permission was denied. Enable Microphone access for Safari/Modesty in iOS Settings and try again.');
+        return;
+      }
+      if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        alert('No microphone device was found on this device.');
+        return;
+      }
+    }
   }
-  // Fallback: browser Web Speech API
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { alert('Microphone access requires HTTPS or Tailscale Serve, or a browser supporting audio capture.'); return; }
   speechRec = new SR();
@@ -1177,16 +1788,22 @@ async function toggleMic() {
 $('#mic-btn').onclick = toggleMic;
 
 /* Status, Sessions & Controls Sync */
-async function pollStatus() {
+let lastRenderedSessionId = null;
+let lastRenderedMsgCount = null;
+let externalSyncInFlight = false;
+async function pollStatus(syncCountOnly = false) {
   try {
-    const r = await fetch(API_PREFIX + '/api/status'); const d = await r.json();
+    const qs = currentSession ? ('?session_id=' + encodeURIComponent(currentSession)) : '';
+    const r = await apiFetch('/api/status' + qs);
+    if (!r.ok) return;
+    const d = await r.json();
     const b = d.basalt || {};
     activeModel = d.active_model || b.model || activeModel;
     activeThink = d.thinking_level || activeThink;
-    activeScope = d.active_scope || activeScope;
-    $('#basalt-pill').innerHTML = '<span class="dot"></span>' + esc(activeModel);
+    activeScope = d.active_scope || activeScope || 'default';
+    $('#basalt-pill').innerHTML = '<span class="dot"></span><span class="pill-txt">' + esc(activeModel) + '</span>';
     const tp = $('#think-pill');
-    tp.textContent = 'think:' + activeThink + (d.auto_approve ? ' · auto' : '');
+    tp.textContent = activeThink + (d.auto_approve ? ' · auto' : '');
     tp.classList.toggle('auto-on', Boolean(d.auto_approve));
     const used = b.vram_used_mib != null ? (b.vram_used_mib / 1024).toFixed(1) : '?';
     const tot = b.vram_total_mib != null ? (b.vram_total_mib / 1024).toFixed(0) : '?';
@@ -1198,12 +1815,23 @@ async function pollStatus() {
     $$('#sheet-think .seg-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.think === activeThink));
     $$('#sheet-scope .seg-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.scope === activeScope));
     $('#sheet-auto').checked = Boolean(d.auto_approve);
+    if (currentSession && typeof d.session_message_count === 'number') {
+      if (syncCountOnly || lastRenderedSessionId !== currentSession || lastRenderedMsgCount === null) {
+        lastRenderedSessionId = currentSession;
+        lastRenderedMsgCount = d.session_message_count;
+      } else if (!activeAbort && !externalSyncInFlight && d.session_message_count !== lastRenderedMsgCount) {
+        externalSyncInFlight = true;
+        try { await selectSession(currentSession, true); } finally { externalSyncInFlight = false; }
+      }
+    }
   } catch(e) {}
 }
-setInterval(pollStatus, 3500); pollStatus();
+setInterval(() => pollStatus(false), 3500); pollStatus(true);
 
 async function loadSessions() {
-  const r = await fetch(API_PREFIX + '/api/sessions'); const list = await r.json();
+  const r = await apiFetch('/api/sessions');
+  if (!r.ok) return;
+  const list = await r.json();
   const el = $('#sessions'); el.innerHTML = '';
   for (const s of list) {
     const row = document.createElement('div');
@@ -1218,7 +1846,7 @@ async function loadSessions() {
       e.stopPropagation();
       const next = prompt('Rename session:', s.title || '');
       if (!next || !next.trim()) return;
-      await fetch(API_PREFIX + '/api/sessions/' + encodeURIComponent(s.id), {
+      await apiFetch('/api/sessions/' + encodeURIComponent(s.id), {
         method:'PATCH', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({ title: next.trim() })
       });
@@ -1229,8 +1857,8 @@ async function loadSessions() {
     del.onclick = async e => {
       e.stopPropagation();
       if (!confirm('Delete "' + (s.title || s.id) + '"?')) return;
-      await fetch(API_PREFIX + '/api/sessions/' + encodeURIComponent(s.id), { method:'DELETE' });
-      if (currentSession === s.id) { currentSession = null; $('#chat-inner').innerHTML = ''; showEmpty(); }
+      await apiFetch('/api/sessions/' + encodeURIComponent(s.id), { method:'DELETE' });
+      if (currentSession === s.id) { currentSession = null; $('#chat-inner').innerHTML = ''; renderTodos([]); showEmpty(); }
       loadSessions();
     };
     row.appendChild(title); row.appendChild(ren); row.appendChild(del);
@@ -1239,14 +1867,18 @@ async function loadSessions() {
 }
 async function loadRsi() {
   try {
-    const r = await fetch(API_PREFIX + '/api/rsi'); const d = await r.json();
+    const r = await apiFetch('/api/rsi');
+    if (!r.ok) return;
+    const d = await r.json();
     $('#rsi').textContent = `${d.total_turns || 0} turns · ${d.total_tir_hops || 0} TIR · ${(d.median_decode_tok_s || 0).toFixed(0)} t/s`;
   } catch(e) { $('#rsi').textContent = 'RSI: n/a'; }
 }
 async function refresh() { await loadSessions(); await loadRsi(); }
 $('#new-session').onclick = async () => {
-  const r = await fetch(API_PREFIX + '/api/sessions', {method:'POST'}); const d = await r.json();
-  currentSession = d.id; $('#chat-inner').innerHTML = ''; showEmpty(); toggleSidebar(false); await refresh();
+  const r = await apiFetch('/api/sessions', {method:'POST'});
+  if (!r.ok) return;
+  const d = await r.json();
+  currentSession = d.id; $('#chat-inner').innerHTML = ''; renderTodos([]); showEmpty(); toggleSidebar(false); await refresh();
 };
 
 function attachReasoningBox(msgDiv, labelText, fullReasoning) {
@@ -1259,18 +1891,46 @@ function attachReasoningBox(msgDiv, labelText, fullReasoning) {
   msgDiv.insertBefore(box, msgDiv.querySelector('.body'));
 }
 
-async function selectSession(id) {
-  currentSession = id; toggleSidebar(false); await refresh();
-  const r = await fetch(API_PREFIX + '/api/sessions/' + id + '/messages'); const msgs = await r.json();
+async function selectSession(id, silent = false) {
+  currentSession = id; if (!silent) toggleSidebar(false); await refresh(); refreshGoalPlan(false);
+  const r = await apiFetch('/api/sessions/' + encodeURIComponent(id) + '/messages');
+  if (!r.ok) return;
+  const msgs = await r.json();
+  lastRenderedSessionId = id;
+  lastRenderedMsgCount = Array.isArray(msgs) ? msgs.length : 0;
+  try {
+    const tr = await apiFetch('/api/todos/' + encodeURIComponent(id));
+    if (tr.ok) { const td = await tr.json(); renderTodos(td.items || []); }
+  } catch (e) {}
   const inner = $('#chat-inner'); inner.innerHTML = '';
+  const attachedOk = new Set();
+  for (const m of msgs) {
+    const c = extractMsgContent(m.content).text;
+    if (m.role === 'tool' && m.name === 'file_attach' && m.tool_call_id && c.startsWith('attached')) attachedOk.add(m.tool_call_id);
+  }
   for (const m of msgs) {
     if (m.role === 'system' || m.role === 'tool') continue;
-    const body = (m.content || '').trim();
+    const parsed = extractMsgContent(m.content);
+    const body = parsed.text.trim();
     const reasoning = (m.reasoning_content || '').trim();
-    const imgs = Array.isArray(m.images) ? m.images : [];
-    if (m.role === 'assistant' && !body && !reasoning) continue;
+    const imgs = [];
+    const seenImgs = new Set();
+    for (const u of [...(Array.isArray(m.images) ? m.images : []), ...parsed.images]) {
+      if (u && !seenImgs.has(u)) { seenImgs.add(u); imgs.push(u); }
+    }
+    const hasAttach = m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.some(tc => ((tc.function && tc.function.name) || tc.name) === 'file_attach' && attachedOk.has(tc.id));
+    if (m.role === 'assistant' && !body && !reasoning && !hasAttach && !imgs.length) continue;
     const atts = imgs.map((url, idx) => ({ kind: 'image', name: 'image-' + (idx + 1), dataUrl: url }));
-    const div = addMessage(m.role, m.content || '', m.role === 'user', false, atts);
+    const div = addMessage(m.role, parsed.text, m.role === 'user', false, atts);
+    if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
+      for (const tc of m.tool_calls) {
+        const nm = (tc.function && tc.function.name) || tc.name;
+        if (nm !== 'file_attach' || !attachedOk.has(tc.id)) continue;
+        let a = {};
+        try { a = JSON.parse((tc.function && tc.function.arguments) || tc.arguments || '{}'); } catch(e) {}
+        if (a.path) addFileAttach(div, { path: a.path, label: a.label || null, name: String(a.path).split('/').pop(), size: 0 });
+      }
+    }
     if (m.role === 'assistant' && reasoning) {
       attachReasoningBox(div, `Thought (${reasoning.length} chars · tap to view)`, reasoning);
     }
@@ -1305,7 +1965,7 @@ function addMessage(role, content, isUser, animate, attachments) {
   }
   const body = document.createElement('div'); body.className = 'body';
   if (isUser) body.textContent = content;
-  else { body.innerHTML = renderMd(content); wireCodeCopies(body); }
+  else { body.innerHTML = renderMd(content); wireCodeCopies(body); wireHtmlCards(body); }
   div.appendChild(body);
   inner.appendChild(div);
   scrollChat(animate || isUser);
@@ -1318,11 +1978,199 @@ function addTirPill(parent, ev) {
   p.textContent = '⚡ ' + (ev.tool || 'tool') + ms; p.title = ev.summary || '';
   parent.querySelector('.meta').appendChild(p);
 }
+function upsertSubagentBadge(parent, ev, isDone) {
+  const meta = parent.querySelector('.meta');
+  if (!meta) return;
+  const key = String(ev.id || ev.role || 'subagent');
+  let pill = meta.querySelector('.badge.subagent[data-sid="' + CSS.escape(key) + '"]');
+  if (!pill) {
+    pill = document.createElement('span');
+    pill.className = 'badge subagent';
+    pill.dataset.sid = key;
+    meta.appendChild(pill);
+  }
+  const role = ev.role || ev.persona || 'specialist';
+  if (isDone) {
+    const sec = ev.elapsed_ms != null ? (Number(ev.elapsed_ms) / 1000).toFixed(1) + 's' : '';
+    const hops = ev.tir_hops ? (', ' + ev.tir_hops + ' TIR') : '';
+    pill.textContent = '🤖 ' + role + ' · ' + (ev.status || 'done') + (sec ? ' (' + sec + hops + ')' : '');
+    pill.title = ev.summary || '';
+  } else {
+    pill.textContent = '🤖 ' + role + ' · running…';
+    pill.title = ev.prompt_preview || '';
+  }
+}
+function addFileAttach(parent, ev) {
+  const a = document.createElement('a');
+  a.className = 'file-chip';
+  a.href = API_PREFIX + '/api/file?path=' + encodeURIComponent(ev.path || '');
+  a.target = '_blank';
+  a.rel = 'noopener';
+  const label = ev.label || ev.name || 'file';
+  const size = ev.size != null ? ' · ' + fmtSize(ev.size) : '';
+  a.textContent = '📎 ' + label + size;
+  a.title = ev.path || '';
+  parent.querySelector('.meta').appendChild(a);
+  const fname = (ev.name || '').toLowerCase();
+  const isHtml = /\.html?$/i.test(fname);
+  if (isHtml) {
+    a.href = API_PREFIX + '/api/raw' + (String(ev.path || '').startsWith('/') ? ev.path : '/' + (ev.path || ''));
+  }
+  const buildNode = () => {
+    if (isHtml) {
+      const fr = document.createElement('iframe');
+      fr.className = 'html-frame';
+      fr.setAttribute('sandbox', 'allow-scripts');
+      fr.src = a.href;
+      return fr;
+    }
+    if (/\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(fname)) {
+      const img = document.createElement('img');
+      img.className = 'attach-img';
+      img.src = a.href;
+      img.alt = ev.name || 'image';
+      img.onclick = () => openImgModal(a.href);
+      return img;
+    }
+    if (/\.(mp4|webm|mov|m4v)$/i.test(fname)) {
+      const v = document.createElement('video');
+      v.className = 'attach-video';
+      v.controls = true;
+      v.playsInline = true;
+      v.preload = 'metadata';
+      v.src = a.href;
+      return v;
+    }
+    if (/\.(mp3|wav|m4a|ogg|flac)$/i.test(fname)) {
+      const au = document.createElement('audio');
+      au.className = 'attach-audio';
+      au.controls = true;
+      au.preload = 'metadata';
+      au.src = a.href;
+      return au;
+    }
+    return null;
+  };
+  let wrap = null;
+  const closePreview = () => { if (wrap) { wrap.remove(); wrap = null; } };
+  const openPreview = () => {
+    if (wrap) return;
+    const node = buildNode();
+    if (!node) return;
+    wrap = document.createElement('div');
+    wrap.className = 'attach-preview';
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'attach-close';
+    x.textContent = '✕';
+    x.title = 'Close preview';
+    x.setAttribute('aria-label', 'Close preview');
+    x.onclick = (e) => { e.preventDefault(); e.stopPropagation(); closePreview(); haptic(8); };
+    wrap.appendChild(node);
+    wrap.appendChild(x);
+    parent.appendChild(wrap);
+  };
+  if (isHtml || /\.(png|jpe?g|gif|webp|svg|bmp|avif|mp4|webm|mov|m4v|mp3|wav|m4a|ogg|flac)$/i.test(fname)) {
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (wrap) closePreview(); else openPreview();
+      haptic(8);
+    });
+    openPreview();
+  }
+}
 function addBadge(parent, kind, text) {
   const b = document.createElement('span');
   b.className = 'badge ' + (kind === 'rollback' ? 'rollback' : 'fold'); b.textContent = text;
   parent.querySelector('.meta').appendChild(b);
 }
+function addAskUserCard(ev) {
+  const inner = $('#chat-inner');
+  const card = document.createElement('div'); card.className = 'ask-card';
+  const title = document.createElement('strong'); title.textContent = 'Clarification requested';
+  const q = document.createElement('div'); q.style.marginTop = '4px'; q.textContent = ev.question || 'Please clarify:';
+  card.appendChild(title); card.appendChild(q);
+  const selected = new Set();
+  const opts = Array.isArray(ev.options) ? ev.options : [];
+  const multi = Boolean(ev.multi_select);
+  const submitAnswer = async (ansText) => {
+    const selArr = Array.from(selected);
+    const answer = (ansText || '').trim() || selArr.join(', ');
+    if (!answer && !selArr.length) return;
+    card.querySelectorAll('button, input').forEach(el => { el.disabled = true; });
+    haptic(10);
+    try {
+      const r = await apiFetch('/api/ask/' + encodeURIComponent(ev.id), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answer, selected: selArr })
+      });
+      if (r.ok) {
+        card.textContent = '✓ Answered: ' + answer;
+      } else {
+        card.textContent = '✗ Could not submit answer (HTTP ' + r.status + ')';
+      }
+    } catch (e) {
+      card.textContent = '✗ Error submitting answer: ' + (e.message || e);
+    }
+  };
+  if (opts.length) {
+    const optRow = document.createElement('div'); optRow.className = 'row';
+    for (const opt of opts) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'ask-opt'; b.textContent = String(opt);
+      b.onclick = () => {
+        if (multi) {
+          if (selected.has(opt)) { selected.delete(opt); b.classList.remove('selected'); }
+          else { selected.add(opt); b.classList.add('selected'); }
+          haptic(8);
+        } else {
+          selected.clear(); selected.add(opt);
+          submitAnswer(opt);
+        }
+      };
+      optRow.appendChild(b);
+    }
+    card.appendChild(optRow);
+  }
+  const inputRow = document.createElement('div'); inputRow.className = 'row';
+  const inp = document.createElement('input');
+  inp.type = 'text'; inp.className = 'ask-input';
+  inp.placeholder = opts.length ? 'Or type a custom answer…' : 'Type your answer…';
+  const sub = document.createElement('button');
+  sub.type = 'button'; sub.className = 'ask-submit'; sub.textContent = 'Send';
+  sub.onclick = () => submitAnswer(inp.value);
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitAnswer(inp.value); } });
+  inputRow.appendChild(inp); inputRow.appendChild(sub);
+  card.appendChild(inputRow);
+  inner.appendChild(card); scrollChat(true);
+}
+
+/* CRLF-safe SSE Stream Consumer */
+async function consumeSseStream(res, onEvent) {
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  const parseFrame = (frame) => {
+    const dataLines = frame.split(/\r?\n/)
+      .filter(l => l.startsWith('data:'))
+      .map(l => l.slice(5).trim());
+    if (!dataLines.length) return;
+    let ev;
+    try { ev = JSON.parse(dataLines.join('\n')); } catch (e) { return; }
+    onEvent(ev);
+  };
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const parts = buf.split(/\r?\n\r?\n/);
+    buf = parts.pop() || '';
+    for (const p of parts) parseFrame(p);
+  }
+  if (buf.trim()) parseFrame(buf);
+}
+
 function addApproval(ap) {
   const inner = $('#chat-inner');
   const card = document.createElement('div'); card.className = 'approval';
@@ -1334,17 +2182,94 @@ function addApproval(ap) {
   const ok = document.createElement('button'); ok.className = 'approve'; ok.textContent = 'Approve';
   const no = document.createElement('button'); no.className = 'deny'; no.textContent = 'Deny';
   const decide = async (approve) => {
+    unlockTtsAudio();
     ok.disabled = no.disabled = true; haptic(12);
-    const r = await fetch(API_PREFIX + '/api/approvals/' + ap.id + '/decide', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({approve})});
-    const out = await r.json();
-    card.textContent = (approve ? '✓ Approved: ' : '✗ Denied: ') + (out.output || out.status || '');
-    refresh(); pollStatus();
+    card.textContent = (approve ? '✓ Approved — resuming turn…' : '✗ Denied — resuming turn…');
+    const contDiv = addMessage('assistant', '', false, false);
+    const body = contDiv.querySelector('.body');
+    contDiv.classList.add('thinking');
+    body.innerHTML = '<span class="think-orb"></span><span class="think-whisper">continuing…</span>';
+    let rawText = '', rawReason = '', hopCount = 0, reasonAttached = false, turnCp = null, finalTrace = null;
+    const startedAt = performance.now();
+    const foldReason = () => {
+      if (reasonAttached || !rawReason.trim()) return;
+      reasonAttached = true;
+      const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+      attachReasoningBox(contDiv, `Thought ${sec}s${hopCount ? ' · ' + hopCount + ' TIR' : ''} · tap to view`, rawReason);
+    };
+    try {
+      const r = await apiFetch('/api/approvals/' + encodeURIComponent(ap.id) + '/decide-stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approve })
+      });
+      if (!r.ok || !r.body) {
+        contDiv.classList.remove('thinking');
+        body.textContent = '[Error] HTTP ' + r.status;
+        return;
+      }
+      await consumeSseStream(r, ev => {
+        const kind = ev.event || ev.type;
+        if (kind === 'content_delta') {
+          if (contDiv.classList.contains('thinking')) { contDiv.classList.remove('thinking'); foldReason(); }
+          rawText += ev.text || '';
+          livePaint = true;
+          body.innerHTML = renderMd(rawText);
+          wireCodeCopies(body); wireHtmlCards(body);
+          scrollChat(false);
+        } else if (kind === 'reasoning_delta') {
+          rawReason += ev.text || '';
+        } else if (kind === 'tir_hop') {
+          hopCount++; addTirPill(contDiv, ev);
+        } else if (kind === 'tool_call_pending' && ev.approval) {
+          addApproval(ev.approval); pollStatus();
+        } else if (kind === 'ask_user') {
+          addAskUserCard(ev);
+        } else if (kind === 'todo_updated') {
+          renderTodos(ev.items);
+        } else if (kind === 'subagent_start') {
+          upsertSubagentBadge(contDiv, ev, false);
+        } else if (kind === 'subagent_done') {
+          upsertSubagentBadge(contDiv, ev, true);
+        } else if (kind === 'checkpoint_created') {
+          turnCp = ev;
+        } else if (kind === 'file_attached') {
+          addFileAttach(contDiv, ev);
+        } else if (kind === 'tool_executed' && ev.outcome) {
+          addBadge(contDiv, 'fold', (ev.outcome.ok ? '✓ ' : '✗ ') + ev.tool);
+        } else if (kind === 'error') {
+          contDiv.classList.remove('thinking');
+          rawText += (rawText ? '\n\n' : '') + '> **Error:** ' + (ev.message || 'unknown');
+          livePaint = false; body.innerHTML = renderMd(rawText);
+        } else if (kind === 'done') {
+          contDiv.classList.remove('thinking'); foldReason();
+          finalTrace = ev.trace || null;
+          if (ev.trace && ev.trace.session_id) currentSession = ev.trace.session_id;
+        }
+      });
+      contDiv.classList.remove('thinking'); foldReason();
+      if (rawText) {
+        livePaint = false;
+        body.innerHTML = renderMd(rawText);
+        wireCodeCopies(body); wireHtmlCards(body);
+        const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+        const tokS = finalTrace && finalTrace.decode_tok_s ? `${Number(finalTrace.decode_tok_s).toFixed(0)} t/s · ` : '';
+        addFeedback(contDiv, currentSession, rawText, `${tokS}${sec}s`, turnCp);
+      } else {
+        contDiv.remove();
+      }
+    } catch (e) {
+      contDiv.classList.remove('thinking');
+      body.textContent = '[Error] ' + (e.message || e);
+    }
+    refresh(); pollStatus(true);
   };
   ok.onclick = () => decide(true); no.onclick = () => decide(false);
   row.appendChild(ok); row.appendChild(no); card.appendChild(row);
   inner.appendChild(card); scrollChat(true);
 }
-function addFeedback(parent, sessionId, rawReply, statsTxt) {
+
+function addFeedback(parent, sessionId, rawReply, statsTxt, checkpointEv) {
   const row = document.createElement('div'); row.className = 'feedback';
   const cp = document.createElement('button'); cp.textContent = 'Copy';
   cp.onclick = () => {
@@ -1359,6 +2284,31 @@ function addFeedback(parent, sessionId, rawReply, statsTxt) {
   up.onclick = () => { sendFeedback(sessionId, 'good'); up.style.borderColor = 'var(--green)'; haptic(8); };
   down.onclick = () => { sendFeedback(sessionId, 'bad'); down.style.borderColor = 'var(--red)'; haptic(8); };
   row.appendChild(cp); row.appendChild(spk); row.appendChild(up); row.appendChild(down);
+  if (checkpointEv && checkpointEv.turn_id) {
+    const undo = document.createElement('button');
+    undo.className = 'undo-btn';
+    undo.textContent = '↩ Undo Turn';
+    undo.title = checkpointEv.label || 'Restore checkpoint before this turn';
+    undo.onclick = async () => {
+      if (!confirm('Revert workspace files to the checkpoint before this turn?')) return;
+      undo.disabled = true; haptic(12);
+      const sid = checkpointEv.session_id || sessionId || currentSession || '';
+      try {
+        const r = await apiFetch('/api/checkpoints/' + encodeURIComponent(sid) + '/' + encodeURIComponent(checkpointEv.turn_id) + '/restore', { method: 'POST' });
+        const d = await r.json().catch(() => ({}));
+        if (r.ok && d.ok !== false) {
+          undo.textContent = '↩ Reverted ✓';
+        } else {
+          undo.disabled = false;
+          alert('Revert failed: ' + (d.error || ('HTTP ' + r.status)));
+        }
+      } catch (e) {
+        undo.disabled = false;
+        alert('Revert error: ' + (e.message || e));
+      }
+    };
+    row.appendChild(undo);
+  }
   if (statsTxt) {
     const st = document.createElement('span'); st.className = 'meta-stats'; st.textContent = statsTxt;
     row.appendChild(st);
@@ -1368,7 +2318,7 @@ function addFeedback(parent, sessionId, rawReply, statsTxt) {
 }
 async function sendFeedback(sessionId, fb) {
   if (!sessionId) return;
-  await fetch(API_PREFIX + '/api/rsi/feedback', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id: sessionId, feedback: fb})});
+  await apiFetch('/api/rsi/feedback', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id: sessionId, feedback: fb})});
   loadRsi();
 }
 
@@ -1417,7 +2367,7 @@ function renderAttachTray() {
 async function ingestFiles(fileList) {
   for (const file of Array.from(fileList || [])) {
     if (pendingAttachments.length >= 8) break;
-    if (file.size > 20 * 1024 * 1024) { alert(file.name + ' is larger than 20 MB.'); continue; }
+    if (file.size > 100 * 1024 * 1024) { alert(file.name + ' is larger than 100 MB.'); continue; }
     try {
       const rawUrl = await readAsDataUrl(file);
       const isImg = (file.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
@@ -1449,6 +2399,7 @@ function autoGrowInput() {
 }
 
 async function send() {
+  unlockTtsAudio();
   if (isBusy) {
     if (activeAbort) { haptic(12); activeAbort.abort(); }
     return;
@@ -1477,9 +2428,10 @@ async function send() {
   scrollChat(true);
 
   const startedAt = performance.now();
-  let rawText = '', rawReason = '', hopCount = 0, reasonAttached = false, finalTrace = null;
+  let rawText = '', rawReason = '', hopCount = 0, reasonAttached = false, finalTrace = null, turnCheckpoint = null;
   let revealedPos = 0, revealVel = 60, lastTs = performance.now(), lastLen = 0, raf = null;
   let streamDone = false, onDoneReveal = null;
+  let sawDone = false, sawError = false;
 
   const updateWhisper = () => {
     if (!assistantDiv.classList.contains('thinking')) return;
@@ -1504,8 +2456,9 @@ async function send() {
   const paintFrame = (live, cooling) => {
     const slice = live ? rawText.slice(0, Math.min(rawText.length, Math.floor(revealedPos))) : rawText;
     if (!slice) return;
+    livePaint = live;
     body.innerHTML = renderMd(slice);
-    wireCodeCopies(body);
+    wireCodeCopies(body); wireHtmlCards(body);
     decorateInkTip(body, cooling);
     scrollChat(false);
   };
@@ -1547,28 +2500,36 @@ async function send() {
       addBadge(assistantDiv, 'fold', '⤓ fold -' + (ev.tokens_saved || 0) + 't');
     } else if (kind === 'tool_call_pending' && ev.approval) {
       addApproval(ev.approval); pollStatus();
+    } else if (kind === 'ask_user') {
+      addAskUserCard(ev);
+    } else if (kind === 'todo_updated') {
+      renderTodos(ev.items);
+    } else if (kind === 'subagent_start') {
+      upsertSubagentBadge(assistantDiv, ev, false);
+    } else if (kind === 'subagent_done') {
+      upsertSubagentBadge(assistantDiv, ev, true);
+    } else if (kind === 'checkpoint_created') {
+      turnCheckpoint = ev;
+    } else if (kind === 'file_attached') {
+      addFileAttach(assistantDiv, ev);
     } else if (kind === 'tool_executed' && ev.outcome) {
       addBadge(assistantDiv, 'fold', (ev.outcome.ok ? '✓ ' : '✗ ') + ev.tool);
     } else if (kind === 'error') {
+      sawError = true;
       clearThinking(); foldReasoning();
       rawText += (rawText ? '\n\n' : '') + '> **Error:** ' + (ev.message || 'unknown');
       revealedPos = rawText.length; lastLen = rawText.length; paintFrame(false, false);
     } else if (kind === 'done') {
       clearThinking(); foldReasoning();
+      sawDone = true;
       finalTrace = ev.trace || null;
       if (ev.trace && ev.trace.session_id) currentSession = ev.trace.session_id;
+      refreshGoalPlan(false);
     }
   };
 
-  const parseChunk = (chunk) => {
-    const line = chunk.split('\n').find(l => l.startsWith('data:'));
-    if (!line) return;
-    let ev; try { ev = JSON.parse(line.slice(5).trim()); } catch(e) { return; }
-    handleEvent(ev);
-  };
-
   try {
-    const res = await fetch(API_PREFIX + '/api/chat', {
+    const res = await apiFetch('/api/chat', {
       method:'POST', headers:{'Content-Type':'application/json'},
       signal: activeAbort.signal,
       body: JSON.stringify({
@@ -1587,15 +2548,11 @@ async function send() {
       return;
     }
     if (!res.body) { clearThinking(); body.textContent = '[Error] No response stream.'; return; }
-    const reader = res.body.getReader(); const dec = new TextDecoder();
-    let buf = '';
-    while (true) {
-      const {done, value} = await reader.read(); if (done) break;
-      buf += dec.decode(value, {stream:true});
-      const parts = buf.split('\n\n'); buf = parts.pop() || '';
-      for (const p of parts) parseChunk(p);
+    await consumeSseStream(res, handleEvent);
+    if (!sawDone && !sawError) {
+      startRecovery(assistantDiv, body, currentSession, text, rawText);
+      return;
     }
-    if (buf.trim()) parseChunk(buf);
     streamDone = true;
     foldReasoning();
     if (rawText) {
@@ -1607,20 +2564,20 @@ async function send() {
       paintFrame(false, true);
       const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
       const tokS = finalTrace && finalTrace.decode_tok_s ? `${Number(finalTrace.decode_tok_s).toFixed(0)} t/s · ` : '';
-      addFeedback(assistantDiv, currentSession, rawText, `${tokS}${sec}s`);
+      addFeedback(assistantDiv, currentSession, rawText, `${tokS}${sec}s`, turnCheckpoint);
     } else {
       clearThinking();
       body.textContent = '(no response)';
     }
     fireHairline('done', 660);
-    refresh(); pollStatus();
+    refresh(); pollStatus(true);
   } catch (e) {
     clearThinking(); foldReasoning();
     if (e && e.name === 'AbortError') {
       if (rawText) { revealedPos = rawText.length; paintFrame(false, false); }
       else body.innerHTML = '<em style="color:var(--dim)">■ Stopped</em>';
     } else {
-      body.textContent = '[Error] ' + (e && e.message ? e.message : 'request failed');
+      startRecovery(assistantDiv, body, currentSession, text, rawText);
     }
   } finally {
     if (raf) cancelAnimationFrame(raf);
@@ -1668,6 +2625,7 @@ $('#msg').addEventListener('keydown', e => {
   }
 });
 showEmpty();
+loadSheetScopes();
 refresh();
 </script>
 </body>
@@ -1724,16 +2682,16 @@ const PWA_ICON_SVG: &[u8] = include_bytes!("../../../desktop/icon.svg");
 const PWA_MANIFEST_JSON: &str = r##"{
   "name": "Modesty",
   "short_name": "Modesty",
-  "description": "Local Synthwave AI Agent Harness on Onyx-Linux",
-  "start_url": "/",
-  "scope": "/",
+  "description": "Local Sovereign AI Agent Harness on Onyx-Linux",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#080612",
-  "theme_color": "#080612",
+  "background_color": "#0a0f1a",
+  "theme_color": "#0a0f1a",
   "icons": [
-    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
-    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml" }
   ]
 }"##;
 
@@ -1742,7 +2700,14 @@ self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.pathname.startsWith('/api/')) return;
+  if (
+    e.request.method !== 'GET' ||
+    url.pathname.includes('/api/') ||
+    url.pathname.includes('/v1/') ||
+    e.request.headers.has('range')
+  ) {
+    return;
+  }
   e.respondWith(fetch(e.request));
 });
 "##;
@@ -1807,6 +2772,80 @@ struct VoiceTtsReq {
     speed: Option<f32>,
 }
 
+fn voice_http() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(18))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+/// Strictly validate and normalize an audio MIME type (stripping codec parameters)
+/// to prevent multipart header injection and ensure WebM is classified before Opus/Ogg.
+fn sanitize_audio_mime(raw: &str) -> Option<(&'static str, &'static str)> {
+    if raw.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+        return None;
+    }
+    let base = raw
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "audio/webm" => Some(("audio/webm", "webm")),
+        "audio/ogg" => Some(("audio/ogg", "ogg")),
+        "audio/wav" | "audio/x-wav" => Some(("audio/wav", "wav")),
+        "audio/mpeg" => Some(("audio/mpeg", "mp3")),
+        "audio/mp4" | "audio/m4a" => Some(("audio/mp4", "m4a")),
+        "audio/flac" => Some(("audio/flac", "flac")),
+        _ => None,
+    }
+}
+
+fn normalize_voice_endpoint(raw: &str, default_suffix: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.ends_with(default_suffix) {
+        Some(trimmed.to_string())
+    } else if let Some(after_scheme) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+    {
+        if after_scheme.contains('/') {
+            Some(trimmed.to_string())
+        } else {
+            Some(format!("{trimmed}{default_suffix}"))
+        }
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn resolve_voice_targets(primary_env: &str, fallback_env: &str, default_url: &str, suffix: &str) -> Vec<(&'static str, String)> {
+    let mut targets = Vec::new();
+    let primary = std::env::var(primary_env)
+        .ok()
+        .and_then(|v| normalize_voice_endpoint(&v, suffix))
+        .unwrap_or_else(|| default_url.to_string());
+    targets.push(("local-voice", primary));
+    if let Ok(extra) = std::env::var(fallback_env) {
+        for part in extra.split(',') {
+            if let Some(url) = normalize_voice_endpoint(part, suffix) {
+                if !targets.iter().any(|(_, existing)| existing == &url) {
+                    targets.push(("fallback-voice", url));
+                }
+            }
+        }
+    }
+    targets
+}
+
 fn build_multipart_audio(boundary: &str, filename: &str, mime: &str, bytes: &[u8]) -> Vec<u8> {
     let mut body = Vec::with_capacity(bytes.len() + 256);
     body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
@@ -1829,7 +2868,7 @@ async fn api_voice_stt(Json(req): Json<VoiceSttReq>) -> Json<Value> {
     if bytes.is_empty() {
         return Json(json!({ "ok": false, "error": "empty audio recording" }));
     }
-    let mime = req
+    let raw_mime = req
         .mime
         .as_deref()
         .map(str::trim)
@@ -1837,31 +2876,30 @@ async fn api_voice_stt(Json(req): Json<VoiceSttReq>) -> Json<Value> {
         .map(str::to_string)
         .or(mime_from_url)
         .unwrap_or_else(|| "audio/webm".to_string());
-    let ext = if mime.contains("mp4") || mime.contains("m4a") || mime.contains("aac") {
-        "m4a"
-    } else if mime.contains("wav") {
-        "wav"
-    } else if mime.contains("ogg") || mime.contains("opus") {
-        "ogg"
-    } else {
-        "webm"
+    let Some((clean_mime, ext)) = sanitize_audio_mime(&raw_mime) else {
+        return Json(json!({
+            "ok": false,
+            "error": "unsupported audio mime type (allowed: audio/wav, audio/webm, audio/ogg, audio/mpeg, audio/mp4, audio/m4a, audio/flac, audio/x-wav)"
+        }));
     };
     let filename = format!("voice.{ext}");
     let boundary = format!("----ModestyBoundary{}", &uuid::Uuid::new_v4().to_string()[..12]);
-    let multipart_body = build_multipart_audio(&boundary, &filename, &mime, &bytes);
+    let multipart_body = build_multipart_audio(&boundary, &filename, clean_mime, &bytes);
     let content_type = format!("multipart/form-data; boundary={boundary}");
 
-    let mut targets: Vec<(&str, String)> = vec![(
-        "gpu-sidecar",
-        std::env::var("MODESTY_STT_URL")
-            .unwrap_or_else(|_| "http://127.0.0.1:8120/stt".to_string()),
-    )];
-    targets.push(("mac-mini", "http://100.67.167.64:8034/stt".to_string()));
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(18))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let targets = resolve_voice_targets(
+        "MODESTY_STT_URL",
+        "MODESTY_STT_FALLBACK_URL",
+        "http://127.0.0.1:8090/stt",
+        "/stt",
+    );
+    let client = voice_http();
+    let safe_lang = req.language.as_deref().map(str::trim).filter(|s| {
+        !s.is_empty()
+            && s.len() <= 16
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    });
 
     let mut last_err = String::from("no STT backend reachable");
     for (label, url) in targets {
@@ -1869,7 +2907,7 @@ async fn api_voice_stt(Json(req): Json<VoiceSttReq>) -> Json<Value> {
             .post(&url)
             .header(reqwest::header::CONTENT_TYPE, &content_type)
             .body(multipart_body.clone());
-        if let Some(lang) = req.language.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(lang) = safe_lang {
             req_builder = req_builder.query(&[("language", lang)]);
         }
         match req_builder.send().await {
@@ -1947,25 +2985,30 @@ async fn api_voice_tts(
         "speed": req.speed.unwrap_or(1.0).clamp(0.7, 1.4),
         "apply_eq": true,
     });
-    let targets = [
-        std::env::var("MODESTY_TTS_URL")
-            .unwrap_or_else(|_| "http://127.0.0.1:8120/tts".to_string()),
-        "http://100.67.167.64:8033/tts".to_string(),
-    ];
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let targets = resolve_voice_targets(
+        "MODESTY_TTS_URL",
+        "MODESTY_TTS_FALLBACK_URL",
+        "http://127.0.0.1:8880/tts",
+        "/tts",
+    );
+    let client = voice_http();
 
-    for url in targets {
-        if let Ok(resp) = client.post(&url).json(&payload).send().await {
+    for (_, url) in targets {
+        if let Ok(resp) = client
+            .post(&url)
+            .timeout(Duration::from_secs(12))
+            .json(&payload)
+            .send()
+            .await
+        {
             if resp.status().is_success() {
                 if let Ok(wav) = resp.bytes().await {
                     if !wav.is_empty() {
                         return Ok(axum::response::Response::builder()
                             .status(StatusCode::OK)
                             .header(axum::http::header::CONTENT_TYPE, "audio/wav")
-                            .body(axum::body::Body::from(wav))
+                            .header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                            .body(Body::from(wav))
                             .unwrap());
                     }
                 }
@@ -2057,19 +3100,27 @@ async fn api_set_model(
     })))
 }
 
-async fn api_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+async fn api_status(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Query(q): Query<ScopeQuery>,
+) -> Json<Value> {
     let basalt: BasaltStatus = rt.basalt.fetch_status().await;
     let pending = rt.effects.pending_count();
     let plugins = rt.plugins.lock().await.tool_count();
     let auto_approve = rt.effects.is_auto_approve();
     let active_model = rt.active_model().await;
     let thinking_level = rt.active_thinking_level().await;
-    let active_scope = rt.active_scope_name(None).await;
+    let sid_opt = q.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let active_scope = rt.active_scope_name(sid_opt).await;
     let open_sentinel_cases = rt
         .list_sentinel_cases(Some("open"))
         .await
         .map(|v| v.len())
         .unwrap_or(0);
+    let session_message_count = match sid_opt {
+        Some(sid) => rt.sessions.get_session_message_count(sid).await.ok(),
+        None => None,
+    };
     Json(json!({
         "basalt": basalt,
         "active_model": active_model,
@@ -2080,6 +3131,7 @@ async fn api_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
         "plugins": plugins,
         "auto_approve": auto_approve,
         "persona": rt.config.persona,
+        "session_message_count": session_message_count,
     }))
 }
 
@@ -2323,6 +3375,26 @@ fn extract_openai_text(content: &Value) -> String {
     String::new()
 }
 
+fn extract_openai_images(content: &Value) -> Vec<String> {
+    let mut images = Vec::new();
+    if let Some(arr) = content.as_array() {
+        for item in arr {
+            let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if kind == "image_url" {
+                let url = item
+                    .get("image_url")
+                    .and_then(|v| v.get("url").and_then(|u| u.as_str()).or_else(|| v.as_str()))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(u) = url {
+                    images.push(u.to_string());
+                }
+            }
+        }
+    }
+    images
+}
+
 /// OpenAI-compatible models list (proxies live backend models + active model).
 async fn api_openai_models(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     let models = rt.list_models().await;
@@ -2349,28 +3421,38 @@ async fn api_openai_chat_completions(
     headers: HeaderMap,
     Json(req): Json<OpenAiChatReq>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let user_text = req
-        .messages
-        .iter()
-        .rev()
-        .find(|m| m.role == "user")
+    let last_user_msg = req.messages.iter().rev().find(|m| m.role == "user");
+    let user_text = last_user_msg
         .map(|m| extract_openai_text(&m.content))
         .unwrap_or_default();
+    let user_images = last_user_msg
+        .map(|m| extract_openai_images(&m.content))
+        .unwrap_or_default();
     let trimmed = user_text.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() && user_images.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "no user message provided".into()));
     }
+    let effective_text = if trimmed.is_empty() {
+        "See attached image."
+    } else {
+        trimmed
+    };
 
     let session_key = headers
-        .get("x-hermes-session-key")
-        .or_else(|| headers.get("x-modesty-session-id"))
+        .get("x-modesty-session-id")
+        .or_else(|| headers.get("x-hermes-session-key"))
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| req.user.clone().filter(|s| !s.trim().is_empty()))
         .unwrap_or_else(|| "openai-default".to_string());
 
-    let sid = {
+    // If the caller passed an existing Modesty sessions.db ID (e.g. Kindle Scribe
+    // GamePad send-back to the originating Modesty chat), attach directly to that
+    // exact session instead of creating a separate OpenAI-mapped session.
+    let sid = if rt.sessions.session_exists(&session_key).await.unwrap_or(false) {
+        session_key.clone()
+    } else {
         let now = std::time::Instant::now();
         let mut map = openai_sessions().lock().await;
         map.retain(|_, (_, last_used)| now.duration_since(*last_used) < OPENAI_SESSION_TTL);
@@ -2404,8 +3486,13 @@ async fn api_openai_chat_completions(
     {
         rt.set_thinking_level(lvl).await;
     }
+    let images_opt = if user_images.is_empty() {
+        None
+    } else {
+        Some(user_images)
+    };
     let trace = rt
-        .run_turn_auto(&sid, trimmed, tx)
+        .run_turn_with_images(&sid, effective_text, images_opt, tx)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -2779,13 +3866,77 @@ fn persist_uploaded_attachments(
         }
     }
 
+    prune_uploads_dir(
+        &uploads_dir,
+        250 * 1024 * 1024,
+        Duration::from_secs(14 * 86_400),
+    );
+
     (vision_images, notes)
+}
+
+/// Enforce retention caps on `<data_dir>/uploads` (max age and max total bytes).
+fn prune_uploads_dir(uploads_dir: &FsPath, max_bytes: u64, max_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(uploads_dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    let mut kept: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut total: u64 = 0;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta
+            .modified()
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if let Ok(age) = now.duration_since(modified) {
+            if age > max_age {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+        }
+        let len = meta.len();
+        total = total.saturating_add(len);
+        kept.push((path, len, modified));
+    }
+
+    if total > max_bytes {
+        // Remove oldest files first until within byte budget
+        kept.sort_by_key(|(_, _, mtime)| *mtime);
+        for (path, len, _) in kept {
+            if total <= max_bytes {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(len);
+            }
+        }
+    }
+}
+
+fn sse_response_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache"),
+    );
+    headers
 }
 
 async fn api_chat(
     State(rt): State<Arc<ModestyRuntime>>,
     Json(body): Json<ChatRequest>,
-) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+) -> impl IntoResponse {
     if let Some(m) = body.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         rt.set_model(m).await;
     }
@@ -2818,22 +3969,513 @@ async fn api_chat(
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
     let rt_clone = rt.clone();
     tokio::spawn(async move {
-        if let Err(e) = rt_clone
+        match rt_clone
             .run_turn_with_images(&sid, &full_msg, images_opt, tx.clone())
             .await
         {
-            let _ = tx.send(StreamEvent::Error {
-                message: e.to_string(),
-            });
+            Ok(_) => {
+                let data_dir = rt_clone.data_dir_path();
+                let done_sid = sid.clone();
+                tokio::spawn(async move {
+                    push::notify_turn_done(data_dir, done_sid).await;
+                });
+            }
+            Err(e) => {
+                let _ = tx.send(StreamEvent::Error {
+                    message: e.to_string(),
+                });
+            }
         }
     });
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv().await.map(|ev| {
             let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
-            (Ok(Event::default().event("stream").data(data)), rx)
+            (Ok::<Event, Infallible>(Event::default().event("stream").data(data)), rx)
         })
     });
-    Sse::new(stream)
+    let sse = Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keepalive"),
+    );
+    (sse_response_headers(), sse)
+}
+
+#[derive(Deserialize)]
+struct PushRegisterReq {
+    token: String,
+}
+
+async fn api_push_register(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(body): Json<PushRegisterReq>,
+) -> impl IntoResponse {
+    if push::register_token(&rt.data_dir_path(), &body.token) {
+        (StatusCode::OK, Json(json!({"ok": true})))
+    } else {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": "invalid APNs device token (expected 64-200 lowercase hex chars)"
+            })),
+        )
+    }
+}
+
+const DEFAULT_PUBLIC_HOST: &str = "modesty.example.com";
+const SESSION_COOKIE_NAME: &str = "modesty_session";
+
+fn public_host_name() -> String {
+    std::env::var("MODESTY_PUBLIC_HOST")
+        .ok()
+        .map(|s| normalize_host(&s).to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_PUBLIC_HOST.to_string())
+}
+
+fn normalize_host(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        // IPv6 literal like [::1]:7777
+        if let Some(end) = rest.find(']') {
+            return &trimmed[..=end + 1];
+        }
+        return trimmed;
+    }
+    trimmed.split(':').next().unwrap_or(trimmed).trim()
+}
+
+fn is_public_host(headers: &HeaderMap) -> bool {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let normalized = normalize_host(host);
+    !normalized.is_empty() && normalized.eq_ignore_ascii_case(&public_host_name())
+}
+
+fn load_gateway_token(data_dir: &FsPath) -> Option<String> {
+    let text = std::fs::read_to_string(data_dir.join("gateway_token")).ok()?;
+    let trimmed = text.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            let trimmed = v.trim();
+            if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+                Some(trimmed[7..].trim().to_string())
+            } else {
+                None
+            }
+        })
+        .filter(|s| !s.is_empty())
+}
+
+fn extract_cookie_token(headers: &HeaderMap) -> Option<String> {
+    for val in headers.get_all(header::COOKIE) {
+        let Ok(raw) = val.to_str() else { continue };
+        for part in raw.split(';') {
+            let trimmed = part.trim();
+            if let Some(tok) = trimmed.strip_prefix(&format!("{SESSION_COOKIE_NAME}=")) {
+                let cleaned = tok.trim().trim_matches('"');
+                if !cleaned.is_empty() {
+                    return Some(cleaned.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_query_token(query: Option<&str>) -> Option<String> {
+    query?
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("token="))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
+fn build_session_cookie(token: &str, secure: bool) -> String {
+    if secure {
+        format!(
+            "{SESSION_COOKIE_NAME}={token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000"
+        )
+    } else {
+        format!("{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000")
+    }
+}
+
+fn is_https_request(headers: &HeaderMap) -> bool {
+    if is_public_host(headers) {
+        return true;
+    }
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("https"))
+}
+
+fn is_media_path(path: &str) -> bool {
+    path == "/api/file" || path.starts_with("/api/raw/")
+}
+
+fn is_static_pwa_shell_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/" | "/manifest.webmanifest"
+            | "/icon-512.png"
+            | "/apple-touch-icon.png"
+            | "/icon.svg"
+            | "/sw.js"
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct AuthLoginReq {
+    token: String,
+}
+
+async fn api_auth_login(
+    State(rt): State<Arc<ModestyRuntime>>,
+    headers: HeaderMap,
+    Json(req): Json<AuthLoginReq>,
+) -> impl IntoResponse {
+    let provided = req.token.trim();
+    let expected = load_gateway_token(&rt.data_dir_path());
+    match expected {
+        Some(exp) => {
+            if !constant_time_eq(exp.as_bytes(), provided.as_bytes()) {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    HeaderMap::new(),
+                    Json(json!({ "ok": false, "error": "invalid access token" })),
+                );
+            }
+            let cookie = build_session_cookie(&exp, is_https_request(&headers));
+            let mut resp_headers = HeaderMap::new();
+            if let Ok(val) = HeaderValue::from_str(&cookie) {
+                resp_headers.insert(header::SET_COOKIE, val);
+            }
+            (StatusCode::OK, resp_headers, Json(json!({ "ok": true })))
+        }
+        None => {
+            if is_public_host(&headers) {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    HeaderMap::new(),
+                    Json(json!({
+                        "ok": false,
+                        "error": "gateway_token is not configured on this host"
+                    })),
+                )
+            } else {
+                (
+                    StatusCode::OK,
+                    HeaderMap::new(),
+                    Json(json!({ "ok": true, "auth_required": false })),
+                )
+            }
+        }
+    }
+}
+
+async fn api_auth_check(
+    State(rt): State<Arc<ModestyRuntime>>,
+    headers: HeaderMap,
+) -> Json<Value> {
+    let pub_host = is_public_host(&headers);
+    if !pub_host {
+        return Json(json!({
+            "authenticated": true,
+            "public_host": false,
+            "auth_required": false,
+        }));
+    }
+    let expected = load_gateway_token(&rt.data_dir_path());
+    let provided = extract_bearer_token(&headers).or_else(|| extract_cookie_token(&headers));
+    let authenticated = match (&expected, &provided) {
+        (Some(e), Some(p)) => constant_time_eq(e.as_bytes(), p.as_bytes()),
+        _ => false,
+    };
+    Json(json!({
+        "authenticated": authenticated,
+        "public_host": true,
+        "auth_required": true,
+    }))
+}
+
+/// Token gate for the public Cloudflare hostname.
+/// Loopback callers and the tailnet Serve host are already access-controlled,
+/// so only requests arriving under `MODESTY_PUBLIC_HOST` (default `modesty.example.com`,
+/// matched case-insensitively with optional `:port` stripped) must present the shared token
+/// from `<data_dir>/gateway_token` via:
+///   (a) `Authorization: Bearer <token>` (native iOS / API clients),
+///   (b) `HttpOnly; Secure; SameSite=Lax` cookie `modesty_session=<token>` (Safari PWA), or
+///   (c) `?token=<token>` on `/api/file` & `/api/raw/*` (native iOS AVPlayer/WKWebView/AsyncImage)
+///       plus initial `GET /?token=<token>` bootstrap redirect that sets the cookie & strips `?token=`.
+/// Fails closed when the token file is missing.
+async fn public_host_token_gate(
+    State(rt): State<Arc<ModestyRuntime>>,
+    req: axum::http::Request<Body>,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if !is_public_host(req.headers()) {
+        return next.run(req).await;
+    }
+
+    let path = req.uri().path();
+    // Auth endpoints & Twilio HMAC-verified webhook handle their own authentication
+    if path == "/api/auth/login" || path == "/api/auth/check" || path == "/api/sms/twilio" {
+        return next.run(req).await;
+    }
+
+    let expected = load_gateway_token(&rt.data_dir_path());
+
+    // Initial bootstrap redirect: GET /?token=<valid> sets HttpOnly cookie and strips ?token= from URL
+    if path == "/" && req.method() == Method::GET {
+        if let Some(qtok) = extract_query_token(req.uri().query()) {
+            let valid = expected
+                .as_ref()
+                .is_some_and(|e| constant_time_eq(e.as_bytes(), qtok.as_bytes()));
+            if valid {
+                let cookie = build_session_cookie(&qtok, true);
+                let mut headers = HeaderMap::new();
+                headers.insert(header::LOCATION, HeaderValue::from_static("/"));
+                if let Ok(val) = HeaderValue::from_str(&cookie) {
+                    headers.insert(header::SET_COOKIE, val);
+                }
+                return (StatusCode::FOUND, headers).into_response();
+            }
+            return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        }
+        // Serve static PWA shell so Safari can show the clean cookie-login modal
+        return next.run(req).await;
+    }
+
+    if is_static_pwa_shell_path(path) && req.method() == Method::GET {
+        return next.run(req).await;
+    }
+
+    let mut provided =
+        extract_bearer_token(req.headers()).or_else(|| extract_cookie_token(req.headers()));
+    if provided.is_none() && is_media_path(path) {
+        provided = extract_query_token(req.uri().query());
+    }
+
+    let ok = match (&expected, &provided) {
+        (Some(e), Some(p)) => constant_time_eq(e.as_bytes(), p.as_bytes()),
+        _ => false,
+    };
+    if !ok {
+        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+    }
+    next.run(req).await
+}
+
+fn is_allowed_origin(origin_raw: &str) -> bool {
+    let trimmed = origin_raw.trim();
+    if trimmed.eq_ignore_ascii_case("null") {
+        // Electron file:// renderer sends Origin: null
+        return true;
+    }
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https", r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http", r)
+    } else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = normalize_host(authority);
+    if host.is_empty() {
+        return false;
+    }
+    if host.eq_ignore_ascii_case("127.0.0.1")
+        || host.eq_ignore_ascii_case("localhost")
+        || host == "[::1]"
+    {
+        return true;
+    }
+    let pub_host = public_host_name();
+    if scheme == "https" && host.eq_ignore_ascii_case(&pub_host) {
+        return true;
+    }
+    let host_lower = host.to_ascii_lowercase();
+    if host_lower.ends_with(".ts.net") && host_lower.len() > ".ts.net".len() {
+        return true;
+    }
+    false
+}
+
+/// CSRF / Origin / Sec-Fetch-Site guard on all mutating `/api/*` and `/v1/*` routes.
+/// Allows requests with no `Origin` header (native iOS, CLI, curl) unless `Sec-Fetch-Site: cross-site`.
+async fn csrf_origin_guard(
+    req: axum::http::Request<Body>,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let method = req.method();
+    let is_mutating = matches!(
+        *method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    );
+    let path = req.uri().path();
+    let is_api = path.starts_with("/api/") || path.starts_with("/v1/");
+
+    if is_mutating && is_api && path != "/api/sms/twilio" {
+        let origin = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let sec_fetch_site = req
+            .headers()
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim);
+
+        if let Some(orig) = origin {
+            if !is_allowed_origin(orig) {
+                return (StatusCode::FORBIDDEN, "forbidden cross-origin request").into_response();
+            }
+            if sec_fetch_site.is_some_and(|s| s.eq_ignore_ascii_case("cross-site"))
+                && !orig.eq_ignore_ascii_case("null")
+            {
+                return (StatusCode::FORBIDDEN, "forbidden cross-site request").into_response();
+            }
+        } else if sec_fetch_site.is_some_and(|s| s.eq_ignore_ascii_case("cross-site")) {
+            return (StatusCode::FORBIDDEN, "forbidden cross-site request").into_response();
+        }
+    }
+
+    next.run(req).await
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Pure-Rust SHA-1 (RFC 3174) used solely for Twilio `X-Twilio-Signature` HMAC-SHA1 verification.
+fn sha1_digest(data: &[u8]) -> [u8; 20] {
+    let mut h0: u32 = 0x6745_2301;
+    let mut h1: u32 = 0xEFCD_AB89;
+    let mut h2: u32 = 0x98BA_DCFE;
+    let mut h3: u32 = 0x1032_5476;
+    let mut h4: u32 = 0xC3D2_E1F0;
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut w = [0u32; 80];
+    for chunk in msg.chunks_exact(64) {
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
+                _ => (b ^ c ^ d, 0xCA62_C1D6),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h0 = h0.wrapping_add(a);
+        h1 = h1.wrapping_add(b);
+        h2 = h2.wrapping_add(c);
+        h3 = h3.wrapping_add(d);
+        h4 = h4.wrapping_add(e);
+    }
+
+    let mut out = [0u8; 20];
+    out[0..4].copy_from_slice(&h0.to_be_bytes());
+    out[4..8].copy_from_slice(&h1.to_be_bytes());
+    out[8..12].copy_from_slice(&h2.to_be_bytes());
+    out[12..16].copy_from_slice(&h3.to_be_bytes());
+    out[16..20].copy_from_slice(&h4.to_be_bytes());
+    out
+}
+
+/// Pure-Rust HMAC-SHA1 (RFC 2104) for Twilio webhook signature verification.
+fn hmac_sha1(key: &[u8], msg: &[u8]) -> [u8; 20] {
+    let mut k_block = [0u8; 64];
+    if key.len() > 64 {
+        let hashed = sha1_digest(key);
+        k_block[..20].copy_from_slice(&hashed);
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+    let mut i_pad = [0x36u8; 64];
+    let mut o_pad = [0x5Cu8; 64];
+    for i in 0..64 {
+        i_pad[i] ^= k_block[i];
+        o_pad[i] ^= k_block[i];
+    }
+    let mut inner = Vec::with_capacity(64 + msg.len());
+    inner.extend_from_slice(&i_pad);
+    inner.extend_from_slice(msg);
+    let inner_hash = sha1_digest(&inner);
+
+    let mut outer = Vec::with_capacity(64 + 20);
+    outer.extend_from_slice(&o_pad);
+    outer.extend_from_slice(&inner_hash);
+    sha1_digest(&outer)
+}
+
+fn compute_twilio_signature(
+    auth_token: &str,
+    url: &str,
+    params: &BTreeMap<String, String>,
+) -> String {
+    use base64::Engine;
+    let mut payload = String::from(url);
+    for (k, v) in params {
+        payload.push_str(k);
+        payload.push_str(v);
+    }
+    let mac = hmac_sha1(auth_token.as_bytes(), payload.as_bytes());
+    base64::engine::general_purpose::STANDARD.encode(mac)
 }
 
 async fn api_approvals(State(rt): State<Arc<ModestyRuntime>>) -> Json<Vec<PendingApproval>> {
@@ -2856,7 +4498,7 @@ async fn api_decide_stream(
     State(rt): State<Arc<ModestyRuntime>>,
     Path(id): Path<String>,
     Json(body): Json<DecideRequest>,
-) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+) -> impl IntoResponse {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
     let rt_clone = rt.clone();
     let approve = body.approve;
@@ -2870,10 +4512,15 @@ async fn api_decide_stream(
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv().await.map(|ev| {
             let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
-            (Ok(Event::default().event("stream").data(data)), rx)
+            (Ok::<Event, Infallible>(Event::default().event("stream").data(data)), rx)
         })
     });
-    Sse::new(stream)
+    let sse = Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keepalive"),
+    );
+    (sse_response_headers(), sse)
 }
 
 async fn api_audit(State(rt): State<Arc<ModestyRuntime>>) -> Json<Vec<AuditRecord>> {
@@ -2923,6 +4570,8 @@ async fn api_webhook(
 // Live Gateway Manager (Telegram, Discord, Twilio SMS)
 // ---------------------------------------------------------------------------
 
+const MAX_SMS_SESSIONS: usize = 256;
+
 #[derive(Default)]
 struct GatewayHandles {
     telegram: Option<JoinHandle<()>>,
@@ -2930,7 +4579,32 @@ struct GatewayHandles {
     telegram_error: Option<String>,
     telegram_parse_mode: Option<String>,
     discord: Option<JoinHandle<()>>,
-    sms_sessions: HashMap<String, String>,
+    sms_sessions: HashMap<String, (String, std::time::Instant)>,
+}
+
+impl GatewayHandles {
+    fn get_sms_session(&mut self, from: &str) -> Option<String> {
+        if let Some((sid, ts)) = self.sms_sessions.get_mut(from) {
+            *ts = std::time::Instant::now();
+            return Some(sid.clone());
+        }
+        None
+    }
+
+    fn set_sms_session(&mut self, from: String, sid: String) {
+        if !self.sms_sessions.contains_key(&from) && self.sms_sessions.len() >= MAX_SMS_SESSIONS {
+            if let Some(oldest) = self
+                .sms_sessions
+                .iter()
+                .min_by_key(|(_, (_, ts))| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                self.sms_sessions.remove(&oldest);
+            }
+        }
+        self.sms_sessions
+            .insert(from, (sid, std::time::Instant::now()));
+    }
 }
 
 static GATEWAYS: OnceLock<TokioMutex<GatewayHandles>> = OnceLock::new();
@@ -2973,14 +4647,6 @@ struct SmsConfigReq {
     from_number: String,
     #[serde(default)]
     allowed_from: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct TwilioInboundForm {
-    #[serde(rename = "From", default)]
-    from: String,
-    #[serde(rename = "Body", default)]
-    body: String,
 }
 
 fn default_true_gw() -> bool {
@@ -3257,20 +4923,84 @@ async fn api_configure_sms(
 }
 
 /// Twilio SMS webhook (`POST /api/sms/twilio`) returning TwiML XML.
+/// Verifies `X-Twilio-Signature` HMAC-SHA1 and fails closed (`503`) if Twilio
+/// `auth_token` is not configured in the vault.
 async fn api_sms_twilio(
     State(rt): State<Arc<ModestyRuntime>>,
-    Form(form): Form<TwilioInboundForm>,
-) -> impl IntoResponse {
-    let from = form.from.trim().to_string();
-    let body = form.body.trim().to_string();
-
-    let allowed = {
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    Form(params): Form<BTreeMap<String, String>>,
+) -> axum::response::Response {
+    rt.reload_vault_from_disk().await;
+    let (auth_token, allowed) = {
         let vault = rt.vault.read().await;
-        parse_str_csv(vault.get_unscoped("sms", "allowed_from").unwrap_or(""))
+        let tok = vault
+            .get_unscoped("sms", "auth_token")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let allowed = parse_str_csv(vault.get_unscoped("sms", "allowed_from").unwrap_or(""));
+        (tok, allowed)
     };
+
+    let Some(auth_token) = auth_token else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Twilio SMS webhook not configured (missing sms/auth_token)",
+        )
+            .into_response();
+    };
+
+    let Some(sig) = headers
+        .get("x-twilio-signature")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return (StatusCode::FORBIDDEN, "missing X-Twilio-Signature").into_response();
+    };
+
+    let webhook_url = std::env::var("MODESTY_TWILIO_WEBHOOK_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let scheme = headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    if is_public_host(&headers) {
+                        "https"
+                    } else {
+                        "http"
+                    }
+                });
+            let host = headers
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("localhost");
+            let path_and_query = uri
+                .path_and_query()
+                .map(|pq| pq.as_str())
+                .unwrap_or("/api/sms/twilio");
+            format!("{scheme}://{host}{path_and_query}")
+        });
+
+    let expected_sig = compute_twilio_signature(&auth_token, &webhook_url, &params);
+    if !constant_time_eq(expected_sig.as_bytes(), sig.as_bytes()) {
+        return (StatusCode::FORBIDDEN, "invalid X-Twilio-Signature").into_response();
+    }
+
+    let from = params.get("From").map(|s| s.trim().to_string()).unwrap_or_default();
+    let body = params.get("Body").map(|s| s.trim().to_string()).unwrap_or_default();
+
     if !allowed.is_empty() && !allowed.iter().any(|p| p == &from) {
         let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response></Response>".to_string();
-        return ([(header::CONTENT_TYPE, "application/xml")], xml);
+        return ([(header::CONTENT_TYPE, "application/xml")], xml).into_response();
     }
 
     let lower = body.to_ascii_lowercase();
@@ -3290,11 +5020,11 @@ async fn api_sms_twilio(
         }
     } else if lower == "/new" {
         let sid = rt.create_session().await;
-        gw_state().lock().await.sms_sessions.insert(from, sid.clone());
+        gw_state().lock().await.set_sms_session(from, sid.clone());
         format!("New Modesty session started ({}).", &sid[..sid.len().min(8)])
     } else if lower == "/good" || lower == "/bad" {
         let fb = if lower == "/good" { "good" } else { "bad" };
-        let sid_opt = gw_state().lock().await.sms_sessions.get(&from).cloned();
+        let sid_opt = gw_state().lock().await.get_sms_session(&from);
         if let Some(sid) = sid_opt {
             let _ = rt.rsi.set_latest_feedback(&sid, fb);
             format!("Recorded RSI feedback: {fb}.")
@@ -3309,12 +5039,12 @@ async fn api_sms_twilio(
         )
     } else {
         let sid = {
-            let existing = gw_state().lock().await.sms_sessions.get(&from).cloned();
+            let existing = gw_state().lock().await.get_sms_session(&from);
             match existing {
                 Some(id) => id,
                 None => {
                     let id = rt.create_session().await;
-                    gw_state().lock().await.sms_sessions.insert(from.clone(), id.clone());
+                    gw_state().lock().await.set_sms_session(from.clone(), id.clone());
                     id
                 }
             }
@@ -3351,7 +5081,7 @@ async fn api_sms_twilio(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Message>{}</Message></Response>",
         xml_escape(&clipped)
     );
-    ([(header::CONTENT_TYPE, "application/xml")], xml)
+    ([(header::CONTENT_TYPE, "application/xml")], xml).into_response()
 }
 
 /// Discord Bot REST channel poller (zero extra WS crates, supports `!approve`, `!deny`, `!good`, `!bad`, `!rsi`, `!new`).
@@ -3673,12 +5403,31 @@ struct SpeculateReq {
     prompt: Option<String>,
     #[serde(default)]
     k: Option<usize>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    thinking_level: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SpeculateApplyReq {
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    repo_dir: Option<String>,
+    diff: String,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    verified_pass: bool,
 }
 
 async fn api_speculate(
     State(rt): State<Arc<ModestyRuntime>>,
     Json(req): Json<SpeculateReq>,
-) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+) -> impl IntoResponse {
     let prompt_text = req
         .message
         .or(req.prompt)
@@ -3687,11 +5436,19 @@ async fn api_speculate(
         .to_string();
     let k = req.k.unwrap_or(4);
     let sid = req.session_id.filter(|s| !s.trim().is_empty());
+    let opts = SpeculateOptions {
+        model: req.model.filter(|s| !s.trim().is_empty()),
+        thinking_level: req
+            .thinking_level
+            .as_deref()
+            .and_then(ThinkingLevel::parse_str),
+        scope: req.scope.filter(|s| !s.trim().is_empty()),
+    };
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<SpeculateEvent>();
     let rt_clone = rt.clone();
 
     tokio::spawn(async move {
-        if prompt_text.is_empty() {
+        let send_error = |tx: &tokio::sync::mpsc::UnboundedSender<SpeculateEvent>, msg: String| {
             let err_lane = modesty_core::SpeculateLaneResult {
                 lane: 0,
                 label: "Ghost A".to_string(),
@@ -3706,7 +5463,7 @@ async fn api_speculate(
                 content: String::new(),
                 reasoning: String::new(),
                 diff_preview: None,
-                reason: "prompt is empty".to_string(),
+                reason: msg,
             };
             let _ = tx.send(SpeculateEvent::SpeculateDone {
                 winner_lane: 0,
@@ -3714,11 +5471,18 @@ async fn api_speculate(
                 lanes: vec![err_lane],
                 elapsed_ms: 0,
             });
+        };
+
+        if prompt_text.is_empty() {
+            send_error(&tx, "prompt is empty".to_string());
             return;
         }
-        let _ = rt_clone
-            .speculate_k_branches(sid.as_deref(), &prompt_text, k, tx)
-            .await;
+        if let Err(e) = rt_clone
+            .speculate_k_branches_with_opts(sid.as_deref(), &prompt_text, k, opts, tx.clone())
+            .await
+        {
+            send_error(&tx, e.to_string());
+        }
     });
 
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
@@ -3729,13 +5493,69 @@ async fn api_speculate(
                 SpeculateEvent::SpeculateDone { .. } => "speculate_done",
             };
             let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
-            (Ok(Event::default().event(ev_name).data(data)), rx)
+            (Ok::<Event, Infallible>(Event::default().event(ev_name).data(data)), rx)
         })
     });
-    Sse::new(stream)
+    let sse = Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keepalive"),
+    );
+    (sse_response_headers(), sse)
+}
+
+async fn api_speculate_apply(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(req): Json<SpeculateApplyReq>,
+) -> impl IntoResponse {
+    match rt
+        .apply_speculate_branch(
+            req.session_id.as_deref(),
+            req.repo_dir.as_deref(),
+            &req.diff,
+            req.scope.as_deref(),
+            req.verified_pass,
+        )
+        .await
+    {
+        Ok(res) => (StatusCode::OK, Json(json!(res))).into_response(),
+        Err(e) => {
+            let msg = e.to_string();
+            let status = if msg.to_ascii_lowercase().contains("scope") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(json!({ "ok": false, "error": msg }))).into_response()
+        }
+    }
 }
 
 // --- Melange thin proxy (:8798) ---
+
+fn is_safe_melange_segment(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty()
+        && t.len() <= 128
+        && !t.contains("..")
+        && !t.contains('/')
+        && !t.contains('\\')
+        && !t.contains('?')
+        && !t.contains('#')
+        && !t.contains('%')
+        && t.chars()
+            .all(|c| !c.is_control() && (c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '@')))
+}
+
+fn melange_invalid_param_response(field: &str) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "online": true,
+            "error": format!("invalid Melange parameter '{field}'")
+        })),
+    )
+}
 
 #[derive(Debug, Deserialize, Default)]
 struct MelangeQuery {
@@ -3768,13 +5588,28 @@ struct MelangeNoteReq {
     text: String,
 }
 
+enum MelangeResolveErr {
+    InvalidParam(&'static str),
+    Offline,
+}
+
 async fn resolve_melange_target(
     base: &str,
     store_opt: Option<&str>,
     branch_opt: Option<&str>,
-) -> Result<Option<(String, String)>, ()> {
+) -> Result<Option<(String, String)>, MelangeResolveErr> {
     let s = store_opt.map(str::trim).filter(|v| !v.is_empty());
     let b = branch_opt.map(str::trim).filter(|v| !v.is_empty());
+    if let Some(sid) = s {
+        if !is_safe_melange_segment(sid) {
+            return Err(MelangeResolveErr::InvalidParam("store"));
+        }
+    }
+    if let Some(br) = b {
+        if !is_safe_melange_segment(br) {
+            return Err(MelangeResolveErr::InvalidParam("branch"));
+        }
+    }
     if let (Some(sid), Some(br)) = (s, b) {
         return Ok(Some((sid.to_string(), br.to_string())));
     }
@@ -3782,8 +5617,8 @@ async fn resolve_melange_target(
         .get(format!("{base}/api/stores"))
         .send()
         .await
-        .map_err(|_| ())?;
-    let stores: Value = resp.json().await.map_err(|_| ())?;
+        .map_err(|_| MelangeResolveErr::Offline)?;
+    let stores: Value = resp.json().await.map_err(|_| MelangeResolveErr::Offline)?;
     let arr = stores.as_array().cloned().unwrap_or_default();
     let chosen_store = if let Some(sid) = s {
         arr.into_iter().find(|it| it["id"].as_str() == Some(sid))
@@ -3794,7 +5629,7 @@ async fn resolve_melange_target(
         return Ok(None);
     };
     let sid = st["id"].as_str().unwrap_or("").to_string();
-    if sid.is_empty() {
+    if sid.is_empty() || !is_safe_melange_segment(&sid) {
         return Ok(None);
     }
     let br = if let Some(br_name) = b {
@@ -3807,6 +5642,9 @@ async fn resolve_melange_target(
             .unwrap_or("main")
             .to_string()
     };
+    if !is_safe_melange_segment(&br) {
+        return Err(MelangeResolveErr::InvalidParam("branch"));
+    }
     Ok(Some((sid, br)))
 }
 
@@ -3911,6 +5749,16 @@ async fn api_melange_status() -> (StatusCode, Json<Value>) {
 }
 
 async fn api_melange_recordings(Query(q): Query<MelangeQuery>) -> (StatusCode, Json<Value>) {
+    if let Some(s) = q.store.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_safe_melange_segment(s) {
+            return melange_invalid_param_response("store");
+        }
+    }
+    if let Some(b) = q.branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_safe_melange_segment(b) {
+            return melange_invalid_param_response("branch");
+        }
+    }
     let base = melange_base_url();
     let resp = match melange_http().get(format!("{base}/api/stores")).send().await {
         Ok(r) => r,
@@ -3945,6 +5793,11 @@ async fn api_melange_recordings(Query(q): Query<MelangeQuery>) -> (StatusCode, J
 }
 
 async fn api_melange_step(Query(q): Query<MelangeQuery>) -> (StatusCode, Json<Value>) {
+    if let Some(m) = q.meta.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_safe_melange_segment(m) {
+            return melange_invalid_param_response("meta");
+        }
+    }
     let base = melange_base_url();
     let target = match resolve_melange_target(&base, q.store.as_deref(), q.branch.as_deref()).await {
         Ok(Some(t)) => t,
@@ -3957,14 +5810,16 @@ async fn api_melange_step(Query(q): Query<MelangeQuery>) -> (StatusCode, Json<Va
                 })),
             );
         }
-        Err(_) => return melange_offline_response(),
+        Err(MelangeResolveErr::InvalidParam(f)) => return melange_invalid_param_response(f),
+        Err(MelangeResolveErr::Offline) => return melange_offline_response(),
     };
     let step = q.step.unwrap_or(1).max(1);
-    let mut url = format!("{base}/api/store/{}/branch/{}/step/{step}", target.0, target.1);
-    if let Some(m) = q.meta.as_deref().filter(|s| !s.is_empty()) {
-        url.push_str(&format!("?meta={m}"));
+    let url = format!("{base}/api/store/{}/branch/{}/step/{step}", target.0, target.1);
+    let mut req_builder = melange_http().get(&url);
+    if let Some(m) = q.meta.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        req_builder = req_builder.query(&[("meta", m)]);
     }
-    match melange_http().get(&url).send().await {
+    match req_builder.send().await {
         Ok(resp) => forward_melange_response(resp).await,
         Err(_) => melange_offline_response(),
     }
@@ -3973,6 +5828,11 @@ async fn api_melange_step(Query(q): Query<MelangeQuery>) -> (StatusCode, Json<Va
 async fn api_melange_try_differently(
     Json(req): Json<MelangeTryDifferentlyReq>,
 ) -> (StatusCode, Json<Value>) {
+    if let Some(nb) = req.new_branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_safe_melange_segment(nb) {
+            return melange_invalid_param_response("new_branch");
+        }
+    }
     let base = melange_base_url();
     let target = match resolve_melange_target(&base, req.store.as_deref(), req.branch.as_deref()).await {
         Ok(Some(t)) => t,
@@ -3985,14 +5845,15 @@ async fn api_melange_try_differently(
                 })),
             );
         }
-        Err(_) => return melange_offline_response(),
+        Err(MelangeResolveErr::InvalidParam(f)) => return melange_invalid_param_response(f),
+        Err(MelangeResolveErr::Offline) => return melange_offline_response(),
     };
     let mut body = json!({ "note": req.note });
     if let Some(s) = req.step {
         body["step"] = json!(s);
     }
     if let Some(nb) = req.new_branch.filter(|s| !s.trim().is_empty()) {
-        body["branch"] = json!(nb);
+        body["branch"] = json!(nb.trim());
     }
     if let Some(clamp) = req.clamp {
         body["clamp"] = clamp;
@@ -4021,7 +5882,8 @@ async fn api_melange_note(Json(req): Json<MelangeNoteReq>) -> (StatusCode, Json<
                 })),
             );
         }
-        Err(_) => return melange_offline_response(),
+        Err(MelangeResolveErr::InvalidParam(f)) => return melange_invalid_param_response(f),
+        Err(MelangeResolveErr::Offline) => return melange_offline_response(),
     };
     let body = json!({
         "step": req.step.unwrap_or(1).max(1),
@@ -4051,7 +5913,8 @@ async fn api_melange_where_from(Query(q): Query<MelangeQuery>) -> (StatusCode, J
                 })),
             );
         }
-        Err(_) => return melange_offline_response(),
+        Err(MelangeResolveErr::InvalidParam(f)) => return melange_invalid_param_response(f),
+        Err(MelangeResolveErr::Offline) => return melange_offline_response(),
     };
     let step = q.step.unwrap_or(1).max(1);
     let row = q.row.unwrap_or(0);
@@ -4080,7 +5943,8 @@ async fn api_melange_house_rules(Query(q): Query<MelangeQuery>) -> (StatusCode, 
                 })),
             );
         }
-        Err(_) => return melange_offline_response(),
+        Err(MelangeResolveErr::InvalidParam(f)) => return melange_invalid_param_response(f),
+        Err(MelangeResolveErr::Offline) => return melange_offline_response(),
     };
     match melange_http()
         .get(format!("{base}/api/store/{}/branch/{}", target.0, target.1))
@@ -4108,6 +5972,16 @@ async fn api_melange_house_rules(Query(q): Query<MelangeQuery>) -> (StatusCode, 
 }
 
 async fn api_melange_verify(Query(q): Query<MelangeQuery>) -> (StatusCode, Json<Value>) {
+    if let Some(s) = q.store.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_safe_melange_segment(s) {
+            return melange_invalid_param_response("store");
+        }
+    }
+    if let Some(b) = q.branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_safe_melange_segment(b) {
+            return melange_invalid_param_response("branch");
+        }
+    }
     let base = melange_base_url();
     if let (Some(sid), Some(br)) = (
         q.store.as_deref().map(str::trim).filter(|s| !s.is_empty()),
@@ -4176,10 +6050,11 @@ async fn api_sentinels_cases(
     State(rt): State<Arc<ModestyRuntime>>,
     Query(q): Query<SentinelListQuery>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let cases = rt
+    let mut cases = rt
         .list_sentinel_cases(q.status.as_deref())
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    cases.truncate(500);
     let open_count = cases.iter().filter(|c| c.status == "open").count();
     Ok(Json(json!({
         "cases": cases,
@@ -4207,12 +6082,13 @@ async fn api_webhook_sentinel(
 
 async fn api_sentinels_stream(
     State(rt): State<Arc<ModestyRuntime>>,
-) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+) -> impl IntoResponse {
     let rx = rt.sentinel_tx.subscribe();
-    let initial_cases: Vec<SentinelCase> = rt
+    let mut initial_cases: Vec<SentinelCase> = rt
         .list_sentinel_cases(None)
         .await
         .unwrap_or_default();
+    initial_cases.truncate(200);
     let stream = futures_util::stream::unfold(
         (Some(initial_cases), rx),
         |(mut init, mut rx)| async move {
@@ -4222,14 +6098,19 @@ async fn api_sentinels_stream(
                     "cases": snapshot,
                 }))
                 .unwrap_or_else(|_| "{}".to_string());
-                return Some((Ok(Event::default().event("snapshot").data(data)), (None, rx)));
+                return Some((
+                    Ok::<Event, Infallible>(Event::default().event("snapshot").data(data)),
+                    (None, rx),
+                ));
             }
             loop {
                 match rx.recv().await {
                     Ok(case) => {
                         let data = serde_json::to_string(&case).unwrap_or_else(|_| "{}".to_string());
                         return Some((
-                            Ok(Event::default().event("sentinel_case").data(data)),
+                            Ok::<Event, Infallible>(
+                                Event::default().event("sentinel_case").data(data),
+                            ),
                             (None, rx),
                         ));
                     }
@@ -4239,9 +6120,12 @@ async fn api_sentinels_stream(
             }
         },
     );
-    Sse::new(stream).keep_alive(
-        axum::response::sse::KeepAlive::new().interval(std::time::Duration::from_secs(20)),
-    )
+    let sse = Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keepalive"),
+    );
+    (sse_response_headers(), sse)
 }
 
 async fn api_sentinel_approve(
@@ -4285,6 +6169,22 @@ async fn api_proposals(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
 struct PromotePackReq {
     #[serde(default)]
     action: Option<String>,
+}
+
+fn extract_gate_f64(staged: &Value, keys: &[&str]) -> Option<f64> {
+    if let Some(gates) = staged.get("gates").and_then(|v| v.as_object()) {
+        for &k in keys {
+            if let Some(n) = gates.get(k).and_then(|v| v.as_f64()) {
+                return Some(n);
+            }
+        }
+    }
+    for &k in keys {
+        if let Some(n) = staged.get(k).and_then(|v| v.as_f64()) {
+            return Some(n);
+        }
+    }
+    None
 }
 
 async fn api_morning_desk_promote(
@@ -4331,34 +6231,47 @@ async fn api_morning_desk_promote(
         })));
     }
 
-    // Validate multi-domain promotion gates honestly (never silently restarts Basalt).
+    // Fail-CLOSED multi-domain promotion gate validation (never silently restarts Basalt).
+    // Supports BOTH nested `gates.{bfcl_600, blind192, tir_v41, draft_tok_s}` and flat keys.
     let mut failed_gates: Vec<String> = Vec::new();
-    let bfcl = staged.get("bfcl_600").and_then(|v| v.as_f64());
-    let blind = staged.get("blind192").and_then(|v| v.as_f64());
-    let rep = staged.get("blind192_rep").and_then(|v| v.as_f64());
-    let swebench = staged.get("swebench").and_then(|v| v.as_f64());
-    let tir_pass = staged.get("tir_pass").and_then(|v| v.as_f64());
-    let tir_base = staged.get("tir_baseline").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let bfcl = extract_gate_f64(&staged, &["bfcl_600", "bfcl"]);
+    let blind = extract_gate_f64(&staged, &["blind192", "blind"]);
+    let rep = extract_gate_f64(&staged, &["blind192_rep"]);
+    let swebench = extract_gate_f64(&staged, &["swebench"]);
+    let tir_pass = extract_gate_f64(&staged, &["tir_v41", "tir_pass", "tir"]);
+    let tir_base = extract_gate_f64(&staged, &["tir_baseline", "baseline_tir"]).unwrap_or(0.0);
+    let draft_tok_s = extract_gate_f64(&staged, &["draft_tok_s", "decode_tok_s"]);
+    let draft_floor = extract_gate_f64(&staged, &["draft_tok_s_floor", "draft_tok_s_baseline"])
+        .unwrap_or(30.0);
 
-    if let Some(v) = bfcl {
-        if v < 92.0 {
-            failed_gates.push(format!("BFCL-600 {:.1}% < 92.0%", v));
-        }
+    match bfcl {
+        None => failed_gates.push("BFCL-600 gate metric missing".to_string()),
+        Some(v) if v < 92.0 => failed_gates.push(format!("BFCL-600 {:.1}% < 92.0%", v)),
+        _ => {}
     }
-    if let Some(v) = blind {
-        if v < 94.0 {
-            failed_gates.push(format!("Blind192 {:.1}% < 94.0%", v));
-        }
+    match blind {
+        None => failed_gates.push("Blind192 gate metric missing".to_string()),
+        Some(v) if v < 94.0 => failed_gates.push(format!("Blind192 {:.1}% < 94.0%", v)),
+        _ => {}
     }
     if let Some(v) = rep {
         if v > 0.0 {
             failed_gates.push(format!("Blind192 repetition {:.2}% > 0%", v));
         }
     }
-    if let Some(v) = tir_pass {
-        if v < tir_base {
-            failed_gates.push(format!("TIR {:.1}% < baseline {:.1}%", v, tir_base));
+    match tir_pass {
+        None => failed_gates.push("TIR-v4.1 gate metric missing".to_string()),
+        Some(v) if v <= 0.0 || v < tir_base => {
+            failed_gates.push(format!("TIR {:.1}% < baseline {:.1}%", v, tir_base))
         }
+        _ => {}
+    }
+    match draft_tok_s {
+        None => failed_gates.push("draft_tok_s gate metric missing".to_string()),
+        Some(v) if v < draft_floor => {
+            failed_gates.push(format!("draft_tok_s {:.1} < floor {:.1}", v, draft_floor))
+        }
+        _ => {}
     }
     if let Some(v) = swebench {
         if v < 80.0 {
@@ -4432,7 +6345,7 @@ async fn api_morning_desk_queue_toggle(
 async fn api_morning_desk_refresh_bng(
     State(rt): State<Arc<ModestyRuntime>>,
 ) -> Json<Value> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/user".to_string());
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
     let script = std::env::var("MODESTY_BNG_SCRIPT")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| {
@@ -4544,6 +6457,620 @@ async fn api_static_module(Path(file): Path<String>) -> impl IntoResponse {
     }
 }
 
+
+async fn api_goal(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    Json(json!({ "goal": rt.load_goal() }))
+}
+
+async fn api_session_plan(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    Json(json!({ "plan": rt.load_plan(&id) }))
+}
+
+async fn api_session_plan_step(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let n = body.get("step").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let status = body
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let Some(mut plan) = rt.load_plan(&id) else {
+        return Json(json!({ "error": "no plan in this session" }));
+    };
+    if n < 1
+        || n > plan.steps.len()
+        || !["pending", "active", "done", "skipped"].contains(&status.as_str())
+    {
+        return Json(json!({ "error": "invalid step or status", "plan": plan }));
+    }
+    plan.steps[n - 1].status = status;
+    plan.updated_at = chrono::Utc::now().to_rfc3339();
+    if plan.steps.iter().all(|s| s.status == "done" || s.status == "skipped") {
+        plan.mode = "done".to_string();
+    }
+    let _ = rt.save_plan(&id, &plan);
+    let todos: Vec<modesty_core::TodoItem> = plan
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| modesty_core::TodoItem {
+            id: (i + 1).to_string(),
+            content: s.text.clone(),
+            status: s.status.clone(),
+        })
+        .collect();
+    let _ = rt.sessions.save_session_todos(&id, &todos).await;
+    Json(json!({ "plan": plan }))
+}
+
+// ---------------------------------------------------------------------------
+// Harness Ergonomics REST Routes (Tasks, Checkpoints, AskUser, Todos)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize, Default)]
+struct AskResolveRequest {
+    #[serde(default)]
+    answer: String,
+    #[serde(default)]
+    selected: Vec<String>,
+}
+
+async fn api_tasks_list(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    let tasks = rt.list_bg_tasks().await;
+    Json(json!({ "tasks": tasks }))
+}
+
+async fn api_task_output(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let tail = q
+        .get("tail")
+        .or_else(|| q.get("tail_lines"))
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(120)
+        .clamp(1, 2000);
+    match rt.read_bg_task_output(&id, tail).await {
+        Ok(out) => (StatusCode::OK, Json(json!(out))).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_task_kill(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match rt.kill_bg_task(&id).await {
+        Ok(info) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "id": info.id, "status": info.status, "task": info })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_checkpoints_list(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(session): Path<String>,
+) -> impl IntoResponse {
+    let rt_c = rt.clone();
+    let sess_c = session.clone();
+    match tokio::task::spawn_blocking(move || rt_c.list_checkpoints(&sess_c)).await {
+        Ok(Ok(cps)) => (
+            StatusCode::OK,
+            Json(json!({ "session_id": session, "checkpoints": cps })),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_checkpoint_restore(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path((session, turn)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let rt_c = rt.clone();
+    match tokio::task::spawn_blocking(move || rt_c.restore_checkpoint(&session, &turn)).await {
+        Ok(Ok(res)) => (StatusCode::OK, Json(json!(res))).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_ask_resolve(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(body): Json<AskResolveRequest>,
+) -> impl IntoResponse {
+    let resolved = rt.resolve_ask_user(&id, body.answer, body.selected).await;
+    if resolved {
+        (StatusCode::OK, Json(json!({ "ok": true, "id": id }))).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "ask request not found or already resolved" })),
+        )
+            .into_response()
+    }
+}
+
+async fn api_todos_get(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(session): Path<String>,
+) -> impl IntoResponse {
+    match rt.get_session_todos(&session).await {
+        Ok(items) => (
+            StatusCode::OK,
+            Json(json!({ "session_id": session, "items": items })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_file(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Query(q): Query<HashMap<String, String>>,
+    req_headers: HeaderMap,
+) -> impl IntoResponse {
+    let Some(path) = q.get("path") else {
+        return (StatusCode::BAD_REQUEST, "missing path").into_response();
+    };
+    let scope_hint = q.get("scope").map(|s| s.as_str());
+    let session_hint = q.get("session_id").map(|s| s.as_str());
+    serve_file(&rt, path, scope_hint, session_hint, &req_headers).await
+}
+
+async fn api_raw(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(rest): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+    req_headers: HeaderMap,
+) -> impl IntoResponse {
+    let scope_hint = q.get("scope").map(|s| s.as_str());
+    let session_hint = q.get("session_id").map(|s| s.as_str());
+    serve_file(&rt, &format!("/{rest}"), scope_hint, session_hint, &req_headers).await
+}
+
+fn sanitize_content_disposition_filename(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| {
+            !c.is_control() && !matches!(c, '"' | '\'' | '\\' | '/' | ';')
+        })
+        .take(180)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "file".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn is_hard_denied_file_path(path: &FsPath, data_dir: &FsPath) -> bool {
+    // 1. Sensitive directories anywhere in path components (.ssh, .gnupg, .aws)
+    for comp in path.components() {
+        if let Component::Normal(os) = comp {
+            let s = os.to_string_lossy();
+            if s.eq_ignore_ascii_case(".ssh")
+                || s.eq_ignore_ascii_case(".gnupg")
+                || s.eq_ignore_ascii_case(".aws")
+            {
+                return true;
+            }
+        }
+    }
+
+    // 2. Sensitive filenames & database files anywhere
+    if let Some(fname_os) = path.file_name() {
+        let fname = fname_os.to_string_lossy().to_ascii_lowercase();
+        if matches!(
+            fname.as_str(),
+            "master.key" | "vault.enc" | "gateway_token" | "apns_key.p8" | "apns.json"
+        ) {
+            return true;
+        }
+        if fname.ends_with(".db")
+            || fname.ends_with(".db-wal")
+            || fname.ends_with(".db-shm")
+            || fname.ends_with(".sqlite")
+            || fname.ends_with(".sqlite3")
+            || fname.ends_with(".sqlite-wal")
+            || fname.ends_with(".sqlite-shm")
+        {
+            return true;
+        }
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            let ext_l = ext.to_ascii_lowercase();
+            if ext_l == "db" || ext_l.starts_with("sqlite") {
+                return true;
+            }
+        }
+    }
+
+    // 3. Explicit data_dir / ~/.modesty secret files
+    let home_modesty = ModestyConfig::expand_path("~/.modesty");
+    for base in [data_dir, home_modesty.as_path()] {
+        for secret in ["master.key", "vault.enc", "gateway_token", "apns_key.p8", "apns.json"] {
+            let candidate = base.join(secret);
+            if path == candidate {
+                return true;
+            }
+            if let Ok(canon) = candidate.canonicalize() {
+                if path == canon {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 4. Sensitive home dirs (~/.ssh, ~/.gnupg, ~/.aws)
+    for sensitive in ["~/.ssh", "~/.gnupg", "~/.aws"] {
+        let exp = ModestyConfig::expand_path(sensitive);
+        if path.starts_with(&exp) {
+            return true;
+        }
+        if let Ok(canon) = exp.canonicalize() {
+            if path.starts_with(&canon) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn is_path_inside_dir(target: &FsPath, dir: &FsPath) -> bool {
+    if let Ok(canon_dir) = dir.canonicalize() {
+        if target.starts_with(&canon_dir) {
+            return true;
+        }
+    }
+    target.starts_with(dir)
+}
+
+fn is_sandboxed_web_ext(ext: &str) -> bool {
+    matches!(ext, "html" | "htm" | "svg" | "js" | "mjs" | "xhtml")
+}
+
+const FILE_SANDBOX_CSP: &str = "sandbox allow-scripts; default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline' 'self'; script-src 'unsafe-inline'";
+const FILE_STREAM_CHUNK_BYTES: usize = 64 * 1024;
+
+async fn serve_file(
+    rt: &Arc<ModestyRuntime>,
+    path: &str,
+    scope_hint: Option<&str>,
+    session_hint: Option<&str>,
+    req_headers: &HeaderMap,
+) -> axum::response::Response {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return (StatusCode::BAD_REQUEST, "invalid path").into_response();
+    }
+    // Reject explicit parent-directory traversal attempts immediately with 403
+    if FsPath::new(trimmed)
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return (StatusCode::FORBIDDEN, "forbidden path").into_response();
+    }
+
+    let data_dir = rt.data_dir_path();
+    let expanded = ModestyConfig::expand_path(trimmed);
+
+    // Check hard denylist BEFORE canonicalize so probing secret paths always yields 403
+    if is_hard_denied_file_path(&expanded, &data_dir) {
+        return (StatusCode::FORBIDDEN, "forbidden path").into_response();
+    }
+
+    let resolved = match expanded.canonicalize() {
+        Ok(p) => p,
+        Err(_) => return (StatusCode::NOT_FOUND, "file not found").into_response(),
+    };
+
+    // Re-check hard denylist AFTER canonicalize (defeats symlink bypasses)
+    if is_hard_denied_file_path(&resolved, &data_dir) {
+        return (StatusCode::FORBIDDEN, "forbidden path").into_response();
+    }
+
+    // Strict allowlist containment: uploads dir OR active workspace / scope allowed_roots
+    let uploads_dir = data_dir.join("uploads");
+    let home_uploads = ModestyConfig::expand_path("~/.modesty/uploads");
+    let in_uploads = is_path_inside_dir(&resolved, &uploads_dir)
+        || is_path_inside_dir(&resolved, &home_uploads);
+
+    let active_scope = match scope_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => Some(s.to_string()),
+        None => rt.active_scope_name(session_hint).await,
+    };
+
+    let scope_def = active_scope
+        .as_deref()
+        .and_then(|name| rt.scopes().get(name).cloned());
+
+    if in_uploads {
+        // Still respect explicit scope denied_subpaths if any match
+        if let Some(ref sc) = scope_def {
+            for denied_raw in &sc.denied_subpaths {
+                let d = denied_raw.trim();
+                if d.is_empty() {
+                    continue;
+                }
+                let d_exp = ModestyConfig::expand_path(d);
+                if (d_exp.is_absolute() && is_path_inside_dir(&resolved, &d_exp))
+                    || resolved.ends_with(FsPath::new(d))
+                {
+                    return (StatusCode::FORBIDDEN, "denied by active scope").into_response();
+                }
+            }
+        }
+    } else {
+        // Must satisfy scope path policy
+        if rt
+            .enforce_scope_path(active_scope.as_deref(), &resolved)
+            .is_err()
+        {
+            return (StatusCode::FORBIDDEN, "forbidden by active scope").into_response();
+        }
+        // Must also be inside an allowed root: scope's allowed_roots (if non-empty) OR workspace roots
+        let scope_has_roots = scope_def
+            .as_ref()
+            .is_some_and(|sc| !sc.allowed_roots.is_empty());
+        if !scope_has_roots {
+            let mut workspace_roots: Vec<PathBuf> = Vec::new();
+            if !rt.config.cwd.trim().is_empty() {
+                workspace_roots.push(ModestyConfig::expand_path(&rt.config.cwd));
+            }
+            for ws in rt.effects.policy().allowed_workspaces {
+                if !ws.trim().is_empty() {
+                    workspace_roots.push(ModestyConfig::expand_path(&ws));
+                }
+            }
+            let in_workspace = workspace_roots
+                .iter()
+                .any(|root| is_path_inside_dir(&resolved, root));
+            if !in_workspace {
+                return (StatusCode::FORBIDDEN, "path outside allowed workspace roots")
+                    .into_response();
+            }
+        }
+    }
+
+    let meta_path = resolved.clone();
+    let meta = match tokio::task::spawn_blocking(move || std::fs::metadata(&meta_path)).await {
+        Ok(Ok(m)) => m,
+        _ => return (StatusCode::NOT_FOUND, "file not found").into_response(),
+    };
+    if !meta.is_file() {
+        return (StatusCode::NOT_FOUND, "not a file").into_response();
+    }
+    let total: u64 = meta.len();
+
+    let ext = resolved
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "xhtml" => "application/xhtml+xml; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "json" => "application/json",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "txt" | "md" | "markdown" | "log" => "text/plain; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "xml" => "application/xml",
+        "zip" => "application/zip",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        "bmp" => "image/bmp",
+        "avif" => "image/avif",
+        _ => "application/octet-stream",
+    };
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(mime)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if is_sandboxed_web_ext(&ext) {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(FILE_SANDBOX_CSP),
+        );
+    }
+    let safe_fname = sanitize_content_disposition_filename(
+        &resolved
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy(),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("inline; filename=\"{safe_fname}\""))
+            .unwrap_or_else(|_| HeaderValue::from_static("inline")),
+    );
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+
+    let mut status = StatusCode::OK;
+    let mut start: u64 = 0;
+    let mut end: u64 = total;
+
+    if let Some(range_hdr) = req_headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(spec) = range_hdr.trim().strip_prefix("bytes=") {
+            if total == 0 {
+                headers.insert(
+                    header::CONTENT_RANGE,
+                    HeaderValue::from_static("bytes */0"),
+                );
+                return (StatusCode::RANGE_NOT_SATISFIABLE, headers).into_response();
+            }
+            let spec = spec.split(',').next().unwrap_or("").trim();
+            let mut parts = spec.splitn(2, '-');
+            let a = parts.next().unwrap_or("").trim();
+            let b = parts.next().unwrap_or("").trim();
+            let parsed = if a.is_empty() {
+                b.parse::<u64>().ok().filter(|&n| n > 0).map(|n| {
+                    let s = total.saturating_sub(n);
+                    (s, total)
+                })
+            } else {
+                a.parse::<u64>().ok().and_then(|s| {
+                    if s >= total {
+                        return None;
+                    }
+                    let e = if b.is_empty() {
+                        total
+                    } else {
+                        b.parse::<u64>()
+                            .ok()
+                            .map(|x| x.saturating_add(1).min(total))?
+                    };
+                    if s < e {
+                        Some((s, e))
+                    } else {
+                        None
+                    }
+                })
+            };
+            match parsed {
+                Some((s, e)) => {
+                    start = s;
+                    end = e;
+                    status = StatusCode::PARTIAL_CONTENT;
+                }
+                None => {
+                    if let Ok(val) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                        headers.insert(header::CONTENT_RANGE, val);
+                    }
+                    return (StatusCode::RANGE_NOT_SATISFIABLE, headers).into_response();
+                }
+            }
+        }
+    }
+
+    let range_len = end.saturating_sub(start);
+    if status == StatusCode::PARTIAL_CONTENT {
+        headers.insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes {}-{}/{}", start, end - 1, total))
+                .unwrap_or_else(|_| HeaderValue::from_static("bytes */*")),
+        );
+    }
+    headers.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&range_len.to_string())
+            .unwrap_or_else(|_| HeaderValue::from_static("0")),
+    );
+
+    if range_len == 0 {
+        return (status, headers, Body::empty()).into_response();
+    }
+
+    // Stream ONLY the requested byte range in bounded 64 KiB chunks off the async executor
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+    let stream_path = resolved;
+    tokio::task::spawn_blocking(move || {
+        let mut file = match std::fs::File::open(&stream_path) {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = tx.blocking_send(Err(e));
+                return;
+            }
+        };
+        if start > 0 {
+            if let Err(e) = file.seek(SeekFrom::Start(start)) {
+                let _ = tx.blocking_send(Err(e));
+                return;
+            }
+        }
+        let mut remaining = range_len;
+        let mut buf = vec![0u8; FILE_STREAM_CHUNK_BYTES];
+        while remaining > 0 {
+            let to_read = (remaining as usize).min(buf.len());
+            match file.read(&mut buf[..to_read]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    remaining -= n as u64;
+                    if tx
+                        .blocking_send(Ok(Bytes::copy_from_slice(&buf[..n])))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.blocking_send(Err(e));
+                    break;
+                }
+            }
+        }
+    });
+
+    let body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    (status, headers, Body::from_stream(body_stream)).into_response()
+}
+
 /// Build the Modesty gateway router.
 pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
     Router::new()
@@ -4555,6 +7082,13 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/sw.js", get(api_sw_js))
         .route("/modules/:file", get(api_static_module))
         .route("/api/health", get(api_health))
+        .route("/api/auth/login", post(api_auth_login))
+        .route("/api/auth/check", get(api_auth_check))
+        .route("/api/file", get(api_file))
+        .route("/api/raw/*rest", get(api_raw))
+        .route("/api/goal", get(api_goal))
+        .route("/api/sessions/:id/plan", get(api_session_plan))
+        .route("/api/sessions/:id/plan/step", post(api_session_plan_step))
         .route("/api/voice/stt", post(api_voice_stt))
         .route("/api/voice/tts", post(api_voice_tts))
         .route("/api/personas", get(api_personas))
@@ -4567,7 +7101,17 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/sessions/:id", patch(api_rename_session).delete(api_delete_session))
         .route("/api/sessions/:id/messages", get(api_messages))
         .route("/api/chat", post(api_chat))
+        .route("/api/push/register", post(api_push_register))
+        .route("/api/chat-stream", post(api_chat))
+        .route("/api/tasks", get(api_tasks_list))
+        .route("/api/tasks/:id/output", get(api_task_output))
+        .route("/api/tasks/:id/kill", post(api_task_kill))
+        .route("/api/checkpoints/:session", get(api_checkpoints_list))
+        .route("/api/checkpoints/:session/:turn/restore", post(api_checkpoint_restore))
+        .route("/api/ask/:id", post(api_ask_resolve))
+        .route("/api/todos/:session", get(api_todos_get))
         .route("/api/speculate", post(api_speculate))
+        .route("/api/speculate/apply", post(api_speculate_apply))
         .route("/api/approvals", get(api_approvals))
         .route("/api/approvals/:id/decide", post(api_decide))
         .route("/api/approvals/:id/decide-stream", post(api_decide_stream))
@@ -4608,7 +7152,12 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/gateways/discord", post(api_configure_discord))
         .route("/api/gateways/sms", post(api_configure_sms))
         .route("/api/sms/twilio", post(api_sms_twilio))
-        .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
+        .layer(axum::middleware::from_fn(csrf_origin_guard))
+        .layer(axum::middleware::from_fn_with_state(
+            runtime.clone(),
+            public_host_token_gate,
+        ))
+        .layer(axum::extract::DefaultBodyLimit::max(160 * 1024 * 1024))
         .with_state(runtime)
 }
 
@@ -5575,7 +8124,7 @@ mod tests {
             .unwrap();
         assert_eq!(approved["ok"], true);
         assert_eq!(approved["case"]["status"], "approved");
-        assert_eq!(std::fs::read_to_string(repo_dir.join("sample.txt")).unwrap(), "after");
+        assert_eq!(std::fs::read_to_string(repo_dir.join("sample.txt")).unwrap(), "after\n");
 
         // Verify audit chain now has 1 verified chained record from sentinel approve
         let av2: Value = client
@@ -5678,6 +8227,705 @@ mod tests {
             .filter_map(|e| e.ok())
             .collect();
         assert_eq!(saved.len(), 3);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn harness_ergonomics_http_routes_end_to_end() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("modesty-ergo-gw-{}", uuid::Uuid::new_v4()));
+        let data_dir = tmp_dir.join("data");
+        let repo_dir = tmp_dir.join("repo");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&repo_dir).unwrap();
+
+        // Init temp git repo for checkpoint routes
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "test@modesty.local"],
+            vec!["config", "user.name", "Modesty Test"],
+        ] {
+            let st = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo_dir)
+                .args(&args)
+                .status()
+                .unwrap();
+            assert!(st.success());
+        }
+        std::fs::write(repo_dir.join("notes.txt"), "initial\n").unwrap();
+        assert!(std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo_dir)
+            .args(["add", "-A"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo_dir)
+            .args(["commit", "-m", "init"])
+            .status()
+            .unwrap()
+            .success());
+
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        cfg.cwd = repo_dir.to_string_lossy().to_string();
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+
+        let sid = rt.create_session().await;
+        rt.sessions
+            .save_session_todos(
+                &sid,
+                &[
+                    modesty_core::TodoItem {
+                        id: "1".into(),
+                        content: "Build Wave 2".into(),
+                        status: "active".into(),
+                    },
+                    modesty_core::TodoItem {
+                        id: "2".into(),
+                        content: "Verify tests".into(),
+                        status: "pending".into(),
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+
+        // Spawn a background task + create a checkpoint
+        let bg = rt
+            .bg_tasks
+            .spawn_task(
+                "echo task_banner; sleep 30",
+                &repo_dir,
+                Some("demo server"),
+                rt.redactor.clone(),
+            )
+            .await
+            .unwrap();
+        rt.checkpoints
+            .create_checkpoint(&sid, "turn-cp-1", "before edit")
+            .unwrap();
+        std::fs::write(repo_dir.join("notes.txt"), "edited\n").unwrap();
+
+        let app = build_router(rt.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. GET /api/todos/:session
+        let todos: Value = client
+            .get(format!("{base}/api/todos/{sid}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(todos["session_id"], sid);
+        assert_eq!(todos["items"].as_array().unwrap().len(), 2);
+        assert_eq!(todos["items"][0]["content"], "Build Wave 2");
+
+        // 2. GET /api/tasks, GET /api/tasks/:id/output, POST /api/tasks/:id/kill
+        let tasks: Value = client
+            .get(format!("{base}/api/tasks"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(tasks["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(tasks["tasks"][0]["id"], bg.id);
+
+        for _ in 0..20 {
+            let out: Value = client
+                .get(format!("{base}/api/tasks/{}/output?tail=20", bg.id))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if out["output"].as_str().unwrap_or("").contains("task_banner") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let killed: Value = client
+            .post(format!("{base}/api/tasks/{}/kill", bg.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(killed["ok"], true);
+        assert_eq!(killed["status"], "killed");
+
+        // 3. GET /api/checkpoints/:session & POST /api/checkpoints/:session/:turn/restore
+        let cps: Value = client
+            .get(format!("{base}/api/checkpoints/{sid}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cps["checkpoints"].as_array().unwrap().len(), 1);
+        assert_eq!(cps["checkpoints"][0]["turn_id"], "turn-cp-1");
+
+        let restored: Value = client
+            .post(format!("{base}/api/checkpoints/{sid}/turn-cp-1/restore"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(restored["ok"], true);
+        assert_eq!(
+            std::fs::read_to_string(repo_dir.join("notes.txt")).unwrap(),
+            "initial\n"
+        );
+
+        // 4. POST /api/ask/:id (404 when missing, 200 when pending)
+        let missing = client
+            .post(format!("{base}/api/ask/does-not-exist"))
+            .json(&json!({"answer": "hi", "selected": []}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        let (ask_tx, mut ask_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+        let rt_wait = rt.clone();
+        let ask_task = tokio::spawn(async move {
+            rt_wait
+                .wait_ask_user(
+                    "Pick mode".into(),
+                    vec!["fast".into(), "safe".into()],
+                    false,
+                    std::time::Duration::from_secs(5),
+                    &ask_tx,
+                )
+                .await
+        });
+        let ask_id = match ask_rx.recv().await.unwrap() {
+            StreamEvent::AskUser { id, .. } => id,
+            other => panic!("expected AskUser, got {:?}", other),
+        };
+        let resolved: Value = client
+            .post(format!("{base}/api/ask/{ask_id}"))
+            .json(&json!({"answer": "safe", "selected": ["safe"]}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resolved["ok"], true);
+        let outcome = ask_task.await.unwrap();
+        assert!(outcome.ok);
+        assert!(outcome.output.contains("safe"));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn extract_openai_images_handles_multimodal_payloads() {
+        let content = json!([
+            {"type": "text", "text": "Check my markup"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+            {"type": "image_url", "image_url": "data:image/png;base64,BBB"}
+        ]);
+        assert_eq!(extract_openai_text(&content), "Check my markup");
+        assert_eq!(
+            extract_openai_images(&content),
+            vec![
+                "data:image/png;base64,AAA".to_string(),
+                "data:image/png;base64,BBB".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn voice_mime_allowlist_and_webm_before_opus() {
+        assert_eq!(
+            sanitize_audio_mime("audio/webm;codecs=opus"),
+            Some(("audio/webm", "webm"))
+        );
+        assert_eq!(
+            sanitize_audio_mime("audio/ogg; codecs=opus"),
+            Some(("audio/ogg", "ogg"))
+        );
+        assert_eq!(
+            sanitize_audio_mime("audio/x-wav"),
+            Some(("audio/wav", "wav"))
+        );
+        assert_eq!(
+            sanitize_audio_mime("audio/mp4"),
+            Some(("audio/mp4", "m4a"))
+        );
+        assert_eq!(
+            sanitize_audio_mime("audio/flac"),
+            Some(("audio/flac", "flac"))
+        );
+        // Header injection / unsupported MIME rejected
+        assert_eq!(sanitize_audio_mime("audio/wav\r\nX-Injected: 1"), None);
+        assert_eq!(sanitize_audio_mime("text/html"), None);
+    }
+
+    #[test]
+    fn hmac_sha1_matches_rfc2202_vector() {
+        // RFC 2202 Test Case 2: key = "Jefe", data = "what do ya want for nothing?"
+        let mac = hmac_sha1(b"Jefe", b"what do ya want for nothing?");
+        let hex: String = mac.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79");
+    }
+
+    #[tokio::test]
+    async fn serve_file_denylist_traversal_and_security_headers() {
+        let tmp = std::env::temp_dir().join(format!("modesty-file-sec-{}", uuid::Uuid::new_v4()));
+        let data_dir = tmp.join("data");
+        let uploads_dir = data_dir.join("uploads");
+        let work_dir = tmp.join("workspace");
+        let outside_dir = tmp.join("outside");
+        std::fs::create_dir_all(&uploads_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        cfg.cwd = work_dir.to_string_lossy().to_string();
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+
+        // Ensure real/extra secret files exist after vault initialization
+        let _ = std::fs::write(data_dir.join("apns_key.p8"), "private-p8");
+        let _ = std::fs::write(data_dir.join("gateway_token"), "tok-secret");
+        if !data_dir.join("vault.enc").exists() {
+            std::fs::write(data_dir.join("vault.enc"), "encrypted-vault").unwrap();
+        }
+        std::fs::write(work_dir.join("leak.db"), "sqlite-bytes").unwrap();
+        std::fs::write(work_dir.join("index.html"), "<h1>Hello</h1><script>1</script>").unwrap();
+        std::fs::write(work_dir.join("pic.svg"), "<svg></svg>").unwrap();
+        std::fs::write(uploads_dir.join("clip.bin"), b"0123456789abcdef").unwrap();
+        std::fs::write(outside_dir.join("secret.txt"), "outside").unwrap();
+
+        let app = build_router(rt);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // Hard denylist: master.key, vault.enc, apns_key.p8, gateway_token, *.db, ../ traversal -> 403
+        for denied in [
+            data_dir.join("master.key").to_string_lossy().to_string(),
+            data_dir.join("vault.enc").to_string_lossy().to_string(),
+            data_dir.join("apns_key.p8").to_string_lossy().to_string(),
+            data_dir.join("gateway_token").to_string_lossy().to_string(),
+            "~/.modesty/master.key".to_string(),
+            "~/.modesty/apns_key.p8".to_string(),
+            work_dir.join("leak.db").to_string_lossy().to_string(),
+            format!("{}/../outside/secret.txt", work_dir.display()),
+            outside_dir.join("secret.txt").to_string_lossy().to_string(),
+        ] {
+            let resp = client
+                .get(format!("{base}/api/file"))
+                .query(&[("path", denied.as_str())])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "expected 403 for denied path {denied}"
+            );
+        }
+
+        // Allowed HTML file gets X-Content-Type-Options: nosniff + sandbox CSP
+        let html_resp = client
+            .get(format!("{base}/api/file"))
+            .query(&[("path", work_dir.join("index.html").to_string_lossy().as_ref())])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(html_resp.status(), StatusCode::OK);
+        assert_eq!(
+            html_resp
+                .headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        let csp = html_resp
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(csp.contains("sandbox allow-scripts"), "missing sandbox CSP: {csp}");
+
+        // Allowed SVG file also gets sandbox CSP + nosniff
+        let svg_resp = client
+            .get(format!("{base}/api/file"))
+            .query(&[("path", work_dir.join("pic.svg").to_string_lossy().as_ref())])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(svg_resp.status(), StatusCode::OK);
+        assert!(svg_resp.headers().contains_key("content-security-policy"));
+        assert_eq!(
+            svg_resp
+                .headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+
+        // Allowed upload file supports bounded Range streaming (206 Partial Content)
+        let range_resp = client
+            .get(format!("{base}/api/file"))
+            .query(&[("path", uploads_dir.join("clip.bin").to_string_lossy().as_ref())])
+            .header("Range", "bytes=4-9")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(range_resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            range_resp
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes 4-9/16")
+        );
+        assert_eq!(range_resp.bytes().await.unwrap().as_ref(), b"456789");
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn public_host_auth_case_insensitive_cookie_and_csrf_guard() {
+        let tmp = std::env::temp_dir().join(format!("modesty-auth-sec-{}", uuid::Uuid::new_v4()));
+        let data_dir = tmp.join("data");
+        let uploads_dir = data_dir.join("uploads");
+        std::fs::create_dir_all(&uploads_dir).unwrap();
+        std::fs::write(data_dir.join("gateway_token"), "super-secret-token-42\n").unwrap();
+        std::fs::write(uploads_dir.join("hello.txt"), "hi-ios").unwrap();
+
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+        let app = build_router(rt);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let base = format!("http://{addr}");
+
+        // 1. Case-insensitive public host WITHOUT token -> 401
+        let unauth = client
+            .get(format!("{base}/api/health"))
+            .header("Host", "MODESTY.EXAMPLE.COM:443")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Bearer token on case-insensitive public host -> 200
+        let with_bearer = client
+            .get(format!("{base}/api/health"))
+            .header("Host", "MODESTY.EXAMPLE.COM")
+            .header("Authorization", "Bearer super-secret-token-42")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(with_bearer.status(), StatusCode::OK);
+
+        // 3. POST /api/auth/login sets HttpOnly; Secure; SameSite=Lax cookie on public host
+        let login = client
+            .post(format!("{base}/api/auth/login"))
+            .header("Host", "MODESTY.EXAMPLE.COM")
+            .header("Origin", "https://modesty.example.com")
+            .json(&json!({"token": "super-secret-token-42"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login.status(), StatusCode::OK);
+        let set_cookie = login
+            .headers()
+            .get("set-cookie")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        assert!(set_cookie.contains("modesty_session=super-secret-token-42"));
+        assert!(set_cookie.contains("HttpOnly"));
+        assert!(set_cookie.contains("Secure"));
+        assert!(set_cookie.contains("SameSite=Lax"));
+
+        // 4. Cookie auth on public host -> 200
+        let with_cookie = client
+            .get(format!("{base}/api/health"))
+            .header("Host", "MODESTY.EXAMPLE.COM")
+            .header("Cookie", "modesty_session=super-secret-token-42")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(with_cookie.status(), StatusCode::OK);
+
+        // 5. Native iOS ?token= still works on /api/file
+        let media_qtok = client
+            .get(format!("{base}/api/file"))
+            .query(&[
+                ("path", uploads_dir.join("hello.txt").to_string_lossy().as_ref()),
+                ("token", "super-secret-token-42"),
+            ])
+            .header("Host", "modesty.example.com")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(media_qtok.status(), StatusCode::OK);
+        assert_eq!(media_qtok.text().await.unwrap(), "hi-ios");
+
+        // 6. Initial GET /?token= redirects to / and sets cookie (strips ?token= from URL)
+        let boot = client
+            .get(format!("{base}/?token=super-secret-token-42"))
+            .header("Host", "MODESTY.EXAMPLE.COM")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(boot.status(), StatusCode::FOUND);
+        assert_eq!(
+            boot.headers().get("location").and_then(|v| v.to_str().ok()),
+            Some("/")
+        );
+        assert!(boot.headers().contains_key("set-cookie"));
+
+        // 7. CSRF Origin guard blocks untrusted cross-origin POST, allows localhost/public/no-Origin
+        let blocked_csrf = client
+            .post(format!("{base}/api/sessions"))
+            .header("Origin", "https://evil.attacker.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked_csrf.status(), StatusCode::FORBIDDEN);
+
+        let allowed_local = client
+            .post(format!("{base}/api/sessions"))
+            .header("Origin", "http://127.0.0.1:7777")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed_local.status(), StatusCode::OK);
+
+        let allowed_no_origin = client
+            .post(format!("{base}/api/sessions"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed_no_origin.status(), StatusCode::OK);
+
+        // 8. Push register rejects invalid APNs tokens with 400
+        let bad_push = client
+            .post(format!("{base}/api/push/register"))
+            .json(&json!({"token": "../not-hex"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_push.status(), StatusCode::BAD_REQUEST);
+
+        // 9. Twilio webhook fails closed (503) when unconfigured
+        let uncfg_sms = client
+            .post(format!("{base}/api/sms/twilio"))
+            .form(&[("From", "+15551234567"), ("Body", "hi")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(uncfg_sms.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn morning_desk_promote_fails_closed_on_missing_or_low_gates() {
+        let tmp = std::env::temp_dir().join(format!("modesty-promote-{}", uuid::Uuid::new_v4()));
+        let data_dir = tmp.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+        let app = build_router(rt);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Missing required gates in staged_pack.json -> FAIL-CLOSED (ok: false)
+        std::fs::write(
+            data_dir.join("staged_pack.json"),
+            r#"{"pack_name":"cand.basalt","bfcl_600":95.0}"#,
+        )
+        .unwrap();
+        let missing_res: Value = client
+            .post(format!("{base}/api/morning-desk/promote"))
+            .json(&json!({"action": "promote"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(missing_res["ok"], false);
+        assert_eq!(missing_res["validated"], false);
+        let failed = missing_res["failed_gates"].as_array().unwrap();
+        assert!(failed.len() >= 3, "expected missing blind192/tir/draft_tok_s failures: {failed:?}");
+
+        // 2. Nested `gates.{bfcl_600, blind192, tir_v41, draft_tok_s}` all passing -> ok: true
+        std::fs::write(
+            data_dir.join("staged_pack.json"),
+            r#"{
+                "pack_name": "cand.basalt",
+                "gates": {
+                    "bfcl_600": 93.5,
+                    "blind192": 95.2,
+                    "tir_v41": 98.0,
+                    "tir_baseline": 96.0,
+                    "draft_tok_s": 420.0
+                }
+            }"#,
+        )
+        .unwrap();
+        let pass_res: Value = client
+            .post(format!("{base}/api/morning-desk/promote"))
+            .json(&json!({"action": "promote"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(pass_res["ok"], true);
+        assert_eq!(pass_res["validated"], true);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn speculate_apply_melange_validation_and_twilio_hmac() {
+        let tmp = std::env::temp_dir().join(format!("modesty-spec-twilio-{}", uuid::Uuid::new_v4()));
+        let data_dir = tmp.join("data");
+        let repo_dir = tmp.join("repo");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::write(repo_dir.join("demo.txt"), "old\n").unwrap();
+
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        cfg.cwd = repo_dir.to_string_lossy().to_string();
+        let mut vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+        vault.set("sms", "auth_token", "twilio-secret-token").unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+        let app = build_router(rt);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. POST /api/speculate/apply applies diff cleanly & audits
+        let diff = "--- a/demo.txt\n+++ b/demo.txt\n@@ -1,1 +1,1 @@\n-old\n+new\n";
+        let applied: Value = client
+            .post(format!("{base}/api/speculate/apply"))
+            .json(&json!({
+                "repo_dir": repo_dir.to_string_lossy(),
+                "diff": diff,
+                "verified_pass": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(applied["ok"], true);
+        assert_eq!(std::fs::read_to_string(repo_dir.join("demo.txt")).unwrap(), "new\n");
+
+        // 2. Melange proxy rejects path traversal parameters with 400
+        let bad_mel = client
+            .get(format!("{base}/api/melange/step"))
+            .query(&[("store", "../etc"), ("branch", "main")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_mel.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Twilio webhook rejects missing/bad HMAC signature with 403, accepts valid HMAC-SHA1
+        let missing_sig = client
+            .post(format!("{base}/api/sms/twilio"))
+            .form(&[("From", "+15551234567"), ("Body", "/rsi")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_sig.status(), StatusCode::FORBIDDEN);
+
+        let bad_sig = client
+            .post(format!("{base}/api/sms/twilio"))
+            .header("X-Twilio-Signature", "invalid-sig")
+            .form(&[("From", "+15551234567"), ("Body", "/rsi")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_sig.status(), StatusCode::FORBIDDEN);
+
+        let mut params = BTreeMap::new();
+        params.insert("From".to_string(), "+15551234567".to_string());
+        params.insert("Body".to_string(), "/rsi".to_string());
+        let expected_url = format!("http://{addr}/api/sms/twilio");
+        let valid_sig = compute_twilio_signature("twilio-secret-token", &expected_url, &params);
+        let ok_sms = client
+            .post(format!("{base}/api/sms/twilio"))
+            .header("X-Twilio-Signature", valid_sig)
+            .form(&params)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_sms.status(), StatusCode::OK);
+        let xml = ok_sms.text().await.unwrap();
+        assert!(xml.contains("<Response><Message>Modesty RSI:"));
+
+        server.abort();
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

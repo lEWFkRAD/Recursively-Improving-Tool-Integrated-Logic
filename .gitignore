@@ -21,11 +21,19 @@ venv/
 .api_key
 .tir_kernel_token
 *_token
+vault.enc
+master.key
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 config.yaml
 auth.json
+
+# Stray root HTML & scratch outputs (keep desktop/renderer/index.html & reports/*.html)
+/*.html
+/scratch/
 
 # Runtime artifacts & logs
 *.log
@@ -34,13 +42,9 @@ tir-monitor-reports/
 synthetic_tir_ws/
 backup-*/
 
-# Modesty
+# Modesty Rust + Desktop build artifacts
 /target/
 /desktop/node_modules/
-/desktop-grok/node_modules/
-/desktop-grok/out/
-/desktop-grok/thirdparty/
 **/*.last-good
-*.log
 *.tmp
 .DS_Store
