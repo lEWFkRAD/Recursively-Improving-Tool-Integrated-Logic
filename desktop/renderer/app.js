@@ -1888,14 +1888,7 @@ async function send() {
     } else if (window.modestyDesktop?.readHtmlFile) {
       const res = await window.modestyDesktop.readHtmlFile(target);
       if (res?.ok) {
-        openSplitCanvas({
-          tab: 'screen',
-          title: res.path.split('/').pop() || 'HTML Preview',
-          subtitle: res.path,
-          kind: 'html',
-          html: res.content,
-        });
-        addMessage('assistant', `**Inline Preview:** \`${res.path}\`\n\n\`\`\`html\n${res.content}\n\`\`\``);
+        addMessage('assistant', `**${res.path.split('/').pop() || 'HTML Preview'}**\n\n\`\`\`html\n${res.content}\n\`\`\``);
       } else {
         addMessage('assistant', `> **Preview failed:** ${res?.error || 'Could not load file'}`);
       }

@@ -230,15 +230,26 @@
       }
     }
 
+    function extractHtmlDocument(text) {
+      if (!text) return '';
+      const fence = text.match(/```html\s*\n([\s\S]*?)```/i);
+      if (fence && fence[1] && fence[1].trim()) return fence[1].trim();
+      const rawDoc = text.match(/(<!doctype\s+html[\s\S]*<\/html>|<html[\s\S]*<\/html>)/i);
+      if (rawDoc && rawDoc[1]) return rawDoc[1].trim();
+      return '';
+    }
+
     function inspectLane(id) {
       const lane = lanes.find((l) => l.id === id);
       if (!lane) return;
+      const htmlDoc = extractHtmlDocument(lane.content);
       host.openSplitCanvas({
         tab: 'screen',
         title: `Ghost ${lane.id} · ${lane.strategy}`,
-        subtitle: `Branch ${lane.branch} · ${lane.tir_hops} TIR hops · ${lane.status.toUpperCase()}`,
-        kind: lane.diff ? 'diff' : 'markdown',
+        subtitle: `Branch ${lane.branch} · ${lane.tir_hops} TIR hops · ${lane.tok_s > 0 ? Math.round(lane.tok_s) + ' t/s · ' : ''}${lane.status.toUpperCase()}`,
+        kind: lane.diff ? 'diff' : (htmlDoc ? 'html' : 'markdown'),
         diff: lane.diff || '',
+        html: htmlDoc || '',
         markdown: lane.content || lane.reasoning || `**Status:** ${lane.status}\n\n${lane.counterexample || lane.summary}`,
         onApplyDiff: lane.diff ? () => applyWinnerDiff(lane) : null,
       });
@@ -300,6 +311,44 @@
       }
     }
 
+    function applyLaneRecord(target, raw) {
+      if (!target || !raw) return;
+      if (raw.branch) target.branch = raw.branch;
+      if (raw.label && !raw.strategy && !raw.note) target.strategy = raw.label;
+      if (raw.strategy || raw.note) target.strategy = raw.strategy || raw.note;
+      if (raw.temperature != null) target.temperature = Number(raw.temperature);
+      if (raw.tir_hops != null) target.tir_hops = Number(raw.tir_hops);
+      if (raw.tok_s != null || raw.decode_tok_s != null) {
+        target.tok_s = Number(raw.tok_s ?? raw.decode_tok_s);
+      }
+      if (raw.verify_ms != null || raw.latency_ms != null || raw.elapsed_ms != null) {
+        target.verify_ms = Number(raw.verify_ms ?? raw.latency_ms ?? raw.elapsed_ms);
+      }
+      if (raw.summary || raw.reason) target.summary = raw.summary || raw.reason;
+      if (raw.counterexample || raw.error) target.counterexample = raw.counterexample || raw.error;
+      if (raw.diff || raw.unified_diff || raw.diff_preview) {
+        target.diff = raw.diff || raw.unified_diff || raw.diff_preview;
+      }
+      if (raw.content != null && raw.content !== '') target.content = raw.content;
+      if (raw.reasoning != null && raw.reasoning !== '') target.reasoning = raw.reasoning;
+
+      const st = String(raw.status || '').toLowerCase();
+      if (st === 'winner') target.status = 'winner';
+      else if (st === 'passed' || st === 'pass' || st === 'ok' || st === 'done') {
+        if (target.status !== 'winner') target.status = 'pass';
+      } else if (st === 'folded' || st === 'fail' || st === 'failed' || st === 'error') {
+        target.status = 'folded';
+        if (!target.counterexample) target.counterexample = raw.reason || raw.summary || 'branch failed';
+      } else if (st === 'running' || st === 'testing' || st === 'decoding') {
+        target.status = 'testing';
+      }
+      if (raw.verified === true || raw.verified_pass === true) {
+        if (target.status !== 'winner') target.status = 'pass';
+      } else if (raw.verified === false && target.status === 'testing') {
+        target.status = 'folded';
+      }
+    }
+
     function handleEvent(ev) {
       const kind = ev.event || ev.type || '';
       if (ev.kv_hit_pct != null) kvHitPct = Number(ev.kv_hit_pct);
@@ -307,11 +356,13 @@
 
       if (kind === 'lane_start' || kind === 'branch_start') {
         if (lane) {
-          if (ev.branch) lane.branch = ev.branch;
-          if (ev.strategy || ev.note) lane.strategy = ev.strategy || ev.note;
-          if (ev.temperature != null) lane.temperature = ev.temperature;
+          applyLaneRecord(lane, ev);
           lane.status = 'testing';
-          lane.summary = 'Decoding on Basalt slot…';
+          lane.summary = ev.summary || 'Decoding on Basalt slot…';
+        }
+      } else if (kind === 'lane_update') {
+        if (lane) {
+          applyLaneRecord(lane, ev);
         }
       } else if (kind === 'lane_hop' || kind === 'lane_progress' || kind === 'lane_delta') {
         if (lane) {
@@ -325,57 +376,46 @@
       } else if (kind === 'lane_verify' || kind === 'lane_testing') {
         if (lane) {
           lane.status = ev.passed === true ? 'pass' : (ev.passed === false ? 'folded' : 'testing');
-          if (ev.verify_ms != null || ev.latency_ms != null) {
-            lane.verify_ms = Number(ev.verify_ms ?? ev.latency_ms);
-          }
-          if (ev.summary) lane.summary = ev.summary;
-          if (ev.counterexample || ev.error) lane.counterexample = ev.counterexample || ev.error;
-          if (ev.diff || ev.unified_diff) lane.diff = ev.diff || ev.unified_diff;
+          applyLaneRecord(lane, ev);
         }
       } else if (kind === 'lane_folded' || kind === 'lane_fail') {
         if (lane) {
           lane.status = 'folded';
           lane.counterexample = ev.counterexample || ev.reason || ev.error || ev.summary || 'test failed';
-          if (ev.tok_s != null) lane.tok_s = Number(ev.tok_s);
-          if (ev.tir_hops != null) lane.tir_hops = Number(ev.tir_hops);
-          if (ev.diff || ev.unified_diff) lane.diff = ev.diff || ev.unified_diff;
+          applyLaneRecord(lane, ev);
         }
       } else if (kind === 'lane_pass' || kind === 'lane_winner') {
         if (lane) {
+          applyLaneRecord(lane, ev);
           lane.status = kind === 'lane_winner' ? 'winner' : 'pass';
           if (kind === 'lane_winner') winnerId = lane.id;
-          if (ev.verify_ms != null || ev.latency_ms != null) lane.verify_ms = Number(ev.verify_ms ?? ev.latency_ms);
-          if (ev.tok_s != null || ev.decode_tok_s != null) lane.tok_s = Number(ev.tok_s ?? ev.decode_tok_s);
-          if (ev.tir_hops != null) lane.tir_hops = Number(ev.tir_hops);
-          if (ev.diff || ev.unified_diff) lane.diff = ev.diff || ev.unified_diff;
-          if (ev.content || ev.text) lane.content = ev.content || ev.text;
-          if (ev.summary) lane.summary = ev.summary;
         }
-      } else if (kind === 'done') {
+      } else if (kind === 'done' || kind === 'speculate_done') {
         if (ev.session_id) host.setSessionId(ev.session_id);
-        if (ev.winner && !winnerId) {
+        if (Array.isArray(ev.lanes)) {
+          ev.lanes.forEach((raw, idx) => {
+            const target = findLane(raw) || lanes[idx];
+            applyLaneRecord(target, raw);
+          });
+        }
+        if (ev.winner_lane != null && lanes[Number(ev.winner_lane)]) {
+          const w = lanes[Number(ev.winner_lane)];
+          if (ev.winner && typeof ev.winner === 'object') applyLaneRecord(w, ev.winner);
+          w.status = 'winner';
+          winnerId = w.id;
+        } else if (ev.winner && typeof ev.winner === 'object') {
+          const w = findLane(ev.winner) || lanes[0];
+          if (w) {
+            applyLaneRecord(w, ev.winner);
+            w.status = 'winner';
+            winnerId = w.id;
+          }
+        } else if (ev.winner && !winnerId) {
           const w = lanes.find((l) => l.id === String(ev.winner).toUpperCase() || l.branch === ev.winner);
           if (w) {
             w.status = 'winner';
             winnerId = w.id;
           }
-        }
-        if (Array.isArray(ev.lanes)) {
-          ev.lanes.forEach((raw, idx) => {
-            const target = findLane(raw) || lanes[idx];
-            if (!target) return;
-            if (raw.branch) target.branch = raw.branch;
-            if (raw.strategy || raw.note) target.strategy = raw.strategy || raw.note;
-            if (raw.status) target.status = raw.status;
-            if (raw.verified === true && target.status !== 'winner') target.status = 'pass';
-            if (raw.verified === false && target.status === 'testing') target.status = 'folded';
-            if (raw.tok_s != null) target.tok_s = Number(raw.tok_s);
-            if (raw.tir_hops != null) target.tir_hops = Number(raw.tir_hops);
-            if (raw.verify_ms != null) target.verify_ms = Number(raw.verify_ms);
-            if (raw.counterexample) target.counterexample = raw.counterexample;
-            if (raw.diff || raw.unified_diff) target.diff = raw.diff || raw.unified_diff;
-            if (raw.content) target.content = raw.content;
-          });
         }
       } else if (kind === 'error') {
         lastError = ev.message || 'Speculative run returned an error.';
@@ -431,23 +471,34 @@
           const reader = res.body.getReader();
           const dec = new TextDecoder();
           let buf = '';
+          const parseFrame = (frame) => {
+            const lines = frame.split('\n');
+            const evLine = lines.find((l) => l.startsWith('event:'));
+            const dataLines = lines.filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim());
+            if (!dataLines.length) return;
+            let ev;
+            try { ev = JSON.parse(dataLines.join('\n')); } catch { return; }
+            if (evLine && !ev.event && !ev.type) {
+              ev.event = evLine.slice(6).trim();
+            }
+            handleEvent(ev);
+          };
           while (true) {
             const { done, value } = await reader.read();
-            if (done) break;
+            if (done) {
+              buf += dec.decode();
+              break;
+            }
             buf += dec.decode(value, { stream: true });
             let start = 0;
             let idx;
             while ((idx = buf.indexOf('\n\n', start)) !== -1) {
-              const frame = buf.slice(start, idx);
+              parseFrame(buf.slice(start, idx));
               start = idx + 2;
-              const line = frame.split('\n').find((l) => l.startsWith('data:'));
-              if (!line) continue;
-              let ev;
-              try { ev = JSON.parse(line.slice(5).trim()); } catch { continue; }
-              handleEvent(ev);
             }
             if (start > 0) buf = buf.slice(start);
           }
+          if (buf.trim()) parseFrame(buf);
         }
 
         // Stream winner summary into the main conversation cleanly
