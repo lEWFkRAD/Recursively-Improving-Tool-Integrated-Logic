@@ -6562,6 +6562,23 @@ async fn api_goal(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     Json(json!({ "goal": rt.load_goal() }))
 }
 
+/// POST /api/goal {action: "done" | "clear"} — close or remove the
+/// standing goal without going through a chat session (the mobile app
+/// has no session-independent way to reach the /goal chat command).
+async fn api_goal_action(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    match body.get("action").and_then(|v| v.as_str()) {
+        Some("done") => Json(json!({ "goal": rt.close_goal() })),
+        Some("clear") => {
+            rt.clear_goal();
+            Json(json!({ "goal": null }))
+        }
+        _ => Json(json!({ "error": "expected action: done | clear" })),
+    }
+}
+
 async fn api_session_plan(
     State(rt): State<Arc<ModestyRuntime>>,
     Path(id): Path<String>,
@@ -7188,7 +7205,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/auth/check", get(api_auth_check))
         .route("/api/file", get(api_file))
         .route("/api/raw/*rest", get(api_raw))
-        .route("/api/goal", get(api_goal))
+        .route("/api/goal", get(api_goal).post(api_goal_action))
         .route("/api/sessions/:id/plan", get(api_session_plan))
         .route("/api/sessions/:id/plan/step", post(api_session_plan_step))
         .route("/api/voice/stt", post(api_voice_stt))

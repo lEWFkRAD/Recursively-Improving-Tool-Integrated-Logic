@@ -7552,6 +7552,21 @@ impl ModestyRuntime {
         Ok(())
     }
 
+    /// Mark the standing goal done (same effect as the `/goal done`
+    /// chat command). Returns the updated goal, or None if none was set.
+    pub fn close_goal(&self) -> Option<GoalState> {
+        let mut g = self.load_goal()?;
+        g.status = "done".to_string();
+        g.updated_at = Utc::now().to_rfc3339();
+        let _ = self.save_goal(&g);
+        Some(g)
+    }
+
+    /// Remove the standing goal entirely (same effect as `/goal clear`).
+    pub fn clear_goal(&self) {
+        let _ = std::fs::remove_file(self.goal_path());
+    }
+
     pub fn plan_path(&self, session_id: &str) -> PathBuf {
         let safe: String = session_id
             .chars()
