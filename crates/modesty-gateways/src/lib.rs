@@ -357,6 +357,10 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   .html-source.hidden, .html-preview.hidden { display:none; }
   .html-wait { padding:14px; color:var(--dim); font-size:.8rem; }
   .html-attach-preview { margin:8px 0 4px; border:1px solid var(--border); border-radius:12px; overflow:hidden; }
+  .attach-preview { margin:8px 0 4px; border:1px solid var(--border); border-radius:12px; overflow:hidden; }
+  .attach-img { width:100%; display:block; }
+  .attach-video { width:100%; display:block; max-height:480px; background:#000; }
+  .attach-audio { width:calc(100% - 16px); display:block; margin:8px; }
   .body blockquote {
     margin:8px 0; padding:6px 12px; border-left:2.5px solid var(--accent);
     background:var(--panel); border-radius:0 8px 8px 0; color:var(--muted);
@@ -1393,15 +1397,41 @@ function addFileAttach(parent, ev) {
   a.textContent = '📎 ' + label + size;
   a.title = ev.path || '';
   parent.querySelector('.meta').appendChild(a);
-  if (/\.html?$/i.test(ev.name || '')) {
+  const fname = (ev.name || '').toLowerCase();
+  const mediaWrap = (node) => {
     const wrap = document.createElement('div');
-    wrap.className = 'html-attach-preview';
+    wrap.className = 'attach-preview';
+    wrap.appendChild(node);
+    parent.appendChild(wrap);
+  };
+  if (/\.html?$/i.test(fname)) {
     const fr = document.createElement('iframe');
     fr.className = 'html-frame';
     fr.setAttribute('sandbox', 'allow-scripts');
     fr.src = a.href;
-    wrap.appendChild(fr);
-    parent.appendChild(wrap);
+    mediaWrap(fr);
+  } else if (/\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(fname)) {
+    const img = document.createElement('img');
+    img.className = 'attach-img';
+    img.src = a.href;
+    img.alt = ev.name || 'image';
+    img.onclick = () => openImgModal(a.href);
+    mediaWrap(img);
+  } else if (/\.(mp4|webm|mov|m4v)$/i.test(fname)) {
+    const v = document.createElement('video');
+    v.className = 'attach-video';
+    v.controls = true;
+    v.playsInline = true;
+    v.preload = 'metadata';
+    v.src = a.href;
+    mediaWrap(v);
+  } else if (/\.(mp3|wav|m4a|ogg|flac)$/i.test(fname)) {
+    const au = document.createElement('audio');
+    au.className = 'attach-audio';
+    au.controls = true;
+    au.preload = 'metadata';
+    au.src = a.href;
+    mediaWrap(au);
   }
 }
 function addBadge(parent, kind, text) {
@@ -4635,6 +4665,7 @@ async fn api_static_module(Path(file): Path<String>) -> impl IntoResponse {
 
 async fn api_file(
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+    req_headers: axum::http::HeaderMap,
 ) -> impl axum::response::IntoResponse {
     let Some(path) = q.get("path") else {
         return (StatusCode::BAD_REQUEST, "missing path").into_response();
@@ -4667,12 +4698,56 @@ async fn api_file(
         Some("csv") => "text/csv; charset=utf-8",
         Some("xml") => "application/xml",
         Some("zip") => "application/zip",
+        Some("mp4") | Some("m4v") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mov") => "video/quicktime",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("m4a") => "audio/mp4",
+        Some("ogg") => "audio/ogg",
+        Some("flac") => "audio/flac",
+        Some("bmp") => "image/bmp",
+        Some("avif") => "image/avif",
         _ => "application/octet-stream",
     }.to_string();
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_str(&mime).unwrap_or(axum::http::HeaderValue::from_static("application/octet-stream")));
     headers.insert(axum::http::header::CONTENT_DISPOSITION, axum::http::HeaderValue::from_str(&format!("inline; filename=\"{}\"", resolved.file_name().unwrap_or_default().to_string_lossy())).unwrap_or(axum::http::HeaderValue::from_static("inline")));
-    (StatusCode::OK, headers, bytes).into_response()
+    let total = bytes.len();
+    let mut status = StatusCode::OK;
+    let mut start = 0usize;
+    let mut end = total;
+    if total > 0 {
+        if let Some(range) = req_headers.get(axum::http::header::RANGE).and_then(|v| v.to_str().ok()) {
+            if let Some(spec) = range.trim().strip_prefix("bytes=") {
+                let spec = spec.split(',').next().unwrap_or("");
+                let mut parts = spec.splitn(2, '-');
+                let a = parts.next().unwrap_or("");
+                let b = parts.next().unwrap_or("");
+                if a.is_empty() {
+                    if let Ok(n) = b.parse::<usize>() {
+                        if n > 0 {
+                            start = total.saturating_sub(n);
+                            status = StatusCode::PARTIAL_CONTENT;
+                        }
+                    }
+                } else if let Ok(s) = a.parse::<usize>() {
+                    let e = if b.is_empty() { total } else { b.parse::<usize>().map(|x| (x + 1).min(total)).unwrap_or(total) };
+                    if s < e && s < total {
+                        start = s;
+                        end = e;
+                        status = StatusCode::PARTIAL_CONTENT;
+                    }
+                }
+            }
+        }
+    }
+    headers.insert(axum::http::header::ACCEPT_RANGES, axum::http::HeaderValue::from_static("bytes"));
+    if status == StatusCode::PARTIAL_CONTENT {
+        headers.insert(axum::http::header::CONTENT_RANGE, axum::http::HeaderValue::from_str(&format!("bytes {}-{}/{}", start, end - 1, total)).unwrap_or(axum::http::HeaderValue::from_static("bytes */*")));
+    }
+    headers.insert(axum::http::header::CONTENT_LENGTH, axum::http::HeaderValue::from_str(&format!("{}", end - start)).unwrap_or(axum::http::HeaderValue::from_static("0")));
+    (status, headers, bytes[start..end].to_vec()).into_response()
 }
 
 /// Build the Modesty gateway router.
