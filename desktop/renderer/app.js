@@ -1684,6 +1684,18 @@ async function consumeSseStream(res, onToolExecuted) {
             chip.textContent = `⤓ KV fold -${ev.tokens_saved || 0} tok`;
             bar.appendChild(chip);
           }
+        } else if (kind === 'file_attached') {
+          if (liveTirEnabled) {
+            const bar = ensureTirBar(row);
+            const chip = document.createElement('a');
+            chip.className = 'tir-chip ok';
+            chip.href = '/api/file?path=' + encodeURIComponent(ev.path || '');
+            chip.target = '_blank';
+            chip.rel = 'noopener';
+            chip.textContent = '📎 ' + (ev.label || ev.name || 'file');
+            chip.title = ev.path || '';
+            bar.appendChild(chip);
+          }
         } else if (kind === 'tool_executed' && ev.outcome) {
           if (onToolExecuted) {
             onToolExecuted(ev.tool, ev.outcome);

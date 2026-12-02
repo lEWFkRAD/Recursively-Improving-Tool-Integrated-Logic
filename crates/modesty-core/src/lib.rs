@@ -1016,6 +1016,7 @@ pub enum StreamEvent {
     ToolCallProgress { tool: String, bytes: usize },
     ToolCallPending { approval: PendingApproval },
     ToolExecuted { tool: String, outcome: EffectOutcome },
+    FileAttached { path: String, label: Option<String>, name: String, size: u64 },
     Done { trace: TurnTrace },
     Error { message: String },
 }
@@ -3341,6 +3342,21 @@ impl ModestyRuntime {
                 json!({
                     "type": "function",
                     "function": {
+                        "name": "file_attach",
+                        "description": "Attach a local file to the current turn so it can be shown/downloaded in the chat. Validates the file exists and reports its name and size. Use this to deliver a report, page, or artifact as a file attachment instead of pasting raw content.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string", "description": "Absolute or workspace-relative path to the file to attach"},
+                                "label": {"type": "string", "description": "Optional short label shown alongside the attachment"}
+                            },
+                            "required": ["path"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
                         "name": "memory_update",
                         "description": "Update Modesty's durable local memory files (~/.modesty/MEMORY.md, USER.md, or SOUL.md). Use append for adding a new fact or replace to rewrite cleanly. Never write raw secrets or API keys.",
                         "parameters": {
@@ -3494,6 +3510,17 @@ impl ModestyRuntime {
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string()),
                 timeout_secs: args.get("timeout_secs").and_then(|v| v.as_u64()),
+            },
+            "file_attach" => EffectRequest::FileAttach {
+                path: args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                label: args
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
             },
             "self_rebuild" => EffectRequest::SelfRebuild {
                 commit_message: args
@@ -3865,6 +3892,19 @@ impl ModestyRuntime {
                             tool: tc.name.clone(),
                             outcome: outcome.clone(),
                         });
+                        if tc.name == "file_attach" && outcome.ok {
+                            if let Some((path, label)) = extract_file_attach_path(&tc) {
+                                let p = std::path::Path::new(&path);
+                                let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
+                                let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                                let _ = tx.send(StreamEvent::FileAttached {
+                                    path: path.clone(),
+                                    label,
+                                    name,
+                                    size,
+                                });
+                            }
+                        }
                         let tool_msg = ChatMessage {
                             role: "tool".to_string(),
                             content: outcome.output,
@@ -4284,10 +4324,17 @@ impl ModestyRuntime {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+fn extract_file_attach_path(tc: &ToolCall) -> Option<(String, Option<String>)> {
+    let args: serde_json::Value = serde_json::from_str(&tc.arguments).ok()?;
+    let path = args.get("path").and_then(|v| v.as_str())?.to_string();
+    if path.is_empty() { return None; }
+    let label = args.get("label").and_then(|v| v.as_str()).map(|s| s.to_string());
+    Some((path, label))
+}
 
+// -------------------------------------------------------------------------------
+// Tests
+// -------------------------------------------------------------------------------
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4477,7 +4524,7 @@ mod tests {
     #[test]
     fn builtin_tools_minimal() {
         let tools = ModestyRuntime::builtin_tool_specs();
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 12);
         assert!(tools.iter().any(|t| t["function"]["name"] == "terminal"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "read_file"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "search_files"));
@@ -4486,6 +4533,7 @@ mod tests {
         assert!(tools.iter().any(|t| t["function"]["name"] == "memory_update"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_recall"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_retain"));
+        assert!(tools.iter().any(|t| t["function"]["name"] == "file_attach"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_reflect"));
     }
 

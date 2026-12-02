@@ -969,6 +969,12 @@ impl AppState {
         self.messages.last_mut().unwrap()
     }
 
+    fn fmt_size(&self, n: u64) -> String {
+        if n < 1024 { format!("{n} B") }
+        else if n < 1024*1024 { format!("{:.1} KB", n as f64/1024.0) }
+        else { format!("{:.1} MB", n as f64/(1024.0*1024.0)) }
+    }
+
     fn apply_event(&mut self, ev: &StreamEvent) {
         match ev {
             StreamEvent::ContentDelta { text } => {
@@ -1085,6 +1091,13 @@ impl AppState {
                     }
                     last.footer = Some(parts.join(" · "));
                 }
+            }
+            StreamEvent::FileAttached { name, size, label, .. } => {
+                let l = label.as_deref().unwrap_or(name);
+                let line = format!("📎 {} ({})", l, self.fmt_size(*size));
+                let m = self.ensure_assistant();
+                m.tir.push(line.clone());
+                self.live_status = Some(line);
             }
             StreamEvent::Error { message } => {
                 self.live_status = None;

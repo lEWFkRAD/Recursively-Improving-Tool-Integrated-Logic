@@ -547,6 +547,10 @@ async fn cmd_ask(
             StreamEvent::ToolExecuted { tool, outcome } => {
                 eprintln!("\n[EFFECT {tool} -> {}] {}", outcome.status, outcome.output);
             }
+            StreamEvent::FileAttached { name, size, label, .. } => {
+                let l = label.as_deref().unwrap_or(name.as_str());
+                eprintln!("\n[ATTACHED] {} ({})", l, size);
+            }
             StreamEvent::Done { trace } => {
                 eprintln!(
                     "\n--- session={} tir_hops={} rollbacks={} decode={:.1} tok/s ---",

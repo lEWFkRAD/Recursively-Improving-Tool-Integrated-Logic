@@ -385,6 +385,13 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
   .badge { border-radius:999px; padding:2px 9px; font-size:.69rem; font-family:var(--mono); }
   .badge.rollback { background:rgba(46,32,16,.8); color:var(--amber); border:1px solid rgba(255,198,92,.35); }
   .badge.fold { background:rgba(16,38,32,.8); color:var(--green); border:1px solid rgba(66,245,185,.32); }
+  .file-chip {
+    background:color-mix(in srgb, var(--accent) 14%, transparent);
+    border:1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+    color:var(--accent); border-radius:999px; padding:2px 10px; font-size:.7rem; font-family:var(--mono);
+    text-decoration:none; cursor:pointer; transition:all .14s ease;
+  }
+  .file-chip:hover { background:color-mix(in srgb, var(--accent) 24%, transparent); }
 
   .feedback { margin-top:8px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
   .feedback button {
@@ -1318,6 +1325,18 @@ function addTirPill(parent, ev) {
   p.textContent = '⚡ ' + (ev.tool || 'tool') + ms; p.title = ev.summary || '';
   parent.querySelector('.meta').appendChild(p);
 }
+function addFileAttach(parent, ev) {
+  const a = document.createElement('a');
+  a.className = 'file-chip';
+  a.href = API_PREFIX + '/api/file?path=' + encodeURIComponent(ev.path || '');
+  a.target = '_blank';
+  a.rel = 'noopener';
+  const label = ev.label || ev.name || 'file';
+  const size = ev.size != null ? ' · ' + fmtSize(ev.size) : '';
+  a.textContent = '📎 ' + label + size;
+  a.title = ev.path || '';
+  parent.querySelector('.meta').appendChild(a);
+}
 function addBadge(parent, kind, text) {
   const b = document.createElement('span');
   b.className = 'badge ' + (kind === 'rollback' ? 'rollback' : 'fold'); b.textContent = text;
@@ -1547,6 +1566,8 @@ async function send() {
       addBadge(assistantDiv, 'fold', '⤓ fold -' + (ev.tokens_saved || 0) + 't');
     } else if (kind === 'tool_call_pending' && ev.approval) {
       addApproval(ev.approval); pollStatus();
+    } else if (kind === 'file_attached') {
+      addFileAttach(assistantDiv, ev);
     } else if (kind === 'tool_executed' && ev.outcome) {
       addBadge(assistantDiv, 'fold', (ev.outcome.ok ? '✓ ' : '✗ ') + ev.tool);
     } else if (kind === 'error') {
@@ -4544,6 +4565,48 @@ async fn api_static_module(Path(file): Path<String>) -> impl IntoResponse {
     }
 }
 
+async fn api_file(
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl axum::response::IntoResponse {
+    let Some(path) = q.get("path") else {
+        return (StatusCode::BAD_REQUEST, "missing path").into_response();
+    };
+    // Resolve and restrict to existing files (no traversal escape beyond home)
+    let resolved = match std::path::Path::new(path).canonicalize() {
+        Ok(p) => p,
+        Err(_) => return (StatusCode::NOT_FOUND, "file not found").into_response(),
+    };
+    if !resolved.is_file() {
+        return (StatusCode::NOT_FOUND, "not a file").into_response();
+    }
+    let bytes = match std::fs::read(&resolved) {
+        Ok(b) => b,
+        Err(_) => return (StatusCode::NOT_FOUND, "unreadable").into_response(),
+    };
+    let ext = resolved.extension().map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+    let mime = match ext.to_str() {
+        Some("html") | Some("htm") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js") | Some("mjs") => "application/javascript; charset=utf-8",
+        Some("json") => "application/json",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
+        Some("webp") => "image/webp",
+        Some("pdf") => "application/pdf",
+        Some("txt") | Some("md") | Some("markdown") | Some("log") => "text/plain; charset=utf-8",
+        Some("csv") => "text/csv; charset=utf-8",
+        Some("xml") => "application/xml",
+        Some("zip") => "application/zip",
+        _ => "application/octet-stream",
+    }.to_string();
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_str(&mime).unwrap_or(axum::http::HeaderValue::from_static("application/octet-stream")));
+    headers.insert(axum::http::header::CONTENT_DISPOSITION, axum::http::HeaderValue::from_str(&format!("inline; filename=\"{}\"", resolved.file_name().unwrap_or_default().to_string_lossy())).unwrap_or(axum::http::HeaderValue::from_static("inline")));
+    (StatusCode::OK, headers, bytes).into_response()
+}
+
 /// Build the Modesty gateway router.
 pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
     Router::new()
@@ -4555,6 +4618,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/sw.js", get(api_sw_js))
         .route("/modules/:file", get(api_static_module))
         .route("/api/health", get(api_health))
+        .route("/api/file", get(api_file))
         .route("/api/voice/stt", post(api_voice_stt))
         .route("/api/voice/tts", post(api_voice_tts))
         .route("/api/personas", get(api_personas))

@@ -73,6 +73,10 @@ pub enum EffectRequest {
         restart: bool,
         ui_only: bool,
     },
+    FileAttach {
+        path: String,
+        label: Option<String>,
+    },
 }
 
 impl EffectRequest {
@@ -85,6 +89,7 @@ impl EffectRequest {
             EffectRequest::PluginTool { .. } => "plugin_tool",
             EffectRequest::SendMessage { .. } => "send_message",
             EffectRequest::SelfRebuild { .. } => "self_rebuild",
+            EffectRequest::FileAttach { .. } => "file_attach",
         }
     }
 
@@ -97,6 +102,7 @@ impl EffectRequest {
             EffectRequest::PluginTool { .. } => RiskTier::Medium,
             EffectRequest::SendMessage { .. } => RiskTier::High,
             EffectRequest::SelfRebuild { .. } => RiskTier::High,
+            EffectRequest::FileAttach { .. } => RiskTier::Low,
         }
     }
 
@@ -120,6 +126,12 @@ impl EffectRequest {
                 "Self-rebuild Modesty (ui_only={}, restart={}): {}",
                 ui_only, restart, commit_message
             ),
+            EffectRequest::FileAttach { path, label } => {
+                match label {
+                    Some(l) => format!("Attach file {} ({})", path, l),
+                    None => format!("Attach file {}", path),
+                }
+            }
         }
     }
 }
@@ -213,6 +225,7 @@ impl EffectPolicy {
             EffectRequest::PluginTool { .. } => self.plugin_tool,
             EffectRequest::SendMessage { .. } => self.send_message,
             EffectRequest::SelfRebuild { .. } => EffectDecision::Confirm,
+            EffectRequest::FileAttach { .. } => EffectDecision::Auto,
         }
     }
 }
@@ -1221,6 +1234,20 @@ impl EffectEngine {
                     return Err(anyhow!("self_rebuild failed:\n{}", combined));
                 }
                 Ok(combined)
+            }
+            EffectRequest::FileAttach { path, label } => {
+                let p = Path::new(path);
+                if !p.exists() {
+                    return Err(anyhow!("file not found: {}", path));
+                }
+                if !p.is_file() {
+                    return Err(anyhow!("not a file: {}", path));
+                }
+                let meta = fs::metadata(p)?;
+                let size = meta.len();
+                let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
+                let label_part = label.as_deref().unwrap_or("");
+                Ok(format!("attached {} ({} bytes{})", name, size, if label_part.is_empty() { String::new() } else { format!(", {}", label_part) }))
             }
         }
     }

@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Wine — History &amp; Process</title>
+<style>
+  :root {
+    --bg: #120a0c; --card: #1c1216; --card-2: #241720;
+    --border: rgba(255,255,255,0.08);
+    --text: #f6ecec; --soft: #d8bfc4; --muted: #a08488;
+    --wine: #7b2d43; --wine-2: #a84a63; --gold: #d4a24e; --amber: #e0af68;
+    --mono: "JetBrains Mono","Fira Code",ui-monospace,SFMono-Regular,Menlo,monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 44px 20px 70px; color: var(--text);
+    font-family: Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    line-height: 1.6;
+    background:
+      radial-gradient(circle at 12% -6%, rgba(123,45,67,0.55), transparent 48%),
+      radial-gradient(circle at 88% 6%, rgba(212,162,78,0.18), transparent 42%),
+      var(--bg);
+  }
+  .wrap { max-width: 1040px; margin: 0 auto; }
+  .eyebrow {
+    display:inline-flex; align-items:center; gap:8px; font-family:var(--mono);
+    font-size:0.74rem; color:var(--gold); background:rgba(212,162,78,0.10);
+    border:1px solid rgba(212,162,78,0.3); padding:4px 12px; border-radius:999px;
+    margin-bottom:16px;
+  }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--gold); box-shadow:0 0 8px var(--gold); animation:pulse 1.6s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.35} }
+  h1 { margin:0 0 12px; font-size:clamp(2.2rem,5vw,3.4rem); letter-spacing:-0.03em; font-weight:800; }
+  h1 .grad { background:linear-gradient(92deg,var(--wine-2),var(--gold)); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .subtitle { color:var(--soft); font-size:1.05rem; max-width:780px; margin:0 0 28px; }
+  .hero { display:grid; grid-template-columns: 1.2fr 1fr; gap:18px; margin-bottom:28px; }
+  @media (max-width:760px){ .hero{ grid-template-columns:1fr; } }
+  .hero-card { background:linear-gradient(160deg,var(--card),var(--card-2)); border:1px solid var(--border); border-radius:18px; padding:22px; }
+  .hero-card svg { width:100%; height:auto; display:block; }
+  .kpi-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:26px; }
+  .kpi { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px 18px; }
+  .kpi .label { font-size:0.7rem; color:var(--muted); text-transform:uppercase; letter-spacing:0.07em; }
+  .kpi .val { font-size:1.5rem; font-weight:750; margin:6px 0 2px; letter-spacing:-0.02em; color:var(--text); }
+  .kpi .sub { font-size:0.72rem; color:var(--soft); font-family:var(--mono); }
+  h2 { font-size:1.25rem; margin:38px 0 16px; letter-spacing:-0.01em; display:flex; align-items:center; gap:10px; }
+  h2::after { content:""; flex:1; height:1px; background:var(--border); }
+  .timeline { position:relative; padding-left:26px; }
+  .timeline::before { content:""; position:absolute; left:7px; top:4px; bottom:4px; width:2px; background:linear-gradient(var(--wine),var(--gold)); border-radius:2px; }
+  .tl-item { position:relative; margin-bottom:18px; }
+  .tl-item::before { content:""; position:absolute; left:-23px; top:5px; width:12px; height:12px; border-radius:50%; background:var(--gold); border:2px solid var(--bg); box-shadow:0 0 0 1px var(--wine); }
+  .tl-year { font-family:var(--mono); color:var(--gold); font-size:0.78rem; font-weight:700; letter-spacing:0.04em; }
+  .tl-title { font-weight:650; font-size:1rem; margin:2px 0 4px; }
+  .tl-desc { color:var(--soft); font-size:0.9rem; }
+  .process { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:12px; }
+  .step { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px; position:relative; }
+  .step .num { font-family:var(--mono); color:var(--gold); font-size:0.72rem; font-weight:700; }
+  .step .name { font-weight:700; font-size:0.98rem; margin:6px 0 6px; }
+  .step .desc { color:var(--soft); font-size:0.82rem; line-height:1.5; }
+  .vineyard-note { background:linear-gradient(135deg,rgba(123,45,67,0.35),rgba(212,162,78,0.12)); border:1px solid rgba(212,162,78,0.25); border-radius:16px; padding:20px 22px; margin-top:18px; }
+  .footer { margin-top:34px; text-align:center; color:var(--muted); font-family:var(--mono); font-size:0.74rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <span class="eyebrow"><span class="dot"></span> SOMMELIER NOTES · EST. 8000 BCE</span>
+  <h1>Wine — <span class="grad">History &amp; Process</span></h1>
+  <p class="subtitle">From a stray drop of juice on a clay floor to a label on a shelf. A short, pretty tour of how grapes become wine: the long history, and the living process inside the bottle.</p>
+
+  <div class="hero">
+    <div class="hero-card">
+      <svg viewBox="0 0 320 220" role="img" aria-label="Grapes and a wine glass">
+        <defs>
+          <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#a84a63" stop-opacity="0.9"/>
+            <stop offset="1" stop-color="#5e1f31" stop-opacity="0.95"/>
+          </linearGradient>
+          <linearGradient id="stem" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#d4a24e"/>
+            <stop offset="1" stop-color="#7b2d43"/>
+          </linearGradient>
+        </defs>
+        <!-- grape cluster -->
+        <g fill="#5e1f31" stroke="#3a1220" stroke-width="1">
+          <circle cx="70" cy="60" r="13"/>
+          <circle cx="92" cy="54" r="13"/>
+          <circle cx="112" cy="68" r="13"/>
+          <circle cx="58" cy="86" r="13"/>
+          <circle cx="82" cy="88" r="13"/>
+          <circle cx="104" cy="92" r="13"/>
+          <circle cx="76" cy="112" r="13"/>
+        </g>
+        <path d="M86 40 Q96 22 118 24" stroke="#3f6b3a" stroke-width="4" fill="none" stroke-linecap="round"/>
+        <path d="M116 26 Q134 22 130 40 Q118 40 116 26 Z" fill="#4d7a46"/>
+        <!-- glass -->
+        <path d="M185 40 L225 40 L222 100 Q220 128 205 128 Q190 128 188 100 Z" fill="url(#glass)" stroke="#d4a24e" stroke-width="2"/>
+        <rect x="203" y="128" width="4" height="40" fill="url(#stem)"/>
+        <path d="M180 172 Q205 160 232 172 L232 176 Q205 184 180 176 Z" fill="url(#stem)"/>
+        <!-- bubbles -->
+        <circle cx="197" cy="92" r="2.4" fill="#f6ecec" opacity="0.8"/>
+        <circle cx="211" cy="78" r="2" fill="#f6ecec" opacity="0.7"/>
+        <circle cx="204" cy="104" r="1.8" fill="#f6ecec" opacity="0.6"/>
+      </svg>
+    </div>
+    <div class="hero-card">
+      <div class="kpi" style="border:none;background:transparent;padding:0">
+        <div class="label">Oldest fermented drinks</div>
+        <div class="val">~8,000 BCE</div>
+        <div class="sub">Neolithic Caucasus / Anatolia</div>
+      </div>
+      <div class="kpi" style="border:none;background:transparent;padding:0;margin-top:14px">
+        <div class="label">Modern viticulture</div>
+        <div class="val">~6,000 BCE</div>
+        <div class="sub">Fertile Crescent &amp; Persia</div>
+      </div>
+      <div class="kpi" style="border:none;background:transparent;padding:0;margin-top:14px">
+        <div class="label">World trade era</div>
+        <div class="val">Roman–Silk Road</div>
+        <div class="sub">Wine spread across the map</div>
+      </div>
+    </div>
+  </div>
+
+  <h2>A quick history</h2>
+  <div class="timeline">
+    <div class="tl-item">
+      <div class="tl-year">~8000 BCE</div>
+      <div class="tl-title">Accidental fermentation</div>
+      <div class="tl-desc">Wild yeasts catch rain-swollen grapes. Juice turns fizzy. The first wine is a happy accident.</div>
+    </div>
+    <div class="tl-item">
+      <div class="tl-year">~6000 BCE</div>
+      <div class="tl-title">Intentional viticulture</div>
+      <div class="tl-desc">People in the Fertile Crescent and the Caucasus plant vines and start pressing grapes by hand.</div>
+    </div>
+    <div class="tl-item">
+      <div class="tl-year">~3000 BCE</div>
+      <div class="tl-title">Egypt &amp; the Nile</div>
+      <div class="tl-desc">Wine is stored in clay jars and shipped along river routes. It appears in rituals and burials.</div>
+    </div>
+    <div class="tl-item">
+      <div class="tl-year">Ancient Greece</div>
+      <div class="tl-title">Viniculture &amp; culture</div>
+      <div class="tl-desc">Greeks refine pressing, naming, and social ritual. Wine becomes a symbol of hospitality and reason.</div>
+    </div>
+    <div class="tl-item">
+      <div class="tl-year">Roman Empire</div>
+      <div class="tl-title">Empire-wide trade</div>
+      <div class="tl-desc">Roads and ports carry wine from the Mediterranean to every corner of the empire.</div>
+    </div>
+    <div class="tl-item">
+      <div class="tl-year">Middle Ages</div>
+      <div class="tl-title">Monastic stewardship</div>
+      <div class="tl-desc">Monasteries cultivate vineyards and standardize fermentation and aging.</div>
+    </div>
+    <div class="tl-item">
+      <div class="tl-year">Modern era</div>
+      <div class="tl-title">Science &amp; global trade</div>
+      <div class="tl-desc">Bottling, terroir science, and viticulture spread wine worldwide from new worlds and old.</div>
+    </div>
+  </div>
+
+  <h2>How it's made</h2>
+  <div class="process">
+    <div class="step">
+      <div class="num">01</div>
+      <div class="name">Harvest</div>
+      <div class="desc">Grapes picked at peak ripeness, by hand or machine, bringing sugar and acid balance into the cellar.</div>
+    </div>
+    <div class="step">
+      <div class="num">02</div>
+      <div class="name">Sort &amp; crush</div>
+      <div class="desc">Stems and bad fruit are removed; berries are gently crushed to release the juice.</div>
+    </div>
+    <div class="step">
+      <div class="num">03</div>
+      <div class="name">Fermentation</div>
+      <div class="desc">Yeasts convert sugar into alcohol and CO₂. Reds macerate on skins; whites press off quickly.</div>
+    </div>
+    <div class="step">
+      <div class="num">04</div>
+      <div class="name">Press</div>
+      <div class="desc">The must is separated from skins and seeds, leaving a cleaner, more defined juice.</div>
+    </div>
+    <div class="step">
+      <div class="num">05</div>
+      <div class="name">Age</div>
+      <div class="desc">Barrels, tanks, or bottles shape tannin, aroma, and structure over weeks to decades.</div>
+    </div>
+    <div class="step">
+      <div class="num">06</div>
+      <div class="name">Bottle &amp; label</div>
+      <div class="desc">Filtered or simply bottled, then sealed and labeled for the shelf.</div>
+    </div>
+  </div>
+
+  <div class="vineyard-note">
+    <h2 style="margin-top:0">The terroir idea</h2>
+    <p style="color:var(--soft);margin:0">Where grapes grow shapes everything: soil, slope, sun, rain, and even the neighboring oak all nudge the flavor. The same grape variety can taste like two very different wines in two different places.</p>
+  </div>
+
+  <div class="footer">WINE · HISTORY &amp; PROCESS · BUILT FOR JEFF</div>
+</div>
+</body>
+</html>
