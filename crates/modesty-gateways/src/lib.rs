@@ -1163,6 +1163,91 @@ $('#gp-close').onclick = () => toggleGpSheet(false);
 $('#gp-go').onclick = () => { toggleGpSheet(false); const input = $('#msg'); input.value = '/plan go'; send(); };
 refreshGoalPlan(false);
 
+/* Turn recovery: a dropped stream (page closed, app backgrounded, network
+   blip) does NOT kill the turn server-side. Poll the session's saved messages
+   until the finished answer lands, then repaint from the DB. */
+let recoveryState = null;
+function noteRecovery(assistantDiv, msg) {
+  let note = assistantDiv.querySelector('.recover-note');
+  if (!note) {
+    note = document.createElement('div');
+    note.className = 'recover-note';
+    note.style.cssText = 'font-size:.8rem;color:var(--amber);margin-top:8px';
+    assistantDiv.appendChild(note);
+  }
+  note.textContent = msg;
+}
+async function resolveSessionByText(text) {
+  try {
+    const r = await fetch(API_PREFIX + '/api/sessions');
+    const list = await r.json();
+    const sessions = Array.isArray(list) ? list : (list.sessions || []);
+    for (const s of sessions.slice(0, 3)) {
+      const mr = await fetch(API_PREFIX + '/api/sessions/' + s.id + '/messages');
+      const msgs = await mr.json();
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        if (msgs[i].role === 'user') {
+          if ((msgs[i].content || '').trim() === (text || '').trim()) return s.id;
+          break;
+        }
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+async function startRecovery(assistantDiv, body, sidHint, userText, partialText) {
+  if (partialText) { try { body.innerHTML = renderMd(partialText); } catch (e) {} }
+  noteRecovery(assistantDiv, 'Connection lost. The turn keeps running on the server — checking for its answer…');
+  recoveryState = { assistantDiv, sid: sidHint || null, userText: userText || '', tries: 0, timer: null };
+  if (!recoveryState.sid) recoveryState.sid = await resolveSessionByText(userText);
+  pollRecovery();
+}
+async function pollRecovery() {
+  const st = recoveryState;
+  if (!st) return;
+  st.timer = null;
+  st.tries++;
+  let finished = false;
+  if (st.sid) {
+    try {
+      const r = await fetch(API_PREFIX + '/api/sessions/' + st.sid + '/messages');
+      const msgs = await r.json();
+      let lastUser = -1;
+      msgs.forEach((m, i) => { if (m.role === 'user') lastUser = i; });
+      for (let i = msgs.length - 1; i > lastUser; i--) {
+        if (msgs[i].role === 'assistant' && (msgs[i].content || '').trim()) { finished = true; break; }
+      }
+    } catch (e) {}
+  } else if (st.tries % 4 === 0) {
+    st.sid = await resolveSessionByText(st.userText);
+  }
+  if (recoveryState !== st) return;
+  if (finished) {
+    const sid = st.sid;
+    recoveryState = null;
+    noteRecovery(st.assistantDiv, 'Answer recovered — reloading the conversation.');
+    if (currentSession === sid) { try { await selectSession(sid); } catch (e) {} }
+    try { refresh(); } catch (e) {}
+    refreshGoalPlan(false);
+    return;
+  }
+  if (st.tries >= 80) {
+    noteRecovery(st.assistantDiv, 'Still no finished answer after 4 minutes. The turn may have failed — reopen the session to see its true state.');
+    recoveryState = null;
+    return;
+  }
+  noteRecovery(st.assistantDiv, 'Connection lost. The turn keeps running on the server — checking for its answer… (' + (st.tries * 3) + 's)');
+  st.timer = setTimeout(pollRecovery, 3000);
+}
+function resumeRecovery() {
+  if (!recoveryState) return;
+  if (recoveryState.timer) { clearTimeout(recoveryState.timer); recoveryState.timer = null; }
+  pollRecovery();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) resumeRecovery(); });
+window.addEventListener('pageshow', resumeRecovery);
+
+
 
 async function loadSheetModels() {
   try {
@@ -1722,6 +1807,7 @@ async function send() {
   let rawText = '', rawReason = '', hopCount = 0, reasonAttached = false, finalTrace = null;
   let revealedPos = 0, revealVel = 60, lastTs = performance.now(), lastLen = 0, raf = null;
   let streamDone = false, onDoneReveal = null;
+  let sawDone = false, sawError = false;
 
   const updateWhisper = () => {
     if (!assistantDiv.classList.contains('thinking')) return;
@@ -1795,11 +1881,13 @@ async function send() {
     } else if (kind === 'tool_executed' && ev.outcome) {
       addBadge(assistantDiv, 'fold', (ev.outcome.ok ? '✓ ' : '✗ ') + ev.tool);
     } else if (kind === 'error') {
+      sawError = true;
       clearThinking(); foldReasoning();
       rawText += (rawText ? '\n\n' : '') + '> **Error:** ' + (ev.message || 'unknown');
       revealedPos = rawText.length; lastLen = rawText.length; paintFrame(false, false);
     } else if (kind === 'done') {
       clearThinking(); foldReasoning();
+      sawDone = true;
       finalTrace = ev.trace || null;
       if (ev.trace && ev.trace.session_id) currentSession = ev.trace.session_id;
       refreshGoalPlan(false);
@@ -1842,6 +1930,12 @@ async function send() {
       for (const p of parts) parseChunk(p);
     }
     if (buf.trim()) parseChunk(buf);
+    if (!sawDone && !sawError) {
+      // The stream ended without the turn's verdict: the connection dropped
+      // (page closed, app backgrounded). The turn keeps running server-side.
+      startRecovery(assistantDiv, body, currentSession, text, rawText);
+      return;
+    }
     streamDone = true;
     foldReasoning();
     if (rawText) {
@@ -1866,7 +1960,7 @@ async function send() {
       if (rawText) { revealedPos = rawText.length; paintFrame(false, false); }
       else body.innerHTML = '<em style="color:var(--dim)">■ Stopped</em>';
     } else {
-      body.textContent = '[Error] ' + (e && e.message ? e.message : 'request failed');
+      startRecovery(assistantDiv, body, currentSession, text, rawText);
     }
   } finally {
     if (raf) cancelAnimationFrame(raf);
@@ -4828,7 +4922,154 @@ async fn api_session_plan_step(
         plan.mode = "done".to_string();
     }
     let _ = rt.save_plan(&id, &plan);
+    let todos: Vec<modesty_core::TodoItem> = plan
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| modesty_core::TodoItem {
+            id: (i + 1).to_string(),
+            content: s.text.clone(),
+            status: s.status.clone(),
+        })
+        .collect();
+    let _ = rt.sessions.save_session_todos(&id, &todos).await;
     Json(json!({ "plan": plan }))
+}
+
+// ---------------------------------------------------------------------------
+// Harness Ergonomics REST Routes (Tasks, Checkpoints, AskUser, Todos)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize, Default)]
+struct AskResolveRequest {
+    #[serde(default)]
+    answer: String,
+    #[serde(default)]
+    selected: Vec<String>,
+}
+
+async fn api_tasks_list(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    let tasks = rt.list_bg_tasks().await;
+    Json(json!({ "tasks": tasks }))
+}
+
+async fn api_task_output(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let tail = q
+        .get("tail")
+        .or_else(|| q.get("tail_lines"))
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(120)
+        .clamp(1, 2000);
+    match rt.read_bg_task_output(&id, tail).await {
+        Ok(out) => (StatusCode::OK, Json(json!(out))).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_task_kill(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match rt.kill_bg_task(&id).await {
+        Ok(info) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "id": info.id, "status": info.status, "task": info })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_checkpoints_list(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(session): Path<String>,
+) -> impl IntoResponse {
+    let rt_c = rt.clone();
+    let sess_c = session.clone();
+    match tokio::task::spawn_blocking(move || rt_c.list_checkpoints(&sess_c)).await {
+        Ok(Ok(cps)) => (
+            StatusCode::OK,
+            Json(json!({ "session_id": session, "checkpoints": cps })),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_checkpoint_restore(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path((session, turn)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let rt_c = rt.clone();
+    match tokio::task::spawn_blocking(move || rt_c.restore_checkpoint(&session, &turn)).await {
+        Ok(Ok(res)) => (StatusCode::OK, Json(json!(res))).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_ask_resolve(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(body): Json<AskResolveRequest>,
+) -> impl IntoResponse {
+    let resolved = rt.resolve_ask_user(&id, body.answer, body.selected).await;
+    if resolved {
+        (StatusCode::OK, Json(json!({ "ok": true, "id": id }))).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "ask request not found or already resolved" })),
+        )
+            .into_response()
+    }
+}
+
+async fn api_todos_get(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(session): Path<String>,
+) -> impl IntoResponse {
+    match rt.get_session_todos(&session).await {
+        Ok(items) => (
+            StatusCode::OK,
+            Json(json!({ "session_id": session, "items": items })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn api_file(
@@ -4957,6 +5198,14 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/sessions/:id", patch(api_rename_session).delete(api_delete_session))
         .route("/api/sessions/:id/messages", get(api_messages))
         .route("/api/chat", post(api_chat))
+        .route("/api/chat-stream", post(api_chat))
+        .route("/api/tasks", get(api_tasks_list))
+        .route("/api/tasks/:id/output", get(api_task_output))
+        .route("/api/tasks/:id/kill", post(api_task_kill))
+        .route("/api/checkpoints/:session", get(api_checkpoints_list))
+        .route("/api/checkpoints/:session/:turn/restore", post(api_checkpoint_restore))
+        .route("/api/ask/:id", post(api_ask_resolve))
+        .route("/api/todos/:session", get(api_todos_get))
         .route("/api/speculate", post(api_speculate))
         .route("/api/approvals", get(api_approvals))
         .route("/api/approvals/:id/decide", post(api_decide))
@@ -6069,5 +6318,216 @@ mod tests {
             .collect();
         assert_eq!(saved.len(), 3);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn harness_ergonomics_http_routes_end_to_end() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("modesty-ergo-gw-{}", uuid::Uuid::new_v4()));
+        let data_dir = tmp_dir.join("data");
+        let repo_dir = tmp_dir.join("repo");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&repo_dir).unwrap();
+
+        // Init temp git repo for checkpoint routes
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "test@modesty.local"],
+            vec!["config", "user.name", "Modesty Test"],
+        ] {
+            let st = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo_dir)
+                .args(&args)
+                .status()
+                .unwrap();
+            assert!(st.success());
+        }
+        std::fs::write(repo_dir.join("notes.txt"), "initial\n").unwrap();
+        assert!(std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo_dir)
+            .args(["add", "-A"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo_dir)
+            .args(["commit", "-m", "init"])
+            .status()
+            .unwrap()
+            .success());
+
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        cfg.cwd = repo_dir.to_string_lossy().to_string();
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+
+        let sid = rt.create_session().await;
+        rt.sessions
+            .save_session_todos(
+                &sid,
+                &[
+                    modesty_core::TodoItem {
+                        id: "1".into(),
+                        content: "Build Wave 2".into(),
+                        status: "active".into(),
+                    },
+                    modesty_core::TodoItem {
+                        id: "2".into(),
+                        content: "Verify tests".into(),
+                        status: "pending".into(),
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+
+        // Spawn a background task + create a checkpoint
+        let bg = rt
+            .bg_tasks
+            .spawn_task(
+                "echo task_banner; sleep 30",
+                &repo_dir,
+                Some("demo server"),
+                rt.redactor.clone(),
+            )
+            .await
+            .unwrap();
+        rt.checkpoints
+            .create_checkpoint(&sid, "turn-cp-1", "before edit")
+            .unwrap();
+        std::fs::write(repo_dir.join("notes.txt"), "edited\n").unwrap();
+
+        let app = build_router(rt.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. GET /api/todos/:session
+        let todos: Value = client
+            .get(format!("{base}/api/todos/{sid}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(todos["session_id"], sid);
+        assert_eq!(todos["items"].as_array().unwrap().len(), 2);
+        assert_eq!(todos["items"][0]["content"], "Build Wave 2");
+
+        // 2. GET /api/tasks, GET /api/tasks/:id/output, POST /api/tasks/:id/kill
+        let tasks: Value = client
+            .get(format!("{base}/api/tasks"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(tasks["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(tasks["tasks"][0]["id"], bg.id);
+
+        for _ in 0..20 {
+            let out: Value = client
+                .get(format!("{base}/api/tasks/{}/output?tail=20", bg.id))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if out["output"].as_str().unwrap_or("").contains("task_banner") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let killed: Value = client
+            .post(format!("{base}/api/tasks/{}/kill", bg.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(killed["ok"], true);
+        assert_eq!(killed["status"], "killed");
+
+        // 3. GET /api/checkpoints/:session & POST /api/checkpoints/:session/:turn/restore
+        let cps: Value = client
+            .get(format!("{base}/api/checkpoints/{sid}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cps["checkpoints"].as_array().unwrap().len(), 1);
+        assert_eq!(cps["checkpoints"][0]["turn_id"], "turn-cp-1");
+
+        let restored: Value = client
+            .post(format!("{base}/api/checkpoints/{sid}/turn-cp-1/restore"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(restored["ok"], true);
+        assert_eq!(
+            std::fs::read_to_string(repo_dir.join("notes.txt")).unwrap(),
+            "initial\n"
+        );
+
+        // 4. POST /api/ask/:id (404 when missing, 200 when pending)
+        let missing = client
+            .post(format!("{base}/api/ask/does-not-exist"))
+            .json(&json!({"answer": "hi", "selected": []}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        let (ask_tx, mut ask_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+        let rt_wait = rt.clone();
+        let ask_task = tokio::spawn(async move {
+            rt_wait
+                .wait_ask_user(
+                    "Pick mode".into(),
+                    vec!["fast".into(), "safe".into()],
+                    false,
+                    std::time::Duration::from_secs(5),
+                    &ask_tx,
+                )
+                .await
+        });
+        let ask_id = match ask_rx.recv().await.unwrap() {
+            StreamEvent::AskUser { id, .. } => id,
+            other => panic!("expected AskUser, got {:?}", other),
+        };
+        let resolved: Value = client
+            .post(format!("{base}/api/ask/{ask_id}"))
+            .json(&json!({"answer": "safe", "selected": ["safe"]}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resolved["ok"], true);
+        let outcome = ask_task.await.unwrap();
+        assert!(outcome.ok);
+        assert!(outcome.output.contains("safe"));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
