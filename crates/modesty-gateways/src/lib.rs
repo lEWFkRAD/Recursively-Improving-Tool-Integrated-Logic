@@ -350,7 +350,11 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     font-family:var(--mono); font-size:.81rem; line-height:1.5;
   }
   .code-block pre code { background:none; border:none; padding:0; color:#d8e6ff; font-size:inherit; }
-  .html-frame { width:100%; height:440px; border:0; display:block; }
+  .html-frame { width:100%; height:min(440px, 62dvh); border:0; display:block; }
+  .html-card.collapsed .html-preview, .html-card.collapsed .html-source { display:none; }
+  .html-close { border:1px solid var(--border); background:transparent; color:var(--muted); border-radius:6px; padding:2px 8px; font-family:var(--font); font-size:.7rem; cursor:pointer; }
+  .attach-preview { position:relative; }
+  .attach-close { position:absolute; top:6px; right:6px; z-index:3; width:28px; height:28px; border-radius:999px; border:1px solid var(--border-strong); background:rgba(10,6,24,.72); color:var(--text); cursor:pointer; display:grid; place-items:center; font-size:.8rem; backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); }
   .html-tabs { display:inline-flex; gap:6px; align-items:center; }
   .html-tab { border:1px solid var(--border); background:transparent; color:var(--muted); border-radius:6px; padding:2px 8px; font-family:var(--font); font-size:.7rem; cursor:pointer; }
   .html-tab.active { border-color:var(--accent); color:var(--accent); }
@@ -638,6 +642,7 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     cursor:zoom-out;
   }
   #img-modal.show { display:grid; }
+  #img-modal .modal-close { position:absolute; top:calc(12px + env(safe-area-inset-top)); right:12px; z-index:71; width:36px; height:36px; border-radius:999px; border:1px solid var(--border-strong); background:rgba(10,6,24,.78); color:var(--text); font-size:1.05rem; cursor:pointer; display:grid; place-items:center; }
   #img-modal img { max-width:94vw; max-height:88dvh; border-radius:14px; border:1px solid color-mix(in srgb, var(--accent) 32%, transparent); }
 
   #badge { background:var(--red); color:#fff; border-radius:999px; padding:1px 7px; font-size:.68rem; margin-left:auto; font-weight:700; }
@@ -675,7 +680,7 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
 <div id="scrim"></div>
 <div id="sheet-scrim"></div>
 <div id="drop-veil"><span>✦ drop files or images to attach</span></div>
-<div id="img-modal" onclick="this.classList.remove('show')"><img id="img-modal-src" alt="Preview"/></div>
+<div id="img-modal" onclick="this.classList.remove('show')"><button type="button" class="modal-close" aria-label="Close">×</button><img id="img-modal-src" alt="Preview"/></div>
 
 <aside id="sidebar">
   <h1>
@@ -867,7 +872,7 @@ function renderCodeBlock(lang, code, closed) {
     const preview = livePaint
       ? `<div class="html-wait">Preview renders when the reply finishes…</div>`
       : `<iframe class="html-frame" sandbox="allow-scripts" srcdoc="${escAttr(code)}"></iframe>`;
-    return `<div class="code-block html-card"><div class="code-head"><span>HTML</span><span class="html-tabs"><button type="button" class="html-tab active" data-mode="preview">Preview</button><button type="button" class="html-tab" data-mode="source">Source</button><button type="button" class="code-copy">Copy</button></span></div><div class="html-preview">${preview}</div><div class="html-source hidden"><pre><code>${esc(code)}</code></pre></div></div>`;
+    return `<div class="code-block html-card"><div class="code-head"><span>HTML</span><span class="html-tabs"><button type="button" class="html-tab active" data-mode="preview">Preview</button><button type="button" class="html-tab" data-mode="source">Source</button><button type="button" class="code-copy">Copy</button><button type="button" class="html-close" title="Close artifact">✕</button></span></div><div class="html-preview">${preview}</div><div class="html-source hidden"><pre><code>${esc(code)}</code></pre></div></div>`;
   }
   const lbl = esc((lang || 'code').trim() || 'code');
   return `<div class="code-block"><div class="code-head"><span>${lbl}</span><button type="button" class="code-copy">Copy</button></div><pre><code>${esc(code)}</code></pre></div>`;
@@ -886,6 +891,16 @@ function wireHtmlCards(root) {
         haptic(8);
       };
     });
+    const closeBtn = card.querySelector('.html-close');
+    if (closeBtn && !closeBtn.dataset.wired) {
+      closeBtn.dataset.wired = '1';
+      closeBtn.onclick = () => {
+        const collapsed = card.classList.toggle('collapsed');
+        closeBtn.textContent = collapsed ? 'Open' : '✕';
+        closeBtn.title = collapsed ? 'Open artifact' : 'Close artifact';
+        haptic(8);
+      };
+    }
   });
 }
 
@@ -1608,41 +1623,74 @@ function addFileAttach(parent, ev) {
   a.title = ev.path || '';
   parent.querySelector('.meta').appendChild(a);
   const fname = (ev.name || '').toLowerCase();
-  const mediaWrap = (node) => {
-    const wrap = document.createElement('div');
+  const isHtml = /\.html?$/i.test(fname);
+  if (isHtml) {
+    a.href = API_PREFIX + '/api/raw' + (String(ev.path || '').startsWith('/') ? ev.path : '/' + (ev.path || ''));
+  }
+  const buildNode = () => {
+    if (isHtml) {
+      const fr = document.createElement('iframe');
+      fr.className = 'html-frame';
+      fr.setAttribute('sandbox', 'allow-scripts');
+      fr.src = a.href;
+      return fr;
+    }
+    if (/\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(fname)) {
+      const img = document.createElement('img');
+      img.className = 'attach-img';
+      img.src = a.href;
+      img.alt = ev.name || 'image';
+      img.onclick = () => openImgModal(a.href);
+      return img;
+    }
+    if (/\.(mp4|webm|mov|m4v)$/i.test(fname)) {
+      const v = document.createElement('video');
+      v.className = 'attach-video';
+      v.controls = true;
+      v.playsInline = true;
+      v.preload = 'metadata';
+      v.src = a.href;
+      return v;
+    }
+    if (/\.(mp3|wav|m4a|ogg|flac)$/i.test(fname)) {
+      const au = document.createElement('audio');
+      au.className = 'attach-audio';
+      au.controls = true;
+      au.preload = 'metadata';
+      au.src = a.href;
+      return au;
+    }
+    return null;
+  };
+  if (!buildNode) return;
+  let wrap = null;
+  const closePreview = () => { if (wrap) { wrap.remove(); wrap = null; } };
+  const openPreview = () => {
+    if (wrap) return;
+    const node = buildNode();
+    if (!node) return;
+    wrap = document.createElement('div');
     wrap.className = 'attach-preview';
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'attach-close';
+    x.textContent = '✕';
+    x.title = 'Close preview';
+    x.setAttribute('aria-label', 'Close preview');
+    x.onclick = (e) => { e.preventDefault(); e.stopPropagation(); closePreview(); haptic(8); };
     wrap.appendChild(node);
+    wrap.appendChild(x);
     parent.appendChild(wrap);
   };
-  if (/\.html?$/i.test(fname)) {
-    a.href = API_PREFIX + '/api/raw' + (String(ev.path || '').startsWith('/') ? ev.path : '/' + (ev.path || ''));
-    const fr = document.createElement('iframe');
-    fr.className = 'html-frame';
-    fr.setAttribute('sandbox', 'allow-scripts');
-    fr.src = a.href;
-    mediaWrap(fr);
-  } else if (/\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(fname)) {
-    const img = document.createElement('img');
-    img.className = 'attach-img';
-    img.src = a.href;
-    img.alt = ev.name || 'image';
-    img.onclick = () => openImgModal(a.href);
-    mediaWrap(img);
-  } else if (/\.(mp4|webm|mov|m4v)$/i.test(fname)) {
-    const v = document.createElement('video');
-    v.className = 'attach-video';
-    v.controls = true;
-    v.playsInline = true;
-    v.preload = 'metadata';
-    v.src = a.href;
-    mediaWrap(v);
-  } else if (/\.(mp3|wav|m4a|ogg|flac)$/i.test(fname)) {
-    const au = document.createElement('audio');
-    au.className = 'attach-audio';
-    au.controls = true;
-    au.preload = 'metadata';
-    au.src = a.href;
-    mediaWrap(au);
+  if (isHtml || /\.(png|jpe?g|gif|webp|svg|bmp|avif|mp4|webm|mov|m4v|mp3|wav|m4a|ogg|flac)$/i.test(fname)) {
+    // Previewable: the chip toggles the preview open/closed instead of
+    // navigating away; the X on the preview closes it too.
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (wrap) closePreview(); else openPreview();
+      haptic(8);
+    });
+    openPreview();
   }
 }
 function addBadge(parent, kind, text) {
