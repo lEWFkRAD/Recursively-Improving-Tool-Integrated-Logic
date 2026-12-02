@@ -28,9 +28,10 @@ from serve.tir_kernel import (
     TIER1_KERNEL_NAMES,
     TirContext,
     build_tir_context,
+    plan_tir_dispatch,
     verify_tier1_auth,
 )
-from serve.tir_policy import PolicyDenied, TirPolicy, classify_readonly_terminal, redact_secrets
+from serve.tir_policy import PolicyDenied, TirPolicy, classify_readonly_terminal, load_scope_policy, redact_secrets
 from serve.tir_worker import TirUnixServer, TirWorker, TirWorkerClient
 
 
@@ -157,7 +158,7 @@ class TestTirSecurityAndPolicy(unittest.TestCase):
         # Hermes skills & memories fixtures
         (self.root / ".hermes" / "skills" / "demo-skill").mkdir(parents=True)
         (self.root / ".hermes" / "skills" / "demo-skill" / "SKILL.md").write_text(
-            "# Demo Skill\nUse `bearden check` to validate double-entry ledgers.\n", encoding="utf-8"
+            "# Demo Skill\nUse `client check` to validate double-entry ledgers.\n", encoding="utf-8"
         )
         (self.root / ".hermes" / "memories").mkdir(parents=True)
         (self.root / ".hermes" / "memories" / "MEMORY.md").write_text(
@@ -317,13 +318,13 @@ class TestTirSecurityAndPolicy(unittest.TestCase):
                 "fs_inspect",
                 {"op": "read_lines", "path": "repo/notes.md", "cwd": str(self.root), "pipe_filter": {"op": "wc", "flags": ["-l"]}},
             )
-            self.assertIn("lines=3", out)
+            self.assertIn("lines=2", out)
 
             out, _ = client.call("fs_inspect", {"op": "read_lines", "path": "repo/.env", "cwd": str(self.root)})
             self.assertIn("POLICY_DENIED", out)
 
             out, _ = client.call("kb_recall", {"source": "skills", "name": "demo-skill"})
-            self.assertIn("bearden check", out)
+            self.assertIn("client check", out)
 
             out, _ = client.call("kb_recall", {"source": "memories", "query": "32 fused lanes"})
             self.assertIn("RTX PRO 6000", out)
@@ -844,8 +845,8 @@ class TestTirServiceIntegration(unittest.TestCase):
 
     def test_v4_in_kv_context_folding_compresses_older_hops(self):
         # 4 big TIR hops -> after hop 4, hops 1 & 2 fold into a compact digest while hops 3 & 4 stay verbatim!
-        pad1 = "HOP1_VERBOSE_DETAIL " * 25
-        pad2 = "HOP2_VERBOSE_DETAIL " * 25
+        pad1 = " ".join(f"HOP1_VERBOSE_DETAIL_{i}" for i in range(25))
+        pad2 = " ".join(f"HOP2_VERBOSE_DETAIL_{i}" for i in range(25))
         passes = [
             f'<|message_model|><|content_thinking|>{pad1}<|end_message|>'
             '<|message_model|>python_calc<|content_invoke_tool_json|>{"name":"python_calc","args":{"code":"10 + 1"}}'
@@ -950,6 +951,239 @@ class TestTirServiceIntegration(unittest.TestCase):
         )
         self.assertIn("timed out", tout)
         self.client.call("shadow_cleanup", {"session_id": sid})
+
+    def test_v41_ropath_sort_and_helpers(self):
+        from serve.calc import CalcSession
+        sub = self.root / "ropath_proj" / "nested"
+        sub.mkdir(parents=True, exist_ok=True)
+        (self.root / "ropath_proj" / "b.csv").write_text("k,v\n2,20\n", encoding="utf-8")
+        (self.root / "ropath_proj" / "a.csv").write_text("k,v\n1,10\n", encoding="utf-8")
+        (sub / "c.csv").write_text("k,v\n3,30\n", encoding="utf-8")
+        self.client.ensure_ready()
+        sess = CalcSession(worker_socket=str(self.client.socket_path), cwd=str(self.root / "ropath_proj"))
+        try:
+            code = (
+                "from pathlib import Path\n"
+                "p = Path('.')\n"
+                "r = sorted(p.rglob('*.csv'))\n"
+                "g = sorted(p.glob('*.csv'))\n"
+                "([x.name for x in r], [x.name for x in g], r[0].stat().st_size > 0, r[0].with_suffix('.txt').name)\n"
+            )
+            out, _ = sess.run(code)
+            self.assertIn("['a.csv', 'b.csv', 'c.csv']", out)
+            self.assertIn("['a.csv', 'b.csv']", out)
+            self.assertIn("True", out)
+            self.assertIn("'a.txt'", out)
+            # Defense-in-depth: block dunder format traversal
+            bad, _ = sess.run('"{0.__globals__}".format(ws_read)')
+            self.assertTrue(bad.startswith("ERROR:"))
+        finally:
+            sess.close()
+
+    def test_v41_stat_newlines_token_glob_and_pipes(self):
+        from serve.tir_policy import classify_readonly_terminal
+        p = self.root / "tokenizer.py"
+        p.write_text("10\n2\n30\n", encoding="utf-8")
+        (self.root / "secret_token.txt").write_text("nope\n", encoding="utf-8")
+        (self.root / "sub_dir_v41").mkdir(exist_ok=True)
+
+        # tokenizer.py allowed; secret_token.txt denied
+        stat_out, _ = self.client.call("fs_inspect", {"op": "stat", "path": str(p), "cwd": str(self.root)})
+        self.assertIn("lines=3", stat_out)
+        denied_out, _ = self.client.call("fs_inspect", {"op": "stat", "path": str(self.root / "secret_token.txt"), "cwd": str(self.root)})
+        self.assertIn("POLICY_DENIED", denied_out)
+
+        # Quote-aware pipe: rg "foo|bar" does not split on '|' inside quotes
+        rpc_rg = classify_readonly_terminal(f'rg "10|30" {p}', str(self.root), self.policy)
+        self.assertIsNotNone(rpc_rg)
+        self.assertEqual(rpc_rg["method"], "fs_inspect")
+        self.assertNotIn("pipe_filter", rpc_rg["params"])
+
+        # Headerless pipe filter: cat | wc -l and cat | sort -n
+        rpc_wc = classify_readonly_terminal(f"cat {p} | wc -l", str(self.root), self.policy)
+        self.assertIsNotNone(rpc_wc)
+        wc_out, _ = self.client.call(rpc_wc["method"], rpc_wc["params"])
+        self.assertEqual(wc_out.strip(), "lines=3")
+
+        rpc_sort = classify_readonly_terminal(f"cat {p} | sort -n", str(self.root), self.policy)
+        self.assertIsNotNone(rpc_sort)
+        sort_out, _ = self.client.call(rpc_sort["method"], rpc_sort["params"])
+        self.assertEqual(sort_out.splitlines(), ["2", "10", "30"])
+
+        # find -type d returns directories only
+        rpc_find = classify_readonly_terminal(f"find {self.root} -maxdepth 1 -type d -name 'sub_dir_*'", str(self.root), self.policy)
+        self.assertIsNotNone(rpc_find)
+        find_out, _ = self.client.call(rpc_find["method"], rpc_find["params"])
+        self.assertIn("sub_dir_v41/", find_out)
+
+    def test_v41_multi_token_cycle_detector_and_fold_default(self):
+        from serve.service import _detect_token_cycle
+        from serve.tir_shadow import ShadowWorkspaceManager
+        # 5-token repeating cycle spanning 200 tokens
+        cyc = [11, 22, 33, 44, 55] * 40
+        self.assertEqual(_detect_token_cycle(cyc, min_span=192), 5)
+        # Non-repeating sequence
+        self.assertEqual(_detect_token_cycle(list(range(300)), min_span=192), 0)
+        # Default KV fold threshold is 24576
+        svc, _, _ = _make_inkling_service([], token=self.secret, policy=self.policy, worker=self.client)
+        self.assertGreaterEqual(svc.tir_kv_fold_trigger_tokens, 16384)
+        # bwrap argv builder isolates network and mounts /work
+        argv = ShadowWorkspaceManager._build_bwrap_test_argv("/usr/bin/bwrap", self.root, ["python3", "-m", "unittest"])
+        self.assertIn("--unshare-net", argv)
+        self.assertIn("--clearenv", argv)
+        self.assertIn("/work", argv)
+
+    def test_scope_isolation_blocks_cross_scope_reads(self):
+        # Build isolated workspace + client-ledger fixtures inside self.root
+        ledger_dir = self.root / "client-ledger"
+        (ledger_dir / "clients" / "acme").mkdir(parents=True, exist_ok=True)
+        book_file = ledger_dir / "book.beancount"
+        client_file = ledger_dir / "clients" / "acme" / "ledger.beancount"
+        book_file.write_text("2026-01-01 open Assets:Checking USD\n", encoding="utf-8")
+        client_file.write_text("2026-01-02 * Acme Payroll\n", encoding="utf-8")
+        code_file = self.root / "src" / "bug.py"
+
+        scopes_toml = Path(self.tmp.name) / "scopes.toml"
+        scopes_toml.write_text(
+            f"""
+[scopes.code]
+allowed_roots = ["{self.root}"]
+denied_subpaths = ["client-ledger", "client-portal"]
+no_rsi_export = false
+
+[scopes.accounting]
+allowed_roots = ["{ledger_dir}"]
+denied_subpaths = [".modesty/vault.enc"]
+no_rsi_export = true
+encrypt_timelines = true
+""",
+            encoding="utf-8",
+        )
+
+        # 1. Default / None scope preserves backwards-compatible default policy
+        def_pol, def_meta = load_scope_policy(None, scopes_path=scopes_toml)
+        self.assertTrue(def_pol.allow_reads)
+        self.assertFalse(def_meta["no_rsi_export"])
+        self.assertEqual(def_meta["scope"], "default")
+
+        # 2. `code` scope reads workspace ok, is DENIED client-ledger, and allows RSI export
+        code_pol, code_meta = load_scope_policy("code", scopes_path=scopes_toml)
+        self.assertTrue(code_pol.allow_reads)
+        self.assertFalse(code_meta["no_rsi_export"])
+        self.assertEqual(code_pol.check_read_path(code_file, cwd=self.root), code_file.resolve())
+        with self.assertRaises(PolicyDenied):
+            code_pol.check_read_path(book_file, cwd=self.root)
+        with self.assertRaises(PolicyDenied):
+            code_pol.check_read_path(client_file, cwd=self.root)
+
+        # 3. `accounting` scope reads client-ledger ok, sets no_rsi_export=True, and denies code repo
+        acct_pol, acct_meta = load_scope_policy("accounting", scopes_path=scopes_toml)
+        self.assertTrue(acct_pol.allow_reads)
+        self.assertTrue(acct_meta["no_rsi_export"])
+        self.assertTrue(acct_pol.no_rsi_export)
+        self.assertEqual(acct_pol.check_read_path(book_file, cwd=ledger_dir), book_file.resolve())
+        self.assertEqual(acct_pol.check_read_path(client_file, cwd=ledger_dir), client_file.resolve())
+        with self.assertRaises(PolicyDenied):
+            acct_pol.check_read_path(code_file, cwd=ledger_dir)
+
+        # 4. Unknown scope FAILS CLOSED (allowed_roots=(), allow_reads=False, no_rsi_export=True)
+        unk_pol, unk_meta = load_scope_policy("unknown-compartment", scopes_path=scopes_toml)
+        self.assertEqual(unk_pol.allowed_roots, ())
+        self.assertFalse(unk_pol.allow_reads)
+        self.assertTrue(unk_meta["no_rsi_export"])
+        self.assertTrue(unk_meta["unknown_scope"])
+        with self.assertRaises(PolicyDenied):
+            unk_pol.check_read_path(code_file, cwd=self.root)
+        with self.assertRaises(PolicyDenied):
+            unk_pol.check_read_path(book_file, cwd=ledger_dir)
+
+        # 5. Header pass-through via Service.build_tir_context_for_headers & plan_tir_dispatch enforcement
+        svc, _, _ = _make_inkling_service([], token=self.secret, policy=self.policy, worker=self.client)
+        code_ctx = svc.build_tir_context_for_headers(
+            ("127.0.0.1", 40000),
+            _hdrs({
+                "X-Basalt-Kernel-Token": self.secret,
+                "X-Basalt-TIR": "kernel",
+                "X-Basalt-Cwd": str(self.root),
+                "X-Basalt-Scope": "code",
+            }),
+            scopes_path=scopes_toml,
+        )
+        self.assertEqual(code_ctx.scope, "code")
+        self.assertFalse(code_ctx.no_rsi_export)
+        ok_plan = plan_tir_dispatch(
+            "fs_inspect",
+            {"op": "read_lines", "path": str(code_file)},
+            tir_ctx=code_ctx,
+            client_tool_names=set(),
+            policy=self.policy,
+            calc_on=False,
+        )
+        self.assertEqual(ok_plan["action"], "tier1_worker")
+        denied_plan = plan_tir_dispatch(
+            "fs_inspect",
+            {"op": "read_lines", "path": str(book_file)},
+            tir_ctx=code_ctx,
+            client_tool_names=set(),
+            policy=self.policy,
+            calc_on=False,
+        )
+        self.assertEqual(denied_plan["action"], "tier1_error")
+        self.assertIn("POLICY_DENIED", denied_plan["error"])
+
+        acct_ctx = svc.build_tir_context_for_headers(
+            ("127.0.0.1", 40000),
+            _hdrs({
+                "X-Basalt-Kernel-Token": self.secret,
+                "X-Basalt-TIR": "kernel",
+                "X-Basalt-Cwd": str(ledger_dir),
+                "X-Basalt-Scope": "accounting",
+            }),
+            scopes_path=scopes_toml,
+        )
+        self.assertEqual(acct_ctx.scope, "accounting")
+        self.assertTrue(acct_ctx.no_rsi_export)
+        acct_ok = plan_tir_dispatch(
+            "fs_inspect",
+            {"op": "read_lines", "path": str(client_file)},
+            tir_ctx=acct_ctx,
+            client_tool_names=set(),
+            policy=self.policy,
+            calc_on=False,
+        )
+        self.assertEqual(acct_ok["action"], "tier1_worker")
+        acct_denied = plan_tir_dispatch(
+            "fs_inspect",
+            {"op": "read_lines", "path": str(code_file)},
+            tir_ctx=acct_ctx,
+            client_tool_names=set(),
+            policy=self.policy,
+            calc_on=False,
+        )
+        self.assertEqual(acct_denied["action"], "tier1_error")
+        self.assertIn("POLICY_DENIED", acct_denied["error"])
+
+        unk_ctx = svc.build_tir_context_for_headers(
+            ("127.0.0.1", 40000),
+            _hdrs({
+                "X-Basalt-Kernel-Token": self.secret,
+                "X-Basalt-TIR": "kernel",
+                "X-Basalt-Scope": "unknown-scope",
+            }),
+            scopes_path=scopes_toml,
+        )
+        self.assertTrue(unk_ctx.no_rsi_export)
+        self.assertIsNone(unk_ctx.cwd)
+        unk_denied = plan_tir_dispatch(
+            "fs_inspect",
+            {"op": "read_lines", "path": str(code_file)},
+            tir_ctx=unk_ctx,
+            client_tool_names=set(),
+            policy=self.policy,
+            calc_on=False,
+        )
+        self.assertEqual(unk_denied["action"], "tier1_error")
+        self.assertIn("POLICY_DENIED", unk_denied["error"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,425 @@
+/* ==========================================================================
+   Sovereign Studio — Universal Ctrl+K Omnibox (Threads · Scopes · Actions · @Steps)
+   Zero-build classic script module (file:// & http:// compatible)
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  window.StudioModules = window.StudioModules || {};
+
+  function fuzzyScore(text, query) {
+    const t = String(text || '').toLowerCase();
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return 1;
+    if (t === q) return 1000;
+    const idx = t.indexOf(q);
+    if (idx === 0) return 500 - t.length * 0.01;
+    if (idx > 0) return 300 - idx;
+    // Subsequence fuzzy match
+    let qi = 0;
+    let score = 0;
+    let streak = 0;
+    for (let ti = 0; ti < t.length && qi < q.length; ti++) {
+      if (t[ti] === q[qi]) {
+        qi++;
+        streak++;
+        score += 10 + streak * 4;
+      } else {
+        streak = 0;
+      }
+    }
+    return qi === q.length ? score : 0;
+  }
+
+  function createOmnibox() {
+    let host = null;
+    let isOpen = false;
+    let selectedIdx = 0;
+    let flatItems = [];
+    let previousFocus = null;
+
+    const $ = (sel) => document.querySelector(sel);
+
+    function buildActions() {
+      const scopes = window.StudioModules.ScopeFrame?.getScopes?.() || [];
+      const activeScope = host.getActiveScope()?.name || 'code';
+
+      const scopeItems = scopes.map((sc) => ({
+        group: 'Scopes',
+        icon: sc.no_rsi_export ? '🔒' : '◆',
+        title: `Scope: ${sc.label}`,
+        sub: sc.name === activeScope ? `Active · ${sc.badge}` : sc.badge,
+        shortcut: sc.name === activeScope ? 'Active' : '',
+        search: `scope ${sc.name} ${sc.label} ${sc.subtitle}`,
+        run: () => window.StudioModules.ScopeFrame?.setActiveScope(sc.name),
+      }));
+
+      const actionItems = [
+        {
+          group: 'Actions',
+          icon: '⏯',
+          title: 'Toggle Melange Ribbon',
+          sub: 'Open or hide the 2-row recording timeline bar',
+          shortcut: 'Ctrl+R',
+          search: 'toggle melange ribbon recording timeline replay',
+          run: () => window.StudioModules.MelangeRibbon?.toggle(),
+        },
+        {
+          group: 'Actions',
+          icon: '⚡',
+          title: 'Toggle Spec ×4',
+          sub: window.StudioModules.GhostRace?.isEnabled()
+            ? 'Currently Spec ×4 — switch back to Single mode'
+            : 'Race 4 parallel Basalt branches inside bwrap',
+          shortcut: 'Ctrl+Shift+S',
+          search: 'toggle spec x4 speculate ghost tournament parallel',
+          run: () => window.StudioModules.GhostRace?.toggle(),
+        },
+        {
+          group: 'Actions',
+          icon: '✓',
+          title: 'Verify Audit Chain',
+          sub: 'Run SHA-256 verification on the append-only audit log',
+          shortcut: '',
+          search: 'verify audit chain seal sha256 check recording',
+          run: () => window.StudioModules.ScopeFrame?.verifyAudit(true),
+        },
+        {
+          group: 'Actions',
+          icon: '☀',
+          title: 'Open Morning Desk',
+          sub: 'Dream Brief scorecard, Co-Evolution triage, and Active RSI telemetry',
+          shortcut: '',
+          search: 'open morning desk dream brief rsi triage',
+          run: () => host.switchView('rsi'),
+        },
+        {
+          group: 'Actions',
+          icon: '●',
+          title: 'Toggle Sentinel Rail',
+          sub: 'Expand or collapse the ambient Code / Ledger / Fleet Pulse Rail',
+          shortcut: 'Ctrl+E',
+          search: 'toggle sentinel rail pulse cases immune system',
+          run: () => window.StudioModules.PulseRail?.toggle(),
+        },
+        {
+          group: 'Actions',
+          icon: '▥',
+          title: 'Toggle Split Inspector',
+          sub: 'Open or close the 50/50 Split-Canvas (Diff, Preview, Steps, Provenance)',
+          shortcut: 'Ctrl+\\',
+          search: 'toggle split inspector canvas diff preview',
+          run: () => host.toggleSplitCanvas(),
+        },
+        {
+          group: 'Actions',
+          icon: '＋',
+          title: 'New Chat',
+          sub: 'Start a fresh conversation thread',
+          shortcut: 'Ctrl+N',
+          search: 'new chat session thread',
+          run: () => host.createNewChat(),
+        },
+        {
+          group: 'Actions',
+          icon: '↻',
+          title: 'Refresh .bng Drafter',
+          sub: 'Rebuild Corpus N-gram speculative drafter table',
+          shortcut: '',
+          search: 'refresh bng drafter speed corpus ngram',
+          run: () => {
+            host.switchView('rsi');
+            window.StudioModules.MorningDesk?.refreshBngNow();
+          },
+        },
+        {
+          group: 'Navigate',
+          icon: '🛡',
+          title: 'Open Approvals',
+          sub: 'Review pending file writes, commands, and self-rebuilds',
+          shortcut: '',
+          search: 'open approvals pending confirm',
+          run: () => host.switchView('approvals'),
+        },
+        {
+          group: 'Navigate',
+          icon: '◎',
+          title: 'Open Memory & Identity',
+          sub: 'Edit SOUL.md, USER.md, MEMORY.md and Hindsight state',
+          shortcut: '',
+          search: 'open memory soul user hindsight',
+          run: () => host.switchView('memory'),
+        },
+        {
+          group: 'Navigate',
+          icon: '⚿',
+          title: 'Open Vault & MCP',
+          sub: 'Encrypted secret handles and MCP plugins',
+          shortcut: '',
+          search: 'open vault mcp plugins secrets',
+          run: () => host.switchView('plugins'),
+        },
+        {
+          group: 'Navigate',
+          icon: '☰',
+          title: 'Open Audit Log',
+          sub: 'Inspect append-only audit log records',
+          shortcut: '',
+          search: 'open audit log history',
+          run: () => host.switchView('audit'),
+        },
+        {
+          group: 'Navigate',
+          icon: '⚙',
+          title: 'Open Settings',
+          sub: 'Themes, Basalt engine parameters, and safety policy',
+          shortcut: '',
+          search: 'open settings theme basalt model policy',
+          run: () => host.switchView('settings'),
+        },
+      ];
+
+      return [...scopeItems, ...actionItems];
+    }
+
+    function buildThreadItems() {
+      const list = host.getSessions() || [];
+      return list.map((s) => {
+        const rawTitle = (s.title || '').trim();
+        const label = (!rawTitle || rawTitle === 'New session') ? 'New chat' : rawTitle;
+        return {
+          group: 'Threads',
+          icon: '💬',
+          title: label,
+          sub: `${s.message_count || 0} messages`,
+          shortcut: '',
+          search: `thread ${label}`,
+          run: () => host.selectSession(s.id, label),
+        };
+      });
+    }
+
+    function buildStepItems() {
+      const steps = window.StudioModules.MelangeRibbon?.getStepsForOmnibox?.() || [];
+      return steps.map((st) => ({
+        group: 'Steps',
+        icon: '▸',
+        title: `Step ${st.step}: ${st.label}`,
+        sub: st.branch || 'Original',
+        shortcut: `@${st.step}`,
+        search: `step ${st.step} ${st.label} ${st.branch || ''}`,
+        run: () => {
+          host.switchView('chat');
+          if (st.domRow) {
+            st.domRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            st.domRow.classList.add('omnibox-flash');
+            setTimeout(() => st.domRow.classList.remove('omnibox-flash'), 1200);
+          } else {
+            window.StudioModules.MelangeRibbon?.open(true);
+            window.StudioModules.MelangeRibbon?.scrubTo(st.step, true);
+          }
+        },
+      }));
+    }
+
+    function computeResults(rawQuery) {
+      const q = String(rawQuery || '').trim();
+      let pool = [];
+      let filterText = q;
+
+      if (q.startsWith('>')) {
+        filterText = q.slice(1).trim();
+        pool = buildActions();
+      } else if (q.startsWith('@')) {
+        filterText = q.slice(1).trim();
+        pool = buildStepItems();
+      } else {
+        pool = [...buildActions(), ...buildThreadItems(), ...buildStepItems()];
+      }
+
+      if (!filterText) {
+        return pool.slice(0, 24);
+      }
+
+      return pool
+        .map((item) => ({
+          item,
+          score: Math.max(
+            fuzzyScore(item.title, filterText) * 1.25,
+            fuzzyScore(item.search || item.sub, filterText)
+          ),
+        }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 24)
+        .map((x) => x.item);
+    }
+
+    function renderList() {
+      const listEl = $('#omnibox-list');
+      if (!listEl) return;
+      const esc = host.escHtml;
+      const q = $('#omnibox-input')?.value || '';
+
+      flatItems = computeResults(q);
+      if (selectedIdx >= flatItems.length) selectedIdx = Math.max(0, flatItems.length - 1);
+
+      if (!flatItems.length) {
+        listEl.innerHTML = `<div class="omnibox-empty">No matching threads, scopes, actions, or steps for "${esc(q)}".</div>`;
+        return;
+      }
+
+      let html = '';
+      let lastGroup = '';
+      flatItems.forEach((item, idx) => {
+        if (item.group !== lastGroup) {
+          lastGroup = item.group;
+          html += `<div class="omnibox-group">${esc(lastGroup)}</div>`;
+        }
+        const active = idx === selectedIdx ? 'active' : '';
+        html += `
+          <button type="button" class="omnibox-item ${active}" data-omni-idx="${idx}">
+            <span class="omnibox-ico">${esc(item.icon)}</span>
+            <span class="omnibox-main">
+              <span class="omnibox-title">${esc(item.title)}</span>
+              <span class="omnibox-sub">${esc(item.sub || '')}</span>
+            </span>
+            ${item.shortcut ? `<kbd class="omnibox-kbd">${esc(item.shortcut)}</kbd>` : ''}
+          </button>
+        `;
+      });
+
+      listEl.innerHTML = html;
+      const activeEl = listEl.querySelector('.omnibox-item.active');
+      if (activeEl) activeEl.scrollIntoView({ block: 'nearest' });
+    }
+
+    function executeSelected() {
+      const item = flatItems[selectedIdx];
+      if (!item) return;
+      close();
+      item.run?.();
+    }
+
+    function open(initialPrefix) {
+      const backdrop = $('#omnibox-backdrop');
+      const input = $('#omnibox-input');
+      if (!backdrop || !input) return;
+
+      previousFocus = document.activeElement;
+      isOpen = true;
+      selectedIdx = 0;
+      backdrop.classList.remove('hidden');
+      input.value = typeof initialPrefix === 'string' ? initialPrefix : '';
+      renderList();
+      requestAnimationFrame(() => {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      });
+    }
+
+    function close() {
+      if (!isOpen) return;
+      isOpen = false;
+      $('#omnibox-backdrop')?.classList.add('hidden');
+      if (previousFocus && typeof previousFocus.focus === 'function' && document.contains(previousFocus)) {
+        previousFocus.focus();
+      }
+      previousFocus = null;
+    }
+
+    function init(studioHost) {
+      host = studioHost;
+
+      const backdrop = $('#omnibox-backdrop');
+      const input = $('#omnibox-input');
+      const listEl = $('#omnibox-list');
+
+      backdrop?.addEventListener('click', (e) => {
+        if (e.target === backdrop) close();
+      });
+
+      input?.addEventListener('input', () => {
+        selectedIdx = 0;
+        renderList();
+      });
+
+      input?.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (flatItems.length) {
+            selectedIdx = (selectedIdx + 1) % flatItems.length;
+            renderList();
+          }
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (flatItems.length) {
+            selectedIdx = (selectedIdx - 1 + flatItems.length) % flatItems.length;
+            renderList();
+          }
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          executeSelected();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          close();
+        }
+      });
+
+      listEl?.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-omni-idx]');
+        if (!btn) return;
+        selectedIdx = Number(btn.dataset.omniIdx);
+        executeSelected();
+      });
+
+      listEl?.addEventListener('mousemove', (e) => {
+        const btn = e.target.closest('[data-omni-idx]');
+        if (!btn) return;
+        const idx = Number(btn.dataset.omniIdx);
+        if (idx !== selectedIdx) {
+          selectedIdx = idx;
+          listEl.querySelectorAll('.omnibox-item').forEach((el, i) => {
+            el.classList.toggle('active', i === selectedIdx);
+          });
+        }
+      });
+
+      // Mode hint chips inside Omnibox footer
+      document.querySelectorAll('[data-omni-prefix]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (!input) return;
+          input.value = btn.dataset.omniPrefix || '';
+          selectedIdx = 0;
+          renderList();
+          input.focus();
+        });
+      });
+
+      // Clicking the sidebar search trigger opens the Universal Omnibox
+      const searchBtn = $('#omnibox-trigger');
+      if (searchBtn) {
+        searchBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          open('');
+        });
+      }
+      const searchInput = $('#session-search');
+      if (searchInput) {
+        searchInput.addEventListener('click', () => {
+          open(searchInput.value || '');
+        });
+      }
+    }
+
+    return {
+      init,
+      open,
+      close,
+      toggle: () => (isOpen ? close() : open('')),
+      isOpen: () => isOpen,
+    };
+  }
+
+  window.StudioModules.Omnibox = createOmnibox();
+})();

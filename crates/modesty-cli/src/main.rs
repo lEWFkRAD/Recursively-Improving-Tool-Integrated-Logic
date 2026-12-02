@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -5,12 +6,74 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use modesty_core::{ModestyConfig, ModestyRuntime, StreamEvent};
-use modesty_gateways::{run_telegram_gateway, serve_web};
+use modesty_core::{
+    BasaltClient, ModestyConfig, ModestyRuntime, ScopesFile, StreamEvent, ThinkingLevel,
+};
+use modesty_effects::AuditLog;
+use modesty_gateways::serve_web;
 use modesty_plugins::PluginRegistry;
 use modesty_rsi::{RsiStore, RsiTrainConfig};
 use modesty_secrets::SecretVault;
 use modesty_tui::run_tui;
+
+// Lightweight zero-dependency stderr subscriber (replaces tracing-subscriber + regex/matchers)
+struct StderrLogger {
+    max_level: tracing::Level,
+}
+
+struct FieldFmt(String);
+
+impl tracing::field::Visit for FieldFmt {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            let _ = write!(&mut self.0, "{value:?}");
+        } else {
+            let _ = write!(&mut self.0, " {}={value:?}", field.name());
+        }
+    }
+}
+
+impl tracing::Subscriber for StderrLogger {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() <= self.max_level
+    }
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if !self.enabled(event.metadata()) {
+            return;
+        }
+        let mut msg = FieldFmt(String::new());
+        event.record(&mut msg);
+        let _ = writeln!(
+            io::stderr(),
+            "[{} {}] {}",
+            event.metadata().level(),
+            event.metadata().target(),
+            msg.0
+        );
+    }
+    fn enter(&self, _span: &tracing::span::Id) {}
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+fn init_logging() {
+    let max_level = match std::env::var("RUST_LOG")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        s if s.contains("trace") => tracing::Level::TRACE,
+        s if s.contains("debug") => tracing::Level::DEBUG,
+        s if s.contains("info") => tracing::Level::INFO,
+        s if s.contains("error") => tracing::Level::ERROR,
+        _ => tracing::Level::WARN,
+    };
+    let _ = tracing::subscriber::set_global_default(StderrLogger { max_level });
+}
 
 #[derive(Parser)]
 #[command(
@@ -34,6 +97,20 @@ struct Cli {
     /// Built-in persona to use (e.g. coder, researcher, security-reviewer, accountant)
     #[arg(long, global = true)]
     persona: Option<String>,
+    /// Override active model ID (e.g. inkling2-mini, qwen3.8-flash-next)
+    #[arg(long, global = true)]
+    model: Option<String>,
+    /// Thinking / reasoning effort level (off, low, medium, high, max)
+    #[arg(long, global = true)]
+    thinking: Option<String>,
+    /// Override data directory (portable mode, per-drive state).
+    /// Wins over MODESTY_DATA_DIR and any config.toml data_dir.
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+    /// Override Basalt base URL (e.g. a cloudflare tunnel).
+    /// Wins over MODESTY_BASE_URL and any config.toml base_url.
+    #[arg(long, global = true)]
+    base_url: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -53,6 +130,9 @@ enum Command {
         session: Option<String>,
         #[arg(long)]
         show_thinking: bool,
+        /// Skip spawning MCP plugin subprocesses for fastest one-shot turns
+        #[arg(long)]
+        no_plugins: bool,
     },
     /// Start the embedded Web UI + HTTP/SSE API (+ optional Telegram gateway)
     Serve {
@@ -73,15 +153,39 @@ enum Command {
         #[command(subcommand)]
         action: RsiAction,
     },
-    /// Show recent append-only audit log entries
+    /// Show recent append-only audit log entries or verify the SHA-256 hash chain
     Audit {
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        #[command(subcommand)]
+        action: Option<AuditAction>,
+    },
+    /// Inspect Sovereign compartmented scopes (~/.modesty/scopes.toml)
+    Scope {
+        #[command(subcommand)]
+        action: ScopeAction,
     },
     /// List discovered plugin manifests and active MCP tools
     Plugins,
     /// List built-in personas (mirroring Hermes profiles)
     Personas,
+    /// List available backend models and active thinking level
+    Models,
+    /// Prepare a portable drive layout: binary + data dir + launcher
+    Portable {
+        /// Target directory on the drive (e.g. /mnt/usb/modesty)
+        dir: PathBuf,
+        /// Basalt base URL to bake into the drive config (e.g. tunnel URL)
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Also stamp a .desktop icon launcher for file-manager double-click
+        #[arg(long)]
+        desktop: bool,
+        /// Copy a specific binary onto the drive instead of the running one
+        /// (e.g. a Windows .exe built on another machine)
+        #[arg(long)]
+        binary: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Subcommand)]
@@ -109,6 +213,35 @@ enum RsiAction {
         #[arg(long)]
         out_dir: Option<PathBuf>,
     },
+    /// Run the Pillar 4 Co-Evolution Router to classify anomalies into Harness, RLVR, and Drafter queues
+    Triage {
+        /// Dry-run without writing proposal/queue files
+        #[arg(long)]
+        dry_run: bool,
+        /// Optional input JSONL trace export path
+        #[arg(long)]
+        input: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Subcommand)]
+enum AuditAction {
+    /// Verify the SHA-256 hash chain over ~/.modesty/audit.db
+    Verify {
+        /// Emit machine-readable JSON report
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Clone, Subcommand)]
+enum ScopeAction {
+    /// List configured scopes with isolation, Hindsight bank, and export flags
+    List {
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn passphrase(cli: &Cli) -> Option<String> {
@@ -118,7 +251,34 @@ fn passphrase(cli: &Cli) -> Option<String> {
 }
 
 fn load_config(cli: &Cli) -> ModestyConfig {
-    let mut cfg = ModestyConfig::load_or_default(cli.config.as_deref());
+    // Resolve the data dir first: --data-dir flag > MODESTY_DATA_DIR env >
+    // <data-dir>/config.toml > default (~/.modesty). This is what makes a
+    // portable drive launcher work, since run.sh only sets MODESTY_DATA_DIR.
+    let data_dir_override = cli.data_dir.clone().or_else(|| {
+        std::env::var("MODESTY_DATA_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+    });
+
+    let config_path: Option<PathBuf> = cli.config.clone().or_else(|| {
+        data_dir_override.as_ref().map(|d| d.join("config.toml"))
+    });
+
+    let mut cfg = ModestyConfig::load_or_default(config_path.as_deref());
+
+    if let Some(d) = data_dir_override {
+        cfg.data_dir = d.to_string_lossy().to_string();
+    }
+
+    if let Some(b) = cli.base_url.clone().or_else(|| {
+        std::env::var("MODESTY_BASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    }) {
+        cfg.base_url = b;
+    }
+
     if let Some(cwd) = &cli.cwd {
         cfg.cwd = cwd.to_string_lossy().to_string();
     }
@@ -128,10 +288,27 @@ fn load_config(cli: &Cli) -> ModestyConfig {
     if let Some(p) = &cli.persona {
         cfg.persona = Some(p.clone());
     }
+    if let Some(m) = &cli.model {
+        let trimmed = m.trim();
+        if !trimmed.is_empty() {
+            cfg.model = trimmed.to_string();
+        }
+    }
+    if let Some(raw) = &cli.thinking {
+        if let Some(lvl) = ThinkingLevel::parse_str(raw) {
+            cfg.thinking_level = lvl;
+        } else {
+            eprintln!("warning: unknown --thinking '{raw}' (use off, low, medium, high, or max)");
+        }
+    }
     cfg
 }
 
-async fn build_runtime(cli: &Cli) -> Result<(Arc<ModestyRuntime>, PathBuf)> {
+async fn build_runtime(
+    cli: &Cli,
+    load_plugins: bool,
+    plugins_in_background: bool,
+) -> Result<(Arc<ModestyRuntime>, PathBuf)> {
     let cfg = load_config(cli);
     let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
     std::fs::create_dir_all(&data_dir).context("failed to create modesty data dir")?;
@@ -141,20 +318,39 @@ async fn build_runtime(cli: &Cli) -> Result<(Arc<ModestyRuntime>, PathBuf)> {
     let runtime = ModestyRuntime::init(cfg, vault).context("failed to initialize runtime")?;
 
     // Auto-load plugins from <data_dir>/plugins
-    let plugins_dir = data_dir.join("plugins");
-    if plugins_dir.exists() {
-        let manifests = PluginRegistry::load_manifests_from_dir(&plugins_dir)
-            .context("failed to load plugin manifests")?;
-        if !manifests.is_empty() {
-            let mut reg = runtime.plugins.lock().await;
-            for m in manifests {
-                reg.register_manifest(m);
-            }
-            let vault_guard = runtime.vault.read().await;
-            let results = reg.start_all(&vault_guard).await;
-            for (name, res) in results {
-                if let Err(err) = res {
-                    tracing::warn!("plugin '{}' failed to start: {}", name, err);
+    if load_plugins {
+        let plugins_dir = data_dir.join("plugins");
+        if plugins_dir.exists() {
+            let manifests = PluginRegistry::load_manifests_from_dir(&plugins_dir)
+                .context("failed to load plugin manifests")?;
+            if !manifests.is_empty() {
+                {
+                    let mut reg = runtime.plugins.lock().await;
+                    for m in manifests {
+                        reg.register_manifest(m);
+                    }
+                }
+                if plugins_in_background {
+                    let rt_bg = runtime.clone();
+                    tokio::spawn(async move {
+                        let mut reg = rt_bg.plugins.lock().await;
+                        let vault_guard = rt_bg.vault.read().await;
+                        let results = reg.start_all(&vault_guard).await;
+                        for (name, res) in results {
+                            if let Err(err) = res {
+                                tracing::warn!("plugin '{}' failed to start: {}", name, err);
+                            }
+                        }
+                    });
+                } else {
+                    let mut reg = runtime.plugins.lock().await;
+                    let vault_guard = runtime.vault.read().await;
+                    let results = reg.start_all(&vault_guard).await;
+                    for (name, res) in results {
+                        if let Err(err) = res {
+                            tracing::warn!("plugin '{}' failed to start: {}", name, err);
+                        }
+                    }
                 }
             }
         }
@@ -173,13 +369,117 @@ fn cmd_personas() -> Result<()> {
     Ok(())
 }
 
+/// Prepare a portable drive layout: copy the binary, create the data dir,
+/// write a launcher, and (optionally) a .desktop icon.
+///
+/// Layout produced:
+///   <dir>/modesty        (binary)
+///   <dir>/data/          (sessions, vault, memory, backups, plugins)
+///   <dir>/run.sh         (Linux/macOS launcher)
+///   <dir>/run.bat        (Windows launcher)
+///   <dir>/modesty.desktop (optional icon launcher)
+/// Best-effort chmod +x, Unix only. Windows ignores file modes so this is a no-op there.
+fn chmod_755(#[allow(unused_variables)] path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+fn cmd_portable(dir: PathBuf, base_url: Option<&str>, desktop: bool, binary: Option<&std::path::Path>) -> Result<()> {
+    std::fs::create_dir_all(&dir).context("failed to create portable target dir")?;
+    let dir = dir.canonicalize().context("failed to resolve portable target dir")?;
+
+    let data_dir = dir.join("data");
+    std::fs::create_dir_all(&data_dir).context("failed to create portable data dir")?;
+
+    // Copy the target binary so the drive is self-contained. Defaults to the
+    // running binary; --binary lets you stamp a build made elsewhere.
+    let exe = match binary {
+        Some(p) => p.to_path_buf(),
+        None => std::env::current_exe().context("failed to locate current modesty binary")?,
+    };
+    let bin_name = exe
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "modesty".to_string());
+    let dest_bin = dir.join(&bin_name);
+    std::fs::copy(&exe, &dest_bin).context("failed to copy modesty binary to drive")?;
+    chmod_755(&dest_bin);
+
+    // Write (or refresh) the drive config, baking in the tunnel URL if given.
+    let cfg_path = data_dir.join("config.toml");
+    if base_url.is_some() || !cfg_path.exists() {
+        let mut cfg = ModestyConfig::load_or_default(Some(&cfg_path));
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        if let Some(b) = base_url {
+            cfg.base_url = b.to_string();
+        }
+        cfg.save_to(&cfg_path).context("failed to write drive config")?;
+    }
+
+    // Launchers: run.sh for Unix, run.bat for Windows.
+    let run_sh = dir.join("run.sh");
+    std::fs::write(
+        &run_sh,
+        format!(
+            "#!/bin/sh\nDIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\nexport MODESTY_DATA_DIR=\"$DIR/data\"\nexec \"$DIR/{bin}\" \"$@\"\n",
+            bin = bin_name
+        ),
+    )
+    .context("failed to write run.sh launcher")?;
+    chmod_755(&run_sh);
+
+    let run_bat = dir.join("run.bat");
+    std::fs::write(
+        &run_bat,
+        format!(
+            "@echo off\r\nset \"MODESTY_DATA_DIR=%~dp0data\"\r\n\"%~dp0{bin}\" %*\r\n",
+            bin = bin_name
+        ),
+    )
+    .context("failed to write run.bat launcher")?;
+
+    if desktop {
+        let desktop_path = dir.join("modesty.desktop");
+        std::fs::write(
+            &desktop_path,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Modesty\nComment=Portable Modesty on a drive\nExec=\"{run_sh}\"\nTerminal=true\nCategories=Utility;\n",
+                run_sh = run_sh.display()
+            ),
+        )
+        .context("failed to write .desktop launcher")?;
+    }
+
+    println!("Portable Modesty ready:");
+    println!("  drive:    {}", dir.display());
+    println!("  binary:   {}", dest_bin.display());
+    println!("  data:     {}", data_dir.display());
+    println!("  launch:   {}", run_sh.display());
+    if desktop {
+        println!("  icon:     {}", dir.join("modesty.desktop").display());
+    }
+    println!();
+    println!("Plug the drive in, then double-click run.sh (Linux), run.bat (Windows),");
+    println!("or modesty.desktop (icon). The brain stays home; the drive holds local state.");
+    println!();
+    println!("Note: the drive carries a copy of the binary, so re-run `modesty portable`");
+    println!("after a rebuild to refresh it. The drive also holds the vault key,");
+    println!("so treat it as a small keyring. Set MODESTY_VAULT_PASSPHRASE to force");
+    println!("passphrase-only mode instead of master.key.");
+    Ok(())
+}
+
 async fn cmd_ask(
     cli: &Cli,
     prompt: Vec<String>,
     session: Option<String>,
     show_thinking: bool,
+    no_plugins: bool,
 ) -> Result<()> {
-    let (runtime, _dir) = build_runtime(cli).await?;
+    let (runtime, _dir) = build_runtime(cli, !no_plugins, false).await?;
     let sid = match session {
         Some(id) if !id.is_empty() => id,
         _ => runtime.create_session().await,
@@ -332,12 +632,16 @@ async fn cmd_ask(
     Ok(())
 }
 
-async fn cmd_status(runtime: &Arc<ModestyRuntime>) -> Result<()> {
-    let st = runtime.basalt.fetch_status().await;
-    let tok_ok = runtime.config.load_kernel_token().is_some();
+async fn cmd_status(cli: &Cli) -> Result<()> {
+    let cfg = load_config(cli);
+    let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
+    let basalt = BasaltClient::new(&cfg);
+    let st = basalt.fetch_status().await;
+    let tok_ok = cfg.load_kernel_token().is_some();
     println!("Modesty Status");
-    println!("  endpoint:     {}", runtime.config.base_url);
-    println!("  tir_mode:     {}", runtime.config.tir_mode);
+    println!("  endpoint:     {}", cfg.base_url);
+    println!("  model:        {} (thinking={})", cfg.model, cfg.thinking_level);
+    println!("  tir_mode:     {}", cfg.tir_mode);
     println!(
         "  kernel_token: {}",
         if tok_ok { "loaded" } else { "missing" }
@@ -354,12 +658,35 @@ async fn cmd_status(runtime: &Arc<ModestyRuntime>) -> Result<()> {
     } else {
         println!("  basalt:       unreachable");
     }
-    let plugins = runtime.plugins.lock().await.list_tools().len();
-    let pending = runtime.effects.list_pending().len();
-    println!("  plugins:      {} active MCP tool(s)", plugins);
-    println!("  pending:      {} approval(s)", pending);
-    let sc = runtime.rsi.scorecard(500)?;
-    println!("\n{}", RsiStore::format_scorecard(&sc));
+    let manifests = PluginRegistry::load_manifests_from_dir(data_dir.join("plugins"))
+        .unwrap_or_default();
+    let enabled = manifests.iter().filter(|m| m.enabled).count();
+    println!("  plugins:      {} configured plugin(s)", enabled);
+    let rsi_path = data_dir.join("rsi.db");
+    if rsi_path.exists() {
+        let rsi = RsiStore::open(&rsi_path)?;
+        let sc = rsi.scorecard(500)?;
+        println!("\n{}", RsiStore::format_scorecard(&sc));
+    }
+    Ok(())
+}
+
+async fn cmd_models(cli: &Cli) -> Result<()> {
+    let cfg = load_config(cli);
+    let basalt = BasaltClient::new(&cfg);
+    let models = basalt.fetch_models(&cfg.model).await;
+    println!("Active model:    {}", cfg.model);
+    println!("Thinking level:  {} (options: off, low, medium, high, max)", cfg.thinking_level);
+    println!("\nAvailable models ({}):", models.len());
+    for m in models {
+        let mark = if m.id == cfg.model { "*" } else { " " };
+        let loaded = if m.loaded { " [loaded]" } else { "" };
+        let ctx = m
+            .max_model_len
+            .map(|c| format!(" ({}K ctx)", c / 1024))
+            .unwrap_or_default();
+        println!(" {mark} {:<24} {}{}{}", m.id, m.owned_by, ctx, loaded);
+    }
     Ok(())
 }
 
@@ -425,12 +752,85 @@ fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
                 println!("winner: {}", serde_json::to_string_pretty(&w)?);
             }
         }
+        RsiAction::Triage { dry_run, input } => {
+            let repo_dir = std::env::var("MODESTY_REPO_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from("/home/user/modesty"));
+            let mut script = repo_dir.join("scripts/coevolution_router.py");
+            if !script.exists() {
+                let fallback = PathBuf::from("/home/user/modesty/scripts/coevolution_router.py");
+                if fallback.exists() {
+                    script = fallback;
+                }
+            }
+            if !script.exists() {
+                eprintln!(
+                    "Co-evolution router script not found at {}.",
+                    script.display()
+                );
+                std::process::exit(1);
+            }
+            let mut cmd = std::process::Command::new("python3");
+            cmd.arg(&script);
+            if dry_run {
+                cmd.arg("--dry-run");
+            }
+            if let Some(inp) = input {
+                cmd.arg("--input").arg(inp);
+            }
+            let status = cmd
+                .status()
+                .with_context(|| format!("failed to run {}", script.display()))?;
+            if !status.success() {
+                anyhow::bail!("coevolution_router.py exited with {}", status);
+            }
+        }
     }
     Ok(())
 }
 
-async fn cmd_audit(runtime: &Arc<ModestyRuntime>, limit: usize) -> Result<()> {
-    let rows = runtime.effects.audit_recent(limit)?;
+fn cmd_audit(cli: &Cli, limit: usize, action: Option<AuditAction>) -> Result<()> {
+    let cfg = load_config(cli);
+    let dir = ModestyConfig::expand_path(&cfg.data_dir);
+    let audit_path = dir.join("audit.db");
+    if let Some(AuditAction::Verify { json }) = action {
+        let report = if audit_path.exists() {
+            let audit = AuditLog::open(&audit_path).context("failed to open audit log")?;
+            audit.verify_chain()?
+        } else {
+            let audit = AuditLog::in_memory()?;
+            audit.verify_chain()?
+        };
+        if json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            println!("Audit Chain Verification");
+            println!("  status:          {}", if report.ok { "OK" } else { "TAMPERED / BROKEN" });
+            println!("  total_records:   {}", report.total);
+            println!("  verified_chain:  {}", report.verified);
+            println!("  legacy_unhashed: {}", report.legacy_unhashed);
+            println!("  head_hash:       {}", report.head_hash);
+            if let Some(rowid) = report.broken_rowid {
+                println!(
+                    "  broken_row:      rowid={} id={}",
+                    rowid,
+                    report.broken_id.as_deref().unwrap_or("?")
+                );
+            }
+            println!("  message:         {}", report.message);
+        }
+        if !report.ok {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
+    if !audit_path.exists() {
+        println!("(no audit records yet)");
+        return Ok(());
+    }
+    let audit = AuditLog::open(&audit_path).context("failed to open audit log")?;
+    let rows = audit.recent(limit)?;
     if rows.is_empty() {
         println!("(no audit records yet)");
     } else {
@@ -443,6 +843,41 @@ async fn cmd_audit(runtime: &Arc<ModestyRuntime>, limit: usize) -> Result<()> {
                 if r.ok { "ok" } else { "err" },
                 r.summary
             );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_scope(cli: &Cli, action: ScopeAction) -> Result<()> {
+    let cfg = load_config(cli);
+    let dir = ModestyConfig::expand_path(&cfg.data_dir);
+    let scopes = ScopesFile::load_or_default(&dir);
+    match action {
+        ScopeAction::List { json } => {
+            let list = scopes.list();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                println!(
+                    "{:<14} {:<20} {:<14} {:<16} ROOTS",
+                    "SCOPE", "HINDSIGHT_BANK", "NO_RSI_EXPORT", "ENCRYPT_MELANGE"
+                );
+                for s in list {
+                    let roots = if s.allowed_roots.is_empty() {
+                        "(none / default)".to_string()
+                    } else {
+                        s.allowed_roots.join(", ")
+                    };
+                    println!(
+                        "{:<14} {:<20} {:<14} {:<16} {}",
+                        s.name,
+                        s.hindsight_bank,
+                        s.no_rsi_export,
+                        s.encrypt_melange_timeline,
+                        roots
+                    );
+                }
+            }
         }
     }
     Ok(())
@@ -466,81 +901,136 @@ async fn cmd_plugins(runtime: &Arc<ModestyRuntime>) -> Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let _ = tracing_subscriber::fmt::Subscriber::builder()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
-        )
-        .try_init();
+fn current_thread_rt() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("failed to build async runtime")
+}
 
+fn main() -> Result<()> {
     let cli = Cli::parse();
 
+    // Pure synchronous subcommands: zero Tokio threads, zero TLS/plugin overhead
     match cli.command.clone() {
-        None => {
-            let (runtime, _dir) = build_runtime(&cli).await?;
-            run_tui(runtime, None).await?;
+        Some(Command::Personas) => return cmd_personas(),
+        Some(Command::Secret { action }) => return cmd_secret(&cli, action),
+        Some(Command::Rsi { action }) => return cmd_rsi(&cli, action),
+        Some(Command::Audit { limit, action }) => return cmd_audit(&cli, limit, action),
+        Some(Command::Scope { action }) => return cmd_scope(&cli, action),
+        Some(Command::Portable { dir, base_url, desktop, binary }) => {
+            return cmd_portable(dir, base_url.as_deref(), desktop, binary.as_deref());
         }
-        Some(Command::Tui { session }) => {
-            let (runtime, _dir) = build_runtime(&cli).await?;
-            run_tui(runtime, session).await?;
-        }
+        _ => {}
+    }
+
+    init_logging();
+
+    match cli.command.clone() {
+        None => current_thread_rt()?.block_on(async {
+            let (runtime, _dir) = build_runtime(&cli, true, true).await?;
+            run_tui(runtime, None).await
+        }),
+        Some(Command::Tui { session }) => current_thread_rt()?.block_on(async {
+            let (runtime, _dir) = build_runtime(&cli, true, true).await?;
+            run_tui(runtime, session).await
+        }),
         Some(Command::Ask {
             prompt,
             session,
             show_thinking,
-        }) => {
-            cmd_ask(&cli, prompt, session, show_thinking).await?;
-        }
+            no_plugins,
+        }) => current_thread_rt()?.block_on(cmd_ask(
+            &cli,
+            prompt,
+            session,
+            show_thinking,
+            no_plugins,
+        )),
         Some(Command::Serve { bind, telegram }) => {
-            let (runtime, _dir) = build_runtime(&cli).await?;
-            let bind_addr = bind.unwrap_or_else(|| runtime.config.bind_addr.clone());
-            if telegram {
-                let token = {
-                    let v = runtime.vault.read().await;
-                    v.get_unscoped("telegram", "bot_token")
-                        .map(|s| s.to_string())
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .context("failed to build server runtime")?;
+            rt.block_on(async {
+                // Start MCP plugins in background so HTTP binds and passes health check immediately
+                let (runtime, _dir) = build_runtime(&cli, true, true).await?;
+                let bind_addr = bind.unwrap_or_else(|| runtime.config.bind_addr.clone());
+                if telegram {
+                    // Telegram is started by serve_web's autostart (single gateway loop).
+                    // Just warn here if no token is available at all.
+                    let has_token = {
+                        let v = runtime.vault.read().await;
+                        v.get_unscoped("telegram", "bot_token").is_some()
+                    } || std::env::var("TELEGRAM_BOT_TOKEN").is_ok();
+                    if !has_token {
+                        eprintln!(
+                            "warning: no telegram bot token (set via `modesty secret set telegram bot_token ...` or TELEGRAM_BOT_TOKEN)"
+                        );
+                    }
                 }
-                .or_else(|| std::env::var("TELEGRAM_BOT_TOKEN").ok());
-                if let Some(tok) = token {
-                    let rt_tg = runtime.clone();
-                    let allowed = runtime.config.telegram_allowed_chat_ids.clone();
-                    tokio::spawn(async move {
-                        if let Err(e) = run_telegram_gateway(rt_tg, tok, allowed).await {
-                            tracing::error!("telegram gateway stopped: {e}");
-                        }
-                    });
-                } else {
-                    eprintln!(
-                        "warning: no telegram bot token (set via `modesty secret set telegram bot_token ...` or TELEGRAM_BOT_TOKEN)"
-                    );
-                }
-            }
-            serve_web(runtime, &bind_addr).await?;
+                serve_web(runtime, &bind_addr).await
+            })
         }
-        Some(Command::Status) => {
-            let (runtime, _dir) = build_runtime(&cli).await?;
-            cmd_status(&runtime).await?;
-        }
-        Some(Command::Secret { action }) => {
-            cmd_secret(&cli, action)?;
-        }
-        Some(Command::Rsi { action }) => {
-            cmd_rsi(&cli, action)?;
-        }
-        Some(Command::Audit { limit }) => {
-            let (runtime, _dir) = build_runtime(&cli).await?;
-            cmd_audit(&runtime, limit).await?;
-        }
-        Some(Command::Plugins) => {
-            let (runtime, _dir) = build_runtime(&cli).await?;
-            cmd_plugins(&runtime).await?;
-        }
-        Some(Command::Personas) => {
-            cmd_personas()?;
+        Some(Command::Status) => current_thread_rt()?.block_on(cmd_status(&cli)),
+        Some(Command::Models) => current_thread_rt()?.block_on(cmd_models(&cli)),
+        Some(Command::Plugins) => current_thread_rt()?.block_on(async {
+            let (runtime, _dir) = build_runtime(&cli, true, false).await?;
+            cmd_plugins(&runtime).await
+        }),
+        Some(
+            Command::Personas
+            | Command::Secret { .. }
+            | Command::Rsi { .. }
+            | Command::Audit { .. }
+            | Command::Scope { .. }
+            | Command::Portable { .. },
+        ) => {
+            unreachable!()
         }
     }
+}
 
-    Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn cli_parses_five_pillar_subcommands() {
+        let c1 = Cli::try_parse_from(["modesty", "audit", "verify", "--json"]).unwrap();
+        assert!(matches!(
+            c1.command,
+            Some(Command::Audit {
+                action: Some(AuditAction::Verify { json: true }),
+                ..
+            })
+        ));
+
+        let c2 = Cli::try_parse_from(["modesty", "scope", "list"]).unwrap();
+        assert!(matches!(
+            c2.command,
+            Some(Command::Scope {
+                action: ScopeAction::List { json: false }
+            })
+        ));
+
+        let c3 = Cli::try_parse_from(["modesty", "rsi", "triage", "--dry-run"]).unwrap();
+        assert!(matches!(
+            c3.command,
+            Some(Command::Rsi {
+                action: RsiAction::Triage { dry_run: true, .. }
+            })
+        ));
+
+        let c4 = Cli::try_parse_from(["modesty", "audit", "--limit", "5"]).unwrap();
+        assert!(matches!(
+            c4.command,
+            Some(Command::Audit {
+                limit: 5,
+                action: None
+            })
+        ));
+    }
 }

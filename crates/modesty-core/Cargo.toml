@@ -15,7 +15,6 @@ reqwest.workspace = true
 rusqlite.workspace = true
 chrono.workspace = true
 uuid.workspace = true
-regex.workspace = true
 dirs.workspace = true
 tracing.workspace = true
 modesty-secrets = { path = "../modesty-secrets" }

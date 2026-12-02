@@ -5,7 +5,6 @@ use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -198,9 +197,14 @@ impl EffectPolicy {
             }
             EffectRequest::WriteFile { .. } | EffectRequest::EditFile { .. } => self.write_file,
             EffectRequest::ExecCommand { command, .. } => {
-                let lower = command.to_lowercase();
+                let cmd_bytes = command.as_bytes();
                 for pat in &self.deny_command_patterns {
-                    if lower.contains(&pat.to_lowercase()) {
+                    let pb = pat.as_bytes();
+                    if !pb.is_empty()
+                        && cmd_bytes
+                            .windows(pb.len())
+                            .any(|w| w.eq_ignore_ascii_case(pb))
+                    {
                         return EffectDecision::Deny;
                     }
                 }
@@ -249,10 +253,127 @@ pub struct AuditRecord {
     pub decision: String,
     pub ok: bool,
     pub output_preview: String,
+    #[serde(default)]
+    pub prev_hash: String,
+    #[serde(default)]
+    pub entry_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditVerifyReport {
+    pub ok: bool,
+    pub total: usize,
+    pub verified: usize,
+    pub legacy_unhashed: usize,
+    pub head_hash: String,
+    pub broken_rowid: Option<i64>,
+    pub broken_id: Option<String>,
+    pub message: String,
+}
+
+/// Genesis hash for the SHA-256 audit log chain (64 hex zeros, matching Melange store.py GENESIS).
+pub const AUDIT_GENESIS_HASH: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// Pure-Rust FIPS 180-4 SHA-256 returning 64 lowercase hex characters (zero external crates).
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut state: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity((data.len() + 9 + 63) & !63);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0x00);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut w = [0u32; 64];
+    for chunk in padded.chunks_exact(64) {
+        for (i, word) in chunk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+        state[5] = state[5].wrapping_add(f);
+        state[6] = state[6].wrapping_add(g);
+        state[7] = state[7].wrapping_add(h);
+    }
+
+    let mut out = String::with_capacity(64);
+    for word in state {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{word:08x}");
+    }
+    out
+}
+
+/// Deterministic canonical SHA-256 hash over an append-only audit record and its predecessor hash.
+pub fn compute_audit_hash(prev_hash: &str, rec: &AuditRecord) -> String {
+    let canonical = format!(
+        "{prev_hash}|{}|{}|{}|{}|{}|{}|{}|{}",
+        rec.id,
+        rec.ts,
+        rec.session_id,
+        rec.kind,
+        rec.summary,
+        rec.decision,
+        rec.ok,
+        rec.output_preview
+    );
+    sha256_hex(canonical.as_bytes())
 }
 
 // ---------------------------------------------------------------------------
-// Audit log (append-only SQLite)
+// Audit log (append-only hash-chained SQLite)
 // ---------------------------------------------------------------------------
 
 pub struct AuditLog {
@@ -261,6 +382,13 @@ pub struct AuditLog {
 
 impl AuditLog {
     fn init(conn: Connection) -> Result<Self> {
+        let _ = conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA cache_size = -4000;",
+        );
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS audit_log (
                 id TEXT PRIMARY KEY,
@@ -270,8 +398,11 @@ impl AuditLog {
                 summary TEXT NOT NULL,
                 decision TEXT NOT NULL,
                 ok INTEGER NOT NULL,
-                output_preview TEXT NOT NULL
+                output_preview TEXT NOT NULL,
+                prev_hash TEXT NOT NULL DEFAULT '',
+                entry_hash TEXT NOT NULL DEFAULT ''
             );
+            CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts DESC, id DESC);
             CREATE TRIGGER IF NOT EXISTS audit_log_no_update
             BEFORE UPDATE ON audit_log
             BEGIN
@@ -283,6 +414,15 @@ impl AuditLog {
                 SELECT RAISE(ABORT, 'audit_log is append-only');
             END;",
         )?;
+        // Non-destructive migration for existing ~/.modesty/audit.db databases
+        let _ = conn.execute(
+            "ALTER TABLE audit_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE audit_log ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''",
+            [],
+        );
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -300,27 +440,39 @@ impl AuditLog {
 
     pub fn record(&self, rec: &AuditRecord) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO audit_log (id, ts, session_id, kind, summary, decision, ok, output_preview)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                rec.id,
-                rec.ts,
-                rec.session_id,
-                rec.kind,
-                rec.summary,
-                rec.decision,
-                rec.ok as i64,
-                rec.output_preview
-            ],
+        let prev_hash: String = conn
+            .query_row(
+                "SELECT entry_hash FROM audit_log WHERE entry_hash != '' ORDER BY rowid DESC LIMIT 1",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| AUDIT_GENESIS_HASH.to_string());
+        let entry_hash = compute_audit_hash(&prev_hash, rec);
+        let mut stmt = conn.prepare_cached(
+            "INSERT INTO audit_log (id, ts, session_id, kind, summary, decision, ok, output_preview, prev_hash, entry_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?;
+        stmt.execute(params![
+            rec.id,
+            rec.ts,
+            rec.session_id,
+            rec.kind,
+            rec.summary,
+            rec.decision,
+            rec.ok as i64,
+            rec.output_preview,
+            prev_hash,
+            entry_hash,
+        ])?;
         Ok(())
     }
 
     pub fn recent(&self, limit: usize) -> Result<Vec<AuditRecord>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, ts, session_id, kind, summary, decision, ok, output_preview
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, ts, session_id, kind, summary, decision, ok, output_preview, prev_hash, entry_hash
              FROM audit_log ORDER BY ts DESC, id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |r| {
@@ -333,6 +485,8 @@ impl AuditLog {
                 decision: r.get(5)?,
                 ok: r.get::<_, i64>(6)? != 0,
                 output_preview: r.get(7)?,
+                prev_hash: r.get(8)?,
+                entry_hash: r.get(9)?,
             })
         })?;
         let mut out = Vec::new();
@@ -340,6 +494,129 @@ impl AuditLog {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// Walk every row ordered by `rowid ASC` and strictly verify the SHA-256 hash chain.
+    /// Pre-chain legacy rows (both `prev_hash` and `entry_hash` empty before chaining began)
+    /// are counted honestly in `legacy_unhashed`; every chained row is verified strictly.
+    pub fn verify_chain(&self) -> Result<AuditVerifyReport> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT rowid, id, ts, session_id, kind, summary, decision, ok, output_preview, prev_hash, entry_hash
+             FROM audit_log ORDER BY rowid ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                AuditRecord {
+                    id: r.get(1)?,
+                    ts: r.get(2)?,
+                    session_id: r.get(3)?,
+                    kind: r.get(4)?,
+                    summary: r.get(5)?,
+                    decision: r.get(6)?,
+                    ok: r.get::<_, i64>(7)? != 0,
+                    output_preview: r.get(8)?,
+                    prev_hash: r.get(9)?,
+                    entry_hash: r.get(10)?,
+                },
+            ))
+        })?;
+
+        let mut expected_prev = AUDIT_GENESIS_HASH.to_string();
+        let mut total = 0usize;
+        let mut verified = 0usize;
+        let mut legacy_unhashed = 0usize;
+        let mut seen_chained = false;
+
+        for row in rows {
+            let (rowid, rec) = row?;
+            total += 1;
+
+            if rec.prev_hash.is_empty() && rec.entry_hash.is_empty() {
+                if !seen_chained {
+                    legacy_unhashed += 1;
+                    continue;
+                }
+                return Ok(AuditVerifyReport {
+                    ok: false,
+                    total,
+                    verified,
+                    legacy_unhashed,
+                    head_hash: expected_prev,
+                    broken_rowid: Some(rowid),
+                    broken_id: Some(rec.id.clone()),
+                    message: format!(
+                        "Tamper detected at rowid {} (id={}): unhashed row inserted after hash chain began.",
+                        rowid, rec.id
+                    ),
+                });
+            }
+
+            seen_chained = true;
+            if rec.prev_hash != expected_prev {
+                return Ok(AuditVerifyReport {
+                    ok: false,
+                    total,
+                    verified,
+                    legacy_unhashed,
+                    head_hash: expected_prev.clone(),
+                    broken_rowid: Some(rowid),
+                    broken_id: Some(rec.id.clone()),
+                    message: format!(
+                        "Hash chain broken at rowid {} (id={}): prev_hash mismatch (expected {}, found {}).",
+                        rowid,
+                        rec.id,
+                        &expected_prev[..expected_prev.len().min(12)],
+                        &rec.prev_hash[..rec.prev_hash.len().min(12)]
+                    ),
+                });
+            }
+
+            let recomputed = compute_audit_hash(&rec.prev_hash, &rec);
+            if rec.entry_hash != recomputed {
+                return Ok(AuditVerifyReport {
+                    ok: false,
+                    total,
+                    verified,
+                    legacy_unhashed,
+                    head_hash: expected_prev,
+                    broken_rowid: Some(rowid),
+                    broken_id: Some(rec.id.clone()),
+                    message: format!(
+                        "Tamper detected at rowid {} (id={}): entry_hash does not match record contents.",
+                        rowid, rec.id
+                    ),
+                });
+            }
+
+            expected_prev = rec.entry_hash;
+            verified += 1;
+        }
+
+        let short_head = &expected_prev[..expected_prev.len().min(12)];
+        let message = if total == 0 {
+            "OK (0 records in audit log)".to_string()
+        } else if legacy_unhashed == 0 {
+            format!("OK ({verified} records verified, head={short_head})")
+        } else if verified > 0 {
+            format!(
+                "OK ({verified} chained records verified, {legacy_unhashed} legacy pre-chain rows, head={short_head})"
+            )
+        } else {
+            format!("OK (0 chained records, {legacy_unhashed} legacy pre-chain rows)")
+        };
+
+        Ok(AuditVerifyReport {
+            ok: true,
+            total,
+            verified,
+            legacy_unhashed,
+            head_hash: expected_prev,
+            broken_rowid: None,
+            broken_id: None,
+            message,
+        })
     }
 }
 
@@ -354,7 +631,6 @@ struct Hunk {
 
 struct FileDiff {
     path: PathBuf,
-    is_new: bool,
     is_deleted: bool,
     hunks: Vec<Hunk>,
 }
@@ -398,7 +674,6 @@ fn parse_diff(diff: &str) -> Result<Vec<FileDiff>> {
             }
             cur = Some(FileDiff {
                 path: PathBuf::new(),
-                is_new: false,
                 is_deleted: false,
                 hunks: Vec::new(),
             });
@@ -434,7 +709,7 @@ fn parse_diff(diff: &str) -> Result<Vec<FileDiff>> {
             }
         }
     }
-    if let Some(mut f) = cur.take() {
+    if let Some(f) = cur.take() {
         // For new files, --- is /dev/null and path comes from +++; already set.
         // For deleted files, path comes from --- line.
         if f.is_deleted && f.path.as_os_str().is_empty() {
@@ -528,11 +803,9 @@ fn apply_hunks_to_content(original: &str, hunks: &[Hunk]) -> Result<String> {
                 if idx < lines.len() {
                     idx += 1;
                 }
-            } else if body_line.starts_with(' ') || body_line.is_empty() {
-                if idx < lines.len() {
-                    new_lines.push(lines[idx].clone());
-                    idx += 1;
-                }
+            } else if (body_line.starts_with(' ') || body_line.is_empty()) && idx < lines.len() {
+                new_lines.push(lines[idx].clone());
+                idx += 1;
             }
         }
         // splice: replace from target region
@@ -567,7 +840,6 @@ pub fn apply_unified_diff(
         path: PathBuf,
         original: Option<String>,
         new_content: String,
-        is_new: bool,
     }
     let mut planned: Vec<Planned> = Vec::new();
     for f in &files {
@@ -577,13 +849,11 @@ pub fn apply_unified_diff(
         } else {
             None
         };
-        let is_new = original.is_none();
         let new_content = apply_hunks_to_content(original.as_deref().unwrap_or(""), &f.hunks)?;
         planned.push(Planned {
             path: full,
             original,
             new_content,
-            is_new,
         });
     }
 
@@ -728,13 +998,13 @@ impl EffectEngine {
         self.pending.lock().unwrap().clone()
     }
 
+    pub fn pending_count(&self) -> usize {
+        self.pending.lock().unwrap().len()
+    }
+
     pub fn take_pending(&self, id: &str) -> Option<PendingApproval> {
         let mut g = self.pending.lock().unwrap();
-        if let Some(pos) = g.iter().position(|p| p.id == id) {
-            Some(g.remove(pos))
-        } else {
-            None
-        }
+        g.iter().position(|p| p.id == id).map(|pos| g.remove(pos))
     }
 
     fn redact(&self, s: &str) -> String {
@@ -745,9 +1015,16 @@ impl EffectEngine {
         }
     }
 
-    fn audit(&self, session_id: &str, req: &EffectRequest, decision: &str, ok: bool, output: &str) -> String {
+    fn audit_redacted(
+        &self,
+        session_id: &str,
+        req: &EffectRequest,
+        decision: &str,
+        ok: bool,
+        redacted_output: &str,
+    ) -> String {
         let id = Uuid::new_v4().to_string();
-        let preview: String = output.chars().take(500).collect();
+        let preview: String = redacted_output.chars().take(500).collect();
         let rec = AuditRecord {
             id: id.clone(),
             ts: Utc::now().to_rfc3339(),
@@ -756,7 +1033,38 @@ impl EffectEngine {
             summary: self.redact(&req.summary()),
             decision: decision.to_string(),
             ok,
-            output_preview: self.redact(&preview),
+            output_preview: preview,
+            prev_hash: String::new(),
+            entry_hash: String::new(),
+        };
+        let _ = self.audit.record(&rec);
+        id
+    }
+
+    pub fn record_custom_audit(
+        &self,
+        session_id: &str,
+        kind: &str,
+        summary: &str,
+        decision: &str,
+        ok: bool,
+        output: &str,
+    ) -> String {
+        let id = Uuid::new_v4().to_string();
+        let scrubbed_summary = self.redact(summary);
+        let scrubbed_out = self.redact(output);
+        let preview: String = scrubbed_out.chars().take(500).collect();
+        let rec = AuditRecord {
+            id: id.clone(),
+            ts: Utc::now().to_rfc3339(),
+            session_id: session_id.to_string(),
+            kind: kind.to_string(),
+            summary: scrubbed_summary,
+            decision: decision.to_string(),
+            ok,
+            output_preview: preview,
+            prev_hash: String::new(),
+            entry_hash: String::new(),
         };
         let _ = self.audit.record(&rec);
         id
@@ -773,11 +1081,12 @@ impl EffectEngine {
             Ok(out) => (true, out),
             Err(e) => (false, e.to_string()),
         };
-        let audit_id = self.audit(session_id, req, decision_label, ok, &output);
+        let scrubbed = self.redact(&output);
+        let audit_id = self.audit_redacted(session_id, req, decision_label, ok, &scrubbed);
         EffectOutcome {
             ok,
             status: if ok { "ok".to_string() } else { "error".to_string() },
-            output: self.redact(&output),
+            output: scrubbed,
             audit_id,
         }
     }
@@ -883,8 +1192,15 @@ impl EffectEngine {
                 restart,
                 ui_only,
             } => {
-                let script = "/home/jeffrey-watts/modesty/scripts/self_rebuild.sh";
-                let mut cmd = tokio::process::Command::new(script);
+                let repo_dir = std::env::var("MODESTY_REPO_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|_| {
+                        std::env::var("HOME")
+                            .map(|h| PathBuf::from(h).join("modesty"))
+                            .unwrap_or_else(|_| PathBuf::from("."))
+                    });
+                let script = repo_dir.join("scripts/self_rebuild.sh");
+                let mut cmd = tokio::process::Command::new(&script);
                 cmd.arg(commit_message)
                     .arg(if *restart { "true" } else { "false" })
                     .arg(if *ui_only { "true" } else { "false" });
@@ -910,17 +1226,22 @@ impl EffectEngine {
     }
 
     pub fn record_denied(&self, session_id: &str, req: &EffectRequest, reason: &str) -> EffectOutcome {
-        let audit_id = self.audit(session_id, req, "denied", false, reason);
+        let scrubbed = self.redact(reason);
+        let audit_id = self.audit_redacted(session_id, req, "denied", false, &scrubbed);
         EffectOutcome {
             ok: false,
             status: "denied".to_string(),
-            output: self.redact(reason),
+            output: scrubbed,
             audit_id,
         }
     }
 
     pub fn audit_recent(&self, limit: usize) -> Result<Vec<AuditRecord>> {
         self.audit.recent(limit)
+    }
+
+    pub fn audit_verify(&self) -> Result<AuditVerifyReport> {
+        self.audit.verify_chain()
     }
 }
 
@@ -985,6 +1306,8 @@ mod tests {
             decision: "auto".to_string(),
             ok: true,
             output_preview: "p".to_string(),
+            prev_hash: String::new(),
+            entry_hash: String::new(),
         };
         audit.record(&rec).unwrap();
         let conn = audit.conn.lock().unwrap();
@@ -992,6 +1315,104 @@ mod tests {
         let upd = conn.execute("UPDATE audit_log SET summary='x' WHERE id='r1'", []);
         assert!(del.is_err());
         assert!(upd.is_err());
+    }
+
+    #[test]
+    fn sha256_matches_nist_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[test]
+    fn audit_hash_chain_validates_and_detects_tamper() {
+        let audit = AuditLog::in_memory().unwrap();
+        for i in 1..=5 {
+            let rec = AuditRecord {
+                id: format!("r{i}"),
+                ts: format!("2026-12-01T00:00:0{i}Z"),
+                session_id: "sess-1".to_string(),
+                kind: "write_file".to_string(),
+                summary: format!("step {i}"),
+                decision: "auto".to_string(),
+                ok: true,
+                output_preview: format!("ok {i}"),
+                prev_hash: String::new(),
+                entry_hash: String::new(),
+            };
+            audit.record(&rec).unwrap();
+        }
+
+        let report = audit.verify_chain().unwrap();
+        assert!(report.ok, "valid chain should pass: {:?}", report);
+        assert_eq!(report.total, 5);
+        assert_eq!(report.verified, 5);
+        assert_eq!(report.legacy_unhashed, 0);
+        assert_eq!(report.head_hash.len(), 64);
+        assert_ne!(report.head_hash, AUDIT_GENESIS_HASH);
+        assert!(report.broken_rowid.is_none());
+        assert!(report.broken_id.is_none());
+
+        // Simulate raw SQLite tampering on row 3 (bypassing trigger as an attacker editing DB file)
+        {
+            let conn = audit.conn.lock().unwrap();
+            conn.execute("DROP TRIGGER audit_log_no_update", []).unwrap();
+            conn.execute(
+                "UPDATE audit_log SET summary = 'TAMPERED' WHERE id = 'r3'",
+                [],
+            )
+            .unwrap();
+        }
+
+        let tampered = audit.verify_chain().unwrap();
+        assert!(!tampered.ok, "tampered chain must fail");
+        assert_eq!(tampered.broken_rowid, Some(3));
+        assert_eq!(tampered.broken_id.as_deref(), Some("r3"));
+    }
+
+    #[test]
+    fn audit_legacy_rows_and_chained_rows_verify_honestly() {
+        let audit = AuditLog::in_memory().unwrap();
+        {
+            let conn = audit.conn.lock().unwrap();
+            for i in 1..=2 {
+                conn.execute(
+                    "INSERT INTO audit_log (id, ts, session_id, kind, summary, decision, ok, output_preview, prev_hash, entry_hash)
+                     VALUES (?1, ?2, 's', 'k', 'legacy', 'auto', 1, 'p', '', '')",
+                    params![format!("legacy-{i}"), format!("2026-11-01T00:00:0{i}Z")],
+                )
+                .unwrap();
+            }
+        }
+        for i in 1..=3 {
+            let rec = AuditRecord {
+                id: format!("c{i}"),
+                ts: format!("2026-12-01T00:00:0{i}Z"),
+                session_id: "s".to_string(),
+                kind: "k".to_string(),
+                summary: format!("chained {i}"),
+                decision: "auto".to_string(),
+                ok: true,
+                output_preview: "ok".to_string(),
+                prev_hash: String::new(),
+                entry_hash: String::new(),
+            };
+            audit.record(&rec).unwrap();
+        }
+        let report = audit.verify_chain().unwrap();
+        assert!(report.ok);
+        assert_eq!(report.total, 5);
+        assert_eq!(report.legacy_unhashed, 2);
+        assert_eq!(report.verified, 3);
     }
 
     #[test]

@@ -1,190 +1,416 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="fireside" data-scope="code">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Modesty</title>
+  <title>Modesty · Sovereign Studio</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body data-sys-state="normal" data-theme="tactical">
-  <div class="crt-scanlines" aria-hidden="true"></div>
+<body data-sys-state="normal" data-theme="fireside" data-scope="code">
   <div class="app">
+    <!-- SIDEBAR -->
     <aside class="sidebar" id="sidebar">
-      <div class="brand">
+      <div class="sidebar-top">
         <div class="brand-left">
           <div class="logo-mark" title="Modesty">
-            <svg viewBox="0 0 36 36" width="22" height="22" aria-hidden="true">
-              <polygon points="18,2 33,10.5 33,25.5 18,34 3,25.5 3,10.5" fill="none" stroke="currentColor" stroke-width="1.9"/>
-              <polygon points="18,9 26.5,23.5 9.5,23.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
-              <circle cx="18" cy="18.5" r="2.2" fill="currentColor"/>
+            <svg viewBox="0 0 28 28" width="18" height="18" aria-hidden="true">
+              <path d="M14 2.5L24.5 8.5V19.5L14 25.5L3.5 19.5V8.5L14 2.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+              <path d="M14 8.2L20 18.8H8L14 8.2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+              <circle cx="14" cy="15.3" r="1.7" fill="currentColor"/>
             </svg>
           </div>
-          <div class="brand-copy">
-            <div class="brand-name">MODESTY</div>
-            <div class="brand-sub">Inkling-2-Mini · TIR v4</div>
-          </div>
+          <span class="brand-name">Modesty</span>
+          <span class="status-dot" id="conn-dot" title="Basalt connection"></span>
         </div>
-        <span class="status-dot" id="conn-dot" title="Basalt connection"></span>
+
+        <div class="theme-dots" aria-label="Theme switcher">
+          <button class="theme-dot" data-pick-theme="synthwave" title="Synthwave (Neon Minimal)" style="background:linear-gradient(135deg,#38f2ff,#ff3ea5)"></button>
+          <button class="theme-dot" data-pick-theme="fireside" title="Fireside (Warm Dark)" style="background:#e09b52"></button>
+          <button class="theme-dot" data-pick-theme="obsidian" title="Obsidian (Grok Dark)" style="background:#e4e4e7"></button>
+          <button class="theme-dot" data-pick-theme="matcha" title="Matcha (Deep Sage)" style="background:#8cc29b"></button>
+          <button class="theme-dot" data-pick-theme="twilight" title="Twilight (Soft Dusk)" style="background:#a699ed"></button>
+          <button class="theme-dot" data-pick-theme="daylight" title="Daylight (Warm Paper)" style="background:#f5efe6"></button>
+        </div>
       </div>
 
-      <button class="new-chat-btn" id="new-session">
-        <span class="plus-glyph">+</span>
-        <span>New Chat</span>
+      <button class="new-chat-btn" id="new-session" title="New chat (Ctrl+N)">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <span>New chat</span>
+        <kbd>Ctrl N</kbd>
       </button>
 
-      <nav class="nav">
-        <button class="nav-item active" data-view="chat">
-          <span class="nav-icon">01</span>
-          <span class="nav-lbl">Chat</span>
-        </button>
-        <button class="nav-item" data-view="gateways">
-          <span class="nav-icon">02</span>
-          <span class="nav-lbl">Gateways</span>
-          <span class="nav-badge ok hidden" id="gw-active-count">0</span>
-        </button>
-        <button class="nav-item" data-view="approvals">
-          <span class="nav-icon">03</span>
-          <span class="nav-lbl">Approvals</span>
-          <span class="nav-badge warn hidden" id="approval-count">0</span>
-        </button>
-        <button class="nav-item" data-view="rsi">
-          <span class="nav-icon">04</span>
-          <span class="nav-lbl">RSI Loop</span>
-        </button>
-        <button class="nav-item" data-view="audit">
-          <span class="nav-icon">05</span>
-          <span class="nav-lbl">Audit Log</span>
-        </button>
-        <button class="nav-item" data-view="plugins">
-          <span class="nav-icon">06</span>
-          <span class="nav-lbl">Vault &amp; MCP</span>
-        </button>
-        <button class="nav-item" data-view="settings">
-          <span class="nav-icon">07</span>
-          <span class="nav-lbl">Settings</span>
-        </button>
-      </nav>
-
-      <div class="section-label">
-        <span>Sessions</span>
+      <div class="search-wrap">
+        <svg class="search-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.7 10.7L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        <input type="text" class="session-search" id="session-search" placeholder="Search or jump…" />
+        <button type="button" class="search-kbd-btn" id="omnibox-trigger" title="Open Universal Omnibox (Ctrl+K)">Ctrl K</button>
       </div>
-      <input type="text" class="session-search" id="session-search" placeholder="Search sessions…" />
-      <div class="sessions" id="sessions"></div>
 
-      <!-- Compact System Telemetry Card -->
-      <div class="gpu-card">
-        <div class="gpu-row">
-          <span class="gpu-model" id="model-label">inkling2-mini</span>
-          <span class="gpu-temp" id="temp-label">—°C</span>
-        </div>
-        <div class="vram-bar"><div class="vram-fill" id="vram-fill"></div></div>
-        <div class="gpu-meta">
-          <span id="vram-label">Connecting…</span>
-          <span id="ctx-label">256K</span>
-        </div>
-        <div class="gpu-foot">
-          <span id="tir-chip">TIR: kernel_merge</span>
-          <span id="plugins-chip">0 MCP</span>
+      <div class="sessions-wrap">
+        <div class="section-label">Threads</div>
+        <div class="sessions" id="sessions"></div>
+      </div>
+
+      <div class="sidebar-bottom">
+        <nav class="nav" aria-label="Workspace navigation">
+          <button class="nav-item active" data-view="chat" title="Chat">
+            <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 3.5h10a1.5 1.5 0 011.5 1.5v6A1.5 1.5 0 0113 12.5H6.5L3 15v-2.5A1.5 1.5 0 011.5 11V5A1.5 1.5 0 013 3.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+            <span class="nav-lbl">Chat</span>
+          </button>
+          <button class="nav-item" data-view="approvals" title="Pending Approvals">
+            <svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 1.8l5.5 2.4v4.1c0 3.2-2.3 5.7-5.5 6.5-3.2-.8-5.5-3.3-5.5-6.5V4.2L8 1.8z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+            <span class="nav-lbl">Approvals</span>
+            <span class="nav-badge warn hidden" id="approval-count">0</span>
+          </button>
+          <button class="nav-item" data-view="memory" title="Soul, User & Memory">
+            <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 2.5h7.5L13 5v8.5H3V2.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M5.5 7.5h5M5.5 10.2h3.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+            <span class="nav-lbl">Memory</span>
+          </button>
+          <button class="nav-item" data-view="rsi" title="Morning Desk &amp; Active RSI">
+            <svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 12.5L5.5 8l3 2.5L14 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="nav-lbl">Morning Desk</span>
+            <span class="nav-badge ok hidden" id="morning-nav-badge">0</span>
+          </button>
+          <button class="nav-item" data-view="gateways" title="Messaging Gateways">
+            <svg viewBox="0 0 16 16" width="14" height="14"><circle cx="8" cy="8" r="5.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2.5 8h11M8 2.2c1.8 1.8 1.8 9.8 0 11.6M8 2.2C6.2 4 6.2 12 8 13.8" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+            <span class="nav-lbl">Gateways</span>
+            <span class="nav-badge ok hidden" id="gw-active-count">0</span>
+          </button>
+          <button class="nav-item" data-view="plugins" title="Vault & MCP">
+            <svg viewBox="0 0 16 16" width="14" height="14"><rect x="3" y="7" width="10" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.3 7V5a2.7 2.7 0 015.4 0v2" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+            <span class="nav-lbl">Vault &amp; MCP</span>
+          </button>
+          <button class="nav-item" data-view="audit" title="Audit Log">
+            <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 4h10M3 8h10M3 12h6.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            <span class="nav-lbl">Audit</span>
+          </button>
+          <button class="nav-item" data-view="settings" title="Settings">
+            <svg viewBox="0 0 16 16" width="14" height="14"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+            <span class="nav-lbl">Settings</span>
+          </button>
+        </nav>
+
+        <div class="gpu-pill">
+          <div class="gpu-row">
+            <span class="gpu-model" id="model-label">inkling2-mini</span>
+            <span class="gpu-meta-right"><span id="temp-label">—°C</span> · <span id="ctx-label">256K</span></span>
+          </div>
+          <div class="vram-bar"><div class="vram-fill" id="vram-fill"></div></div>
+          <div class="gpu-sub">
+            <span id="vram-label">Connecting…</span>
+            <span id="plugins-chip">0 MCP</span>
+          </div>
         </div>
       </div>
     </aside>
 
+    <!-- MAIN WORKSPACE -->
     <main class="workspace">
-      <header class="header">
-        <div class="header-left">
-          <button class="sidebar-toggle" id="sidebar-toggle" title="Toggle sidebar">☰</button>
-          <div class="header-title" id="header-title">Chat</div>
+      <!-- 2px Ambient Scope Hairline (Pillar 5) -->
+      <div class="scope-hairline" id="scope-hairline" data-scope="code" aria-hidden="true"></div>
+
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn" id="sidebar-toggle" title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar">
+            <svg viewBox="0 0 16 16" width="16" height="16"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 2.5v11" stroke="currentColor" stroke-width="1.4"/></svg>
+          </button>
+
+          <!-- Living Scope Switcher Pill -->
+          <div class="popover-anchor" id="scope-control-wrap">
+            <button type="button" class="scope-pill" id="scope-pill" data-scope="code" aria-haspopup="true" aria-expanded="false" title="Switch workspace scope (Ctrl+G)">
+              <span class="scope-pill-dot"></span>
+              <span id="scope-pill-icon" class="scope-pill-icon"></span>
+              <span id="scope-pill-label">Code</span>
+              <span class="scope-caret">▾</span>
+            </button>
+            <div class="studio-popover hidden" id="scope-popover" role="menu"></div>
+          </div>
+
+          <span class="scope-compartment-badge hidden" id="scope-compartment-badge"></span>
+          <div class="topbar-title" id="header-title">Chat</div>
           <span class="condition-pill" id="condition-pill">Ready</span>
         </div>
-        <div class="header-actions">
-          <select class="theme-select" id="theme-select" title="Switch UI theme">
-            <option value="tactical">Amber HUD</option>
-            <option value="fireside">Fireside</option>
-            <option value="matcha">Matcha</option>
-            <option value="twilight">Twilight</option>
-          </select>
-          <button class="auto-exec-btn" id="auto-exec-btn" title="Toggle auto-approval mode (hard-deny safety rules remain active)">Auto: Off</button>
-          <label class="switch-label">
-            <input type="checkbox" id="show-thinking" />
-            <span>Trace</span>
-          </label>
+
+        <div class="topbar-right">
+          <!-- Live Audit Seal Pill -->
+          <div class="popover-anchor" id="audit-seal-wrap">
+            <button type="button" class="audit-seal-pill checking" id="audit-seal-pill" aria-haspopup="true" aria-expanded="false" title="Verify SHA-256 append-only audit chain">
+              <span class="seal-ico">◌</span>
+              <span>Checking…</span>
+            </button>
+            <div class="studio-popover align-right hidden" id="audit-seal-popover" role="dialog" aria-label="Audit chain verification"></div>
+          </div>
+
+          <!-- Melange Ribbon Toggle -->
+          <button class="icon-btn" id="melange-toggle-btn" title="Toggle Melange Recording Ribbon (Ctrl+R)" aria-label="Toggle Melange Recording Ribbon">
+            <svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="3.5" width="12" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M6.5 6.2L10.3 8l-3.8 1.8V6.2z" fill="currentColor"/></svg>
+          </button>
+
+          <!-- Split-Canvas Inspector Toggle -->
+          <button class="icon-btn" id="split-toggle-btn" title="Toggle Split-Canvas Inspector (Ctrl+\)" aria-label="Toggle Split Inspector">
+            <svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M8.5 2.5v11" stroke="currentColor" stroke-width="1.35"/></svg>
+          </button>
+
+          <!-- Sentinel Pulse Rail Toggle -->
+          <button class="icon-btn" id="pulse-toggle-btn" title="Toggle Sentinel Pulse Rail (Ctrl+E)" aria-label="Toggle Sentinel Pulse Rail">
+            <svg viewBox="0 0 16 16" width="15" height="15"><path d="M2 8.5h2.5l1.6-4 2.3 7 1.8-4.5 1.3 1.5H14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+
+          <button class="chip-btn" id="auto-exec-btn" title="Toggle auto-approval mode (hard-deny safety rules remain active)">
+            <span class="chip-dot"></span>
+            <span id="auto-exec-label">Confirm</span>
+          </button>
+          <button class="icon-btn" id="top-new-chat" title="New chat (Ctrl+N)" aria-label="New chat">
+            <svg viewBox="0 0 16 16" width="15" height="15"><path d="M11.5 2.5l2 2-7.8 7.8-2.7.7.7-2.7 7.8-7.8z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+          </button>
         </div>
       </header>
 
-      <!-- CHAT -->
+      <!-- Melange Tamper Warning Banner (hidden unless SHA-256 verification fails) -->
+      <div class="audit-tamper-banner hidden" id="audit-tamper-banner" role="alert"></div>
+
+      <!-- CHAT VIEW -->
       <section class="view active" id="view-chat">
-        <div class="chat-scroll" id="chat-scroll">
-          <div class="chat-column" id="chat">
-            <div class="empty-state" id="empty-state">
-              <div class="empty-frame-corner tl"></div>
-              <div class="empty-frame-corner tr"></div>
-              <div class="empty-frame-corner bl"></div>
-              <div class="empty-frame-corner br"></div>
+        <div class="chat-stage" id="chat-stage">
+          <div class="chat-pane">
+            <div class="chat-scroll" id="chat-scroll">
+              <div class="chat-column" id="chat">
+                <!-- Dismissible Morning Dream Brief Banner (only shown when latest_brief is present) -->
+                <div class="morning-brief-banner hidden" id="morning-brief-banner"></div>
 
-              <div class="empty-kicker">INKLING-2-MINI · BASALT TIR v4 · KERNEL_MERGE</div>
-              <h1 class="display-serif">MODESTY</h1>
-              <div class="empty-rule"></div>
-              <p>Fast Rust outer membrane for <strong>Inkling-2-Mini</strong>. Reads, search, calc, and shadow tests stay on-GPU; verified edits, inline HTML reports, and images render natively here.</p>
+                <div class="empty-state" id="empty-state">
+                  <div class="empty-emblem">
+                    <svg viewBox="0 0 36 36" width="32" height="32" fill="none" aria-hidden="true">
+                      <polygon points="18,3 31,10.5 31,25.5 18,33 5,25.5 5,10.5" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
+                      <polygon points="18,10.5 25.5,23.5 10.5,23.5" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                      <circle cx="18" cy="19.2" r="2.1" fill="currentColor"/>
+                    </svg>
+                  </div>
+                  <h1 class="empty-heading">What shall we build?</h1>
+                  <div class="synth-horizon" aria-hidden="true"><span class="horizon-core">◈</span></div>
+                  <p class="empty-sub">
+                    Lightweight Rust agent harness running <strong id="empty-model-name">inkling2-mini</strong> on Basalt TIR v4 (<code id="tir-chip">kernel_merge</code>).
+                  </p>
 
-              <div class="starters">
-                <button class="starter" data-prompt="/preview ~/modesty/reports/modesty-vs-hermes-phase2.html">
-                  <span class="st-code">RPT-02</span>
-                  <span>Phase 2 KV-Cache Report</span>
-                </button>
-                <button class="starter" data-prompt="/preview ~/modesty/reports/modesty-vs-hermes-part1.html">
-                  <span class="st-code">RPT-01</span>
-                  <span>Phase 1 Benchmark Report</span>
-                </button>
-                <button class="starter" data-prompt="Use fs_inspect to summarize the crates inside ~/modesty/crates.">
-                  <span class="st-code">TIR-FS</span>
-                  <span>Inspect ~/modesty Crates</span>
-                </button>
-                <button class="starter" data-prompt="Use sys_probe to check disk usage and GPU status on this machine.">
-                  <span class="st-code">SYS</span>
-                  <span>Probe GPU &amp; System Health</span>
-                </button>
+                  <div class="starter-pills">
+                    <button class="starter" data-prompt="Use fs_inspect to map this workspace and highlight any obvious performance or reliability improvements.">
+                      <span class="starter-ico">⚡</span>
+                      <span>Audit workspace architecture</span>
+                    </button>
+                    <button class="starter" data-prompt="Use sys_probe to summarize GPU memory, thermals, disk space, and system health.">
+                      <span class="starter-ico">◈</span>
+                      <span>Check GPU &amp; system health</span>
+                    </button>
+                    <button class="starter" data-prompt="Review recent git commits and open diffs, then suggest next high-impact tasks.">
+                      <span class="starter-ico">⎇</span>
+                      <span>Review recent git changes</span>
+                    </button>
+                    <button class="starter" data-prompt="Use kb_recall or hindsight_recall to summarize our recent notes and active projects.">
+                      <span class="starter-ico">◎</span>
+                      <span>Recall recent memory notes</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- GROK-BOT FLOATING COMPOSER + GHOST RACE STRIP -->
+            <div class="composer-dock">
+              <!-- 4-Lane Speculative Ghost Tournament Strip (unfolds during Spec x4 runs) -->
+              <div class="ghost-race-strip hidden" id="ghost-race-strip" aria-live="polite"></div>
+
+              <div class="composer-card" id="composer-card">
+                <div class="composer-hairline" id="composer-hairline" aria-hidden="true"></div>
+                <div class="attach-tray hidden" id="attach-tray" aria-label="Pending attachments"></div>
+                <textarea id="msg" rows="1" placeholder="Ask Modesty anything… (drop or paste files &amp; images)"></textarea>
+                <div class="composer-bar">
+                  <div class="composer-left">
+                    <input type="file" id="file-picker" multiple class="hidden" />
+                    <button type="button" class="attach-btn" id="attach-btn" title="Attach images or files" aria-label="Attach images or files">+</button>
+                    <div class="composer-model-wrap" title="Switch active model (live)">
+                      <span class="pill-spark">✦</span>
+                      <select id="composer-model-select" class="composer-select" aria-label="Select model">
+                        <option value="inkling2-mini">inkling2-mini</option>
+                      </select>
+                    </div>
+                    <div class="think-seg" id="composer-think-seg" role="group" aria-label="Thinking level" title="Thinking / reasoning effort level">
+                      <button type="button" class="think-opt" data-think="off">Off</button>
+                      <button type="button" class="think-opt" data-think="low">Low</button>
+                      <button type="button" class="think-opt" data-think="medium">Med</button>
+                      <button type="button" class="think-opt active" data-think="high">High</button>
+                      <button type="button" class="think-opt" data-think="max">Max</button>
+                    </div>
+                    <div class="spec-seg" id="spec-mode-toggle" role="group" aria-label="Execution mode" title="Toggle Speculative K=4 Ghost Tournament (Ctrl+Shift+S)">
+                      <button type="button" class="spec-opt active" data-spec-mode="single">Single</button>
+                      <button type="button" class="spec-opt" data-spec-mode="spec4">Spec ×4</button>
+                    </div>
+                    <label class="composer-toggle" title="Auto-expand reasoning trace while streaming">
+                      <input type="checkbox" id="show-thinking" checked />
+                      <span class="toggle-dot" aria-hidden="true"></span>
+                      <span>Trace</span>
+                    </label>
+                  </div>
+                  <div class="composer-right">
+                    <button class="send-btn" id="send" title="Send (Enter)" aria-label="Send message">
+                      <svg id="send-ico" viewBox="0 0 16 16" width="15" height="15"><path d="M8 13V3.5M4 7.2L8 3.2l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      <svg id="stop-ico" class="hidden" viewBox="0 0 16 16" width="13" height="13"><rect x="3.5" y="3.5" width="9" height="9" rx="1.8" fill="currentColor"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div class="composer-foot">Enter to send · Shift+Enter newline · <code>Ctrl+K</code> Omnibox · <code>Ctrl+R</code> Recording · <code>Ctrl+\</code> Split · <code>/preview</code></div>
+            </div>
+          </div>
+
+          <!-- ADAPTIVE SPLIT-CANVAS INSPECTOR STAGE (Ctrl+\) -->
+          <aside class="split-inspector hidden" id="split-inspector" aria-label="Inspector Stage">
+            <div class="split-head">
+              <div class="split-head-copy">
+                <div class="split-title" id="split-title">Inspector Stage</div>
+                <div class="split-subtitle" id="split-subtitle">Diffs, previews, steps, and provenance</div>
+              </div>
+              <button type="button" class="icon-btn" id="split-close-btn" title="Close Split View (Ctrl+\)" aria-label="Close Split View">×</button>
+            </div>
+            <div class="split-tabs" id="split-tabs" role="tablist">
+              <button type="button" class="split-tab active" data-split-tab="screen" role="tab">Screen / Diff</button>
+              <button type="button" class="split-tab" data-split-tab="steps" role="tab">Steps</button>
+              <button type="button" class="split-tab" data-split-tab="inside" role="tab">Look inside</button>
+              <button type="button" class="split-tab" data-split-tab="provenance" role="tab">Where it came from</button>
+            </div>
+            <div class="split-body" id="split-inspector-body">
+              <div class="split-empty">
+                <div class="split-empty-title">Ready to inspect</div>
+                <div>Select a verified diff, <code>/preview</code> artifact, Sentinel case, or Melange step to inspect it side-by-side here.</div>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <!-- DOCKED 2-ROW MELANGE RECORDING RIBBON (Ctrl+R) -->
+        <div class="melange-ribbon hidden" id="melange-ribbon" role="region" aria-label="Melange Recording Ribbon">
+          <div class="mel-popover hidden" id="mel-popover"></div>
+          <div class="mel-row mel-row-transport">
+            <div class="mel-transport-btns">
+              <button type="button" class="mel-btn" id="mel-prev" title="Previous step (←)">⏮</button>
+              <button type="button" class="mel-btn primary" id="mel-play" title="Play / Pause (Space)">▶ Play</button>
+              <button type="button" class="mel-btn" id="mel-next" title="Next step (→)">⏭</button>
+              <button type="button" class="mel-btn mel-speed" id="mel-speed" title="Playback speed">1×</button>
+            </div>
+            <div class="mel-scrubber-wrap" id="mel-scrubber-wrap">
+              <div class="mel-track-bg">
+                <div class="mel-shared-fill hidden" id="mel-shared-fill"></div>
+                <div class="mel-split-mark hidden" id="mel-split-mark"></div>
+                <div class="mel-note-dots" id="mel-note-dots"></div>
+              </div>
+              <input type="range" class="mel-scrubber" id="mel-scrubber" min="0" max="1" value="0" aria-label="Slide through steps" />
+              <span class="mel-live-dot hidden" id="mel-live-dot" title="Recording now"></span>
+            </div>
+            <div class="mel-meta-group">
+              <span class="mel-step-readout" id="mel-step-readout">No recording</span>
+              <span class="mel-sep">·</span>
+              <select class="mel-version-select" id="mel-version-select" aria-label="Recording version">
+                <option value="Original">Original</option>
+              </select>
+              <button type="button" class="mel-pill offline" id="mel-seal-btn" title="Check recording integrity">○ Offline</button>
+              <span class="mel-fidelity-badge" id="mel-fidelity-badge" data-fidelity="offline">No recording</span>
+              <button type="button" class="icon-btn-xs" id="mel-close-btn" title="Hide recording bar (Ctrl+R)" aria-label="Close">×</button>
+            </div>
+          </div>
+          <div class="mel-row mel-row-actions">
+            <button type="button" class="mel-act-btn" id="mel-try-diff">Try it differently from here…</button>
+            <button type="button" class="mel-act-btn" id="mel-change-step">🔒 Change this step…</button>
+            <button type="button" class="mel-act-btn" id="mel-note-btn">Note</button>
+            <button type="button" class="mel-act-btn" id="mel-where-btn">Where did this come from?</button>
+            <button type="button" class="mel-act-btn" id="mel-rules-btn">House rules</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- MEMORY VIEW -->
+      <section class="view" id="view-memory">
+        <div class="page-scroll">
+          <div class="page-column">
+            <div class="page-intro row-between">
+              <div>
+                <h2>Memory &amp; Identity</h2>
+                <p>Hot-loaded into the frozen per-turn prompt from <code>~/.modesty/</code> to preserve Basalt's GPU KV prefix cache.</p>
+              </div>
+              <div class="btn-row">
+                <span class="state-pill" id="hindsight-state">Hindsight: …</span>
+                <button class="btn-ghost" id="refresh-memory">Reload</button>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>SOUL.md</h3>
+                  <div class="card-sub">Voice, persona boundaries, and operating style.</div>
+                </div>
+              </div>
+              <textarea id="mem-soul" rows="5" class="settings-textarea" placeholder="Optional soul & voice instructions…"></textarea>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>USER.md</h3>
+                  <div class="card-sub">Stable user preferences, environment context, and conventions.</div>
+                </div>
+              </div>
+              <textarea id="mem-user" rows="5" class="settings-textarea" placeholder="Optional user profile…"></textarea>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>MEMORY.md</h3>
+                  <div class="card-sub">Durable facts and ongoing project notes (max 32 KB).</div>
+                </div>
+              </div>
+              <textarea id="mem-memory" rows="7" class="settings-textarea" placeholder="Durable notes…"></textarea>
+              <div class="card-actions">
+                <button class="btn-primary" id="save-memory">Save Memory Files</button>
+                <span class="inline-msg" id="mem-msg"></span>
               </div>
             </div>
           </div>
         </div>
-
-        <div class="composer-wrap">
-          <div class="composer">
-            <textarea id="msg" rows="1" placeholder="Message Modesty… (or /preview ~/path/to/file.html)"></textarea>
-            <button class="send-btn" id="send" title="Send (Enter)">
-              <span>Send</span>
-            </button>
-          </div>
-          <div class="composer-hint">Enter to send · Shift+Enter newline · /preview &lt;file.html|png&gt; · Inline HTML &amp; images enabled</div>
-        </div>
       </section>
 
-      <!-- GATEWAYS -->
+      <!-- GATEWAYS VIEW -->
       <section class="view" id="view-gateways">
         <div class="page-scroll">
           <div class="page-column">
             <div class="page-intro">
-              <h2 class="display-serif">Messaging Gateways</h2>
-              <p>Connect Modesty to Telegram, Discord, or SMS (Twilio). All tokens are sealed in <code>~/.modesty/vault.enc</code> (XChaCha20-Poly1305) and scrubbed from model context.</p>
+              <h2>Messaging Gateways</h2>
+              <p>Connect Modesty to Telegram, Discord, or SMS (Twilio). Tokens are encrypted in <code>~/.modesty/vault.enc</code> (XChaCha20-Poly1305) and scrubbed from all outputs.</p>
             </div>
 
-            <div class="gw-grid">
+            <div class="stack">
               <div class="panel-card">
                 <div class="card-head">
                   <div>
                     <h3>Telegram</h3>
-                    <div class="card-sub">Long-polling bot (auto-approval always enabled on Telegram, hard-deny safety rules enforced). Send <code>/id</code> to get your chat ID.</div>
+                    <div class="card-sub">Long-polling bot with inline Approve/Deny buttons. Send <code>/id</code> to discover your chat ID.</div>
                   </div>
                   <span class="state-pill" id="tg-state">Offline</span>
                 </div>
                 <div class="form-grid">
                   <label>
                     <span>Bot Token</span>
-                    <input type="password" id="tg-token" placeholder="123456:ABC-DEF… (leave blank to retain saved token)" />
+                    <input type="password" id="tg-token" placeholder="123456:ABC-DEF… (blank keeps saved token)" />
                   </label>
                   <label>
                     <span>Allowed Chat IDs (comma-separated, optional)</span>
                     <input type="text" id="tg-chats" placeholder="e.g. 123456789" />
+                  </label>
+                  <label>
+                    <span>Parse Mode (rich format)</span>
+                    <select id="tg-parse">
+                      <option value="rich">Rich (HTML)</option>
+                      <option value="markdown">Markdown</option>
+                      <option value="plain">Plain text</option>
+                    </select>
                   </label>
                 </div>
                 <div class="card-actions">
@@ -198,14 +424,14 @@
                 <div class="card-head">
                   <div>
                     <h3>Discord</h3>
-                    <div class="card-sub">Supports <code>!approve</code>, <code>!deny</code>, <code>!rsi</code>, <code>!good</code>, <code>!bad</code>, and <code>!new</code>.</div>
+                    <div class="card-sub">REST channel poller supporting <code>!approve</code>, <code>!deny</code>, <code>!rsi</code>, <code>!good</code>, <code>!bad</code>, and <code>!new</code>.</div>
                   </div>
                   <span class="state-pill" id="dc-state">Offline</span>
                 </div>
                 <div class="form-grid">
                   <label>
                     <span>Bot Token</span>
-                    <input type="password" id="dc-token" placeholder="Discord bot token (leave blank to retain saved token)" />
+                    <input type="password" id="dc-token" placeholder="Discord bot token (blank keeps saved token)" />
                   </label>
                   <label>
                     <span>Channel IDs (comma-separated)</span>
@@ -226,22 +452,22 @@
               <div class="panel-card">
                 <div class="card-head">
                   <div>
-                    <h3>Text Message (Twilio SMS)</h3>
-                    <div class="card-sub">Route Twilio inbound Messaging webhook to <code>/api/sms/twilio</code> via Cloudflare Tunnel or Tailscale Funnel.</div>
+                    <h3>Twilio SMS</h3>
+                    <div class="card-sub">Route inbound Twilio Messaging webhooks to <code>/api/sms/twilio</code>.</div>
                   </div>
                   <span class="state-pill" id="sms-state">Webhook Ready</span>
                 </div>
                 <div class="form-grid two-col">
                   <label>
-                    <span>Twilio Account SID</span>
+                    <span>Account SID</span>
                     <input type="text" id="sms-sid" placeholder="ACxxxxxxxxxxxxxxxx" />
                   </label>
                   <label>
-                    <span>Twilio Auth Token</span>
+                    <span>Auth Token</span>
                     <input type="password" id="sms-token" placeholder="Auth token" />
                   </label>
                   <label>
-                    <span>Twilio From Number</span>
+                    <span>From Number</span>
                     <input type="text" id="sms-from" placeholder="+15551234567" />
                   </label>
                   <label>
@@ -259,14 +485,14 @@
         </div>
       </section>
 
-      <!-- APPROVALS -->
+      <!-- APPROVALS VIEW -->
       <section class="view" id="view-approvals">
         <div class="page-scroll">
           <div class="page-column">
             <div class="page-intro row-between">
               <div>
-                <h2 class="display-serif">Pending Approvals</h2>
-                <p>Shadow-verified diffs (<code>VERIFIED PASS</code>) auto-apply with backup snapshots; raw writes, mutating commands, and self-rebuilds wait here unless Auto mode is on.</p>
+                <h2>Pending Approvals</h2>
+                <p>Shadow-verified diffs (<code>VERIFIED PASS</code>) auto-apply with backup snapshots; raw writes, commands, and self-rebuilds pause here when Confirm mode is active.</p>
               </div>
               <button class="btn-ghost" id="refresh-approvals">Refresh</button>
             </div>
@@ -275,50 +501,59 @@
         </div>
       </section>
 
-      <!-- RSI -->
+      <!-- MORNING DESK + ACTIVE RSI VIEW -->
       <section class="view" id="view-rsi">
         <div class="page-scroll">
-          <div class="page-column">
+          <div class="page-column page-column-wide">
             <div class="page-intro row-between">
               <div>
-                <h2 class="display-serif">TIR + Surgical MoE RSI Loop</h2>
-                <p>Zero-PII telemetry logged every turn against pre-TIR baseline (9.9 tools/turn · p90 21).</p>
+                <h2>Morning Desk</h2>
+                <p>Overnight sleep consolidation brief, 4-gate promotion scorecard, Co-Evolution 3-lane triage, and live zero-PII RSI telemetry.</p>
               </div>
-              <div style="display:flex;gap:8px;">
-                <button class="btn-primary" id="rsi-export-btn">Export &amp; Dry-Run</button>
+              <div class="btn-row">
+                <button class="btn-primary" id="rsi-export-btn">Export Dataset</button>
                 <button class="btn-ghost" id="refresh-rsi">Refresh</button>
               </div>
             </div>
+
+            <div class="scope-lock-banner hidden" id="scope-lock-banner"></div>
+            <div id="morning-hero"></div>
+            <div id="morning-triage"></div>
+
+            <div class="section-divider">Active RSI Telemetry</div>
             <div id="rsi-export-out" class="panel-card hidden"></div>
             <div id="rsi-body" class="stack"></div>
           </div>
         </div>
       </section>
 
-      <!-- AUDIT -->
+      <!-- AUDIT VIEW -->
       <section class="view" id="view-audit">
         <div class="page-scroll">
           <div class="page-column">
             <div class="page-intro row-between">
               <div>
-                <h2 class="display-serif">Audit Log</h2>
-                <p>SQLite trigger-locked against <code>UPDATE</code> and <code>DELETE</code>. All captured outputs are secret-scrubbed.</p>
+                <h2>Append-Only Audit Log</h2>
+                <p>SQLite trigger-locked against <code>UPDATE</code> and <code>DELETE</code>, SHA-256 hash-chained, with all outputs passed through <code>SecretRedactor</code>.</p>
               </div>
-              <button class="btn-ghost" id="refresh-audit">Refresh</button>
+              <div class="btn-row">
+                <button class="btn-primary" id="verify-audit-chain-btn">Verify Chain</button>
+                <button class="btn-ghost" id="refresh-audit">Refresh</button>
+              </div>
             </div>
             <div id="audit-list" class="stack"></div>
           </div>
         </div>
       </section>
 
-      <!-- PLUGINS & VAULT -->
+      <!-- PLUGINS & VAULT VIEW -->
       <section class="view" id="view-plugins">
         <div class="page-scroll">
           <div class="page-column">
             <div class="page-intro row-between">
               <div>
-                <h2 class="display-serif">Vault &amp; MCP Plugins</h2>
-                <p>Active MCP servers from <code>~/.modesty/plugins</code> and encrypted XChaCha20-Poly1305 secret handles (values are never shown or exposed to the model).</p>
+                <h2>Vault &amp; MCP Plugins</h2>
+                <p>Active MCP servers from <code>~/.modesty/plugins</code> and encrypted XChaCha20-Poly1305 secret handles.</p>
               </div>
               <button class="btn-ghost" id="refresh-plugins">Refresh</button>
             </div>
@@ -327,12 +562,12 @@
               <div class="card-head">
                 <div>
                   <h3>Store Secret Handle</h3>
-                  <div class="card-sub">Encrypted in <code>~/.modesty/vault.enc</code> as <code>secret://scope/name</code>.</div>
+                  <div class="card-sub">Encrypted in <code>~/.modesty/vault.enc</code> as <code>secret://scope/name</code>. Raw values are never returned to the UI or model.</div>
                 </div>
               </div>
               <div class="form-grid two-col">
                 <label>
-                  <span>Scope (e.g. telegram, github, stripe)</span>
+                  <span>Scope (e.g. telegram, github)</span>
                   <input type="text" id="sec-scope" placeholder="scope" />
                 </label>
                 <label>
@@ -347,7 +582,7 @@
                 </label>
               </div>
               <div class="card-actions">
-                <button class="btn-primary" id="sec-save">Save Secret</button>
+                <button class="btn-primary" id="sec-save">Seal Secret</button>
                 <span class="inline-msg" id="sec-msg"></span>
               </div>
             </div>
@@ -365,62 +600,55 @@
         </div>
       </section>
 
-      <!-- SETTINGS -->
+      <!-- SETTINGS VIEW -->
       <section class="view" id="view-settings">
         <div class="page-scroll">
           <div class="page-column">
             <div class="page-intro row-between">
               <div>
-                <h2 class="display-serif">Settings</h2>
-                <p>Configure appearance, reading ergonomics, Basalt engine parameters, system prompt, and approval policies. Backend changes persist to <code>~/.modesty/config.toml</code>.</p>
+                <h2>Settings</h2>
+                <p>Customize themes, reading ergonomics, Basalt engine parameters, system prompt, and safety policies.</p>
               </div>
               <button class="btn-ghost" id="refresh-settings">Reload</button>
             </div>
 
-            <!-- Appearance & Reading -->
             <div class="panel-card">
               <div class="card-head">
                 <div>
                   <h3>Appearance &amp; Reading</h3>
-                  <div class="card-sub">Changes apply immediately and are saved locally.</div>
+                  <div class="card-sub">Applied immediately and saved locally.</div>
                 </div>
               </div>
-              <div class="theme-grid" id="settings-theme-grid">
-                <button class="theme-card" data-pick-theme="tactical">
-                  <div class="theme-swatch">
-                    <span style="background:#050507"></span>
-                    <span style="background:#ff9426"></span>
-                    <span style="background:#1fe8b5"></span>
-                  </div>
-                  <div class="theme-card-name">Amber HUD</div>
-                  <div class="theme-card-sub">Crisp dark amber &amp; emerald</div>
+              <div class="theme-grid">
+                <button class="theme-card" data-pick-theme="synthwave">
+                  <div class="theme-swatch"><span style="background:#0c0a18"></span><span style="background:#38f2ff"></span><span style="background:#ff3ea5"></span></div>
+                  <div class="theme-card-name">Synthwave</div>
+                  <div class="theme-card-sub">Midnight velvet, cyan &amp; laser pink</div>
                 </button>
                 <button class="theme-card" data-pick-theme="fireside">
-                  <div class="theme-swatch">
-                    <span style="background:#171412"></span>
-                    <span style="background:#e09a6c"></span>
-                    <span style="background:#8cc5a2"></span>
-                  </div>
+                  <div class="theme-swatch"><span style="background:#1c1816"></span><span style="background:#e09b52"></span><span style="background:#8cc29b"></span></div>
                   <div class="theme-card-name">Fireside</div>
-                  <div class="theme-card-sub">Warm cocoa &amp; peach dark</div>
+                  <div class="theme-card-sub">Warm espresso &amp; amber</div>
+                </button>
+                <button class="theme-card" data-pick-theme="obsidian">
+                  <div class="theme-swatch"><span style="background:#0f1012"></span><span style="background:#f4f4f5"></span><span style="background:#71717a"></span></div>
+                  <div class="theme-card-name">Obsidian</div>
+                  <div class="theme-card-sub">Crisp monochrome dark</div>
                 </button>
                 <button class="theme-card" data-pick-theme="matcha">
-                  <div class="theme-swatch">
-                    <span style="background:#f6f2ea"></span>
-                    <span style="background:#4f7d60"></span>
-                    <span style="background:#c07852"></span>
-                  </div>
+                  <div class="theme-swatch"><span style="background:#171d1a"></span><span style="background:#8cc29b"></span><span style="background:#dfc074"></span></div>
                   <div class="theme-card-name">Matcha</div>
-                  <div class="theme-card-sub">Oat-milk paper &amp; soft sage</div>
+                  <div class="theme-card-sub">Deep botanical sage</div>
                 </button>
                 <button class="theme-card" data-pick-theme="twilight">
-                  <div class="theme-swatch">
-                    <span style="background:#16151f"></span>
-                    <span style="background:#b89ce8"></span>
-                    <span style="background:#89d4bc"></span>
-                  </div>
+                  <div class="theme-swatch"><span style="background:#191823"></span><span style="background:#a699ed"></span><span style="background:#89d4bc"></span></div>
                   <div class="theme-card-name">Twilight</div>
                   <div class="theme-card-sub">Soft lavender dusk</div>
+                </button>
+                <button class="theme-card" data-pick-theme="daylight">
+                  <div class="theme-swatch"><span style="background:#fdfcfa"></span><span style="background:#0f766e"></span><span style="background:#e6dfd3"></span></div>
+                  <div class="theme-card-name">Daylight</div>
+                  <div class="theme-card-sub">Warm alabaster paper</div>
                 </button>
               </div>
 
@@ -428,7 +656,7 @@
                 <label>
                   <span>Chat Font Size</span>
                   <select id="set-font-size">
-                    <option value="13.5px">Compact (13.5px)</option>
+                    <option value="14px">Compact (14px)</option>
                     <option value="15px">Default (15px)</option>
                     <option value="16.5px">Comfortable (16.5px)</option>
                     <option value="18px">Large (18px)</option>
@@ -437,9 +665,9 @@
                 <label>
                   <span>Reading Column Width</span>
                   <select id="set-col-width">
-                    <option value="740px">Focused (740px)</option>
-                    <option value="920px">Standard (920px)</option>
-                    <option value="1160px">Wide (1160px)</option>
+                    <option value="720px">Focused (720px)</option>
+                    <option value="820px">Balanced (820px)</option>
+                    <option value="980px">Wide (980px)</option>
                     <option value="100%">Full Width</option>
                   </select>
                 </label>
@@ -448,27 +676,26 @@
               <div class="toggle-list">
                 <label class="toggle-row">
                   <div>
-                    <div class="toggle-title">Live TIR Activity Feed</div>
-                    <div class="toggle-sub">Show pulsing status and rolling TIR hops while a response is generating.</div>
+                    <div class="toggle-title">Auto-Expand Reasoning While Streaming</div>
+                    <div class="toggle-sub">Open the ReasoningPanel while the model thinks, then collapse cleanly once finished.</div>
                   </div>
-                  <input type="checkbox" id="set-live-tir" checked />
+                  <input type="checkbox" id="set-default-trace" checked />
                 </label>
                 <label class="toggle-row">
                   <div>
-                    <div class="toggle-title">Show Reasoning Trace by Default</div>
-                    <div class="toggle-sub">Display raw model thinking blocks above assistant messages.</div>
+                    <div class="toggle-title">Show Live TIR Activity Feed</div>
+                    <div class="toggle-sub">Display real-time TIR hop badges and timings inside the reasoning drawer.</div>
                   </div>
-                  <input type="checkbox" id="set-default-trace" />
+                  <input type="checkbox" id="set-live-tir" checked />
                 </label>
               </div>
             </div>
 
-            <!-- Model & Basalt Engine -->
             <div class="panel-card">
               <div class="card-head">
                 <div>
                   <h3>Model &amp; Basalt Engine</h3>
-                  <div class="card-sub">Live system prompt updates immediately; endpoint/model changes apply after service restart.</div>
+                  <div class="card-sub">System prompt applies live; endpoint/model changes take effect on service restart.</div>
                 </div>
                 <span class="state-pill" id="set-git-rev">rev —</span>
               </div>
@@ -482,16 +709,26 @@
                   <input type="text" id="set-model" placeholder="inkling2-mini" />
                 </label>
                 <label>
+                  <span>Thinking Level</span>
+                  <select id="set-thinking-level">
+                    <option value="off">Off (no reasoning)</option>
+                    <option value="low">Low (fast · 2K budget)</option>
+                    <option value="medium">Medium (balanced · 6K budget)</option>
+                    <option value="high">High (deep · 12K budget)</option>
+                    <option value="max">Max (unbounded)</option>
+                  </select>
+                </label>
+                <label>
                   <span>TIR Mode</span>
                   <select id="set-tir-mode">
                     <option value="kernel_merge">kernel_merge (Native TIR + After-Effects)</option>
-                    <option value="intercept">intercept (Hermes-style Intercept)</option>
-                    <option value="off">off (Plain Chat Completions)</option>
+                    <option value="intercept">intercept (Transparent Tool Intercept)</option>
+                    <option value="off">off (Standard OpenAI Completions)</option>
                   </select>
                 </label>
                 <label>
                   <span>Default Working Directory (cwd)</span>
-                  <input type="text" id="set-cwd" placeholder="/home/jeffrey-watts" />
+                  <input type="text" id="set-cwd" placeholder="~" />
                 </label>
               </div>
               <div class="form-grid">
@@ -507,31 +744,29 @@
               </div>
             </div>
 
-            <!-- Safety & Approval Policy -->
             <div class="panel-card">
               <div class="card-head">
                 <div>
                   <h3>Safety &amp; Approval Policy</h3>
-                  <div class="card-sub">Applied live immediately and persisted to <code>~/.modesty/config.toml</code>. Telegram always auto-approves non-denied actions.</div>
+                  <div class="card-sub">Persisted to <code>~/.modesty/config.toml</code>. Hard-deny command patterns are always enforced.</div>
                 </div>
               </div>
               <div class="toggle-list">
                 <label class="toggle-row">
                   <div>
-                    <div class="toggle-title">Auto-Approval Mode (Desktop GUI &amp; TUI)</div>
-                    <div class="toggle-sub">Automatically execute non-denied writes and commands without pausing. Hard-deny patterns always remain blocked.</div>
+                    <div class="toggle-title">Auto-Approval Mode</div>
+                    <div class="toggle-sub">Run non-denied writes and commands without pausing for confirmation.</div>
                   </div>
                   <input type="checkbox" id="set-auto-approve" />
                 </label>
                 <label class="toggle-row">
                   <div>
                     <div class="toggle-title">Auto-Apply Verified Shadow Diffs</div>
-                    <div class="toggle-sub">Automatically commit diffs tagged <code>VERIFIED PASS</code> by TIR sandbox tests (with automatic backups).</div>
+                    <div class="toggle-sub">Commit diffs tagged <code>VERIFIED PASS</code> by TIR sandbox tests (with automatic backups).</div>
                   </div>
                   <input type="checkbox" id="set-auto-diff" checked />
                 </label>
               </div>
-
               <div class="form-grid two-col">
                 <label>
                   <span>Write File Policy</span>
@@ -566,43 +801,112 @@
                   </select>
                 </label>
               </div>
-
               <div class="form-grid two-col">
                 <label>
                   <span>Allowed Workspaces (one per line, blank = any)</span>
-                  <textarea id="set-workspaces" rows="3" class="settings-textarea" placeholder="/home/jeffrey-watts"></textarea>
+                  <textarea id="set-workspaces" rows="3" class="settings-textarea" placeholder="~/workspace"></textarea>
                 </label>
                 <label>
                   <span>Hard-Deny Command Patterns (one per line)</span>
                   <textarea id="set-deny-patterns" rows="3" class="settings-textarea"></textarea>
                 </label>
               </div>
-
               <div class="card-actions">
                 <button class="btn-primary" id="set-save-policy">Save Safety Policy</button>
                 <span class="inline-msg" id="set-policy-msg"></span>
               </div>
             </div>
 
-            <!-- System & Files -->
             <div class="panel-card">
               <div class="card-head">
                 <div>
-                  <h3>System &amp; Directories</h3>
-                  <div class="card-sub" id="set-cfg-path">Config file: ~/.modesty/config.toml</div>
+                  <h3>Directories</h3>
+                  <div class="card-sub" id="set-cfg-path">Config: ~/.modesty/config.toml</div>
                 </div>
               </div>
               <div class="card-actions">
                 <button class="btn-ghost" id="set-open-data">Open ~/.modesty</button>
-                <button class="btn-ghost" id="set-open-repo">Open ~/modesty Source</button>
-                <button class="btn-ghost" id="set-open-reports">Open Benchmark Reports</button>
+                <button class="btn-ghost" id="set-open-repo">Open Modesty Repo</button>
               </div>
             </div>
           </div>
         </div>
       </section>
     </main>
+
+    <!-- QUIET PERIPHERAL SENTINEL PULSE RAIL (36px collapsed / 340px expanded, Ctrl+E) -->
+    <aside class="pulse-rail" id="pulse-rail" aria-label="Sentinel Pulse Rail">
+      <div class="pulse-rail-strip" id="pulse-rail-strip" title="Expand Sentinel Pulse Rail (Ctrl+E)">
+        <div class="pulse-strip-top">
+          <span class="pulse-expand-ico" aria-hidden="true">‹</span>
+        </div>
+        <div class="pulse-dots-col">
+          <span class="pulse-dot-item" id="pulse-dot-code" title="Code: Healthy &amp; quiet">
+            <span class="pulse-dot"></span>
+            <span class="pulse-dot-lbl">C</span>
+          </span>
+          <span class="pulse-dot-item" id="pulse-dot-ledger" title="Ledger: Healthy &amp; quiet">
+            <span class="pulse-dot"></span>
+            <span class="pulse-dot-lbl">L</span>
+          </span>
+          <span class="pulse-dot-item" id="pulse-dot-fleet" title="Fleet: Healthy &amp; quiet">
+            <span class="pulse-dot"></span>
+            <span class="pulse-dot-lbl">F</span>
+          </span>
+        </div>
+        <span class="pulse-count-badge hidden" id="pulse-count-badge">0</span>
+      </div>
+
+      <div class="pulse-drawer" id="pulse-drawer">
+        <div class="pulse-drawer-head">
+          <div>
+            <div class="pulse-drawer-title">Sentinel Immune System</div>
+            <div class="pulse-drawer-sub">Code · Ledger · Fleet</div>
+          </div>
+          <div class="pulse-drawer-head-btns">
+            <button type="button" class="icon-btn-xs" id="pulse-refresh-btn" title="Refresh Sentinel cases" aria-label="Refresh">↻</button>
+            <button type="button" class="icon-btn-xs" id="pulse-collapse-btn" title="Collapse Pulse Rail (Ctrl+E)" aria-label="Collapse">›</button>
+          </div>
+        </div>
+        <div class="pulse-drawer-body" id="pulse-drawer-body"></div>
+        <div class="pulse-drawer-foot">
+          <span class="pulse-lock-ico">🔒</span>
+          <span>Sentinels never edit files or restart services without your Approve click.</span>
+        </div>
+      </div>
+    </aside>
   </div>
+
+  <!-- UNIVERSAL CTRL+K OMNIBOX -->
+  <div class="omnibox-backdrop hidden" id="omnibox-backdrop" role="dialog" aria-modal="true" aria-label="Universal Command Palette">
+    <div class="omnibox-modal" id="omnibox-modal">
+      <div class="omnibox-input-wrap">
+        <span class="omnibox-search-ico">⌘</span>
+        <input type="text" class="omnibox-input" id="omnibox-input" placeholder="Search threads, type > for actions &amp; scopes, or @ for steps…" autocomplete="off" />
+        <kbd class="omnibox-esc">Esc</kbd>
+      </div>
+      <div class="omnibox-list" id="omnibox-list"></div>
+      <div class="omnibox-foot">
+        <div class="omnibox-hints">
+          <button type="button" class="omnibox-hint-btn" data-omni-prefix="">All</button>
+          <button type="button" class="omnibox-hint-btn" data-omni-prefix="> "><code>&gt;</code> Actions &amp; Scopes</button>
+          <button type="button" class="omnibox-hint-btn" data-omni-prefix="@"><code>@</code> Steps</button>
+        </div>
+        <span class="omnibox-nav-hint">↑↓ move · Enter run</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- CALM EPHEMERAL TOAST STACK -->
+  <div class="studio-toast-stack" id="studio-toast-stack" aria-live="polite"></div>
+
+  <!-- Zero-build classic scripts (works identically on Electron file:// and http://) -->
+  <script src="modules/scope-frame.js"></script>
+  <script src="modules/ghost-race.js"></script>
+  <script src="modules/melange-ribbon.js"></script>
+  <script src="modules/pulse-rail.js"></script>
+  <script src="modules/morning-desk.js"></script>
+  <script src="modules/omnibox.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

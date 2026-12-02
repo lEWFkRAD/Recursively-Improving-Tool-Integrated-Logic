@@ -1,0 +1,879 @@
+#!/usr/bin/env python3
+"""Pillar 4 — Co-Evolution Router for the Modesty + Basalt + Melange Sovereign Stack.
+
+Deterministically classifies observed runtime anomalies across Modesty RSI traces,
+JSONL exports, audit logs, dream-journal entries, and unencrypted Melange timelines
+into three non-mutating improvement queues:
+
+  1. Harness / TIR Mechanical Queue -> ~/.modesty/proposals/prop_<hash>.json
+  2. Model RLVR Frontier Queue      -> ~/.modesty/rsi_frontier_queue.jsonl
+  3. Speculative Drafter Queue      -> ~/.modesty/drafter_queue.json
+
+Safety invariants:
+  - ZERO host source mutation and ZERO service restarts.
+  - Hard zero-PII barrier: scopes with `no_rsi_export = true` (always including
+    `accounting` and `personal`, plus any roots configured in ~/.modesty/scopes.toml)
+    and encrypted Melange timelines are strictly excluded from all training queues.
+  - Read-only SQLite access (`mode=ro`) to avoid interfering with live Modesty writes.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import statistics
+import sys
+import tempfile
+import tomllib
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+HOME = Path.home()
+DEFAULT_MODESTY_DIR = HOME / ".modesty"
+DEFAULT_SCOPES_TOML = DEFAULT_MODESTY_DIR / "scopes.toml"
+DEFAULT_RSI_DB = DEFAULT_MODESTY_DIR / "rsi.db"
+DEFAULT_AUDIT_DB = DEFAULT_MODESTY_DIR / "audit.db"
+DEFAULT_DREAM_JOURNAL = DEFAULT_MODESTY_DIR / "dream-journal.md"
+DEFAULT_MELANGE_DIR = DEFAULT_MODESTY_DIR / "melange"
+
+# Fail-closed baseline PII scopes and sensitive path markers
+HARD_NO_EXPORT_SCOPES = frozenset({"accounting", "personal"})
+HARD_PII_PATH_MARKERS = (
+    "client-ledger",
+    ".beancount",
+    "vault.enc",
+    "master.key",
+    "/.ssh/",
+    "client_tax",
+    "tax_return",
+)
+
+# Defensive secret scrubbing patterns (never leak tokens/keys into proposals or frontier rows)
+SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"sk-[A-Za-z0-9_\-]{16,}"), "[REDACTED_API_KEY]"),
+    (re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"), "[REDACTED_GH_TOKEN]"),
+    (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{16,}"), r"\1[REDACTED_TOKEN]"),
+    (re.compile(r"(?i)((?:api[_-]?key|token|secret|password)\s*[:=]\s*['\"]?)([^\s'\"]{8,})"), r"\1[REDACTED]"),
+    (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[REDACTED_SSN]"),
+    (re.compile(r"\b\d{2}-\d{7}\b"), "[REDACTED_EIN]"),
+]
+
+LOW_DECODE_THRESHOLD_TOK_S = 120.0
+DRAFTER_AVG_TOK_S_THRESHOLD = 140.0
+DRAFTER_MIN_LOW_TURNS = 5
+DRAFTER_LOW_RATIO_THRESHOLD = 0.15
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def scrub_text(text: str, max_len: int = 320) -> str:
+    if not text:
+        return ""
+    cleaned = text
+    for pat, repl in SECRET_PATTERNS:
+        cleaned = pat.sub(repl, cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if len(cleaned) > max_len:
+        cleaned = cleaned[: max_len - 3] + "..."
+    return cleaned
+
+
+def load_scope_policy(scopes_path: Path) -> dict[str, Any]:
+    """Load ~/.modesty/scopes.toml and return blocked scopes, encrypted scopes, and blocked paths."""
+    blocked_scopes = set(HARD_NO_EXPORT_SCOPES)
+    encrypted_scopes = set(HARD_NO_EXPORT_SCOPES)
+    blocked_paths: list[str] = list(HARD_PII_PATH_MARKERS)
+
+    if scopes_path.exists():
+        try:
+            with scopes_path.open("rb") as f:
+                data = tomllib.load(f)
+            scopes = data.get("scopes", {})
+            if isinstance(scopes, dict):
+                for scope_name, cfg in scopes.items():
+                    if not isinstance(cfg, dict):
+                        continue
+                    sname = str(scope_name).strip().lower()
+                    if cfg.get("no_rsi_export") is True:
+                        blocked_scopes.add(sname)
+                        for root in cfg.get("allowed_roots", []) or []:
+                            if isinstance(root, str) and root.strip():
+                                blocked_paths.append(root.strip().lower())
+                    if cfg.get("encrypt_melange_timeline") is True:
+                        encrypted_scopes.add(sname)
+        except Exception:
+            # Fail closed: retain hard defaults if scopes.toml cannot be parsed
+            pass
+
+    return {
+        "blocked_scopes": frozenset(blocked_scopes),
+        "encrypted_scopes": frozenset(encrypted_scopes),
+        "blocked_paths": tuple(sorted(set(p.lower() for p in blocked_paths if p))),
+    }
+
+
+def is_pii_or_blocked_scope(
+    policy: dict[str, Any],
+    *,
+    scope: str | None = None,
+    texts: Iterable[str] = (),
+) -> bool:
+    """Return True if scope or referenced paths violate the zero-PII export boundary."""
+    if scope:
+        if scope.strip().lower() in policy["blocked_scopes"]:
+            return True
+    for raw in texts:
+        if not raw:
+            continue
+        low = raw.lower()
+        for marker in policy["blocked_paths"]:
+            if marker in low:
+                return True
+    return False
+
+
+def infer_domain(prompt: str, response: str, tir_hops: list[dict[str, Any]]) -> str:
+    combined = f"{prompt} {response}".lower()
+    tool_names = {str(h.get("tool", "")).lower() for h in tir_hops if isinstance(h, dict)}
+    if '"arguments"' in response or '"args"' in response or "function_call" in combined or "bfcl" in combined:
+        return "bfcl_schema"
+    if any(k in combined for k in ("systemctl", "tailscale", "fleet", "shatner", "systemd", "journalctl")):
+        return "fleet"
+    if tool_names & {"python_calc", "sandbox_test", "read_file", "rg_search", "sys_probe", "patch_file"}:
+        return "tir_tool"
+    if any(k in combined for k in ("cargo ", "rustc", "pytest", "python", "def ", "fn ", "struct ", ".rs", ".py", "git ")):
+        return "code"
+    return "general"
+
+
+def normalize_error_signature(raw: str) -> str:
+    """Collapse paths, line numbers, UUIDs, and numbers so recurring errors cluster cleanly."""
+    s = scrub_text(raw, max_len=240).lower()
+    s = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<uuid>", s)
+    s = re.sub(r"/home/[^/\s'\"]+/[^\s'\"]+", "<path>", s)
+    s = re.sub(r"\b\d+\b", "<n>", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:160]
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def iter_jsonl_traces(path: Path) -> Iterable[dict[str, Any]]:
+    """Stream JSONL rows without loading large files (e.g., 80MB+ exports) into memory."""
+    if not path or not path.exists():
+        return
+    with path.open("r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            trace = obj.get("trace") if isinstance(obj.get("trace"), dict) else obj
+            # Preserve top-level scope/messages metadata if present
+            merged = dict(trace)
+            if "scope" not in merged and "scope" in obj:
+                merged["scope"] = obj["scope"]
+            if "messages" in obj and isinstance(obj["messages"], list):
+                # Only extract concise preview snippets to keep RAM flat
+                merged["_has_full_trajectory"] = bool(obj.get("has_full_trajectory") or len(obj["messages"]) > 0)
+                if not merged.get("prompt_preview"):
+                    for m in obj["messages"]:
+                        if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str):
+                            merged["prompt_preview"] = m["content"][:400]
+                            break
+                # Check messages text for PII path markers without retaining whole message blobs
+                msg_sample = []
+                for m in obj["messages"][:12]:
+                    if isinstance(m, dict) and isinstance(m.get("content"), str):
+                        msg_sample.append(m["content"][:600])
+                merged["_extra_text"] = " ".join(msg_sample)
+            merged["_source"] = f"jsonl:{path.name}"
+            yield merged
+
+
+def iter_rsi_db_traces(rsi_db: Path) -> Iterable[dict[str, Any]]:
+    if not rsi_db.exists():
+        return
+    try:
+        conn = sqlite3.connect(f"file:{rsi_db}?mode=ro", uri=True, timeout=5.0)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return
+    try:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(turns)").fetchall()}
+        has_scope = "scope" in cols
+        select_scope = ", scope" if has_scope else ""
+        sql = (
+            "SELECT id, ts, session_id, model, prompt_preview, response_preview, "
+            "prompt_tokens, completion_tokens, decode_tok_s, tir_hops, kv_rollbacks, "
+            "kv_tokens_reclaimed, kv_folds, kv_tokens_saved, client_tool_calls, "
+            f"verified_diff_applied, feedback, anomaly_tags{select_scope} "
+            "FROM turns ORDER BY ts DESC"
+        )
+        for row in conn.execute(sql):
+            try:
+                tir_hops = json.loads(row["tir_hops"] or "[]")
+                if not isinstance(tir_hops, list):
+                    tir_hops = []
+            except json.JSONDecodeError:
+                tir_hops = []
+            try:
+                anomaly_tags = json.loads(row["anomaly_tags"] or "[]")
+                if not isinstance(anomaly_tags, list):
+                    anomaly_tags = []
+            except json.JSONDecodeError:
+                anomaly_tags = []
+            yield {
+                "id": row["id"],
+                "ts": row["ts"],
+                "session_id": row["session_id"],
+                "model": row["model"],
+                "prompt_preview": row["prompt_preview"] or "",
+                "response_preview": row["response_preview"] or "",
+                "prompt_tokens": row["prompt_tokens"] or 0,
+                "completion_tokens": row["completion_tokens"] or 0,
+                "decode_tok_s": float(row["decode_tok_s"] or 0.0),
+                "tir_hops": tir_hops,
+                "kv_rollbacks": int(row["kv_rollbacks"] or 0),
+                "kv_tokens_reclaimed": int(row["kv_tokens_reclaimed"] or 0),
+                "kv_folds": int(row["kv_folds"] or 0),
+                "kv_tokens_saved": int(row["kv_tokens_saved"] or 0),
+                "client_tool_calls": int(row["client_tool_calls"] or 0),
+                "verified_diff_applied": bool(row["verified_diff_applied"]),
+                "user_feedback": row["feedback"],
+                "anomaly_tags": anomaly_tags,
+                "scope": row["scope"] if has_scope else None,
+                "_source": "rsi.db",
+            }
+    except sqlite3.Error:
+        return
+    finally:
+        conn.close()
+
+
+def iter_audit_failures(audit_db: Path, limit: int = 1000) -> Iterable[dict[str, Any]]:
+    if not audit_db.exists():
+        return
+    try:
+        conn = sqlite3.connect(f"file:{audit_db}?mode=ro", uri=True, timeout=5.0)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return
+    try:
+        sql = (
+            "SELECT id, ts, session_id, kind, summary, decision, ok, output_preview "
+            "FROM audit_log WHERE ok = 0 OR decision = 'denied' "
+            "ORDER BY ts DESC LIMIT ?"
+        )
+        for row in conn.execute(sql, (limit,)):
+            yield dict(row)
+    except sqlite3.Error:
+        return
+    finally:
+        conn.close()
+
+
+def parse_dream_journal(journal_path: Path) -> list[dict[str, Any]]:
+    if not journal_path.exists():
+        return []
+    events: list[dict[str, Any]] = []
+    line_re = re.compile(r"^-\s+(?:(\d{2}:\d{2})\s+)?(tir_error|kv_rollback|flinch|error)\s*:\s*(.+)$")
+    try:
+        text = journal_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    for line in text.splitlines():
+        m = line_re.match(line.strip())
+        if m:
+            events.append({
+                "time": m.group(1) or "",
+                "kind": m.group(2),
+                "detail": m.group(3).strip(),
+            })
+    return events
+
+
+def iter_melange_counterfactuals(melange_dir: Path, policy: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    """Read unencrypted Melange timelines for counterfactual branch forks; skip encrypted/PII stores."""
+    pairs: list[dict[str, Any]] = []
+    skipped_encrypted = 0
+    if not melange_dir.exists():
+        return pairs, skipped_encrypted
+
+    candidates: list[Path] = []
+    for p in sorted(melange_dir.glob("*.db")):
+        candidates.append(p)
+    for p in sorted(melange_dir.glob("*/timeline.sqlite")):
+        candidates.append(p)
+
+    for db_path in candidates:
+        parent = db_path.parent
+        # Check encryption marker or blocked scope name before opening SQLite
+        stem_low = (parent.name if db_path.name == "timeline.sqlite" else db_path.stem).lower()
+        if (parent / "key.json").exists():
+            skipped_encrypted += 1
+            continue
+        if any(s in stem_low for s in policy["encrypted_scopes"] | policy["blocked_scopes"]):
+            skipped_encrypted += 1
+            continue
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3.0)
+            conn.row_factory = sqlite3.Row
+        except sqlite3.Error:
+            continue
+        try:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "events" not in tables:
+                continue
+            # Check for encrypted payloads inside DB (fail closed)
+            enc_hit = conn.execute(
+                "SELECT 1 FROM events WHERE payload LIKE '%\"__enc__\"%' LIMIT 1"
+            ).fetchone()
+            if enc_hit is not None:
+                skipped_encrypted += 1
+                continue
+
+            branches = [
+                r[0]
+                for r in conn.execute("SELECT DISTINCT branch FROM events WHERE branch != 'main'").fetchall()
+            ]
+            for branch in branches:
+                rows = conn.execute(
+                    "SELECT id, parent_event, kind, payload FROM events WHERE branch = ? ORDER BY id ASC LIMIT 64",
+                    (branch,),
+                ).fetchall()
+                if not rows:
+                    continue
+                payload_texts = [str(r["payload"] or "") for r in rows[:8]]
+                if is_pii_or_blocked_scope(policy, scope=stem_low, texts=payload_texts):
+                    skipped_encrypted += 1
+                    continue
+                first_payload = {}
+                try:
+                    first_payload = json.loads(rows[0]["payload"])
+                except Exception:
+                    first_payload = {}
+                prompt_hint = scrub_text(
+                    str(first_payload.get("prompt") or first_payload.get("target") or first_payload.get("summary") or f"melange fork {branch}"),
+                    max_len=240,
+                )
+                pair_id = "melange_" + hashlib.sha256(f"{db_path.name}:{branch}:{rows[0]['id']}".encode()).hexdigest()[:12]
+                pairs.append({
+                    "id": pair_id,
+                    "domain": infer_domain(prompt_hint, " ".join(payload_texts[:2]), []),
+                    "signal": "counterfactual_fork",
+                    "prompt_preview": prompt_hint,
+                    "included": True,
+                    "source": f"melange:{db_path.name}:{branch}",
+                    "event_count": len(rows),
+                })
+        except sqlite3.Error:
+            continue
+        finally:
+            conn.close()
+
+    return pairs, skipped_encrypted
+
+
+def route_coevolution(
+    *,
+    input_jsonl: Path | None,
+    rsi_db: Path,
+    audit_db: Path,
+    dream_journal: Path,
+    melange_dir: Path,
+    scopes_toml: Path,
+    out_dir: Path,
+    dry_run: bool,
+) -> dict[str, Any]:
+    policy = load_scope_policy(scopes_toml)
+    now_iso = utc_now_iso()
+
+    # Track traces deduplicated by trace ID (preferring --input JSONL if supplied, then rsi.db)
+    seen_trace_ids: set[str] = set()
+    skipped_pii_rows = 0
+    total_traces_scanned = 0
+
+    # Queue 1 accumulators: key = (suggested_layer, norm_sig)
+    proposal_buckets: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def record_proposal(
+        *,
+        suggested_layer: str,
+        title: str,
+        root_cause: str,
+        signature: str,
+        sample_trace: dict[str, Any],
+        source_signal: str,
+    ) -> None:
+        key = (suggested_layer, signature)
+        bucket = proposal_buckets.get(key)
+        if bucket is None:
+            h = hashlib.sha256(f"{suggested_layer}|{signature}".encode("utf-8")).hexdigest()[:12]
+            proposal_buckets[key] = {
+                "id": f"prop_{h}",
+                "title": title,
+                "root_cause": root_cause,
+                "signal_count": 1,
+                "sample_trace": sample_trace,
+                "suggested_layer": suggested_layer,
+                "status": "pending",
+                "source_signals": [source_signal],
+                "updated_at": now_iso,
+            }
+        else:
+            bucket["signal_count"] += 1
+            if source_signal not in bucket["source_signals"]:
+                bucket["source_signals"].append(source_signal)
+
+    # Queue 2 accumulators: deduplicated by frontier row id
+    frontier_rows: dict[str, dict[str, Any]] = {}
+
+    # Queue 3 accumulators: decode throughput
+    decode_speeds: list[float] = []
+    low_speed_turns = 0
+    low_speed_samples: list[dict[str, Any]] = []
+
+    def ingest_trace(trace: dict[str, Any]) -> None:
+        nonlocal skipped_pii_rows, total_traces_scanned, low_speed_turns
+        tid = str(trace.get("id") or "")
+        if not tid:
+            tid = "trace_" + hashlib.sha256(
+                f"{trace.get('ts','')}|{trace.get('prompt_preview','')[:120]}".encode("utf-8")
+            ).hexdigest()[:12]
+        if tid in seen_trace_ids:
+            return
+        seen_trace_ids.add(tid)
+        total_traces_scanned += 1
+
+        prompt = str(trace.get("prompt_preview") or "")
+        response = str(trace.get("response_preview") or "")
+        extra_text = str(trace.get("_extra_text") or "")
+        tir_hops = trace.get("tir_hops") if isinstance(trace.get("tir_hops"), list) else []
+        hop_texts = [str(h.get("summary") or "") for h in tir_hops if isinstance(h, dict)]
+        scope = trace.get("scope") if isinstance(trace.get("scope"), str) else None
+
+        if is_pii_or_blocked_scope(policy, scope=scope, texts=[prompt, response, extra_text, *hop_texts]):
+            skipped_pii_rows += 1
+            return
+
+        tags_raw = trace.get("anomaly_tags") or []
+        tags = [str(t) for t in tags_raw if isinstance(t, str)]
+        feedback = str(trace.get("user_feedback") or trace.get("feedback") or "").strip().lower()
+        decode_tok_s = float(trace.get("decode_tok_s") or 0.0)
+        kv_rollbacks = int(trace.get("kv_rollbacks") or 0)
+        client_tools = int(trace.get("client_tool_calls") or 0)
+        verified_diff = bool(trace.get("verified_diff_applied"))
+
+        # Recompute standard tags defensively if absent
+        if not tags:
+            if not tir_hops and client_tools >= 8:
+                tags.append("tir_bypass_burst")
+            if sum(1 for h in tir_hops if isinstance(h, dict) and not h.get("ok", True)) >= 2:
+                tags.append("tir_error_retry")
+            if 0.0 < decode_tok_s < LOW_DECODE_THRESHOLD_TOK_S:
+                tags.append("low_decode_tps")
+            if kv_rollbacks >= 2:
+                tags.append("kv_rollback_spike")
+
+        # --- Queue 3: Speculative Drafter throughput telemetry ---
+        if decode_tok_s > 0.0:
+            decode_speeds.append(decode_tok_s)
+            if decode_tok_s < LOW_DECODE_THRESHOLD_TOK_S or "low_decode_tps" in tags:
+                low_speed_turns += 1
+                if len(low_speed_samples) < 8:
+                    low_speed_samples.append({
+                        "trace_id": tid,
+                        "decode_tok_s": round(decode_tok_s, 2),
+                        "prompt_preview": scrub_text(prompt, 120),
+                        "ts": str(trace.get("ts") or ""),
+                    })
+
+        # --- Queue 1: Harness / TIR Mechanical anomalies ---
+        for hop in tir_hops:
+            if not isinstance(hop, dict) or hop.get("ok", True):
+                continue
+            tool = str(hop.get("tool") or "unknown_tool")
+            summary = str(hop.get("summary") or "")
+            sig = normalize_error_signature(f"{tool}: {summary}")
+            layer = "tir_kernel"
+            if "[sense:pain]" in summary.lower():
+                title = f"TIR repeated pain-loop on `{tool}`"
+                root_cause = f"Model repeatedly invoked `{tool}` with identical failing parameters triggering pain-sensor guard."
+            elif "is a directory" in summary.lower():
+                title = f"TIR `{tool}` directory-vs-file path mismatch"
+                root_cause = f"`{tool}` received a directory path instead of file path; consider auto-fallback or sharper schema hint."
+            else:
+                title = f"TIR tool failure in `{tool}`"
+                root_cause = f"Recurring TIR hop error in `{tool}`: {scrub_text(summary, 180)}"
+            record_proposal(
+                suggested_layer=layer,
+                title=title,
+                root_cause=root_cause,
+                signature=sig,
+                sample_trace={
+                    "trace_id": tid,
+                    "tool": tool,
+                    "summary": scrub_text(summary, 220),
+                    "prompt_preview": scrub_text(prompt, 160),
+                },
+                source_signal="tir_hop_error",
+            )
+
+        if "tir_bypass_burst" in tags:
+            record_proposal(
+                suggested_layer="modesty_harness",
+                title="TIR bypass burst (high client tool fan-out with 0 TIR hops)",
+                root_cause=(
+                    "Agent executed >=8 client tool calls without engaging Basalt TIR-Kernel; "
+                    "verify TIR routing prompts and eligible read-only tool delegation."
+                ),
+                signature="tir_bypass_burst_zero_hops",
+                sample_trace={
+                    "trace_id": tid,
+                    "client_tool_calls": client_tools,
+                    "prompt_preview": scrub_text(prompt, 180),
+                },
+                source_signal="tir_bypass_burst",
+            )
+
+        if kv_rollbacks >= 2 or "kv_rollback_spike" in tags:
+            record_proposal(
+                suggested_layer="kv_memory",
+                title="KV rollback spike during tool/TIR execution",
+                root_cause=(
+                    "Repeated KV rollbacks (>=2 per turn) indicate avoidable dead-end tool calls "
+                    "or missing upfront schema/path validation."
+                ),
+                signature="kv_rollback_spike",
+                sample_trace={
+                    "trace_id": tid,
+                    "kv_rollbacks": kv_rollbacks,
+                    "kv_tokens_reclaimed": int(trace.get("kv_tokens_reclaimed") or 0),
+                    "prompt_preview": scrub_text(prompt, 180),
+                },
+                source_signal="kv_rollback_spike",
+            )
+
+        # --- Queue 2: Model RLVR Frontier Queue ---
+        has_args_bleed = bool(re.search(r'"args"\s*:', response)) and not bool(re.search(r'"arguments"\s*:', response))
+        frontier_signal: str | None = None
+        priority = 1
+        if feedback in ("bad", "down", "negative", "thumbs_down", "0"):
+            frontier_signal = "feedback_bad"
+            priority = 5
+        elif has_args_bleed:
+            frontier_signal = "schema_bleed"
+            priority = 4
+        elif "tir_error_retry" in tags:
+            frontier_signal = "tir_error_retry"
+            priority = 3
+        elif "tir_bypass_burst" in tags:
+            frontier_signal = "tir_bypass_burst"
+            priority = 2
+        elif "kv_rollback_spike" in tags:
+            frontier_signal = "kv_rollback_spike"
+            priority = 2
+        elif verified_diff and (client_tools >= 4 or len(tir_hops) >= 2):
+            frontier_signal = "verified_diff_trajectory"
+            priority = 1
+
+        if frontier_signal is not None:
+            domain = "bfcl_schema" if frontier_signal == "schema_bleed" else infer_domain(prompt, response, tir_hops)
+            row_id = f"fr_{hashlib.sha256(tid.encode('utf-8')).hexdigest()[:12]}"
+            frontier_rows[row_id] = {
+                "id": row_id,
+                "trace_id": tid,
+                "domain": domain,
+                "signal": frontier_signal,
+                "prompt_preview": scrub_text(prompt, 240),
+                "included": True,
+                "anomaly_tags": tags,
+                "decode_tok_s": round(decode_tok_s, 2),
+                "priority_score": priority,
+                "ts": str(trace.get("ts") or ""),
+            }
+
+    # 1. Ingest --input JSONL (if provided) and rsi.db
+    if input_jsonl is not None:
+        for tr in iter_jsonl_traces(input_jsonl):
+            ingest_trace(tr)
+    for tr in iter_rsi_db_traces(rsi_db):
+        ingest_trace(tr)
+
+    # 2. Ingest audit.db failures (Queue 1 — tool_policy / modesty_harness)
+    audit_failures_scanned = 0
+    for rec in iter_audit_failures(audit_db):
+        audit_failures_scanned += 1
+        summary = str(rec.get("summary") or "")
+        output_preview = str(rec.get("output_preview") or "")
+        if is_pii_or_blocked_scope(policy, texts=[summary, output_preview]):
+            skipped_pii_rows += 1
+            continue
+        kind = str(rec.get("kind") or "unknown")
+        decision = str(rec.get("decision") or "")
+        layer = "tool_policy" if decision == "denied" else "modesty_harness"
+        sig = normalize_error_signature(f"audit:{kind}:{decision}:{output_preview or summary}")
+        record_proposal(
+            suggested_layer=layer,
+            title=f"Audit {decision or 'failure'} in `{kind}`",
+            root_cause=f"Repeated audit log `{kind}` ({decision}, ok={rec.get('ok')}): {scrub_text(output_preview or summary, 180)}",
+            signature=sig,
+            sample_trace={
+                "audit_id": str(rec.get("id") or ""),
+                "kind": kind,
+                "decision": decision,
+                "summary": scrub_text(summary, 180),
+                "output_preview": scrub_text(output_preview, 180),
+            },
+            source_signal=f"audit_{decision or 'error'}",
+        )
+
+    # 3. Ingest dream-journal.md events (Queue 1)
+    dream_events = parse_dream_journal(dream_journal)
+    for ev in dream_events:
+        detail = ev["detail"]
+        if is_pii_or_blocked_scope(policy, texts=[detail]):
+            skipped_pii_rows += 1
+            continue
+        kind = ev["kind"]
+        if kind == "tir_error":
+            layer = "tir_kernel"
+            sig = normalize_error_signature(f"dream:{detail}")
+            record_proposal(
+                suggested_layer=layer,
+                title=f"Dream-journal TIR error pattern",
+                root_cause=f"Dream journal captured repeated TIR error: {scrub_text(detail, 180)}",
+                signature=sig,
+                sample_trace={"source": "dream-journal.md", "kind": kind, "detail": scrub_text(detail, 200)},
+                source_signal="dream_tir_error",
+            )
+        elif kind == "kv_rollback":
+            record_proposal(
+                suggested_layer="kv_memory",
+                title="KV rollback spike during tool/TIR execution",
+                root_cause="Repeated KV rollbacks observed across turns and dream journal.",
+                signature="kv_rollback_spike",
+                sample_trace={"source": "dream-journal.md", "kind": kind, "detail": scrub_text(detail, 200)},
+                source_signal="dream_kv_rollback",
+            )
+
+    # 4. Ingest Melange counterfactual forks (Queue 2, skipping encrypted/PII)
+    melange_pairs, skipped_encrypted_melange = iter_melange_counterfactuals(melange_dir, policy)
+    for pair in melange_pairs:
+        frontier_rows[pair["id"]] = pair
+
+    # Sort outputs deterministically
+    proposals = sorted(
+        proposal_buckets.values(),
+        key=lambda p: (-int(p["signal_count"]), p["id"]),
+    )
+    # Keep top 25 highest-signal mechanical proposals to prevent queue clutter
+    proposals = proposals[:25]
+
+    frontier_list = sorted(
+        frontier_rows.values(),
+        key=lambda r: (-int(r.get("priority_score", 1)), r["id"]),
+    )
+
+    # Build Queue 3: Speculative Drafter Queue
+    total_scored = len(decode_speeds)
+    avg_tok_s = round(sum(decode_speeds) / total_scored, 2) if total_scored else 0.0
+    median_tok_s = round(statistics.median(decode_speeds), 2) if total_scored else 0.0
+    sorted_speeds = sorted(decode_speeds)
+    p10_tok_s = round(sorted_speeds[max(0, int(0.1 * (total_scored - 1)))], 2) if total_scored else 0.0
+    low_speed_ratio = round(low_speed_turns / total_scored, 4) if total_scored else 0.0
+
+    reasons: list[str] = []
+    if total_scored == 0:
+        needs_bng_refresh = False
+        reason = "No turns with measured decode_tok_s available yet."
+    else:
+        if low_speed_turns >= DRAFTER_MIN_LOW_TURNS:
+            reasons.append(f"{low_speed_turns} turns fell below {LOW_DECODE_THRESHOLD_TOK_S:.0f} tok/s")
+        if low_speed_ratio >= DRAFTER_LOW_RATIO_THRESHOLD and low_speed_turns >= 2:
+            reasons.append(f"{low_speed_ratio * 100:.1f}% of turns are low-speed")
+        if total_scored >= 3 and avg_tok_s < DRAFTER_AVG_TOK_S_THRESHOLD:
+            reasons.append(f"mean decode speed {avg_tok_s:.1f} tok/s < {DRAFTER_AVG_TOK_S_THRESHOLD:.0f} tok/s target")
+        needs_bng_refresh = len(reasons) > 0
+        reason = (
+            "Refresh recommended: " + "; ".join(reasons) + "."
+            if needs_bng_refresh
+            else f"Healthy decode speed (avg {avg_tok_s:.1f} tok/s, median {median_tok_s:.1f} tok/s, low-speed {low_speed_turns}/{total_scored})."
+        )
+
+    drafter_queue = {
+        "updated_at": now_iso,
+        "avg_tok_s": avg_tok_s,
+        "median_tok_s": median_tok_s,
+        "p10_tok_s": p10_tok_s,
+        "total_scored_turns": total_scored,
+        "low_speed_turns": low_speed_turns,
+        "low_speed_ratio": low_speed_ratio,
+        "threshold_tok_s": LOW_DECODE_THRESHOLD_TOK_S,
+        "needs_bng_refresh": needs_bng_refresh,
+        "reason": reason,
+        "sample_low_speed_traces": low_speed_samples,
+    }
+
+    # Write outputs unless --dry-run
+    proposals_dir = out_dir / "proposals"
+    frontier_path = out_dir / "rsi_frontier_queue.jsonl"
+    drafter_path = out_dir / "drafter_queue.json"
+    written_files: list[str] = []
+
+    if not dry_run:
+        proposals_dir.mkdir(parents=True, exist_ok=True)
+        for prop in proposals:
+            p_path = proposals_dir / f"{prop['id']}.json"
+            # Preserve existing user approval/dismissal decision if file already exists
+            if p_path.exists():
+                try:
+                    existing = json.loads(p_path.read_text(encoding="utf-8"))
+                    if isinstance(existing, dict) and existing.get("status") in ("approved", "dismissed", "applied"):
+                        prop["status"] = existing["status"]
+                    if isinstance(existing, dict) and existing.get("created_at"):
+                        prop["created_at"] = existing["created_at"]
+                except Exception:
+                    pass
+            prop.setdefault("created_at", now_iso)
+            atomic_write_text(p_path, json.dumps(prop, indent=2) + "\n")
+            written_files.append(str(p_path))
+
+        frontier_lines = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in frontier_list)
+        atomic_write_text(frontier_path, frontier_lines)
+        written_files.append(str(frontier_path))
+
+        atomic_write_text(drafter_path, json.dumps(drafter_queue, indent=2) + "\n")
+        written_files.append(str(drafter_path))
+
+    signal_breakdown = Counter(r["signal"] for r in frontier_list)
+    domain_breakdown = Counter(r["domain"] for r in frontier_list)
+    layer_breakdown = Counter(p["suggested_layer"] for p in proposals)
+
+    return {
+        "dry_run": dry_run,
+        "timestamp": now_iso,
+        "inputs": {
+            "jsonl": str(input_jsonl) if input_jsonl else None,
+            "rsi_db": str(rsi_db),
+            "audit_db": str(audit_db),
+            "dream_journal": str(dream_journal),
+            "melange_dir": str(melange_dir),
+            "scopes_toml": str(scopes_toml),
+        },
+        "scanned": {
+            "traces": total_traces_scanned,
+            "audit_failures": audit_failures_scanned,
+            "dream_events": len(dream_events),
+            "melange_counterfactuals": len(melange_pairs),
+            "skipped_pii_rows": skipped_pii_rows,
+            "skipped_encrypted_melange": skipped_encrypted_melange,
+        },
+        "queues": {
+            "harness_proposals": {
+                "count": len(proposals),
+                "by_layer": dict(layer_breakdown),
+                "top": [
+                    {
+                        "id": p["id"],
+                        "title": p["title"],
+                        "suggested_layer": p["suggested_layer"],
+                        "signal_count": p["signal_count"],
+                        "status": p["status"],
+                    }
+                    for p in proposals[:5]
+                ],
+                "target_dir": str(proposals_dir),
+            },
+            "rlvr_frontier": {
+                "count": len(frontier_list),
+                "by_signal": dict(signal_breakdown),
+                "by_domain": dict(domain_breakdown),
+                "target_path": str(frontier_path),
+            },
+            "speculative_drafter": {
+                "avg_tok_s": drafter_queue["avg_tok_s"],
+                "low_speed_turns": drafter_queue["low_speed_turns"],
+                "total_scored_turns": drafter_queue["total_scored_turns"],
+                "needs_bng_refresh": drafter_queue["needs_bng_refresh"],
+                "reason": drafter_queue["reason"],
+                "target_path": str(drafter_path),
+            },
+        },
+        "written_files_count": len(written_files),
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Pillar 4 — Modesty Co-Evolution Router")
+    ap.add_argument("--input", type=Path, default=None, help="Optional RSI JSONL export path")
+    ap.add_argument("--rsi-db", type=Path, default=DEFAULT_RSI_DB, help="Path to Modesty rsi.db")
+    ap.add_argument("--audit-db", type=Path, default=DEFAULT_AUDIT_DB, help="Path to Modesty audit.db")
+    ap.add_argument("--dream-journal", type=Path, default=DEFAULT_DREAM_JOURNAL, help="Path to dream-journal.md")
+    ap.add_argument("--melange-dir", type=Path, default=DEFAULT_MELANGE_DIR, help="Path to ~/.modesty/melange")
+    ap.add_argument("--scopes-toml", type=Path, default=DEFAULT_SCOPES_TOML, help="Path to ~/.modesty/scopes.toml")
+    ap.add_argument("--out-dir", type=Path, default=DEFAULT_MODESTY_DIR, help="Output base directory (default ~/.modesty)")
+    ap.add_argument("--dry-run", action="store_true", help="Classify and report without writing queue files")
+    ap.add_argument("--json", action="store_true", help="Print JSON summary to stdout")
+    args = ap.parse_args(argv)
+
+    summary = route_coevolution(
+        input_jsonl=args.input,
+        rsi_db=args.rsi_db,
+        audit_db=args.audit_db,
+        dream_journal=args.dream_journal,
+        melange_dir=args.melange_dir,
+        scopes_toml=args.scopes_toml,
+        out_dir=args.out_dir,
+        dry_run=args.dry_run,
+    )
+
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        mode = "DRY-RUN" if summary["dry_run"] else "APPLIED"
+        sc = summary["scanned"]
+        q = summary["queues"]
+        print(f"[coevolution-router] mode={mode} traces={sc['traces']} audit_failures={sc['audit_failures']} "
+              f"dream_events={sc['dream_events']} melange_pairs={sc['melange_counterfactuals']} "
+              f"skipped_pii={sc['skipped_pii_rows']} skipped_enc_melange={sc['skipped_encrypted_melange']}")
+        print(f"  1. Harness/TIR Queue : {q['harness_proposals']['count']} proposals -> {q['harness_proposals']['target_dir']}")
+        for item in q["harness_proposals"]["top"]:
+            print(f"     - {item['id']} [{item['suggested_layer']}] x{item['signal_count']}: {item['title']}")
+        print(f"  2. RLVR Frontier     : {q['rlvr_frontier']['count']} rows ({q['rlvr_frontier']['by_signal']}) -> {q['rlvr_frontier']['target_path']}")
+        dr = q["speculative_drafter"]
+        print(f"  3. Speculative Draft : avg={dr['avg_tok_s']} tok/s, low_speed={dr['low_speed_turns']}/{dr['total_scored_turns']}, "
+              f"needs_bng_refresh={dr['needs_bng_refresh']} ({dr['reason']})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

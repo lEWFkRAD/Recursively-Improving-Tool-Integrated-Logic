@@ -3,25 +3,27 @@
 //! Basalt TIR v4 (`kernel_merge`), SSE streaming, TIR event parsing,
 //! SQLite+FTS5 session store, and after-effects / plugins / RSI orchestration.
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
 use futures_util::StreamExt;
-use regex::Regex;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc::UnboundedSender, Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc::UnboundedSender, Mutex, RwLock};
 use uuid::Uuid;
 
 use modesty_effects::{
-    AuditLog, EffectDecision, EffectEngine, EffectOutcome, EffectPolicy, EffectRequest,
-    PendingApproval,
+    sha256_hex, AuditLog, EffectDecision, EffectEngine, EffectOutcome, EffectPolicy,
+    EffectRequest, PendingApproval,
 };
-use modesty_plugins::{PluginManifest, PluginRegistry};
-use modesty_rsi::{RsiScorecard, RsiStore, TirHopRecord, TurnTrace};
+use modesty_plugins::PluginRegistry;
+use modesty_rsi::{RsiStore, TirHopRecord, TurnTrace};
 use modesty_secrets::{SecretRedactor, SecretVault};
 
 pub mod personas;
@@ -74,13 +76,109 @@ Use native TIR tools (`fs_inspect`, `kb_recall`, `sys_probe`, `fork_think`, `pyt
 `sandbox_shell`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`) for reading, recall, and isolated verification — native TIR hops run inside a single GPU turn and cost zero outer tool rounds. \
 For large logs or datasets (>500 lines), multi-file inspections, or shell checks, batch related commands into ONE `sandbox_shell`, `exec`, or `python_calc` call instead of firing many separate tiny `grep`/`sed`/`cat` tool rounds. \
 Emit Modesty's outer after-effect tools (`edit_file`, `apply_verified_diff`, `write_file`, `exec`, `self_rebuild`) for real-world mutations or host shell execution. Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifying existing files to stay fast and token-efficient. \
-SELF-MODIFICATION: Your own harness source code is in `/home/jeffrey-watts/modesty` (read `/home/jeffrey-watts/modesty/SELF_MAP.md` first). \
+SELF-MODIFICATION: Your own harness source code lives in `~/modesty` (or `$MODESTY_REPO_DIR`; read `SELF_MAP.md` first). \
 When asked to modify your own UI, TUI, tools, gateways, or behavior, inspect the relevant files, apply your edits cleanly, and call `self_rebuild` — it runs syntax/type checks, `cargo test --offline`, `cargo build --release --offline`, creates a git checkpoint commit, and performs a health-checked service restart with automatic binary rollback if anything fails. Never weaken hard-deny safety patterns, secret redaction, or append-only audit triggers.";
+
+/// Thinking / reasoning effort level sent to Basalt TIR v4 and OpenAI-compatible backends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingLevel {
+    Off,
+    Low,
+    Medium,
+    #[default]
+    High,
+    Max,
+}
+
+impl ThinkingLevel {
+    pub const ALL: &'static [ThinkingLevel] = &[
+        ThinkingLevel::Off,
+        ThinkingLevel::Low,
+        ThinkingLevel::Medium,
+        ThinkingLevel::High,
+        ThinkingLevel::Max,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThinkingLevel::Off => "off",
+            ThinkingLevel::Low => "low",
+            ThinkingLevel::Medium => "medium",
+            ThinkingLevel::High => "high",
+            ThinkingLevel::Max => "max",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "false" | "disabled" | "0" => Some(ThinkingLevel::Off),
+            "low" | "minimal" | "min" | "1" => Some(ThinkingLevel::Low),
+            "medium" | "med" | "mid" | "2" => Some(ThinkingLevel::Medium),
+            "high" | "default" | "auto" | "3" => Some(ThinkingLevel::High),
+            "max" | "xhigh" | "maximum" | "4" => Some(ThinkingLevel::Max),
+            _ => None,
+        }
+    }
+
+    /// Standard OpenAI / Basalt `reasoning_effort` string.
+    pub fn reasoning_effort(self) -> &'static str {
+        match self {
+            ThinkingLevel::Off => "none",
+            ThinkingLevel::Low => "low",
+            ThinkingLevel::Medium => "medium",
+            ThinkingLevel::High => "high",
+            ThinkingLevel::Max => "max",
+        }
+    }
+
+    /// llama.cpp / Basalt `reasoning_budget` flag (`0` = off, `-1` = unbounded for `max`).
+    pub fn reasoning_budget_flag(self) -> Option<i32> {
+        match self {
+            ThinkingLevel::Off => Some(0),
+            ThinkingLevel::Max => Some(-1),
+            _ => None,
+        }
+    }
+
+    /// Per-turn reasoning token cap (`None` when thinking is off or unbounded `max`).
+    pub fn budget_tokens(self, configured_cap: u32) -> Option<u32> {
+        match self {
+            ThinkingLevel::Off => None,
+            ThinkingLevel::Low => Some(2048),
+            ThinkingLevel::Medium => Some(6144),
+            ThinkingLevel::High => {
+                if configured_cap > 0 {
+                    Some(configured_cap)
+                } else {
+                    Some(DEFAULT_REASONING_BUDGET_TOKENS)
+                }
+            }
+            ThinkingLevel::Max => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ThinkingLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    pub owned_by: String,
+    pub max_model_len: Option<u64>,
+    pub loaded: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModestyConfig {
     pub base_url: String,
     pub model: String,
+    #[serde(default)]
+    pub thinking_level: ThinkingLevel,
     pub api_key: Option<String>,
     pub kernel_token_file: Option<String>,
     pub tir_mode: String,
@@ -113,6 +211,7 @@ impl Default for ModestyConfig {
         Self {
             base_url: DEFAULT_BASE_URL.to_string(),
             model: DEFAULT_MODEL.to_string(),
+            thinking_level: ThinkingLevel::default(),
             api_key: None,
             kernel_token_file: Some(DEFAULT_KERNEL_TOKEN_FILE.to_string()),
             tir_mode: DEFAULT_TIR_MODE.to_string(),
@@ -213,6 +312,675 @@ impl ModestyConfig {
 }
 
 // ---------------------------------------------------------------------------
+// Pillar 5: Compartmented Scopes (~/.modesty/scopes.toml)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScopeDefinition {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub allowed_roots: Vec<String>,
+    #[serde(default)]
+    pub denied_subpaths: Vec<String>,
+    #[serde(default = "default_hindsight_bank")]
+    pub hindsight_bank: String,
+    #[serde(default)]
+    pub no_rsi_export: bool,
+    #[serde(default)]
+    pub encrypt_melange_timeline: bool,
+    #[serde(default)]
+    pub locked_reason: Option<String>,
+    #[serde(default)]
+    pub accent_hint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ScopesFile {
+    #[serde(default)]
+    pub scopes: BTreeMap<String, ScopeDefinition>,
+}
+
+impl ScopesFile {
+    pub fn builtin_defaults() -> Self {
+        let mut scopes = BTreeMap::new();
+        scopes.insert(
+            "code".to_string(),
+            ScopeDefinition {
+                name: "code".to_string(),
+                label: "Code".to_string(),
+                description: "Local engineering repositories; standard TIR & RSI learning enabled.".to_string(),
+                allowed_roots: vec![
+                    "~/modesty".to_string(),
+                    "~/basalt-tir-rsi".to_string(),
+                    "~/melange".to_string(),
+                    "~/model-tests/basalt-inkling-20261121".to_string(),
+                    "~/recursive-self-improving-loopers".to_string(),
+                ],
+                denied_subpaths: vec![
+                    "client-ledger".to_string(),
+                    "client-portal".to_string(),
+                ],
+                hindsight_bank: "hermes-code".to_string(),
+                no_rsi_export: false,
+                encrypt_melange_timeline: false,
+                locked_reason: None,
+                accent_hint: "amber".to_string(),
+            },
+        );
+        scopes.insert(
+            "accounting".to_string(),
+            ScopeDefinition {
+                name: "accounting".to_string(),
+                label: "Accounting".to_string(),
+                description: "Client ledger & tax compartment; encrypted timelines and zero RSI export.".to_string(),
+                allowed_roots: vec![
+                    "~/client-ledger".to_string(),
+                    "~/client-portal".to_string(),
+                ],
+                denied_subpaths: vec![],
+                hindsight_bank: "hermes-accounting".to_string(),
+                no_rsi_export: true,
+                encrypt_melange_timeline: true,
+                locked_reason: Some(
+                    "Accounting scope is vaulted: RSI training export is locked to prevent client PII leakage."
+                        .to_string(),
+                ),
+                accent_hint: "gold".to_string(),
+            },
+        );
+        scopes.insert(
+            "fleet".to_string(),
+            ScopeDefinition {
+                name: "fleet".to_string(),
+                label: "Fleet".to_string(),
+                description: "Tailscale & systemd diagnostics only; zero home-directory file reads.".to_string(),
+                allowed_roots: vec![],
+                denied_subpaths: vec![],
+                hindsight_bank: "hermes-fleet".to_string(),
+                no_rsi_export: false,
+                encrypt_melange_timeline: false,
+                locked_reason: Some(
+                    "Fleet scope blocks home-directory file reads; only sys_probe and fleet tools are permitted."
+                        .to_string(),
+                ),
+                accent_hint: "slate".to_string(),
+            },
+        );
+        scopes.insert(
+            "personal".to_string(),
+            ScopeDefinition {
+                name: "personal".to_string(),
+                label: "Personal".to_string(),
+                description: "Private personal compartment; isolated Hindsight bank and zero RSI export.".to_string(),
+                allowed_roots: vec!["~/Documents".to_string(), "~/Notes".to_string()],
+                denied_subpaths: vec![
+                    "client-ledger".to_string(),
+                    "client-portal".to_string(),
+                ],
+                hindsight_bank: "hermes-personal".to_string(),
+                no_rsi_export: true,
+                encrypt_melange_timeline: true,
+                locked_reason: Some(
+                    "Personal scope is private: RSI training export is locked and stays in your local encrypted store."
+                        .to_string(),
+                ),
+                accent_hint: "sage".to_string(),
+            },
+        );
+        scopes.insert(
+            "default".to_string(),
+            ScopeDefinition {
+                name: "default".to_string(),
+                label: "Default".to_string(),
+                description: "Standard workspace policy with shared Hindsight bank.".to_string(),
+                allowed_roots: vec![],
+                denied_subpaths: vec![],
+                hindsight_bank: DEFAULT_HINDSIGHT_BANK.to_string(),
+                no_rsi_export: false,
+                encrypt_melange_timeline: false,
+                locked_reason: None,
+                accent_hint: "default".to_string(),
+            },
+        );
+        Self { scopes }
+    }
+
+    pub fn load_or_default(data_dir: &Path) -> Self {
+        let mut merged = Self::builtin_defaults();
+        let path = data_dir.join("scopes.toml");
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(parsed) = toml::from_str::<ScopesFile>(&text) {
+                for (key, mut def) in parsed.scopes {
+                    let norm = key.trim().to_ascii_lowercase();
+                    if norm.is_empty() {
+                        continue;
+                    }
+                    let existing = merged.scopes.get(&norm).cloned();
+                    if def.name.trim().is_empty() {
+                        def.name = norm.clone();
+                    }
+                    if def.label.trim().is_empty() {
+                        def.label = existing
+                            .as_ref()
+                            .map(|e| e.label.clone())
+                            .unwrap_or_else(|| {
+                                let mut chars = norm.chars();
+                                match chars.next() {
+                                    Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+                                    None => norm.clone(),
+                                }
+                            });
+                    }
+                    if def.description.trim().is_empty() {
+                        if let Some(e) = &existing {
+                            def.description = e.description.clone();
+                        }
+                    }
+                    if def.accent_hint.trim().is_empty() {
+                        def.accent_hint = existing
+                            .as_ref()
+                            .map(|e| e.accent_hint.clone())
+                            .unwrap_or_else(|| "default".to_string());
+                    }
+                    if def.locked_reason.is_none() {
+                        if def.no_rsi_export {
+                            def.locked_reason = Some(format!(
+                                "Scope '{}' has no_rsi_export enabled: turns are excluded from RSI training exports.",
+                                def.label
+                            ));
+                        } else if let Some(e) = &existing {
+                            def.locked_reason = e.locked_reason.clone();
+                        }
+                    }
+                    merged.scopes.insert(norm, def);
+                }
+            }
+        }
+        merged
+    }
+
+    pub fn get(&self, name: &str) -> Option<&ScopeDefinition> {
+        let norm = name.trim().to_ascii_lowercase();
+        self.scopes.get(&norm)
+    }
+
+    pub fn list(&self) -> Vec<ScopeDefinition> {
+        // Stable studio display order: code, accounting, fleet, personal, default, then custom.
+        let preferred = ["code", "accounting", "fleet", "personal", "default"];
+        let mut out = Vec::with_capacity(self.scopes.len());
+        for key in preferred {
+            if let Some(def) = self.scopes.get(key) {
+                out.push(def.clone());
+            }
+        }
+        for (k, def) in &self.scopes {
+            if !preferred.contains(&k.as_str()) {
+                out.push(def.clone());
+            }
+        }
+        out
+    }
+}
+
+/// Hard invariant helper: returns `false` whenever an active scope marks `no_rsi_export = true`.
+pub fn should_record_rsi_for_scope(scope: Option<&ScopeDefinition>) -> bool {
+    !scope.is_some_and(|s| s.no_rsi_export)
+}
+
+// ---------------------------------------------------------------------------
+// Pillar 3: Ambient Sentinel Cases
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SentinelCase {
+    pub id: String,
+    pub issue_hash: String,
+    pub source: String,
+    pub title: String,
+    pub summary: String,
+    pub proof: String,
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    #[serde(default)]
+    pub diff: Option<String>,
+    #[serde(default)]
+    pub melange_recording: Option<String>,
+    #[serde(default)]
+    pub severity: String,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub resolution_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct NewSentinelCase {
+    #[serde(default)]
+    pub issue_hash: Option<String>,
+    #[serde(default)]
+    pub source: String,
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub proof: String,
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    #[serde(default)]
+    pub diff: Option<String>,
+    #[serde(default)]
+    pub melange_recording: Option<String>,
+    #[serde(default)]
+    pub severity: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Pillar 2: Speculative K-Branch Runner Types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpeculateLaneResult {
+    pub lane: usize,
+    pub label: String,
+    pub temperature: f32,
+    pub status: String,
+    pub verified_pass: bool,
+    pub score: f64,
+    pub tir_hops: usize,
+    pub tir_errors: usize,
+    pub decode_tok_s: f64,
+    pub elapsed_ms: u64,
+    pub content: String,
+    pub reasoning: String,
+    #[serde(default)]
+    pub diff_preview: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum SpeculateEvent {
+    LaneStart {
+        lane: usize,
+        label: String,
+        temperature: f32,
+        session_header: String,
+    },
+    LaneUpdate {
+        lane: usize,
+        label: String,
+        status: String,
+        delta_preview: String,
+        tir_hops: usize,
+        tir_errors: usize,
+        decode_tok_s: f64,
+        verified_pass: bool,
+    },
+    SpeculateDone {
+        winner_lane: usize,
+        winner: SpeculateLaneResult,
+        lanes: Vec<SpeculateLaneResult>,
+        elapsed_ms: u64,
+    },
+}
+
+/// Deterministic scorer for speculative ghost lanes (prefers VERIFIED PASS and zero TIR errors).
+pub fn score_speculate_lane(
+    content: &str,
+    reasoning: &str,
+    tir_hops: &[TirHopRecord],
+    ok: bool,
+    temperature: f32,
+) -> (f64, bool, String) {
+    if !ok {
+        return (-1000.0, false, "backend request failed".to_string());
+    }
+    let verified_pass = content.contains("VERIFIED PASS") || reasoning.contains("VERIFIED PASS");
+    let tir_errors = tir_hops.iter().filter(|h| !h.ok).count();
+    let has_diff = extract_unified_diff(content).is_some();
+
+    let mut score = 0.0f64;
+    if verified_pass {
+        score += 100.0;
+    }
+    if tir_errors == 0 {
+        score += if tir_hops.is_empty() { 10.0 } else { 25.0 };
+    } else {
+        score -= (tir_errors as f64) * 15.0;
+    }
+    if has_diff {
+        score += 10.0;
+    }
+    if !content.trim().is_empty() {
+        score += 5.0;
+    }
+    // Slight tie-breaker favoring lower temperature determinism
+    score -= (temperature as f64) * 0.5;
+
+    let reason = if verified_pass && tir_errors == 0 {
+        format!("VERIFIED PASS · {} TIR hop(s), 0 errors", tir_hops.len())
+    } else if verified_pass {
+        format!("VERIFIED PASS · {} TIR error(s) recovered", tir_errors)
+    } else if tir_errors > 0 {
+        format!("{} TIR error(s) without VERIFIED PASS", tir_errors)
+    } else if has_diff {
+        "candidate diff produced (unverified)".to_string()
+    } else {
+        "completed without verification badge".to_string()
+    };
+    (score, verified_pass, reason)
+}
+
+/// Extract a unified diff block (`--- ` / `+++ ` / `@@ `) from model output if present.
+pub fn extract_unified_diff(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.iter().position(|l| l.starts_with("--- "))?;
+    let rest = &lines[start..];
+    let has_plus = rest.iter().any(|l| l.starts_with("+++ "));
+    let has_hunk = rest.iter().any(|l| l.starts_with("@@ "));
+    if !has_plus || !has_hunk {
+        return None;
+    }
+    let mut out = Vec::new();
+    for line in rest {
+        if line.trim_start().starts_with("```") {
+            break;
+        }
+        out.push(*line);
+    }
+    let joined = out.join("\n").trim().to_string();
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pillar 1 & 4: Morning Desk & Co-Evolution Triage Loader
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProposalItem {
+    pub id: String,
+    pub file_name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub layer: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub diff: Option<String>,
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    #[serde(default)]
+    pub raw: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FrontierQueueItem {
+    pub id: String,
+    pub index: usize,
+    #[serde(default = "default_true")]
+    pub included: bool,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub prompt_preview: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub raw: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MorningDeskSnapshot {
+    pub dream_journal: String,
+    pub dream_entries: Vec<String>,
+    pub staged_pack: Option<Value>,
+    pub proposals: Vec<ProposalItem>,
+    pub frontier_queue: Vec<FrontierQueueItem>,
+    pub drafter_queue: Option<Value>,
+    pub data_dir: String,
+}
+
+pub fn load_morning_desk(data_dir: &Path) -> MorningDeskSnapshot {
+    let dream_journal = std::fs::read_to_string(data_dir.join("dream-journal.md"))
+        .unwrap_or_default();
+    let mut dream_entries = Vec::new();
+    let mut current = String::new();
+    for line in dream_journal.lines() {
+        if line.starts_with("## ") && !current.trim().is_empty() {
+            dream_entries.push(current.trim().to_string());
+            current.clear();
+        }
+        current.push_str(line);
+        current.push('\n');
+    }
+    if !current.trim().is_empty() {
+        dream_entries.push(current.trim().to_string());
+    }
+    dream_entries.reverse();
+
+    let staged_pack = std::fs::read_to_string(data_dir.join("staged_pack.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+
+    let drafter_queue = std::fs::read_to_string(data_dir.join("drafter_queue.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+
+    let mut proposals = Vec::new();
+    let proposals_dir = data_dir.join("proposals");
+    if let Ok(entries) = std::fs::read_dir(&proposals_dir) {
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+            .collect();
+        paths.sort();
+        paths.reverse();
+        for p in paths {
+            let file_name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if let Ok(text) = std::fs::read_to_string(&p) {
+                if let Ok(raw) = serde_json::from_str::<Value>(&text) {
+                    let stem = p
+                        .file_stem()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| file_name.clone());
+                    let id = raw
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or(stem);
+                    let title = raw
+                        .get("title")
+                        .or_else(|| raw.get("name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&file_name)
+                        .to_string();
+                    let layer = raw
+                        .get("layer")
+                        .or_else(|| raw.get("queue"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("harness")
+                        .to_string();
+                    let status = raw
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("pending")
+                        .to_string();
+                    let summary = raw
+                        .get("summary")
+                        .or_else(|| raw.get("description"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let created_at = raw
+                        .get("created_at")
+                        .or_else(|| raw.get("ts"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let diff = raw
+                        .get("diff")
+                        .or_else(|| raw.get("patch"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    let repo_path = raw
+                        .get("repo_path")
+                        .or_else(|| raw.get("repo_dir"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    proposals.push(ProposalItem {
+                        id,
+                        file_name,
+                        title,
+                        layer,
+                        status,
+                        summary,
+                        created_at,
+                        diff,
+                        repo_path,
+                        raw,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut frontier_queue = Vec::new();
+    let queue_path = data_dir.join("rsi_frontier_queue.jsonl");
+    if let Ok(text) = std::fs::read_to_string(&queue_path) {
+        for (idx, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(raw) = serde_json::from_str::<Value>(trimmed) {
+                frontier_queue.push(parse_frontier_item(idx, raw));
+            }
+        }
+    }
+
+    MorningDeskSnapshot {
+        dream_journal,
+        dream_entries,
+        staged_pack,
+        proposals,
+        frontier_queue,
+        drafter_queue,
+        data_dir: data_dir.to_string_lossy().to_string(),
+    }
+}
+
+fn parse_frontier_item(index: usize, raw: Value) -> FrontierQueueItem {
+    let id = raw
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("row-{index}"));
+    let included = raw
+        .get("included")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let domain = raw
+        .get("domain")
+        .or_else(|| raw.get("regime"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("general")
+        .to_string();
+    let prompt_preview = raw
+        .get("prompt_preview")
+        .or_else(|| raw.get("prompt_text"))
+        .or_else(|| raw.get("prompt"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.chars().take(240).collect())
+        .unwrap_or_default();
+    let tags = raw
+        .get("anomaly_tags")
+        .or_else(|| raw.get("tags"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    FrontierQueueItem {
+        id,
+        index,
+        included,
+        domain,
+        prompt_preview,
+        tags,
+        raw,
+    }
+}
+
+/// Toggle or set the `included` flag on a row in `<data_dir>/rsi_frontier_queue.jsonl` atomically.
+pub fn toggle_frontier_queue_item(
+    data_dir: &Path,
+    target_id: &str,
+    included_override: Option<bool>,
+) -> Result<FrontierQueueItem> {
+    let queue_path = data_dir.join("rsi_frontier_queue.jsonl");
+    let text = std::fs::read_to_string(&queue_path)
+        .with_context(|| format!("failed to read {}", queue_path.display()))?;
+
+    let mut out_lines = Vec::new();
+    let mut updated_item: Option<FrontierQueueItem> = None;
+
+    for (idx, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut val: Value = serde_json::from_str(trimmed)
+            .with_context(|| format!("invalid JSON on line {} of rsi_frontier_queue.jsonl", idx + 1))?;
+        let row_id = val
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("row-{idx}"));
+        if updated_item.is_none() && (row_id == target_id || format!("{idx}") == target_id) {
+            let cur = val.get("included").and_then(|v| v.as_bool()).unwrap_or(true);
+            let next = included_override.unwrap_or(!cur);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("included".to_string(), json!(next));
+            }
+            updated_item = Some(parse_frontier_item(idx, val.clone()));
+        }
+        out_lines.push(serde_json::to_string(&val)?);
+    }
+
+    let item = updated_item
+        .ok_or_else(|| anyhow::anyhow!("frontier queue item not found: {}", target_id))?;
+    let tmp_path = data_dir.join(format!(".rsi_frontier_queue.{}.tmp", Uuid::new_v4()));
+    let mut body = out_lines.join("\n");
+    if !body.is_empty() {
+        body.push('\n');
+    }
+    std::fs::write(&tmp_path, body)?;
+    std::fs::rename(&tmp_path, &queue_path)?;
+    Ok(item)
+}
+
+// ---------------------------------------------------------------------------
 // Basalt status
 // ---------------------------------------------------------------------------
 
@@ -267,6 +1035,39 @@ impl Default for TirEventParser {
     }
 }
 
+fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    let nb = needle.as_bytes();
+    if nb.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(nb.len())
+        .any(|w| w.eq_ignore_ascii_case(nb))
+}
+
+fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    let pb = prefix.as_bytes();
+    haystack
+        .as_bytes()
+        .get(..pb.len())
+        .is_some_and(|w| w.eq_ignore_ascii_case(pb))
+}
+
+fn parse_u64_after_keyword<'a>(s: &'a str, kw: &str) -> Option<(u64, &'a str)> {
+    let pos = s.find(kw)?;
+    let rest = s[pos + kw.len()..].trim_start();
+    let end = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if end == 0 {
+        return None;
+    }
+    let val = rest[..end].parse::<u64>().ok()?;
+    Some((val, &rest[end..]))
+}
+
 impl TirEventParser {
     pub fn new() -> Self {
         Self {
@@ -276,12 +1077,25 @@ impl TirEventParser {
     }
 
     pub fn feed_reasoning(&mut self, chunk: &str) -> Vec<StreamEvent> {
-        self.buf.push_str(chunk);
         let mut events = Vec::new();
-        while let Some(pos) = self.buf.find('\n') {
-            let line = self.buf[..pos].to_string();
-            self.buf.drain(..=pos);
-            self.process_line(&line, &mut events);
+        if self.buf.is_empty() && !chunk.contains('\n') {
+            self.buf.push_str(chunk);
+            return events;
+        }
+        let mut combined = std::mem::take(&mut self.buf);
+        combined.push_str(chunk);
+        let mut start = 0;
+        while let Some(rel) = combined[start..].find('\n') {
+            let line = &combined[start..start + rel];
+            self.process_line(line, &mut events);
+            start += rel + 1;
+        }
+        if start < combined.len() {
+            if start == 0 {
+                self.buf = combined;
+            } else {
+                self.buf.push_str(&combined[start..]);
+            }
         }
         events
     }
@@ -331,21 +1145,44 @@ impl TirEventParser {
         trimmed.ends_with("ms)") && trimmed.rfind('(').is_some()
     }
 
-    fn parse_hop_block(line: &str) -> Option<StreamEvent> {
-        let hop_re = Regex::new(
-            r"^\[(?:tir:)?(?P<tool>[a-zA-Z0-9_\-]+)\]\s*(?P<summary>.+?)\s*=>\s*(?P<out>.+?)\s*\((?P<ms>[0-9.]+)\s*ms\)\s*$",
-        )
-        .ok()?;
-        let caps = hop_re.captures(line.trim())?;
-        let tool = caps.name("tool")?.as_str().to_string();
-        let summary = caps.name("summary")?.as_str().trim().to_string();
-        let out = caps.name("out")?.as_str().trim().to_string();
-        let ms: f64 = caps.name("ms")?.as_str().parse().unwrap_or(0.0);
-        let ok = !out.to_lowercase().contains("error:") && !out.to_lowercase().starts_with("fail");
+    /// Zero-regex parser for: `[tir:<tool>] <summary> => <out> (<ms>ms)` (or `[<tool>] ...`).
+    fn parse_hop_block(raw: &str) -> Option<StreamEvent> {
+        let line = raw.trim();
+        let after_open = line.strip_prefix('[')?;
+        let close = after_open.find(']')?;
+        let tag = &after_open[..close];
+        let tool = tag.strip_prefix("tir:").unwrap_or(tag);
+        if tool.is_empty()
+            || !tool
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return None;
+        }
+
+        let rest = after_open[close + 1..].trim();
+        let before_ms_close = rest.strip_suffix("ms)")?;
+        let lparen = before_ms_close.rfind('(')?;
+        let ms_str = before_ms_close[lparen + 1..].trim();
+        if ms_str.is_empty() || !ms_str.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            return None;
+        }
+        let ms: f64 = ms_str.parse().unwrap_or(0.0);
+
+        let body = before_ms_close[..lparen].trim();
+        let (summary_raw, out_raw) = body.split_once("=>")?;
+        let summary = summary_raw.trim();
+        let out = out_raw.trim();
+        if summary.is_empty() || out.is_empty() {
+            return None;
+        }
+
+        let ok = !contains_ignore_ascii_case(out, "error:")
+            && !starts_with_ignore_ascii_case(out, "fail");
         let preview: String = out.chars().take(200).collect();
         Some(StreamEvent::TirHop {
-            tool,
-            summary,
+            tool: tool.to_string(),
+            summary: summary.to_string(),
             output_preview: preview,
             latency_ms: ms,
             ok,
@@ -360,13 +1197,16 @@ impl TirEventParser {
 
         // KV rollback: [tir:kv-rollback] reclaimed <N> failed tokens after <tool> error
         if let Some(rest) = line.strip_prefix("[tir:kv-rollback]") {
-            let re = Regex::new(r"reclaimed\s+(\d+)\s+failed\s+tokens\s+after\s+(.+?)\s+error").ok()?;
-            if let Some(caps) = re.captures(rest) {
-                let tokens: u64 = caps.get(1)?.as_str().parse().ok()?;
-                let tool = caps.get(2)?.as_str().trim().to_string();
+            let (tokens, after_num) = parse_u64_after_keyword(rest, "reclaimed")?;
+            let after_phrase = after_num.trim_start().strip_prefix("failed")?.trim_start();
+            let after_tokens = after_phrase.strip_prefix("tokens")?.trim_start();
+            let after_after = after_tokens.strip_prefix("after")?.trim_start();
+            let err_pos = after_after.rfind("error")?;
+            let tool = after_after[..err_pos].trim();
+            if !tool.is_empty() {
                 return Some(StreamEvent::KvRollback {
                     tokens_reclaimed: tokens,
-                    tool,
+                    tool: tool.to_string(),
                 });
             }
             return None;
@@ -374,20 +1214,24 @@ impl TirEventParser {
 
         // KV fold: compressed <H> older TIR hops ... saved <N> tok
         if line.contains("compressed") && line.contains("saved") {
-            let h_re = Regex::new(r"compressed\s+(\d+)\s+older").ok()?;
-            let s_re = Regex::new(r"saved\s+(\d+)\s*tok").ok()?;
-            if let (Some(h), Some(s)) = (h_re.captures(line), s_re.captures(line)) {
-                let hops: u32 = h.get(1)?.as_str().parse().ok()?;
-                let saved: u64 = s.get(1)?.as_str().parse().ok()?;
-                return Some(StreamEvent::KvFold {
-                    hops_compressed: hops,
-                    tokens_saved: saved,
-                });
+            let (hops, after_h) = parse_u64_after_keyword(line, "compressed")?;
+            if after_h.trim_start().starts_with("older") {
+                let (saved, after_s) = parse_u64_after_keyword(after_h, "saved")?;
+                if after_s.trim_start().starts_with("tok") {
+                    return Some(StreamEvent::KvFold {
+                        hops_compressed: hops as u32,
+                        tokens_saved: saved,
+                    });
+                }
             }
             return None;
         }
 
-        Self::parse_hop_block(line)
+        if line.starts_with('[') {
+            Self::parse_hop_block(line)
+        } else {
+            None
+        }
     }
 }
 
@@ -395,7 +1239,7 @@ impl TirEventParser {
 // Messages / sessions
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
@@ -407,6 +1251,42 @@ pub struct ChatMessage {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Value>,
+    /// Optional image data URLs (e.g. `data:image/jpeg;base64,...`) attached to this message.
+    /// Serialized as OpenAI-style content parts when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<String>>,
+}
+
+impl Serialize for ChatMessage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("role", &self.role)?;
+        match &self.images {
+            Some(imgs) if !imgs.is_empty() => {
+                let mut parts = Vec::with_capacity(imgs.len() + 1);
+                parts.push(json!({"type": "text", "text": self.content}));
+                for url in imgs {
+                    parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
+                }
+                map.serialize_entry("content", &parts)?;
+            }
+            _ => map.serialize_entry("content", &self.content)?,
+        }
+        if let Some(r) = &self.reasoning_content {
+            map.serialize_entry("reasoning_content", r)?;
+        }
+        if let Some(t) = &self.tool_call_id {
+            map.serialize_entry("tool_call_id", t)?;
+        }
+        if let Some(n) = &self.name {
+            map.serialize_entry("name", n)?;
+        }
+        if let Some(tc) = &self.tool_calls {
+            map.serialize_entry("tool_calls", tc)?;
+        }
+        map.end()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -415,6 +1295,8 @@ pub struct SessionSummary {
     pub title: String,
     pub updated_at: String,
     pub message_count: usize,
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -446,6 +1328,13 @@ impl SessionStore {
     }
 
     fn init_schema(conn: &Connection) -> Result<()> {
+        let _ = conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA cache_size = -8000;",
+        );
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
@@ -465,6 +1354,8 @@ impl SessionStore {
                 created_at TEXT NOT NULL,
                 FOREIGN KEY(session_id) REFERENCES sessions(id)
             );
+            CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id, id);
+            CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions(updated_at DESC);
             CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
                 content,
                 content='messages',
@@ -472,9 +1363,29 @@ impl SessionStore {
             );
             CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
                 INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
-            END;",
+            END;
+            CREATE TABLE IF NOT EXISTS sentinel_cases (
+                id TEXT PRIMARY KEY,
+                issue_hash TEXT NOT NULL,
+                source TEXT NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                proof TEXT NOT NULL,
+                repo_path TEXT,
+                diff TEXT,
+                melange_recording TEXT,
+                severity TEXT NOT NULL DEFAULT 'warn',
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                resolution_note TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_sentinel_hash ON sentinel_cases(issue_hash, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_sentinel_status ON sentinel_cases(status, updated_at DESC);",
         )?;
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN reasoning_content TEXT", []);
+        let _ = conn.execute("ALTER TABLE messages ADD COLUMN images TEXT", []);
+        let _ = conn.execute("ALTER TABLE sessions ADD COLUMN scope TEXT", []);
         Ok(())
     }
 
@@ -482,61 +1393,84 @@ impl SessionStore {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().await;
-        conn.execute(
+        let mut stmt = conn.prepare_cached(
             "INSERT INTO sessions(id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
-            params![id, title, now],
         )?;
+        stmt.execute(params![id, title, now])?;
         Ok(id)
     }
 
     pub async fn append_message(&self, session_id: &str, msg: &ChatMessage) -> Result<()> {
-        let conn = self.conn.lock().await;
-        conn.execute(
-            "INSERT INTO messages(session_id, role, content, reasoning_content, tool_call_id, name, tool_calls, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
+        let now = Utc::now().to_rfc3339();
+        let tool_calls_str = msg.tool_calls.as_ref().map(|v| v.to_string());
+        let images_str = msg.images.as_ref().map(|imgs| serde_json::to_string(imgs).unwrap_or_default());
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction()?;
+        {
+            let mut ins = tx.prepare_cached(
+                "INSERT INTO messages(session_id, role, content, reasoning_content, tool_call_id, name, tool_calls, images, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            ins.execute(params![
                 session_id,
                 msg.role,
                 msg.content,
                 msg.reasoning_content,
                 msg.tool_call_id,
                 msg.name,
-                msg.tool_calls.as_ref().map(|v| v.to_string()),
-                Utc::now().to_rfc3339(),
-            ],
-        )?;
-        conn.execute(
-            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
-            params![Utc::now().to_rfc3339(), session_id],
-        )?;
-        // Auto-title session from the first user prompt
+                tool_calls_str,
+                images_str,
+                now,
+            ])?;
+        }
+        {
+            let mut upd = tx.prepare_cached("UPDATE sessions SET updated_at = ?1 WHERE id = ?2")?;
+            upd.execute(params![now, session_id])?;
+        }
+        // Auto-title session from the first user prompt (single bounded allocation)
         if msg.role == "user" {
-            let cleaned: String = msg
-                .content
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(44)
-                .collect();
+            let mut cleaned = String::with_capacity(48);
+            let mut chars_taken = 0usize;
+            for word in msg.content.split_whitespace() {
+                if chars_taken >= 44 {
+                    break;
+                }
+                if !cleaned.is_empty() {
+                    cleaned.push(' ');
+                    chars_taken += 1;
+                }
+                for ch in word.chars() {
+                    if chars_taken >= 44 {
+                        break;
+                    }
+                    cleaned.push(ch);
+                    chars_taken += 1;
+                }
+            }
             if !cleaned.is_empty() {
-                let _ = conn.execute(
+                if let Ok(mut title_stmt) = tx.prepare_cached(
                     "UPDATE sessions SET title = ?1 WHERE id = ?2 AND (title = '' OR title = 'New session')",
-                    params![cleaned, session_id],
-                );
+                ) {
+                    let _ = title_stmt.execute(params![cleaned, session_id]);
+                }
             }
         }
+        tx.commit()?;
         Ok(())
     }
 
     pub async fn get_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>> {
         let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare(
-            "SELECT role, content, reasoning_content, tool_call_id, name, tool_calls FROM messages
+        let mut stmt = conn.prepare_cached(
+            "SELECT role, content, reasoning_content, tool_call_id, name, tool_calls, images FROM messages
              WHERE session_id = ?1 ORDER BY id ASC",
         )?;
         let rows = stmt.query_map(params![session_id], |r| {
             let tool_calls_raw: Option<String> = r.get(5)?;
+            let images_raw: Option<String> = r.get(6)?;
+            let images = images_raw
+                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+                .filter(|v| !v.is_empty());
             Ok(ChatMessage {
                 role: r.get(0)?,
                 content: r.get(1)?,
@@ -544,6 +1478,7 @@ impl SessionStore {
                 tool_call_id: r.get(3)?,
                 name: r.get(4)?,
                 tool_calls: tool_calls_raw.and_then(|s| serde_json::from_str(&s).ok()),
+                images,
             })
         })?;
         let mut out = Vec::new();
@@ -555,8 +1490,8 @@ impl SessionStore {
 
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
         let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare(
-            "SELECT s.id, s.title, s.updated_at, COUNT(m.id)
+        let mut stmt = conn.prepare_cached(
+            "SELECT s.id, s.title, s.updated_at, COUNT(m.id), s.scope
              FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
              GROUP BY s.id ORDER BY s.updated_at DESC",
         )?;
@@ -566,6 +1501,7 @@ impl SessionStore {
                 title: r.get(1)?,
                 updated_at: r.get(2)?,
                 message_count: r.get::<_, i64>(3)? as usize,
+                scope: r.get(4)?,
             })
         })?;
         let mut out = Vec::new();
@@ -577,8 +1513,8 @@ impl SessionStore {
 
     pub async fn search(&self, query: &str) -> Result<Vec<SessionSummary>> {
         let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT s.id, s.title, s.updated_at, COUNT(m.id)
+        let mut stmt = conn.prepare_cached(
+            "SELECT DISTINCT s.id, s.title, s.updated_at, COUNT(m.id), s.scope
              FROM sessions s
              JOIN messages m ON m.session_id = s.id
              JOIN messages_fts f ON f.rowid = m.id
@@ -592,6 +1528,7 @@ impl SessionStore {
                 title: r.get(1)?,
                 updated_at: r.get(2)?,
                 message_count: r.get::<_, i64>(3)? as usize,
+                scope: r.get(4)?,
             })
         })?;
         let mut out = Vec::new();
@@ -599,6 +1536,225 @@ impl SessionStore {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    pub async fn set_session_scope(&self, session_id: &str, scope: Option<&str>) -> Result<bool> {
+        let cleaned = scope.map(str::trim).filter(|s| !s.is_empty());
+        let conn = self.conn.lock().await;
+        let n = conn.execute(
+            "UPDATE sessions SET scope = ?1, updated_at = ?2 WHERE id = ?3",
+            params![cleaned, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub async fn get_session_scope(&self, session_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().await;
+        let mut stmt = conn.prepare_cached("SELECT scope FROM sessions WHERE id = ?1")?;
+        let res = stmt.query_row(params![session_id], |r| r.get::<_, Option<String>>(0));
+        match res {
+            Ok(s) => Ok(s.filter(|v| !v.trim().is_empty())),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub async fn upsert_sentinel_case(&self, input: NewSentinelCase) -> Result<(SentinelCase, bool)> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let source = if input.source.trim().is_empty() {
+            "code".to_string()
+        } else {
+            input.source.trim().to_ascii_lowercase()
+        };
+        let severity = input
+            .severity
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("warn")
+            .to_ascii_lowercase();
+        let issue_hash = input
+            .issue_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                let basis = format!(
+                    "{}|{}|{}",
+                    source,
+                    input.title.trim(),
+                    input.repo_path.as_deref().unwrap_or("")
+                );
+                sha256_hex(basis.as_bytes())[..16].to_string()
+            });
+
+        let conn = self.conn.lock().await;
+        // 15-minute cooldown deduplication by issue_hash
+        let existing: Option<SentinelCase> = conn
+            .query_row(
+                "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+                 FROM sentinel_cases WHERE issue_hash = ?1 ORDER BY updated_at DESC LIMIT 1",
+                params![&issue_hash],
+                Self::row_to_sentinel_case,
+            )
+            .ok();
+
+        if let Some(prev) = existing {
+            let within_cooldown = chrono::DateTime::parse_from_rfc3339(&prev.updated_at)
+                .map(|dt| (now - dt.with_timezone(&Utc)).num_seconds() < 900)
+                .unwrap_or(false);
+            if within_cooldown {
+                if prev.status == "open" {
+                    let next_summary = if input.summary.trim().is_empty() {
+                        prev.summary.clone()
+                    } else {
+                        input.summary.clone()
+                    };
+                    let next_proof = if input.proof.trim().is_empty() {
+                        prev.proof.clone()
+                    } else {
+                        input.proof.clone()
+                    };
+                    let next_diff = input.diff.or(prev.diff.clone());
+                    let next_rec = input.melange_recording.or(prev.melange_recording.clone());
+                    conn.execute(
+                        "UPDATE sentinel_cases SET summary = ?1, proof = ?2, diff = ?3, melange_recording = ?4, updated_at = ?5 WHERE id = ?6",
+                        params![next_summary, next_proof, next_diff, next_rec, now_str, prev.id],
+                    )?;
+                    let updated = conn.query_row(
+                        "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+                         FROM sentinel_cases WHERE id = ?1",
+                        params![prev.id],
+                        Self::row_to_sentinel_case,
+                    )?;
+                    return Ok((updated, false));
+                }
+                return Ok((prev, false));
+            }
+        }
+
+        let case = SentinelCase {
+            id: Uuid::new_v4().to_string(),
+            issue_hash,
+            source,
+            title: input.title,
+            summary: input.summary,
+            proof: input.proof,
+            repo_path: input.repo_path,
+            diff: input.diff,
+            melange_recording: input.melange_recording,
+            severity,
+            status: "open".to_string(),
+            created_at: now_str.clone(),
+            updated_at: now_str,
+            resolution_note: None,
+        };
+        conn.execute(
+            "INSERT INTO sentinel_cases (id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                case.id,
+                case.issue_hash,
+                case.source,
+                case.title,
+                case.summary,
+                case.proof,
+                case.repo_path,
+                case.diff,
+                case.melange_recording,
+                case.severity,
+                case.status,
+                case.created_at,
+                case.updated_at,
+                case.resolution_note,
+            ],
+        )?;
+        Ok((case, true))
+    }
+
+    pub async fn list_sentinel_cases(&self, status_filter: Option<&str>) -> Result<Vec<SentinelCase>> {
+        let conn = self.conn.lock().await;
+        let mut out = Vec::new();
+        if let Some(status) = status_filter.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+                 FROM sentinel_cases WHERE status = ?1 ORDER BY updated_at DESC LIMIT 100",
+            )?;
+            let rows = stmt.query_map(params![status], Self::row_to_sentinel_case)?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+                 FROM sentinel_cases ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END, updated_at DESC LIMIT 100",
+            )?;
+            let rows = stmt.query_map([], Self::row_to_sentinel_case)?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn get_sentinel_case(&self, id: &str) -> Result<Option<SentinelCase>> {
+        let conn = self.conn.lock().await;
+        let res = conn.query_row(
+            "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+             FROM sentinel_cases WHERE id = ?1",
+            params![id],
+            Self::row_to_sentinel_case,
+        );
+        match res {
+            Ok(c) => Ok(Some(c)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub async fn update_sentinel_case_status(
+        &self,
+        id: &str,
+        status: &str,
+        resolution_note: Option<&str>,
+    ) -> Result<Option<SentinelCase>> {
+        let now_str = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().await;
+        let n = conn.execute(
+            "UPDATE sentinel_cases SET status = ?1, resolution_note = ?2, updated_at = ?3 WHERE id = ?4",
+            params![status, resolution_note, now_str, id],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let updated = conn.query_row(
+            "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+             FROM sentinel_cases WHERE id = ?1",
+            params![id],
+            Self::row_to_sentinel_case,
+        )?;
+        Ok(Some(updated))
+    }
+
+    fn row_to_sentinel_case(r: &rusqlite::Row<'_>) -> rusqlite::Result<SentinelCase> {
+        Ok(SentinelCase {
+            id: r.get(0)?,
+            issue_hash: r.get(1)?,
+            source: r.get(2)?,
+            title: r.get(3)?,
+            summary: r.get(4)?,
+            proof: r.get(5)?,
+            repo_path: r.get(6)?,
+            diff: r.get(7)?,
+            melange_recording: r.get(8)?,
+            severity: r.get(9)?,
+            status: r.get(10)?,
+            created_at: r.get(11)?,
+            updated_at: r.get(12)?,
+            resolution_note: r.get(13)?,
+        })
     }
 
     pub async fn rename_session(&self, session_id: &str, title: &str) -> Result<bool> {
@@ -684,9 +1840,107 @@ pub struct TurnCompletion {
 // Basalt client
 // ---------------------------------------------------------------------------
 
+#[derive(Serialize)]
+struct StreamOptionsPayload {
+    include_usage: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BasaltRequestOptions {
+    pub scope: Option<String>,
+    pub session_header: Option<String>,
+    pub temperature: Option<f32>,
+}
+
+#[derive(Serialize)]
+struct ChatCompletionPayload<'a> {
+    model: &'a str,
+    messages: &'a [ChatMessage],
+    tools: &'a [Value],
+    stream: bool,
+    stream_options: StreamOptionsPayload,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_budget: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_budget_tokens: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct SsePromptTokenDetails {
+    cached_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct SseCompletionTokenDetails {
+    reasoning_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct SseUsage {
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    cached_prompt_tokens: Option<u64>,
+    reasoning_tokens: Option<u64>,
+    prompt_tokens_details: Option<SsePromptTokenDetails>,
+    completion_tokens_details: Option<SseCompletionTokenDetails>,
+}
+
+#[derive(Deserialize)]
+struct SseFunctionDelta<'a> {
+    #[serde(borrow, default)]
+    name: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    arguments: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct SseToolCallDelta<'a> {
+    index: Option<usize>,
+    #[serde(borrow, default)]
+    id: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    function: Option<SseFunctionDelta<'a>>,
+}
+
+#[derive(Deserialize)]
+struct SseDelta<'a> {
+    #[serde(borrow, default)]
+    reasoning_content: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    reasoning: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    content: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    tool_calls: Option<Vec<SseToolCallDelta<'a>>>,
+}
+
+#[derive(Deserialize)]
+struct SseChoice<'a> {
+    #[serde(borrow, default)]
+    delta: Option<SseDelta<'a>>,
+}
+
+#[derive(Deserialize)]
+struct SseChunk<'a> {
+    #[serde(default)]
+    usage: Option<SseUsage>,
+    #[serde(borrow, default)]
+    choices: Option<Vec<SseChoice<'a>>>,
+}
+
 pub struct BasaltClient {
     config: ModestyConfig,
     http: reqwest::Client,
+    status_url: String,
+    models_url: String,
+    chat_url: String,
+    status_cache: std::sync::Mutex<Option<(Instant, BasaltStatus)>>,
 }
 
 impl BasaltClient {
@@ -702,21 +1956,98 @@ impl BasaltClient {
                 headers.insert(reqwest::header::AUTHORIZATION, v);
             }
         }
+        if let Ok(v) = reqwest::header::HeaderValue::from_str(&config.tir_mode) {
+            headers.insert("X-Basalt-TIR", v);
+        }
+        if let Ok(v) = reqwest::header::HeaderValue::from_str(&config.cwd) {
+            headers.insert("X-Basalt-Cwd", v);
+        }
         let http = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(10))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(4)
             .default_headers(headers)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let base = config.base_url.trim_end_matches('/');
         Self {
+            status_url: format!("{base}/status"),
+            models_url: format!("{base}/models"),
+            chat_url: format!("{base}/chat/completions"),
             config: config.clone(),
             http,
+            status_cache: std::sync::Mutex::new(None),
         }
     }
 
+    pub async fn fetch_models(&self, fallback_model: &str) -> Vec<ModelInfo> {
+        let status = self.fetch_status().await;
+        let loaded_id = if status.loaded {
+            Some(status.model.as_str())
+        } else {
+            None
+        };
+        let mut models = Vec::new();
+        if let Ok(resp) = self
+            .http
+            .get(&self.models_url)
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(v) = resp.json::<Value>().await {
+                    if let Some(arr) = v.get("data").and_then(|x| x.as_array()) {
+                        for item in arr {
+                            let Some(id) = item.get("id").and_then(|x| x.as_str()) else {
+                                continue;
+                            };
+                            let id = id.trim();
+                            if id.is_empty() {
+                                continue;
+                            }
+                            let owned_by = item
+                                .get("owned_by")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("basalt")
+                                .to_string();
+                            let max_model_len = item
+                                .get("max_model_len")
+                                .or_else(|| item.pointer("/meta/n_ctx"))
+                                .and_then(|x| x.as_u64());
+                            models.push(ModelInfo {
+                                id: id.to_string(),
+                                owned_by,
+                                max_model_len,
+                                loaded: loaded_id == Some(id),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if models.is_empty() && !fallback_model.trim().is_empty() {
+            models.push(ModelInfo {
+                id: fallback_model.to_string(),
+                owned_by: "configured".to_string(),
+                max_model_len: (status.ctx > 0).then_some(status.ctx),
+                loaded: loaded_id == Some(fallback_model),
+            });
+        }
+        models
+    }
+
     pub async fn fetch_status(&self) -> BasaltStatus {
-        let url = format!("{}/status", self.config.base_url.trim_end_matches('/'));
+        const STATUS_TTL: Duration = Duration::from_millis(1500);
+        if let Ok(guard) = self.status_cache.lock() {
+            if let Some((ts, ref cached)) = *guard {
+                if ts.elapsed() < STATUS_TTL {
+                    return cached.clone();
+                }
+            }
+        }
         let mut status = BasaltStatus::default();
-        match self.http.get(&url).send().await {
+        match self.http.get(&self.status_url).send().await {
             Ok(resp) if resp.status().is_success() => {
                 status.reachable = true;
                 if let Ok(v) = resp.json::<Value>().await {
@@ -752,6 +2083,9 @@ impl BasaltClient {
                 status.reachable = false;
             }
         }
+        if let Ok(mut guard) = self.status_cache.lock() {
+            *guard = Some((Instant::now(), status.clone()));
+        }
         status
     }
 
@@ -761,35 +2095,73 @@ impl BasaltClient {
         tools: &[Value],
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnCompletion> {
-        let url = format!("{}/chat/completions", self.config.base_url.trim_end_matches('/'));
-        let mut body = json!({
-            "model": self.config.model,
-            "messages": messages,
-            "tools": tools,
-            "stream": true,
-            "stream_options": {"include_usage": true},
-        });
-        if let Some(obj) = body.as_object_mut() {
-            if self.config.max_tokens > 0 {
-                obj.insert("max_tokens".to_string(), json!(self.config.max_tokens));
-            }
-            if self.config.reasoning_budget_tokens > 0 {
-                obj.insert(
-                    "reasoning_budget_tokens".to_string(),
-                    json!(self.config.reasoning_budget_tokens),
-                );
-            }
-        }
+        self.stream_chat_with(
+            &self.config.model,
+            self.config.thinking_level,
+            messages,
+            tools,
+            tx,
+        )
+        .await
+    }
 
-        let mut req = self.http.post(&url).json(&body);
-        req = req
-            .header("X-Basalt-TIR", &self.config.tir_mode)
-            .header("X-Basalt-Cwd", &self.config.cwd);
-        if let Some(token) = self.config.load_kernel_token() {
-            req = req.header("X-Basalt-Kernel-Token", token);
-        }
+    pub async fn stream_chat_with(
+        &self,
+        model: &str,
+        thinking_level: ThinkingLevel,
+        messages: &[ChatMessage],
+        tools: &[Value],
+        tx: UnboundedSender<StreamEvent>,
+    ) -> Result<TurnCompletion> {
+        self.stream_chat_with_options(
+            model,
+            thinking_level,
+            messages,
+            tools,
+            &BasaltRequestOptions::default(),
+            tx,
+        )
+        .await
+    }
 
-        let t_start = std::time::Instant::now();
+    pub async fn stream_chat_with_options(
+        &self,
+        model: &str,
+        thinking_level: ThinkingLevel,
+        messages: &[ChatMessage],
+        tools: &[Value],
+        opts: &BasaltRequestOptions,
+        tx: UnboundedSender<StreamEvent>,
+    ) -> Result<TurnCompletion> {
+        let payload = ChatCompletionPayload {
+            model,
+            messages,
+            tools,
+            stream: true,
+            stream_options: StreamOptionsPayload {
+                include_usage: true,
+            },
+            max_tokens: (self.config.max_tokens > 0).then_some(self.config.max_tokens),
+            temperature: opts.temperature,
+            reasoning_effort: Some(thinking_level.reasoning_effort()),
+            reasoning_budget: thinking_level.reasoning_budget_flag(),
+            reasoning_budget_tokens: thinking_level
+                .budget_tokens(self.config.reasoning_budget_tokens),
+        };
+
+        let t_start = Instant::now();
+        let mut req = self.http.post(&self.chat_url).json(&payload);
+        if let Some(scope) = opts.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.header("X-Basalt-Scope", scope);
+        }
+        if let Some(sid) = opts
+            .session_header
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            req = req.header("X-Basalt-Session", sid);
+        }
         let resp = req.send().await.context("basalt request failed")?;
         if !resp.status().is_success() {
             let msg = format!("basalt returned {}", resp.status());
@@ -812,102 +2184,127 @@ impl BasaltClient {
         let mut reasoning_tokens = 0u64;
         let mut tc_acc: std::collections::BTreeMap<usize, ToolCall> = std::collections::BTreeMap::new();
         let mut tc_last_progress: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
-        let mut line_buf = String::new();
+        let mut line_buf = String::with_capacity(4096);
 
         while let Some(chunk) = stream.next().await {
             let chunk = chunk?;
-            let text = String::from_utf8_lossy(&chunk);
-            line_buf.push_str(&text);
-            while let Some(pos) = line_buf.find('\n') {
-                let line = line_buf[..pos].to_string();
-                line_buf.drain(..=pos);
-                let line = line.trim();
-                if line.is_empty() || !line.starts_with("data:") {
+            match std::str::from_utf8(&chunk) {
+                Ok(s) => line_buf.push_str(s),
+                Err(_) => line_buf.push_str(&String::from_utf8_lossy(&chunk)),
+            }
+            let mut start = 0usize;
+            while let Some(rel) = line_buf[start..].find('\n') {
+                let raw_line = &line_buf[start..start + rel];
+                start += rel + 1;
+                let line = raw_line.trim();
+                let Some(rest) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let data = rest.trim();
+                if data.is_empty() || data == "[DONE]" {
                     continue;
                 }
-                let data = line.trim_start_matches("data:").trim();
-                if data == "[DONE]" {
-                    continue;
-                }
-                if let Ok(v) = serde_json::from_str::<Value>(data) {
-                    if let Some(u) = v.get("usage") {
-                        if let Some(pt) = u.get("prompt_tokens").and_then(|x| x.as_u64()) {
+                if let Ok(parsed) = serde_json::from_str::<SseChunk<'_>>(data) {
+                    if let Some(u) = parsed.usage {
+                        if let Some(pt) = u.prompt_tokens {
                             prompt_tokens = pt;
                         }
-                        if let Some(ct) = u.get("completion_tokens").and_then(|x| x.as_u64()) {
+                        if let Some(ct) = u.completion_tokens {
                             completion_tokens = ct;
                         }
                         if let Some(cached) = u
-                            .pointer("/prompt_tokens_details/cached_tokens")
-                            .or_else(|| u.get("cached_prompt_tokens"))
-                            .and_then(|x| x.as_u64())
+                            .prompt_tokens_details
+                            .and_then(|d| d.cached_tokens)
+                            .or(u.cached_prompt_tokens)
                         {
                             cached_prompt_tokens = cached;
                         }
                         if let Some(rtok) = u
-                            .pointer("/completion_tokens_details/reasoning_tokens")
-                            .or_else(|| u.get("reasoning_tokens"))
-                            .and_then(|x| x.as_u64())
+                            .completion_tokens_details
+                            .and_then(|d| d.reasoning_tokens)
+                            .or(u.reasoning_tokens)
                         {
                             reasoning_tokens = rtok;
                         }
                     }
-                    let delta = v.pointer("/choices/0/delta");
-                    if let Some(d) = delta {
-                        if let Some(r) = d
-                            .get("reasoning_content")
-                            .or_else(|| d.get("reasoning"))
-                            .and_then(|x| x.as_str())
-                        {
-                            reasoning.push_str(r);
-                            let _ = tx.send(StreamEvent::ReasoningDelta { text: r.to_string() });
-                            for ev in parser.feed_reasoning(r) {
-                                self.dispatch_parsed(ev, &tx, &mut tir_hops, &mut kv_rollbacks, &mut kv_tokens_reclaimed, &mut kv_folds, &mut kv_tokens_saved);
+                    if let Some(d) = parsed
+                        .choices
+                        .and_then(|mut c| if c.is_empty() { None } else { Some(c.swap_remove(0)) })
+                        .and_then(|c| c.delta)
+                    {
+                        if let Some(r) = d.reasoning_content.or(d.reasoning) {
+                            if !r.is_empty() {
+                                reasoning.push_str(&r);
+                                for ev in parser.feed_reasoning(&r) {
+                                    self.dispatch_parsed(
+                                        ev,
+                                        &tx,
+                                        &mut tir_hops,
+                                        &mut kv_rollbacks,
+                                        &mut kv_tokens_reclaimed,
+                                        &mut kv_folds,
+                                        &mut kv_tokens_saved,
+                                    );
+                                }
+                                let _ = tx.send(StreamEvent::ReasoningDelta {
+                                    text: r.into_owned(),
+                                });
                             }
                         }
-                        if let Some(c) = d.get("content").and_then(|x| x.as_str()) {
-                            content.push_str(c);
-                            let _ = tx.send(StreamEvent::ContentDelta { text: c.to_string() });
+                        if let Some(c) = d.content {
+                            if !c.is_empty() {
+                                content.push_str(&c);
+                                let _ = tx.send(StreamEvent::ContentDelta {
+                                    text: c.into_owned(),
+                                });
+                            }
                         }
-                        if let Some(arr) = d.get("tool_calls").and_then(|x| x.as_array()) {
-                            for (fallback_idx, item) in arr.iter().enumerate() {
-                                let idx = item.get("index").and_then(|x| x.as_u64()).map(|n| n as usize).unwrap_or(fallback_idx);
+                        if let Some(arr) = d.tool_calls {
+                            for (fallback_idx, item) in arr.into_iter().enumerate() {
+                                let idx = item.index.unwrap_or(fallback_idx);
                                 let entry = tc_acc.entry(idx).or_insert_with(|| ToolCall {
                                     id: String::new(),
                                     name: String::new(),
                                     arguments: String::new(),
                                 });
-                                if let Some(id) = item.get("id").and_then(|x| x.as_str()) {
+                                if let Some(id) = item.id {
                                     if !id.is_empty() {
-                                        entry.id = id.to_string();
+                                        entry.id = id.into_owned();
                                     }
                                 }
-                                if let Some(name) = item.pointer("/function/name").and_then(|x| x.as_str()) {
-                                    let was_empty = entry.name.is_empty();
-                                    entry.name.push_str(name);
-                                    if was_empty && !entry.name.is_empty() {
-                                        tc_last_progress.insert(idx, 0);
-                                        let _ = tx.send(StreamEvent::ToolCallProgress {
-                                            tool: entry.name.clone(),
-                                            bytes: 0,
-                                        });
+                                if let Some(func) = item.function {
+                                    if let Some(name) = func.name {
+                                        let was_empty = entry.name.is_empty();
+                                        entry.name.push_str(&name);
+                                        if was_empty && !entry.name.is_empty() {
+                                            tc_last_progress.insert(idx, 0);
+                                            let _ = tx.send(StreamEvent::ToolCallProgress {
+                                                tool: entry.name.clone(),
+                                                bytes: 0,
+                                            });
+                                        }
                                     }
-                                }
-                                if let Some(args) = item.pointer("/function/arguments").and_then(|x| x.as_str()) {
-                                    entry.arguments.push_str(args);
-                                    let last = *tc_last_progress.get(&idx).unwrap_or(&0);
-                                    if !entry.name.is_empty() && entry.arguments.len().saturating_sub(last) >= 256 {
-                                        tc_last_progress.insert(idx, entry.arguments.len());
-                                        let _ = tx.send(StreamEvent::ToolCallProgress {
-                                            tool: entry.name.clone(),
-                                            bytes: entry.arguments.len(),
-                                        });
+                                    if let Some(args) = func.arguments {
+                                        entry.arguments.push_str(&args);
+                                        let last = *tc_last_progress.get(&idx).unwrap_or(&0);
+                                        if !entry.name.is_empty()
+                                            && entry.arguments.len().saturating_sub(last) >= 256
+                                        {
+                                            tc_last_progress.insert(idx, entry.arguments.len());
+                                            let _ = tx.send(StreamEvent::ToolCallProgress {
+                                                tool: entry.name.clone(),
+                                                bytes: entry.arguments.len(),
+                                            });
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+            }
+            if start > 0 {
+                line_buf.drain(..start);
             }
         }
 
@@ -951,6 +2348,7 @@ impl BasaltClient {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn dispatch_parsed(
         &self,
         ev: StreamEvent,
@@ -1029,7 +2427,9 @@ pub struct HindsightClient {
 impl HindsightClient {
     pub fn new(config: &ModestyConfig) -> Self {
         let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(12))
+            .timeout(Duration::from_secs(12))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(2)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
@@ -1038,6 +2438,15 @@ impl HindsightClient {
             bank: config.hindsight_bank.clone(),
             auto_retain: config.hindsight_auto_retain,
         }
+    }
+
+    pub fn with_bank(&self, bank: &str) -> Self {
+        let trimmed = bank.trim();
+        let mut cloned = self.clone();
+        if !trimmed.is_empty() {
+            cloned.bank = trimmed.to_string();
+        }
+        cloned
     }
 
     pub async fn status(&self) -> HindsightStatus {
@@ -1183,13 +2592,19 @@ impl HindsightClient {
 pub struct ModestyRuntime {
     pub config: ModestyConfig,
     pub live_system_prompt: RwLock<String>,
+    pub live_model: RwLock<String>,
+    pub live_thinking_level: RwLock<ThinkingLevel>,
+    pub live_scope: RwLock<Option<String>>,
+    pub sentinel_tx: broadcast::Sender<SentinelCase>,
     pub basalt: BasaltClient,
     pub hindsight: HindsightClient,
     pub sessions: Arc<SessionStore>,
     pub effects: Arc<EffectEngine>,
     pub rsi: Arc<RsiStore>,
     pub vault: Arc<RwLock<SecretVault>>,
+    pub redactor: Arc<std::sync::RwLock<SecretRedactor>>,
     pub plugins: Arc<Mutex<PluginRegistry>>,
+    vault_mtime: Mutex<Option<SystemTime>>,
 }
 
 impl ModestyRuntime {
@@ -1198,32 +2613,494 @@ impl ModestyRuntime {
         std::fs::create_dir_all(&data_dir)?;
         let store = SessionStore::open(&data_dir.join("sessions.db"))?;
         let audit = Arc::new(
-            AuditLog::open(&data_dir.join("audit.db"))
+            AuditLog::open(data_dir.join("audit.db"))
                 .unwrap_or_else(|_| AuditLog::in_memory().expect("audit in-memory")),
         );
         let redactor = Arc::new(std::sync::RwLock::new(vault.redactor()));
         let backup_root = Some(data_dir.join("backups"));
-        let effects = EffectEngine::new(config.policy.clone(), audit, redactor, backup_root);
+        let effects = EffectEngine::new(
+            config.policy.clone(),
+            audit,
+            redactor.clone(),
+            backup_root,
+        );
         if config.auto_approve {
             effects.set_auto_approve(true);
         }
-        let rsi = RsiStore::open(&data_dir.join("rsi.db"))
+        let rsi = RsiStore::open(data_dir.join("rsi.db"))
             .unwrap_or_else(|_| RsiStore::in_memory().expect("rsi in-memory"));
         let plugins = PluginRegistry::new();
         let initial_prompt = config.effective_system_prompt();
+        let initial_model = config.model.clone();
+        let initial_thinking = config.thinking_level;
         let hindsight = HindsightClient::new(&config);
+        let (sentinel_tx, _) = broadcast::channel(64);
+        let initial_vault_mtime = std::fs::metadata(data_dir.join("vault.enc"))
+            .ok()
+            .and_then(|m| m.modified().ok());
         let runtime = Arc::new(Self {
             basalt: BasaltClient::new(&config),
             hindsight,
             live_system_prompt: RwLock::new(initial_prompt),
+            live_model: RwLock::new(initial_model),
+            live_thinking_level: RwLock::new(initial_thinking),
+            live_scope: RwLock::new(None),
+            sentinel_tx,
             config,
             sessions: Arc::new(store),
             effects: Arc::new(effects),
             rsi: Arc::new(rsi),
             vault: Arc::new(RwLock::new(vault)),
+            redactor,
             plugins: Arc::new(Mutex::new(plugins)),
+            vault_mtime: Mutex::new(initial_vault_mtime),
         });
         Ok(runtime)
+    }
+
+    pub fn scopes(&self) -> ScopesFile {
+        ScopesFile::load_or_default(&self.data_dir_path())
+    }
+
+    pub async fn active_scope_name(&self, session_id: Option<&str>) -> Option<String> {
+        if let Some(sid) = session_id {
+            if let Ok(Some(s)) = self.sessions.get_session_scope(sid).await {
+                return Some(s);
+            }
+        }
+        self.live_scope.read().await.clone()
+    }
+
+    pub async fn resolve_scope(&self, session_id: Option<&str>) -> Option<ScopeDefinition> {
+        let name = self.active_scope_name(session_id).await?;
+        let file = self.scopes();
+        file.get(&name).cloned()
+    }
+
+    pub async fn set_active_scope(
+        &self,
+        scope: Option<&str>,
+        session_id: Option<&str>,
+    ) -> Result<Option<ScopeDefinition>> {
+        let cleaned = scope
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        let resolved = match cleaned.as_deref() {
+            None | Some("default") => None,
+            Some(name) => {
+                let file = self.scopes();
+                let def = file
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("unknown scope: {}", name))?;
+                Some(def)
+            }
+        };
+        let stored_name = resolved.as_ref().map(|d| d.name.clone());
+        *self.live_scope.write().await = stored_name.clone();
+        if let Some(sid) = session_id {
+            if !sid.trim().is_empty() {
+                let _ = self
+                    .sessions
+                    .set_session_scope(sid, stored_name.as_deref())
+                    .await?;
+            }
+        }
+        Ok(resolved)
+    }
+
+    pub fn hindsight_for_scope(&self, scope: Option<&ScopeDefinition>) -> HindsightClient {
+        match scope {
+            Some(def) if !def.hindsight_bank.trim().is_empty() => {
+                self.hindsight.with_bank(&def.hindsight_bank)
+            }
+            _ => self.hindsight.clone(),
+        }
+    }
+
+    pub async fn list_sentinel_cases(&self, status_filter: Option<&str>) -> Result<Vec<SentinelCase>> {
+        self.sessions.list_sentinel_cases(status_filter).await
+    }
+
+    /// Ingest a sentinel anomaly case with 15-min hash deduplication.
+    /// HARD INVARIANT: never mutates host files or auto-applies diffs on ingest.
+    pub async fn ingest_sentinel_case(&self, input: NewSentinelCase) -> Result<(SentinelCase, bool)> {
+        let (case, created) = self.sessions.upsert_sentinel_case(input).await?;
+        if created || case.status == "open" {
+            let _ = self.sentinel_tx.send(case.clone());
+        }
+        Ok((case, created))
+    }
+
+    /// Resolve a sentinel case ("approved" or "dismissed").
+    /// On "approved", if `diff` and `repo_path` are present, safely applies via `modesty-effects`
+    /// (with backup snapshot + SHA-256 hash-chained audit record).
+    pub async fn resolve_sentinel_case(&self, id: &str, action: &str) -> Result<SentinelCase> {
+        let norm = action.trim().to_ascii_lowercase();
+        if norm != "approved" && norm != "dismissed" {
+            anyhow::bail!("invalid sentinel action '{action}': expected 'approved' or 'dismissed'");
+        }
+        let existing = self
+            .sessions
+            .get_sentinel_case(id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("sentinel case not found: {}", id))?;
+        let note = if norm == "approved" {
+            match (
+                existing.repo_path.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                existing.diff.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            ) {
+                (Some(repo_dir), Some(diff)) => {
+                    let req = EffectRequest::ApplyVerifiedDiff {
+                        repo_dir: repo_dir.to_string(),
+                        diff: diff.to_string(),
+                        verified_badge: true,
+                    };
+                    let outcome = self
+                        .effects
+                        .execute(&format!("sentinel-{}", existing.id), &req, "sentinel_approved")
+                        .await;
+                    if !outcome.ok {
+                        anyhow::bail!("failed to apply sentinel diff: {}", outcome.output);
+                    }
+                    outcome.output
+                }
+                _ => {
+                    self.effects.record_custom_audit(
+                        &format!("sentinel-{}", existing.id),
+                        "sentinel_approve",
+                        &format!("Approved sentinel case '{}' (no diff attached)", existing.title),
+                        "sentinel_approved",
+                        true,
+                        "approved without disk mutation",
+                    );
+                    "Approved (no diff attached)".to_string()
+                }
+            }
+        } else {
+            self.effects.record_custom_audit(
+                &format!("sentinel-{}", existing.id),
+                "sentinel_dismiss",
+                &format!("Dismissed sentinel case '{}'", existing.title),
+                "sentinel_dismissed",
+                true,
+                "dismissed by user",
+            );
+            "Dismissed by user".to_string()
+        };
+
+        let updated = self
+            .sessions
+            .update_sentinel_case_status(id, &norm, Some(&note))
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("sentinel case not found: {}", id))?;
+        let _ = self.sentinel_tx.send(updated.clone());
+        Ok(updated)
+    }
+
+    pub fn morning_desk_snapshot(&self) -> MorningDeskSnapshot {
+        load_morning_desk(&self.data_dir_path())
+    }
+
+    pub fn toggle_frontier_queue_item(
+        &self,
+        target_id: &str,
+        included: Option<bool>,
+    ) -> Result<FrontierQueueItem> {
+        toggle_frontier_queue_item(&self.data_dir_path(), target_id, included)
+    }
+
+    /// Fan out `k` (default 4, clamped 2..=4) concurrent speculative branches across Basalt slots
+    /// with distinct `X-Basalt-Session` headers and temperatures `(0.0, 0.35, 0.65, 0.85)`.
+    /// Streams `SpeculateEvent` updates and returns the highest-scoring winning branch.
+    pub async fn speculate_k_branches(
+        self: &Arc<Self>,
+        session_id: Option<&str>,
+        prompt: &str,
+        k: usize,
+        tx: UnboundedSender<SpeculateEvent>,
+    ) -> Result<SpeculateLaneResult> {
+        const TEMPS: [f32; 4] = [0.0, 0.35, 0.65, 0.85];
+        const LABELS: [&str; 4] = ["Ghost A", "Ghost B", "Ghost C", "Ghost D"];
+
+        let lane_count = if k == 0 { 4 } else { k.clamp(2, 4) };
+        let run_id = Uuid::new_v4().to_string();
+        let active_model = self.active_model().await;
+        let active_thinking = self.active_thinking_level().await;
+        let active_scope = self.resolve_scope(session_id).await;
+        let scope_name = active_scope.as_ref().map(|s| s.name.clone());
+        let frozen_sys_prompt = self
+            .compose_system_prompt_for_scope(active_scope.as_ref())
+            .await;
+
+        let mut base_messages = vec![ChatMessage {
+            role: "system".to_string(),
+            content: frozen_sys_prompt,
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+        }];
+        if let Some(sid) = session_id {
+            if let Ok(mut history) = self.sessions.get_messages(sid).await {
+                fold_completed_turns_history(&mut history);
+                base_messages.extend(history);
+            }
+        }
+        base_messages.push(ChatMessage {
+            role: "user".to_string(),
+            content: prompt.to_string(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+        });
+        let shared_messages = Arc::new(base_messages);
+        let shared_tools = Arc::new(self.all_tool_specs().await);
+        let t_all = Instant::now();
+
+        let mut handles = Vec::with_capacity(lane_count);
+        for lane in 0..lane_count {
+            let rt = Arc::clone(self);
+            let model = active_model.clone();
+            let msgs = Arc::clone(&shared_messages);
+            let tools = Arc::clone(&shared_tools);
+            let scope = scope_name.clone();
+            let spec_tx = tx.clone();
+            let temp = TEMPS[lane];
+            let label = LABELS[lane].to_string();
+            let sess_hdr = format!("spec-{}-lane-{}", &run_id[..8], lane);
+
+            handles.push(tokio::spawn(async move {
+                let t_lane = Instant::now();
+                let _ = spec_tx.send(SpeculateEvent::LaneStart {
+                    lane,
+                    label: label.clone(),
+                    temperature: temp,
+                    session_header: sess_hdr.clone(),
+                });
+
+                let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+                let fwd_tx = spec_tx.clone();
+                let fwd_label = label.clone();
+                let fwd_handle = tokio::spawn(async move {
+                    let mut hops = 0usize;
+                    let mut errs = 0usize;
+                    let mut preview = String::new();
+                    let mut last_sent_len = 0usize;
+                    while let Some(ev) = ev_rx.recv().await {
+                        match ev {
+                            StreamEvent::TirHop { ok, tool, summary, .. } => {
+                                hops += 1;
+                                if !ok {
+                                    errs += 1;
+                                }
+                                let _ = fwd_tx.send(SpeculateEvent::LaneUpdate {
+                                    lane,
+                                    label: fwd_label.clone(),
+                                    status: "running".to_string(),
+                                    delta_preview: format!("[{tool}] {summary}"),
+                                    tir_hops: hops,
+                                    tir_errors: errs,
+                                    decode_tok_s: 0.0,
+                                    verified_pass: false,
+                                });
+                            }
+                            StreamEvent::ContentDelta { text } => {
+                                preview.push_str(&text);
+                                if preview.len().saturating_sub(last_sent_len) >= 160 {
+                                    last_sent_len = preview.len();
+                                    let tail: String = preview.chars().take(160).collect();
+                                    let _ = fwd_tx.send(SpeculateEvent::LaneUpdate {
+                                        lane,
+                                        label: fwd_label.clone(),
+                                        status: "running".to_string(),
+                                        delta_preview: tail,
+                                        tir_hops: hops,
+                                        tir_errors: errs,
+                                        decode_tok_s: 0.0,
+                                        verified_pass: preview.contains("VERIFIED PASS"),
+                                    });
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+
+                let opts = BasaltRequestOptions {
+                    scope,
+                    session_header: Some(sess_hdr),
+                    temperature: Some(temp),
+                };
+                let res = rt
+                    .basalt
+                    .stream_chat_with_options(&model, active_thinking, &msgs, &tools, &opts, ev_tx)
+                    .await;
+                let _ = fwd_handle.await;
+                let elapsed_ms = t_lane.elapsed().as_millis() as u64;
+
+                let lane_result = match res {
+                    Ok(comp) => {
+                        let tir_hops = comp.tir_hops.len();
+                        let tir_errors = comp.tir_hops.iter().filter(|h| !h.ok).count();
+                        let (score, verified_pass, reason) = score_speculate_lane(
+                            &comp.content,
+                            &comp.reasoning,
+                            &comp.tir_hops,
+                            true,
+                            temp,
+                        );
+                        let diff_preview = extract_unified_diff(&comp.content);
+                        let status = if verified_pass { "passed" } else { "completed" }.to_string();
+                        let _ = spec_tx.send(SpeculateEvent::LaneUpdate {
+                            lane,
+                            label: label.clone(),
+                            status: status.clone(),
+                            delta_preview: reason.clone(),
+                            tir_hops,
+                            tir_errors,
+                            decode_tok_s: comp.decode_tok_s,
+                            verified_pass,
+                        });
+                        SpeculateLaneResult {
+                            lane,
+                            label,
+                            temperature: temp,
+                            status,
+                            verified_pass,
+                            score,
+                            tir_hops,
+                            tir_errors,
+                            decode_tok_s: comp.decode_tok_s,
+                            elapsed_ms,
+                            content: comp.content,
+                            reasoning: comp.reasoning,
+                            diff_preview,
+                            reason,
+                        }
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let _ = spec_tx.send(SpeculateEvent::LaneUpdate {
+                            lane,
+                            label: label.clone(),
+                            status: "error".to_string(),
+                            delta_preview: msg.clone(),
+                            tir_hops: 0,
+                            tir_errors: 1,
+                            decode_tok_s: 0.0,
+                            verified_pass: false,
+                        });
+                        SpeculateLaneResult {
+                            lane,
+                            label,
+                            temperature: temp,
+                            status: "error".to_string(),
+                            verified_pass: false,
+                            score: -1000.0,
+                            tir_hops: 0,
+                            tir_errors: 1,
+                            decode_tok_s: 0.0,
+                            elapsed_ms,
+                            content: String::new(),
+                            reasoning: String::new(),
+                            diff_preview: None,
+                            reason: msg,
+                        }
+                    }
+                };
+                lane_result
+            }));
+        }
+
+        let joined = futures_util::future::join_all(handles).await;
+        let mut lanes: Vec<SpeculateLaneResult> = joined
+            .into_iter()
+            .filter_map(|r| r.ok())
+            .collect();
+        lanes.sort_by_key(|l| l.lane);
+
+        if lanes.is_empty() {
+            anyhow::bail!("speculative tournament produced no lane results");
+        }
+
+        let winner_idx = lanes
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| {
+                a.score
+                    .partial_cmp(&b.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+
+        for (i, lane) in lanes.iter_mut().enumerate() {
+            if i == winner_idx {
+                if lane.status != "error" {
+                    lane.status = "winner".to_string();
+                }
+            } else if lane.status != "error" {
+                lane.status = "folded".to_string();
+            }
+        }
+
+        let winner = lanes[winner_idx].clone();
+        let winner_lane = winner.lane;
+        let _ = tx.send(SpeculateEvent::SpeculateDone {
+            winner_lane,
+            winner: winner.clone(),
+            lanes,
+            elapsed_ms: t_all.elapsed().as_millis() as u64,
+        });
+        Ok(winner)
+    }
+
+    pub async fn active_model(&self) -> String {
+        self.live_model.read().await.clone()
+    }
+
+    pub async fn set_model(&self, model: &str) {
+        let trimmed = model.trim();
+        if !trimmed.is_empty() {
+            *self.live_model.write().await = trimmed.to_string();
+        }
+    }
+
+    pub async fn active_thinking_level(&self) -> ThinkingLevel {
+        *self.live_thinking_level.read().await
+    }
+
+    pub async fn set_thinking_level(&self, level: ThinkingLevel) {
+        *self.live_thinking_level.write().await = level;
+    }
+
+    pub async fn list_models(&self) -> Vec<ModelInfo> {
+        let cur = self.active_model().await;
+        self.basalt.fetch_models(&cur).await
+    }
+
+    pub fn scrub(&self, text: &str) -> String {
+        if let Ok(r) = self.redactor.read() {
+            r.scrub(text)
+        } else {
+            text.to_string()
+        }
+    }
+
+    pub async fn sync_redactor(&self) {
+        let fresh = self.vault.read().await.redactor();
+        if let Ok(mut guard) = self.redactor.write() {
+            *guard = fresh;
+        }
+        let mtime = std::fs::metadata(self.data_dir_path().join("vault.enc"))
+            .ok()
+            .and_then(|m| m.modified().ok());
+        *self.vault_mtime.lock().await = mtime;
     }
 
     pub fn data_dir_path(&self) -> PathBuf {
@@ -1263,6 +3140,10 @@ impl ModestyRuntime {
     /// Build the full system prompt hot-loaded with SOUL.md, USER.md, and MEMORY.md.
     /// Kept deterministic across turns of a session to preserve Basalt's KV prefix cache.
     pub async fn compose_system_prompt(&self) -> String {
+        self.compose_system_prompt_for_scope(None).await
+    }
+
+    pub async fn compose_system_prompt_for_scope(&self, scope: Option<&ScopeDefinition>) -> String {
         let base = self.live_system_prompt.read().await.clone();
         let mut sections = vec![base];
         let soul = self.read_memory_file("SOUL.md");
@@ -1280,11 +3161,31 @@ impl ModestyRuntime {
                 memory.trim()
             ));
         }
+        let hs_bank = scope
+            .map(|s| s.hindsight_bank.as_str())
+            .filter(|b| !b.trim().is_empty())
+            .unwrap_or(&self.hindsight.bank);
+        if let Some(sc) = scope {
+            let mut scope_note = format!(
+                "## Active Sovereign Scope: `{}` ({})\n- Hindsight bank: `{}`\n- RSI training export: {}",
+                sc.name,
+                sc.label,
+                hs_bank,
+                if sc.no_rsi_export { "LOCKED (no_rsi_export=true)" } else { "enabled" }
+            );
+            if !sc.allowed_roots.is_empty() {
+                scope_note.push_str(&format!("\n- Allowed roots: {}", sc.allowed_roots.join(", ")));
+            }
+            if !sc.denied_subpaths.is_empty() {
+                scope_note.push_str(&format!("\n- Denied subpaths: {}", sc.denied_subpaths.join(", ")));
+            }
+            sections.push(scope_note);
+        }
         sections.push(format!(
             "## Memory & Device Integrations\n\
              - Hindsight long-term memory is active on `{}` (bank `{}`): use Basalt native `kb_recall` or `hindsight_recall` / `hindsight_reflect` to look up past facts, and `hindsight_retain` or `memory_update` to save durable facts.\n\
-             - If `mcp__kindle-pages__*` tools are available, you can read, patch, and publish rich monochrome e-ink HTML pages and Art Studio images directly to Jeff's Kindle Scribe Live Page.",
-            self.hindsight.base_url, self.hindsight.bank
+             - Any configured `mcp__*` plugin tools are exposed directly as outer tools.",
+            self.hindsight.base_url, hs_bank
         ));
         sections.join("\n\n")
     }
@@ -1298,189 +3199,212 @@ impl ModestyRuntime {
 
     pub async fn reload_vault_from_disk(&self) {
         let dir = ModestyConfig::expand_path(&self.config.data_dir);
+        let current_mtime = std::fs::metadata(dir.join("vault.enc"))
+            .ok()
+            .and_then(|m| m.modified().ok());
+        {
+            let cached = self.vault_mtime.lock().await;
+            if current_mtime.is_some() && *cached == current_mtime {
+                return;
+            }
+        }
         if let Ok(fresh) = SecretVault::open_or_create_auto(&dir, None) {
-            let mut guard = self.vault.write().await;
-            *guard = fresh;
+            let fresh_redactor = fresh.redactor();
+            {
+                let mut guard = self.vault.write().await;
+                *guard = fresh;
+            }
+            if let Ok(mut rg) = self.redactor.write() {
+                *rg = fresh_redactor;
+            }
+            *self.vault_mtime.lock().await = current_mtime;
         }
     }
 
-    pub fn builtin_tool_specs() -> Vec<Value> {
-        vec![
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "apply_verified_diff",
-                    "description": "Apply a unified diff (ideally from Basalt TIR sandbox_diff with VERIFIED PASS) to the real workspace.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "repo_dir": {"type": "string", "description": "Workspace repo directory"},
-                            "diff": {"type": "string", "description": "Unified diff text"},
-                            "verified_badge": {"type": "boolean", "description": "True only if verified by TIR sandbox_test"}
-                        },
-                        "required": ["repo_dir", "diff"]
-                    }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "write_file",
-                    "description": "Create or overwrite an entire file in the real workspace. For modifying existing files, prefer `edit_file`.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "path": {"type": "string"},
-                            "content": {"type": "string"}
-                        },
-                        "required": ["path", "content"]
-                    }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "edit_file",
-                    "description": "Surgical search-and-replace inside an existing file (replaces first exact occurrence of old_str with new_str). Much faster and more token-efficient than write_file.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "path": {"type": "string"},
-                            "old_str": {"type": "string", "description": "Exact existing snippet to replace"},
-                            "new_str": {"type": "string", "description": "Replacement text"}
-                        },
-                        "required": ["path", "old_str", "new_str"]
-                    }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "read_file",
-                    "description": "Read a file or line range (transparently accelerated in-GPU by Basalt TIR when inside the workspace).",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "path": {"type": "string"},
-                            "offset": {"type": "integer", "description": "1-based start line"},
-                            "limit": {"type": "integer", "description": "Max lines to read"}
-                        },
-                        "required": ["path"]
-                    }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "search_files",
-                    "description": "Search workspace files by regex pattern or filename glob (transparently accelerated in-GPU by Basalt TIR).",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "pattern": {"type": "string"},
-                            "path": {"type": "string"},
-                            "glob": {"type": "string"},
-                            "target": {"type": "string", "enum": ["content", "files"]},
-                            "ignore_case": {"type": "boolean"}
+    pub fn builtin_tool_specs_ref() -> &'static [Value] {
+        static SPECS: OnceLock<Vec<Value>> = OnceLock::new();
+        SPECS.get_or_init(|| {
+            vec![
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "apply_verified_diff",
+                        "description": "Apply a unified diff (ideally from Basalt TIR sandbox_diff with VERIFIED PASS) to the real workspace.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "repo_dir": {"type": "string", "description": "Workspace repo directory"},
+                                "diff": {"type": "string", "description": "Unified diff text"},
+                                "verified_badge": {"type": "boolean", "description": "True only if verified by TIR sandbox_test"}
+                            },
+                            "required": ["repo_dir", "diff"]
                         }
                     }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "terminal",
-                    "description": "Run a shell command in the workspace. Read-only commands (ls, find, cat, head, tail, rg, grep, git status/diff/log) are transparently intercepted in-GPU by Basalt TIR; mutating commands and tests run in the workspace.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "command": {"type": "string"},
-                            "workdir": {"type": "string"},
-                            "cwd": {"type": "string"},
-                            "timeout_secs": {"type": "integer"}
-                        },
-                        "required": ["command"]
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "description": "Create or overwrite an entire file in the real workspace. For modifying existing files, prefer `edit_file`.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string"},
+                                "content": {"type": "string"}
+                            },
+                            "required": ["path", "content"]
+                        }
                     }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "self_rebuild",
-                    "description": "Verify, test (node --check + cargo test --offline), compile release binary, commit git checkpoint, and optionally hot-reload Modesty's own harness (/home/jeffrey-watts/modesty) with automatic rollback if health check fails.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "commit_message": {"type": "string", "description": "Short git commit message describing the self-modification"},
-                            "restart": {"type": "boolean", "description": "Restart modesty.service after verified build (with auto-rollback on health failure)"},
-                            "ui_only": {"type": "boolean", "description": "Set true when only desktop/renderer/* files changed to skip Rust recompile"}
-                        },
-                        "required": ["commit_message"]
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "edit_file",
+                        "description": "Surgical search-and-replace inside an existing file (replaces first exact occurrence of old_str with new_str). Much faster and more token-efficient than write_file.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string"},
+                                "old_str": {"type": "string", "description": "Exact existing snippet to replace"},
+                                "new_str": {"type": "string", "description": "Replacement text"}
+                            },
+                            "required": ["path", "old_str", "new_str"]
+                        }
                     }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "memory_update",
-                    "description": "Update Modesty's durable local memory files (~/.modesty/MEMORY.md, USER.md, or SOUL.md). Use append for adding a new fact or replace to rewrite cleanly. Never write raw secrets or API keys.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "file": {"type": "string", "enum": ["MEMORY.md", "USER.md", "SOUL.md"]},
-                            "mode": {"type": "string", "enum": ["append", "replace"]},
-                            "content": {"type": "string", "description": "Text to append or full replacement content"}
-                        },
-                        "required": ["file", "mode", "content"]
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "read_file",
+                        "description": "Read a file or line range (transparently accelerated in-GPU by Basalt TIR when inside the workspace).",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string"},
+                                "offset": {"type": "integer", "description": "1-based start line"},
+                                "limit": {"type": "integer", "description": "Max lines to read"}
+                            },
+                            "required": ["path"]
+                        }
                     }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "hindsight_recall",
-                    "description": "Search long-term memories in Hindsight (shared across Hermes and Modesty).",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "query": {"type": "string"},
-                            "budget": {"type": "string", "enum": ["low", "mid", "high"]}
-                        },
-                        "required": ["query"]
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "search_files",
+                        "description": "Search workspace files by regex pattern or filename glob (transparently accelerated in-GPU by Basalt TIR).",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "pattern": {"type": "string"},
+                                "path": {"type": "string"},
+                                "glob": {"type": "string"},
+                                "target": {"type": "string", "enum": ["content", "files"]},
+                                "ignore_case": {"type": "boolean"}
+                            }
+                        }
                     }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "hindsight_retain",
-                    "description": "Store an important fact, decision, or preference into Hindsight long-term memory.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "content": {"type": "string"},
-                            "context": {"type": "string"}
-                        },
-                        "required": ["content"]
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "terminal",
+                        "description": "Run a shell command in the workspace. Read-only commands (ls, find, cat, head, tail, rg, grep, git status/diff/log) are transparently intercepted in-GPU by Basalt TIR; mutating commands and tests run in the workspace.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "command": {"type": "string"},
+                                "workdir": {"type": "string"},
+                                "cwd": {"type": "string"},
+                                "timeout_secs": {"type": "integer"}
+                            },
+                            "required": ["command"]
+                        }
                     }
-                }
-            }),
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "hindsight_reflect",
-                    "description": "Synthesize a reasoned answer from Hindsight long-term memories.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "query": {"type": "string"},
-                            "budget": {"type": "string", "enum": ["low", "mid", "high"]}
-                        },
-                        "required": ["query"]
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "self_rebuild",
+                        "description": "Verify, test (node --check + cargo test --offline), compile release binary, commit git checkpoint, and optionally hot-reload Modesty's own harness (~/modesty or $MODESTY_REPO_DIR) with automatic rollback if health check fails.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "commit_message": {"type": "string", "description": "Short git commit message describing the self-modification"},
+                                "restart": {"type": "boolean", "description": "Restart modesty.service after verified build (with auto-rollback on health failure)"},
+                                "ui_only": {"type": "boolean", "description": "Set true when only desktop/renderer/* files changed to skip Rust recompile"}
+                            },
+                            "required": ["commit_message"]
+                        }
                     }
-                }
-            }),
-        ]
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "memory_update",
+                        "description": "Update Modesty's durable local memory files (~/.modesty/MEMORY.md, USER.md, or SOUL.md). Use append for adding a new fact or replace to rewrite cleanly. Never write raw secrets or API keys.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "file": {"type": "string", "enum": ["MEMORY.md", "USER.md", "SOUL.md"]},
+                                "mode": {"type": "string", "enum": ["append", "replace"]},
+                                "content": {"type": "string", "description": "Text to append or full replacement content"}
+                            },
+                            "required": ["file", "mode", "content"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "hindsight_recall",
+                        "description": "Search long-term memories in Hindsight (shared across Hermes and Modesty).",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "query": {"type": "string"},
+                                "budget": {"type": "string", "enum": ["low", "mid", "high"]}
+                            },
+                            "required": ["query"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "hindsight_retain",
+                        "description": "Store an important fact, decision, or preference into Hindsight long-term memory.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "content": {"type": "string"},
+                                "context": {"type": "string"}
+                            },
+                            "required": ["content"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "hindsight_reflect",
+                        "description": "Synthesize a reasoned answer from Hindsight long-term memories.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "query": {"type": "string"},
+                                "budget": {"type": "string", "enum": ["low", "mid", "high"]}
+                            },
+                            "required": ["query"]
+                        }
+                    }
+                }),
+            ]
+        })
+    }
+
+    pub fn builtin_tool_specs() -> Vec<Value> {
+        Self::builtin_tool_specs_ref().to_vec()
     }
 
     pub async fn all_tool_specs(&self) -> Vec<Value> {
@@ -1488,6 +3412,20 @@ impl ModestyRuntime {
         let plugins = self.plugins.lock().await;
         specs.extend(plugins.openai_tool_specs());
         specs
+    }
+
+    async fn all_tool_specs_cow(&self) -> Cow<'static, [Value]> {
+        let plugin_specs = {
+            let plugins = self.plugins.lock().await;
+            plugins.openai_tool_specs()
+        };
+        if plugin_specs.is_empty() {
+            Cow::Borrowed(Self::builtin_tool_specs_ref())
+        } else {
+            let mut specs = Self::builtin_tool_specs_ref().to_vec();
+            specs.extend(plugin_specs);
+            Cow::Owned(specs)
+        }
     }
 
     fn tool_call_to_effect(&self, tc: &ToolCall) -> EffectRequest {
@@ -1591,10 +3529,9 @@ impl ModestyRuntime {
     ) -> EffectOutcome {
         if let EffectRequest::PluginTool { plugin, tool, args } = req {
             let mut reg = self.plugins.lock().await;
-            let redactor = self.vault.read().await.redactor();
             match reg.call_tool(plugin, tool, args.clone()).await {
                 Ok(out) => {
-                    let scrubbed = redactor.scrub(&out);
+                    let scrubbed = self.scrub(&out);
                     return EffectOutcome {
                         ok: true,
                         status: "ok".to_string(),
@@ -1606,7 +3543,7 @@ impl ModestyRuntime {
                     return EffectOutcome {
                         ok: false,
                         status: "error".to_string(),
-                        output: redactor.scrub(&e.to_string()),
+                        output: self.scrub(&e.to_string()),
                         audit_id: Uuid::new_v4().to_string(),
                     };
                 }
@@ -1621,6 +3558,17 @@ impl ModestyRuntime {
         user_text: &str,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
+        self.run_turn_with_images(session_id, user_text, None, tx).await
+    }
+
+    pub async fn run_turn_with_images(
+        &self,
+        session_id: &str,
+        user_text: &str,
+        images: Option<Vec<String>>,
+        tx: UnboundedSender<StreamEvent>,
+    ) -> Result<TurnTrace> {
+        let images_filtered = images.filter(|v| !v.is_empty());
         let user_msg = ChatMessage {
             role: "user".to_string(),
             content: user_text.to_string(),
@@ -1628,9 +3576,11 @@ impl ModestyRuntime {
             tool_call_id: None,
             name: None,
             tool_calls: None,
+            images: images_filtered.clone(),
         };
         self.sessions.append_message(session_id, &user_msg).await?;
-        self.run_rounds(session_id, user_text, false, tx).await
+        self.run_rounds(session_id, user_text, false, tx, images_filtered)
+            .await
     }
 
     /// Run a turn with per-turn auto-approval enabled (e.g. for Telegram).
@@ -1641,6 +3591,19 @@ impl ModestyRuntime {
         user_text: &str,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
+        self.run_turn_auto_with_images(session_id, user_text, None, tx).await
+    }
+
+    /// Run a turn with per-turn auto-approval enabled and optional image attachments
+    /// (OpenAI-style data URLs). Hard-deny safety patterns STILL always enforced.
+    pub async fn run_turn_auto_with_images(
+        &self,
+        session_id: &str,
+        user_text: &str,
+        images: Option<Vec<String>>,
+        tx: UnboundedSender<StreamEvent>,
+    ) -> Result<TurnTrace> {
+        let images_filtered = images.filter(|v| !v.is_empty());
         let user_msg = ChatMessage {
             role: "user".to_string(),
             content: user_text.to_string(),
@@ -1648,9 +3611,10 @@ impl ModestyRuntime {
             tool_call_id: None,
             name: None,
             tool_calls: None,
+            images: images_filtered.clone(),
         };
         self.sessions.append_message(session_id, &user_msg).await?;
-        self.run_rounds(session_id, user_text, true, tx).await
+        self.run_rounds(session_id, user_text, true, tx, images_filtered).await
     }
 
     pub async fn continue_turn(
@@ -1658,7 +3622,7 @@ impl ModestyRuntime {
         session_id: &str,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
-        self.run_rounds(session_id, "[continued after approval]", false, tx)
+        self.run_rounds(session_id, "[continued after approval]", false, tx, None)
             .await
     }
 
@@ -1668,11 +3632,43 @@ impl ModestyRuntime {
         prompt_label: &str,
         force_auto: bool,
         tx: UnboundedSender<StreamEvent>,
+        images: Option<Vec<String>>,
     ) -> Result<TurnTrace> {
-        let tools = self.all_tool_specs().await;
+        let tools = self.all_tool_specs_cow().await;
+        let active_model = self.active_model().await;
+        let active_thinking = self.active_thinking_level().await;
+        let active_scope = self.resolve_scope(Some(session_id)).await;
+        let basalt_opts = BasaltRequestOptions {
+            scope: active_scope.as_ref().map(|s| s.name.clone()),
+            session_header: Some(session_id.to_string()),
+            temperature: None,
+        };
         // Freeze the system prompt once per user turn so mid-turn file/memory edits
         // never mutate the prefix and invalidate Basalt's GPU KV prefix cache.
-        let frozen_sys_prompt = self.compose_system_prompt().await;
+        let frozen_sys_prompt = self
+            .compose_system_prompt_for_scope(active_scope.as_ref())
+            .await;
+        let mut history = self.sessions.get_messages(session_id).await?;
+        fold_completed_turns_history(&mut history);
+        let mut messages = Vec::with_capacity(history.len() + 16);
+        messages.push(ChatMessage {
+            role: "system".to_string(),
+            content: frozen_sys_prompt,
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None, images: None,
+        });
+        messages.extend(history);
+        // Attach this turn's image attachments to the last user message. The image
+        // is not persisted in the messages table, so it must be re-attached here
+        // before the API call or it would be silently dropped.
+        if let Some(imgs) = images.filter(|v| !v.is_empty()) {
+            if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == "user") {
+                last_user.images = Some(imgs);
+            }
+        }
+
         let mut all_tir_hops: Vec<TirHopRecord> = Vec::new();
         let mut total_prompt_tokens = 0u64;
         let mut total_completion_tokens = 0u64;
@@ -1693,17 +3689,7 @@ impl ModestyRuntime {
         let mut pending_tir_nudge: Option<String> = None;
 
         for round in 0..max_rounds {
-            let mut messages = vec![ChatMessage {
-                role: "system".to_string(),
-                content: frozen_sys_prompt.clone(),
-                reasoning_content: None,
-                tool_call_id: None,
-                name: None,
-                tool_calls: None,
-            }];
-            let mut history = self.sessions.get_messages(session_id).await?;
-            fold_completed_turns_history(&mut history);
-            messages.extend(history);
+            let base_len = messages.len();
             if let Some(nudge) = pending_tir_nudge.take() {
                 messages.push(ChatMessage {
                     role: "user".to_string(),
@@ -1711,7 +3697,7 @@ impl ModestyRuntime {
                     reasoning_content: None,
                     tool_call_id: None,
                     name: None,
-                    tool_calls: None,
+                    tool_calls: None, images: None,
                 });
             }
             if round + 3 == max_rounds {
@@ -1721,11 +3707,24 @@ impl ModestyRuntime {
                     reasoning_content: None,
                     tool_call_id: None,
                     name: None,
-                    tool_calls: None,
+                    tool_calls: None, images: None,
                 });
             }
 
-            let completion = self.basalt.stream_chat(&messages, &tools, tx.clone()).await?;
+            let completion = self
+                .basalt
+                .stream_chat_with_options(
+                    &active_model,
+                    active_thinking,
+                    &messages,
+                    &tools,
+                    &basalt_opts,
+                    tx.clone(),
+                )
+                .await?;
+            // Strip any ephemeral per-round harness nudge before appending persistent turn messages
+            messages.truncate(base_len);
+
             total_prompt_tokens += completion.prompt_tokens;
             total_completion_tokens += completion.completion_tokens;
             total_cached_prompt_tokens += completion.cached_prompt_tokens;
@@ -1734,7 +3733,7 @@ impl ModestyRuntime {
             total_kv_reclaimed += completion.kv_tokens_reclaimed;
             total_kv_folds += completion.kv_folds;
             total_kv_saved += completion.kv_tokens_saved;
-            all_tir_hops.extend(completion.tir_hops.clone());
+            all_tir_hops.extend(completion.tir_hops.iter().cloned());
             if completion.decode_tok_s > 0.0 {
                 last_decode_tok_s = completion.decode_tok_s;
             }
@@ -1757,8 +3756,10 @@ impl ModestyRuntime {
                 } else {
                     Some(json!(completion.tool_calls))
                 },
+                images: None,
             };
             self.sessions.append_message(session_id, &assistant).await?;
+            messages.push(assistant);
 
             if completion.tool_calls.is_empty() {
                 let hit_tir_cap = completion.reasoning.contains("maximum TIR calls reached")
@@ -1796,11 +3797,10 @@ impl ModestyRuntime {
                 },
             }
 
-            let futs = completion.tool_calls.iter().map(|tc| {
-                let tc = tc.clone();
-                let sid = session_id.to_string();
+            let futs = completion.tool_calls.into_iter().map(|tc| {
+                let scope_ref = active_scope.as_ref();
                 async move {
-                    if let Some(outcome) = self.try_execute_memory_tool(&tc).await {
+                    if let Some(outcome) = self.try_execute_memory_tool(&tc, scope_ref).await {
                         return ToolExecResult::Executed {
                             tc,
                             outcome,
@@ -1814,7 +3814,9 @@ impl ModestyRuntime {
                     };
                     match decision {
                         EffectDecision::Auto => {
-                            let outcome = self.execute_effect_with_plugins(&sid, &eff, "auto").await;
+                            let outcome = self
+                                .execute_effect_with_plugins(session_id, &eff, "auto")
+                                .await;
                             let verified_diff = matches!(
                                 eff,
                                 EffectRequest::ApplyVerifiedDiff { verified_badge: true, .. }
@@ -1827,7 +3829,7 @@ impl ModestyRuntime {
                         }
                         EffectDecision::Confirm => {
                             let approval = self.effects.queue_approval_for_tool(
-                                &sid,
+                                session_id,
                                 eff,
                                 Some(tc.id.clone()),
                                 Some(tc.name.clone()),
@@ -1836,7 +3838,7 @@ impl ModestyRuntime {
                         }
                         EffectDecision::Deny => {
                             let outcome = self.effects.record_denied(
-                                &sid,
+                                session_id,
                                 &eff,
                                 "denied by Modesty effect policy",
                             );
@@ -1869,9 +3871,10 @@ impl ModestyRuntime {
                             reasoning_content: None,
                             tool_call_id: Some(tc.id),
                             name: Some(tc.name),
-                            tool_calls: None,
+                            tool_calls: None, images: None,
                         };
                         self.sessions.append_message(session_id, &tool_msg).await?;
+                        messages.push(tool_msg);
                     }
                     ToolExecResult::Denied { tc, outcome } => {
                         let _ = tx.send(StreamEvent::ToolExecuted {
@@ -1884,9 +3887,10 @@ impl ModestyRuntime {
                             reasoning_content: None,
                             tool_call_id: Some(tc.id),
                             name: Some(tc.name),
-                            tool_calls: None,
+                            tool_calls: None, images: None,
                         };
                         self.sessions.append_message(session_id, &tool_msg).await?;
+                        messages.push(tool_msg);
                     }
                     ToolExecResult::Pending { approval } => {
                         let _ = tx.send(StreamEvent::ToolCallPending { approval });
@@ -1906,17 +3910,6 @@ impl ModestyRuntime {
         // Guaranteed final summary turn if we reached max_tool_rounds right after a tool call
         // so the user never sees a silent mid-task stop.
         if hit_round_cap {
-            let mut messages = vec![ChatMessage {
-                role: "system".to_string(),
-                content: frozen_sys_prompt,
-                reasoning_content: None,
-                tool_call_id: None,
-                name: None,
-                tool_calls: None,
-            }];
-            let mut history = self.sessions.get_messages(session_id).await?;
-            fold_completed_turns_history(&mut history);
-            messages.extend(history);
             messages.push(ChatMessage {
                 role: "user".to_string(),
                 content: format!(
@@ -1925,9 +3918,20 @@ impl ModestyRuntime {
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
-                tool_calls: None,
+                tool_calls: None, images: None,
             });
-            if let Ok(wrap) = self.basalt.stream_chat(&messages, &[], tx.clone()).await {
+            if let Ok(wrap) = self
+                .basalt
+                .stream_chat_with_options(
+                    &active_model,
+                    active_thinking,
+                    &messages,
+                    &[],
+                    &basalt_opts,
+                    tx.clone(),
+                )
+                .await
+            {
                 total_prompt_tokens += wrap.prompt_tokens;
                 total_completion_tokens += wrap.completion_tokens;
                 total_cached_prompt_tokens += wrap.cached_prompt_tokens;
@@ -1948,18 +3952,17 @@ impl ModestyRuntime {
                     },
                     tool_call_id: None,
                     name: None,
-                    tool_calls: None,
+                    tool_calls: None, images: None,
                 };
                 let _ = self.sessions.append_message(session_id, &assistant).await;
             }
         }
 
-        let redactor = self.vault.read().await.redactor();
         let mut trace = TurnTrace {
             id: Uuid::new_v4().to_string(),
             ts: Utc::now().to_rfc3339(),
             session_id: session_id.to_string(),
-            model: self.config.model.clone(),
+            model: active_model,
             prompt_preview: prompt_label.chars().take(240).collect(),
             response_preview: final_content.chars().take(240).collect(),
             prompt_tokens: total_prompt_tokens,
@@ -1979,19 +3982,28 @@ impl ModestyRuntime {
         };
         trace.anomaly_tags = modesty_rsi::classify_anomalies(&trace);
 
-        self.rsi.record_turn(&trace, &redactor)?;
-        // Non-blocking async retain of completed turn to Hindsight (scrubbed of secrets).
+        let redactor_snap = self
+            .redactor
+            .read()
+            .map(|r| r.clone())
+            .unwrap_or_else(|_| SecretRedactor::default_patterns());
+        // HARD INVARIANT (Pillar 5): scopes with `no_rsi_export = true` (e.g. accounting, personal)
+        // never write full trajectories into rsi.db / RSI training exports.
+        if should_record_rsi_for_scope(active_scope.as_ref()) {
+            self.rsi.record_turn(&trace, &redactor_snap)?;
+        }
+        // Non-blocking async retain of completed turn to Hindsight (routed to active scope's bank, scrubbed of secrets).
         if self.hindsight.auto_retain
             && !final_content.trim().is_empty()
             && prompt_label != "[continued after approval]"
             && prompt_label.len() >= 8
         {
-            let scrubbed_user = redactor.scrub(prompt_label);
-            let scrubbed_asst = redactor.scrub(&final_content);
+            let scrubbed_user = redactor_snap.scrub(prompt_label);
+            let scrubbed_asst = redactor_snap.scrub(&final_content);
             let clipped_user: String = scrubbed_user.chars().take(1200).collect();
             let clipped_asst: String = scrubbed_asst.chars().take(1800).collect();
             let summary = format!("User: {clipped_user}\nModesty: {clipped_asst}");
-            let hs = self.hindsight.clone();
+            let hs = self.hindsight_for_scope(active_scope.as_ref());
             let doc_id = format!("modesty-session-{session_id}");
             tokio::spawn(async move {
                 let _ = hs
@@ -2003,9 +4015,24 @@ impl ModestyRuntime {
         Ok(trace)
     }
 
-    async fn try_execute_memory_tool(&self, tc: &ToolCall) -> Option<EffectOutcome> {
+    async fn try_execute_memory_tool(
+        &self,
+        tc: &ToolCall,
+        scope: Option<&ScopeDefinition>,
+    ) -> Option<EffectOutcome> {
+        // Fast bail-out for non-memory tools without parsing JSON arguments twice
+        if !matches!(
+            tc.name.as_str(),
+            "read_file"
+                | "search_files"
+                | "memory_update"
+                | "hindsight_recall"
+                | "hindsight_retain"
+                | "hindsight_reflect"
+        ) {
+            return None;
+        }
         let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
-        let redactor = self.vault.read().await.redactor();
         match tc.name.as_str() {
             "read_file" => {
                 let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
@@ -2016,19 +4043,23 @@ impl ModestyRuntime {
                 };
                 let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
                 let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(200).clamp(1, 500) as usize;
-                match std::fs::read_to_string(&full_path) {
+                let read_res = tokio::task::spawn_blocking(move || std::fs::read_to_string(&full_path))
+                    .await
+                    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+                match read_res {
                     Ok(content) => {
-                        let lines: Vec<String> = content
-                            .lines()
-                            .enumerate()
-                            .skip(offset - 1)
-                            .take(limit)
-                            .map(|(i, l)| format!("{:>4}| {}", i + 1, l))
-                            .collect();
+                        let mut out_buf = String::new();
+                        for (i, l) in content.lines().enumerate().skip(offset - 1).take(limit) {
+                            if !out_buf.is_empty() {
+                                out_buf.push('\n');
+                            }
+                            use std::fmt::Write;
+                            let _ = write!(&mut out_buf, "{:>4}| {}", i + 1, l);
+                        }
                         Some(EffectOutcome {
                             ok: true,
                             status: "ok".to_string(),
-                            output: redactor.scrub(&lines.join("\n")),
+                            output: self.scrub(&out_buf),
                             audit_id: Uuid::new_v4().to_string(),
                         })
                     }
@@ -2052,13 +4083,14 @@ impl ModestyRuntime {
                 let glob_arg = args.get("glob").and_then(|v| v.as_str());
                 let out = if target == "files" || (pattern.is_empty() && glob_arg.is_some()) {
                     let g = glob_arg.unwrap_or(if pattern.is_empty() { "*" } else { pattern });
-                    std::process::Command::new("find")
+                    tokio::process::Command::new("find")
                         .arg(&full_path)
                         .arg("-maxdepth").arg("5")
                         .arg("-name").arg(g)
                         .output()
+                        .await
                 } else {
-                    let mut cmd = std::process::Command::new("grep");
+                    let mut cmd = tokio::process::Command::new("grep");
                     cmd.arg("-rn");
                     if args.get("ignore_case").and_then(|v| v.as_bool()).unwrap_or(false) {
                         cmd.arg("-i");
@@ -2066,7 +4098,7 @@ impl ModestyRuntime {
                     if let Some(g) = glob_arg {
                         cmd.arg(format!("--include={}", g));
                     }
-                    cmd.arg(pattern).arg(&full_path).output()
+                    cmd.arg(pattern).arg(&full_path).output().await
                 };
                 match out {
                     Ok(o) => {
@@ -2075,7 +4107,7 @@ impl ModestyRuntime {
                         Some(EffectOutcome {
                             ok: true,
                             status: "ok".to_string(),
-                            output: redactor.scrub(&clipped),
+                            output: self.scrub(&clipped),
                             audit_id: Uuid::new_v4().to_string(),
                         })
                     }
@@ -2091,7 +4123,7 @@ impl ModestyRuntime {
                 let file = args.get("file").and_then(|v| v.as_str()).unwrap_or("MEMORY.md");
                 let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("append");
                 let raw_content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                let clean = redactor.scrub(raw_content);
+                let clean = self.scrub(raw_content);
                 let next_body = if mode == "replace" {
                     clean
                 } else {
@@ -2120,11 +4152,12 @@ impl ModestyRuntime {
             "hindsight_recall" => {
                 let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
                 let budget = args.get("budget").and_then(|v| v.as_str()).unwrap_or("mid");
-                match self.hindsight.recall(query, budget, 1200).await {
+                let hs = self.hindsight_for_scope(scope);
+                match hs.recall(query, budget, 1200).await {
                     Ok(out) => Some(EffectOutcome {
                         ok: true,
                         status: "ok".to_string(),
-                        output: redactor.scrub(&out),
+                        output: self.scrub(&out),
                         audit_id: Uuid::new_v4().to_string(),
                     }),
                     Err(e) => Some(EffectOutcome {
@@ -2138,8 +4171,9 @@ impl ModestyRuntime {
             "hindsight_retain" => {
                 let raw = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
                 let ctx = args.get("context").and_then(|v| v.as_str());
-                let clean = redactor.scrub(raw);
-                match self.hindsight.retain(&clean, ctx, None).await {
+                let clean = self.scrub(raw);
+                let hs = self.hindsight_for_scope(scope);
+                match hs.retain(&clean, ctx, None).await {
                     Ok(out) => Some(EffectOutcome {
                         ok: true,
                         status: "ok".to_string(),
@@ -2157,11 +4191,12 @@ impl ModestyRuntime {
             "hindsight_reflect" => {
                 let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
                 let budget = args.get("budget").and_then(|v| v.as_str()).unwrap_or("mid");
-                match self.hindsight.reflect(query, budget).await {
+                let hs = self.hindsight_for_scope(scope);
+                match hs.reflect(query, budget).await {
                     Ok(out) => Some(EffectOutcome {
                         ok: true,
                         status: "ok".to_string(),
-                        output: redactor.scrub(&out),
+                        output: self.scrub(&out),
                         audit_id: Uuid::new_v4().to_string(),
                     }),
                     Err(e) => Some(EffectOutcome {
@@ -2235,7 +4270,7 @@ impl ModestyRuntime {
             reasoning_content: None,
             tool_call_id: Some(pending.tool_call_id.unwrap_or_else(|| pending.id.clone())),
             name: Some(tool.clone()),
-            tool_calls: None,
+            tool_calls: None, images: None,
         };
         let _ = self
             .sessions
@@ -2273,6 +4308,26 @@ mod tests {
     }
 
     #[test]
+    fn thinking_level_parsing_and_budgets() {
+        assert_eq!(ThinkingLevel::parse_str("off"), Some(ThinkingLevel::Off));
+        assert_eq!(ThinkingLevel::parse_str("none"), Some(ThinkingLevel::Off));
+        assert_eq!(ThinkingLevel::parse_str("low"), Some(ThinkingLevel::Low));
+        assert_eq!(ThinkingLevel::parse_str("med"), Some(ThinkingLevel::Medium));
+        assert_eq!(ThinkingLevel::parse_str("high"), Some(ThinkingLevel::High));
+        assert_eq!(ThinkingLevel::parse_str("max"), Some(ThinkingLevel::Max));
+        assert_eq!(ThinkingLevel::parse_str("bogus"), None);
+
+        assert_eq!(ThinkingLevel::Off.reasoning_effort(), "none");
+        assert_eq!(ThinkingLevel::Off.reasoning_budget_flag(), Some(0));
+        assert_eq!(ThinkingLevel::Off.budget_tokens(12288), None);
+        assert_eq!(ThinkingLevel::Low.budget_tokens(12288), Some(2048));
+        assert_eq!(ThinkingLevel::Medium.budget_tokens(12288), Some(6144));
+        assert_eq!(ThinkingLevel::High.budget_tokens(12288), Some(12288));
+        assert_eq!(ThinkingLevel::Max.reasoning_budget_flag(), Some(-1));
+        assert_eq!(ThinkingLevel::Max.budget_tokens(12288), None);
+    }
+
+    #[test]
     fn parser_kv_rollback_and_fold() {
         let mut p = TirEventParser::new();
         let evs = p.feed_reasoning(
@@ -2295,7 +4350,7 @@ mod tests {
                     reasoning_content: None,
                     tool_call_id: None,
                     name: None,
-                    tool_calls: None,
+                    tool_calls: None, images: None,
                 },
             )
             .await
@@ -2320,7 +4375,7 @@ mod tests {
                     reasoning_content: Some("Step 1: inspect files via fs_inspect".into()),
                     tool_call_id: None,
                     name: None,
-                    tool_calls: None,
+                    tool_calls: None, images: None,
                 },
             )
             .await
@@ -2354,7 +4409,7 @@ mod tests {
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
-                tool_calls: None,
+                tool_calls: None, images: None,
             },
             ChatMessage {
                 role: "assistant".into(),
@@ -2362,7 +4417,7 @@ mod tests {
                 reasoning_content: Some("old reasoning".into()),
                 tool_call_id: None,
                 name: None,
-                tool_calls: None,
+                tool_calls: None, images: None,
             },
             ChatMessage {
                 role: "tool".into(),
@@ -2370,7 +4425,7 @@ mod tests {
                 reasoning_content: None,
                 tool_call_id: Some("c1".into()),
                 name: Some("terminal".into()),
-                tool_calls: None,
+                tool_calls: None, images: None,
             },
             ChatMessage {
                 role: "user".into(),
@@ -2378,7 +4433,7 @@ mod tests {
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
-                tool_calls: None,
+                tool_calls: None, images: None,
             },
             ChatMessage {
                 role: "assistant".into(),
@@ -2386,7 +4441,7 @@ mod tests {
                 reasoning_content: Some("active reasoning".into()),
                 tool_call_id: None,
                 name: None,
-                tool_calls: None,
+                tool_calls: None, images: None,
             },
             ChatMessage {
                 role: "tool".into(),
@@ -2394,7 +4449,7 @@ mod tests {
                 reasoning_content: None,
                 tool_call_id: Some("c2".into()),
                 name: Some("terminal".into()),
-                tool_calls: None,
+                tool_calls: None, images: None,
             },
         ];
         fold_completed_turns_history(&mut history);
@@ -2432,5 +4487,212 @@ mod tests {
         assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_recall"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_retain"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_reflect"));
+    }
+
+    #[test]
+    fn scopes_defaults_and_toml_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let defaults = ScopesFile::load_or_default(tmp.path());
+        assert_eq!(defaults.get("accounting").unwrap().hindsight_bank, "hermes-accounting");
+        assert!(defaults.get("accounting").unwrap().no_rsi_export);
+        assert!(defaults.get("accounting").unwrap().encrypt_melange_timeline);
+        assert!(!defaults.get("code").unwrap().no_rsi_export);
+        assert!(defaults.get("personal").unwrap().no_rsi_export);
+        assert_eq!(defaults.get("fleet").unwrap().hindsight_bank, "hermes-fleet");
+        assert!(!should_record_rsi_for_scope(defaults.get("accounting")));
+        assert!(!should_record_rsi_for_scope(defaults.get("personal")));
+        assert!(should_record_rsi_for_scope(defaults.get("code")));
+        assert!(should_record_rsi_for_scope(None));
+
+        std::fs::write(
+            tmp.path().join("scopes.toml"),
+            r#"
+[scopes.research]
+allowed_roots = ["~/papers"]
+hindsight_bank = "hermes-research"
+no_rsi_export = true
+encrypt_melange_timeline = false
+"#,
+        )
+        .unwrap();
+        let loaded = ScopesFile::load_or_default(tmp.path());
+        let res = loaded.get("research").unwrap();
+        assert_eq!(res.name, "research");
+        assert_eq!(res.hindsight_bank, "hermes-research");
+        assert!(res.no_rsi_export);
+        assert!(res.locked_reason.is_some());
+    }
+
+    #[tokio::test]
+    async fn session_scope_and_hindsight_bank_routing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = tmp.path().to_string_lossy().to_string();
+        let vault = SecretVault::open_or_create_auto(tmp.path(), None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+
+        let sid = rt.create_session().await;
+        assert_eq!(rt.sessions.get_session_scope(&sid).await.unwrap(), None);
+
+        let def = rt
+            .set_active_scope(Some("accounting"), Some(&sid))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(def.name, "accounting");
+        assert!(def.no_rsi_export);
+        assert_eq!(
+            rt.sessions.get_session_scope(&sid).await.unwrap().as_deref(),
+            Some("accounting")
+        );
+        let listed = rt.sessions.list_sessions().await.unwrap();
+        assert_eq!(listed[0].scope.as_deref(), Some("accounting"));
+
+        let hs = rt.hindsight_for_scope(Some(&def));
+        assert_eq!(hs.bank, "hermes-accounting");
+    }
+
+    #[tokio::test]
+    async fn sentinel_case_dedup_and_approve_applies_diff_with_audit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("hello.txt"), "hello world\n").unwrap();
+
+        let data_dir = tmp.path().join("data");
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        let vault = SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+
+        let diff = "--- a/hello.txt\n+++ b/hello.txt\n@@ -1,1 +1,1 @@\n-hello world\n+hello sovereign\n";
+        let (c1, created1) = rt
+            .ingest_sentinel_case(NewSentinelCase {
+                issue_hash: Some("hash-123".to_string()),
+                source: "code".to_string(),
+                title: "test failure".to_string(),
+                summary: "hello.txt needs update".to_string(),
+                proof: "Reproduced in bwrap (12ms)".to_string(),
+                repo_path: Some(repo.to_string_lossy().to_string()),
+                diff: Some(diff.to_string()),
+                melange_recording: None,
+                severity: Some("warn".to_string()),
+            })
+            .await
+            .unwrap();
+        assert!(created1);
+        assert_eq!(c1.status, "open");
+        // HARD INVARIANT: ingest NEVER mutates disk
+        assert_eq!(
+            std::fs::read_to_string(repo.join("hello.txt")).unwrap(),
+            "hello world\n"
+        );
+
+        // Second ingest with same issue_hash within 15 min deduplicates
+        let (c2, created2) = rt
+            .ingest_sentinel_case(NewSentinelCase {
+                issue_hash: Some("hash-123".to_string()),
+                source: "code".to_string(),
+                title: "test failure".to_string(),
+                summary: "updated summary".to_string(),
+                proof: "Reproduced in bwrap (11ms)".to_string(),
+                repo_path: Some(repo.to_string_lossy().to_string()),
+                diff: Some(diff.to_string()),
+                melange_recording: None,
+                severity: Some("warn".to_string()),
+            })
+            .await
+            .unwrap();
+        assert!(!created2);
+        assert_eq!(c2.id, c1.id);
+
+        // Explicit approve safely applies diff + records hash-chained audit entry
+        let resolved = rt.resolve_sentinel_case(&c1.id, "approved").await.unwrap();
+        assert_eq!(resolved.status, "approved");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("hello.txt")).unwrap(),
+            "hello sovereign"
+        );
+        let audit_report = rt.effects.audit_verify().unwrap();
+        assert!(audit_report.ok);
+        assert_eq!(audit_report.verified, 1);
+    }
+
+    #[test]
+    fn speculate_lane_scoring_prefers_verified_pass() {
+        let clean_hops = vec![TirHopRecord {
+            tool: "sandbox_test".to_string(),
+            summary: "pytest".to_string(),
+            latency_ms: 25.0,
+            ok: true,
+        }];
+        let bad_hops = vec![TirHopRecord {
+            tool: "sandbox_test".to_string(),
+            summary: "pytest".to_string(),
+            latency_ms: 25.0,
+            ok: false,
+        }];
+        let (s_pass, vp1, _) = score_speculate_lane(
+            "VERIFIED PASS\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n",
+            "",
+            &clean_hops,
+            true,
+            0.35,
+        );
+        let (s_fail, vp2, _) = score_speculate_lane("maybe fix", "", &bad_hops, true, 0.0);
+        let (s_err, vp3, _) = score_speculate_lane("", "", &[], false, 0.0);
+        assert!(vp1);
+        assert!(!vp2);
+        assert!(!vp3);
+        assert!(s_pass > s_fail);
+        assert!(s_fail > s_err);
+    }
+
+    #[test]
+    fn morning_desk_snapshot_and_frontier_queue_toggle() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("dream-journal.md"),
+            "## Dream 1\nFirst night.\n\n## Dream 2\nSecond night.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("staged_pack.json"),
+            r#"{"pack":"inkling-v8.basalt","bfcl_600":93.4}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("proposals")).unwrap();
+        std::fs::write(
+            tmp.path().join("proposals/prop-1.json"),
+            r#"{"id":"p1","title":"Fix grep quote","layer":"harness","status":"pending"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("rsi_frontier_queue.jsonl"),
+            "{\"id\":\"f1\",\"domain\":\"code\",\"prompt_preview\":\"fix parser\",\"included\":true}\n{\"id\":\"f2\",\"domain\":\"tir\",\"prompt_preview\":\"retry test\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("drafter_queue.json"),
+            r#"{"needs_bng_refresh":true,"avg_dl":2.4}"#,
+        )
+        .unwrap();
+
+        let snap = load_morning_desk(tmp.path());
+        assert_eq!(snap.dream_entries.len(), 2);
+        assert!(snap.dream_entries[0].starts_with("## Dream 2"));
+        assert!(snap.staged_pack.is_some());
+        assert_eq!(snap.proposals.len(), 1);
+        assert_eq!(snap.proposals[0].id, "p1");
+        assert_eq!(snap.frontier_queue.len(), 2);
+        assert!(snap.frontier_queue[0].included);
+        assert!(snap.frontier_queue[1].included);
+        assert!(snap.drafter_queue.is_some());
+
+        let toggled = toggle_frontier_queue_item(tmp.path(), "f1", None).unwrap();
+        assert!(!toggled.included);
+        let snap2 = load_morning_desk(tmp.path());
+        assert!(!snap2.frontier_queue[0].included);
+        assert!(snap2.frontier_queue[1].included);
     }
 }

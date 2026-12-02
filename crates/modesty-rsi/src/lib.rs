@@ -149,6 +149,13 @@ impl RsiStore {
     }
 
     fn init(conn: Connection) -> Result<Self> {
+        let _ = conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA cache_size = -4000;",
+        );
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS turns (
                 id TEXT PRIMARY KEY,
@@ -173,16 +180,21 @@ impl RsiStore {
                 feedback TEXT,
                 anomaly_tags TEXT NOT NULL DEFAULT '[]'
             );
-            CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id, ts);",
+            CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id, ts);
+            CREATE INDEX IF NOT EXISTS idx_turns_ts ON turns(ts DESC);",
         )?;
         let _ = conn.execute("ALTER TABLE turns ADD COLUMN cached_prompt_tokens INTEGER NOT NULL DEFAULT 0", []);
-        let _ = conn.execute("ALTER TABLE turns ADD COLUMN cache_tracked INTEGER NOT NULL DEFAULT 0", []);
-        let _ = conn.execute(
-            "UPDATE turns SET cache_tracked = 1 \
-             WHERE cache_tracked = 0 \
-               AND rowid >= (SELECT MIN(rowid) FROM turns WHERE cached_prompt_tokens > 0)",
-            [],
-        );
+        if conn
+            .execute("ALTER TABLE turns ADD COLUMN cache_tracked INTEGER NOT NULL DEFAULT 0", [])
+            .is_ok()
+        {
+            let _ = conn.execute(
+                "UPDATE turns SET cache_tracked = 1 \
+                 WHERE cache_tracked = 0 \
+                   AND rowid >= (SELECT MIN(rowid) FROM turns WHERE cached_prompt_tokens > 0)",
+                [],
+            );
+        }
         let _ = conn.execute("ALTER TABLE turns ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE turns ADD COLUMN anomaly_tags TEXT NOT NULL DEFAULT '[]'", []);
         Ok(Self {
@@ -202,22 +214,22 @@ impl RsiStore {
         let hops_json = serde_json::to_string(&t.tir_hops)?;
         let tags_json = serde_json::to_string(&t.anomaly_tags)?;
         let conn = self.conn.lock().unwrap();
-        conn.execute(
+        let mut stmt = conn.prepare_cached(
             "INSERT OR REPLACE INTO turns (id, ts, session_id, model, prompt_preview, response_preview,
                 prompt_tokens, completion_tokens, cached_prompt_tokens, cache_tracked, reasoning_tokens, decode_tok_s,
                 tir_hops, kv_rollbacks, kv_tokens_reclaimed, kv_folds, kv_tokens_saved,
                 client_tool_calls, verified_diff_applied, feedback, anomaly_tags)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,1,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
-            params![
-                t.id, t.ts, t.session_id, t.model, t.prompt_preview, t.response_preview,
-                t.prompt_tokens as i64, t.completion_tokens as i64,
-                t.cached_prompt_tokens as i64, t.reasoning_tokens as i64,
-                t.decode_tok_s, hops_json,
-                t.kv_rollbacks as i64, t.kv_tokens_reclaimed as i64, t.kv_folds as i64,
-                t.kv_tokens_saved as i64, t.client_tool_calls as i64,
-                t.verified_diff_applied as i64, t.user_feedback, tags_json
-            ],
         )?;
+        stmt.execute(params![
+            t.id, t.ts, t.session_id, t.model, t.prompt_preview, t.response_preview,
+            t.prompt_tokens as i64, t.completion_tokens as i64,
+            t.cached_prompt_tokens as i64, t.reasoning_tokens as i64,
+            t.decode_tok_s, hops_json,
+            t.kv_rollbacks as i64, t.kv_tokens_reclaimed as i64, t.kv_folds as i64,
+            t.kv_tokens_saved as i64, t.client_tool_calls as i64,
+            t.verified_diff_applied as i64, t.user_feedback, tags_json
+        ])?;
         Ok(())
     }
 
@@ -253,7 +265,7 @@ impl RsiStore {
 
     fn load_traces_with_cache_flag(&self, limit: usize) -> Result<Vec<(TurnTrace, bool)>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, ts, session_id, model, prompt_preview, response_preview, prompt_tokens,
                     completion_tokens, cached_prompt_tokens, reasoning_tokens, decode_tok_s,
                     tir_hops, kv_rollbacks, kv_tokens_reclaimed, kv_folds, kv_tokens_saved,
@@ -382,7 +394,7 @@ impl RsiStore {
             sc.median_decode_tok_s = decodes[decodes.len() / 2];
         }
         let mut top: Vec<(String, usize)> = tools.into_iter().collect();
-        top.sort_by(|a, b| b.1.cmp(&a.1));
+        top.sort_by_key(|a| std::cmp::Reverse(a.1));
         sc.top_tir_tools = top.into_iter().take(5).collect();
         let mut anom: Vec<(String, usize)> = anomaly_map.into_iter().collect();
         anom.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -410,12 +422,14 @@ impl RsiStore {
             };
             score(b).cmp(&score(a)).then_with(|| b.ts.cmp(&a.ts))
         });
-        let mut s = String::new();
+        use std::io::{BufWriter, Write};
+        let file = std::fs::File::create(out_path)?;
+        let mut writer = BufWriter::new(file);
         for t in &traces {
-            s.push_str(&serde_json::to_string(t)?);
-            s.push('\n');
+            serde_json::to_writer(&mut writer, t)?;
+            writer.write_all(b"\n")?;
         }
-        std::fs::write(out_path, s)?;
+        writer.flush()?;
         Ok(traces.len())
     }
 

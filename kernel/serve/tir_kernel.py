@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from serve.calc import (
@@ -26,7 +27,7 @@ from serve.calc import (
     extract_tool_calc_code,
 )
 from serve.security import key_matches, remote_reason
-from serve.tir_policy import PolicyDenied, TirPolicy, classify_readonly_terminal
+from serve.tir_policy import PolicyDenied, TirPolicy, classify_readonly_terminal, load_scope_policy
 
 TIER1_KERNEL_NAMES = frozenset({
     "fs_inspect",
@@ -264,6 +265,9 @@ class TirContext:
     auth_reason: str = "unconfigured"
     fork_depth: int = 0
     kv_rollback: bool = True
+    scope: str = "default"
+    no_rsi_export: bool = False
+    policy: TirPolicy | None = None
 
     @property
     def kernel_enabled(self) -> bool:
@@ -307,12 +311,35 @@ def build_tir_context(
     policy: TirPolicy,
     default_mode: str = "both",
     messages: list[dict] | None = None,
+    scope: str | None = None,
+    scopes_path: Path | None = None,
 ) -> TirContext:
     """Build per-request `TirContext` strictly from transport/header auth (never JSON body)."""
     prompt_text = extract_prompt_context(messages) if messages else ""
+    raw_scope = scope
+    if raw_scope is None and headers is not None:
+        raw_scope = (headers.get("X-Basalt-Scope") or headers.get("x-basalt-scope") or "").strip() or None
+
+    scoped_policy: TirPolicy | None = None
+    scope_name = "default"
+    no_rsi_export = False
+    if raw_scope is not None and str(raw_scope).strip() and str(raw_scope).strip().lower() != "default":
+        scoped_policy, scope_meta = load_scope_policy(raw_scope, scopes_path=scopes_path)
+        scope_name = str(scope_meta.get("scope") or str(raw_scope).strip().lower())
+        no_rsi_export = bool(scope_meta.get("no_rsi_export", False))
+
     ok, reason = verify_tier1_auth(client_address, headers, expected_token)
     if not ok:
-        return TirContext(tier1_authorized=False, mode="off", cwd=None, prompt_text=prompt_text, auth_reason=reason)
+        return TirContext(
+            tier1_authorized=False,
+            mode="off",
+            cwd=None,
+            prompt_text=prompt_text,
+            auth_reason=reason,
+            scope=scope_name,
+            no_rsi_export=no_rsi_export,
+            policy=scoped_policy,
+        )
 
     raw_mode = ""
     raw_cwd = None
@@ -327,7 +354,11 @@ def build_tir_context(
         default_mode if default_mode in valid_modes else "both"
     )
     kv_rollback = False if raw_rb in ("0", "false", "off", "no") else True
-    safe_cwd = str(policy.check_cwd(raw_cwd))
+    effective_policy = scoped_policy if scoped_policy is not None else policy
+    if effective_policy.allow_reads and effective_policy.allowed_roots:
+        safe_cwd: str | None = str(effective_policy.check_cwd(raw_cwd))
+    else:
+        safe_cwd = None
     return TirContext(
         tier1_authorized=True,
         mode=mode,
@@ -336,6 +367,9 @@ def build_tir_context(
         auth_reason="ok",
         fork_depth=0,
         kv_rollback=kv_rollback,
+        scope=scope_name,
+        no_rsi_export=no_rsi_export,
+        policy=scoped_policy,
     )
 
 
@@ -400,6 +434,7 @@ def plan_tir_dispatch(
       - `"pass_through"`: forward tool call directly to client (Hermes/API caller)
     """
     args_dict = parse_call_args(call_args)
+    active_policy = tir_ctx.policy if tir_ctx.policy is not None else policy
 
     # 1. Tier 0 internal calculators (python_calc / calc / tax_lookup) when not client-owned
     if calc_on and call_name in INTERNAL_CALC_NAMES and call_name not in client_tool_names:
@@ -439,6 +474,32 @@ def plan_tir_dispatch(
         params = dict(args_dict)
         if tir_ctx.cwd and "cwd" not in params:
             params["cwd"] = tir_ctx.cwd
+        # Enforce per-scope compartment policy before dispatching to the shared worker
+        if tir_ctx.policy is not None:
+            if not active_policy.allow_reads or not active_policy.allowed_roots:
+                return {
+                    "action": "tier1_error",
+                    "name": call_name,
+                    "error": f"POLICY_DENIED: scope '{tir_ctx.scope}' disables workspace reads.",
+                    "summary": f"{call_name}(scope-denied)",
+                }
+            check_target: str | None = None
+            if call_name == "fs_inspect":
+                check_target = params.get("path") or params.get("cwd") or tir_ctx.cwd
+            elif call_name in ("sandbox_patch", "sandbox_test", "sandbox_diff", "sandbox_shell"):
+                check_target = params.get("repo") or params.get("cwd") or tir_ctx.cwd
+            elif call_name == "sys_probe" and str(params.get("probe") or "").startswith("git_"):
+                check_target = params.get("target") or params.get("cwd") or tir_ctx.cwd
+            if check_target is not None:
+                try:
+                    active_policy.check_read_path(check_target, cwd=tir_ctx.cwd, allow_missing=True)
+                except PolicyDenied as exc:
+                    return {
+                        "action": "tier1_error",
+                        "name": call_name,
+                        "error": f"POLICY_DENIED: {exc}",
+                        "summary": f"{call_name}(scope-denied)",
+                    }
         op = params.get("op") or params.get("source") or params.get("probe") or ""
         target = params.get("path") or params.get("query") or params.get("name") or params.get("target") or params.get("command") or ""
         return {
@@ -451,7 +512,7 @@ def plan_tir_dispatch(
 
     # 3. Tier 1 Transparent Hermes Read-Only Interception (ONLY when authorized & intercept enabled)
     if tir_ctx.intercept_enabled and call_name in client_tool_names and call_name in HERMES_INTERCEPT_CANDIDATES:
-        intercepted = _plan_hermes_intercept(call_name, args_dict, tir_ctx.cwd, policy)
+        intercepted = _plan_hermes_intercept(call_name, args_dict, tir_ctx.cwd, active_policy)
         if intercepted is not None:
             return intercepted
 
@@ -469,7 +530,7 @@ def _plan_hermes_intercept(
         if not path:
             return None
         try:
-            resolved = str(policy.check_path(path, cwd=cwd))
+            resolved = str(policy.check_read_path(path, cwd=cwd))
         except (PolicyDenied, FileNotFoundError, OSError):
             return None
         offset = args.get("offset") or args.get("start_line") or 1
@@ -486,7 +547,7 @@ def _plan_hermes_intercept(
         path = args.get("path") or args.get("directory") or cwd
         target_kind = str(args.get("target") or "content").lower()
         try:
-            resolved = str(policy.check_path(path, cwd=cwd))
+            resolved = str(policy.check_read_path(path, cwd=cwd))
         except (PolicyDenied, FileNotFoundError, OSError):
             return None
         if target_kind == "files" or (args.get("glob") and not pattern):
@@ -551,6 +612,8 @@ def _plan_hermes_intercept(
         }
 
     if call_name == "execute_code":
+        if not policy.allow_reads or not policy.allowed_roots:
+            return None
         code = str(args.get("code") or args.get("script") or "").strip()
         if not code:
             return None

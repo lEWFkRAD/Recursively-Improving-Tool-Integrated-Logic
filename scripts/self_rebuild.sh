@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_DIR="/home/jeffrey-watts/modesty"
+REPO_DIR="${MODESTY_REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 BIN_PATH="$REPO_DIR/target/release/modesty"
 BACKUP_BIN="$REPO_DIR/target/release/modesty.last-good"
 COMMIT_MSG="${1:-self-evolve: verified harness update}"
@@ -10,11 +10,11 @@ UI_ONLY="${3:-false}"
 
 cd "$REPO_DIR"
 
-echo "[self_rebuild] 1/4 Checking Electron & ACP bridge syntax..."
-node --check "$REPO_DIR/desktop-grok/scripts/modesty-acp.mjs"
-npm --prefix "$REPO_DIR/desktop-grok" run typecheck
-npm --prefix "$REPO_DIR/desktop-grok" run build
-echo "[self_rebuild] Desktop UI build OK."
+echo "[self_rebuild] 1/4 Checking Desktop GUI syntax..."
+node --check "$REPO_DIR/desktop/main.js"
+node --check "$REPO_DIR/desktop/preload.js"
+node --check "$REPO_DIR/desktop/renderer/app.js"
+echo "[self_rebuild] Desktop UI syntax OK."
 
 if [[ "$UI_ONLY" != "true" ]]; then
   echo "[self_rebuild] 2/4 Backing up last-known-good binary & running Rust tests..."

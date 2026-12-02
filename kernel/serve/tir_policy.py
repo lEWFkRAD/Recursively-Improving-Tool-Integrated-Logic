@@ -9,6 +9,7 @@ import fnmatch
 import os
 import re
 import shlex
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -147,6 +148,10 @@ class TirPolicy:
         default_factory=lambda: tuple(Path(os.path.realpath(r)) for r in DEFAULT_ALLOWED_ROOTS)
     )
     extra_denied_prefixes: tuple[str, ...] = ()
+    denied_subpaths: tuple[str, ...] = ()
+    allow_reads: bool = True
+    no_rsi_export: bool = False
+    scope_name: str = "default"
     max_output_chars: int = 4096
     max_read_lines: int = 160
     max_file_bytes: int = 256 * 1024
@@ -161,6 +166,8 @@ class TirPolicy:
         return cls(allowed_roots=resolved, **kwargs)
 
     def default_root(self) -> Path:
+        if not self.allowed_roots:
+            raise PolicyDenied(f"scope '{self.scope_name}' has no allowed roots")
         return self.allowed_roots[0]
 
     def _matched_root(self, resolved: Path) -> Path | None:
@@ -172,16 +179,50 @@ class TirPolicy:
                 continue
         return None
 
+    def _is_denied_absolute(self, resolved: Path) -> str | None:
+        """Check absolute/home-expanded entries in denied_subpaths or extra_denied_prefixes."""
+        for raw in self.denied_subpaths + self.extra_denied_prefixes:
+            if not raw:
+                continue
+            s = str(raw).strip()
+            if s.startswith("/") or s.startswith("~"):
+                denied_abs = Path(os.path.realpath(os.path.expanduser(s)))
+                try:
+                    resolved.relative_to(denied_abs)
+                    return f"path under scope-denied root '{s}'"
+                except ValueError:
+                    continue
+        return None
+
     def is_denied_relative(self, rel: Path, *, is_dir: bool = False) -> str | None:
         """Return denial reason if `rel` (relative to an allowed root) matches any secret/PII rule."""
         parts_lower = [p.lower() for p in rel.parts]
         rel_posix = "/".join(parts_lower)
 
-        # Check denied relative prefixes (client PII, backups, etc.)
-        all_prefixes = DENIED_REL_PREFIXES + tuple(p.strip("/").lower() for p in self.extra_denied_prefixes if p)
-        for pref in all_prefixes:
+        # Built-in PII prefixes (accounting scope explicitly authorizes client-ledger/client-portal)
+        base_prefixes = (
+            tuple(
+                p for p in DENIED_REL_PREFIXES
+                if not (self.scope_name == "accounting" and p.startswith(("client-ledger/", "client-portal/")))
+            )
+        )
+        for pref in base_prefixes:
             if rel_posix == pref or rel_posix.startswith(pref + "/"):
                 return f"path under restricted prefix '{pref}'"
+
+        # Scope-configured denied subpaths and extra denied prefixes (relative paths)
+        scope_rel_prefixes = tuple(
+            str(p).strip().strip("/").lower()
+            for p in (self.extra_denied_prefixes + self.denied_subpaths)
+            if p and not str(p).strip().startswith(("/", "~"))
+        )
+        for pref in scope_rel_prefixes:
+            if (
+                rel_posix == pref
+                or rel_posix.startswith(pref + "/")
+                or f"/{pref}/" in f"/{rel_posix}/"
+            ):
+                return f"path under restricted subpath '{pref}'"
 
         # Check every directory component
         dir_parts = parts_lower if is_dir else parts_lower[:-1]
@@ -208,6 +249,9 @@ class TirPolicy:
     def check_path(self, raw_path: str | Path | None, *, cwd: str | Path | None = None,
                    allow_missing: bool = False) -> Path:
         """Resolve `raw_path` (resolving symlinks) and verify it is inside allowed_roots and not denied."""
+        if not self.allow_reads or not self.allowed_roots:
+            raise PolicyDenied(f"reads disabled by scope policy '{self.scope_name}'")
+
         if raw_path is None or str(raw_path).strip() == "":
             base = self.check_cwd(cwd)
             return base
@@ -227,6 +271,10 @@ class TirPolicy:
         if root is None:
             raise PolicyDenied(f"path outside allowed workspace roots: {raw_str}")
 
+        abs_reason = self._is_denied_absolute(resolved)
+        if abs_reason:
+            raise PolicyDenied(f"access denied ({abs_reason}): {raw_str}")
+
         if not allow_missing and not resolved.exists():
             raise FileNotFoundError(f"path not found: {raw_str}")
 
@@ -237,12 +285,28 @@ class TirPolicy:
             raise PolicyDenied(f"access denied ({reason}): {raw_str}")
         return resolved
 
+    def check_read_path(
+        self,
+        raw_path: str | Path | None,
+        *,
+        cwd: str | Path | None = None,
+        allow_missing: bool = False,
+    ) -> Path:
+        """Strictly enforce scope read policy (`allow_reads`, `allowed_roots`, `denied_subpaths`, secrets)."""
+        if not self.allow_reads or not self.allowed_roots:
+            raise PolicyDenied(f"reads disabled by scope policy '{self.scope_name}'")
+        return self.check_path(raw_path, cwd=cwd, allow_missing=allow_missing)
+
     def check_cwd(self, cwd: str | Path | None) -> Path:
+        if not self.allow_reads or not self.allowed_roots:
+            raise PolicyDenied(f"reads disabled by scope policy '{self.scope_name}'")
         if not cwd:
             return self.default_root()
         resolved = Path(os.path.realpath(os.path.expanduser(str(cwd).strip())))
         root = self._matched_root(resolved)
         if root is None or not resolved.is_dir():
+            return self.default_root()
+        if self._is_denied_absolute(resolved):
             return self.default_root()
         rel = resolved.relative_to(root)
         if self.is_denied_relative(rel, is_dir=True):
@@ -255,10 +319,198 @@ class TirPolicy:
         for d in sorted(DENIED_DIR_NAMES):
             globs.extend(["--glob", f"!**/{d}/**"])
         for pref in DENIED_REL_PREFIXES:
+            if self.scope_name == "accounting" and pref.startswith(("client-ledger/", "client-portal/")):
+                continue
             globs.extend(["--glob", f"!**/{pref}/**"])
+        for raw in self.extra_denied_prefixes + self.denied_subpaths:
+            s = str(raw).strip().strip("/")
+            if s and not s.startswith(("/", "~")):
+                globs.extend(["--glob", f"!**/{s}/**"])
         for g in DENIED_FILE_GLOBS:
             globs.extend(["--glob", f"!**/{g}"])
         return globs
+
+
+BUILTIN_SCOPE_POLICIES: dict[str, dict[str, Any]] = {
+    "code": {
+        "allowed_roots": [str(Path.home())],
+        "denied_subpaths": [
+            "client-ledger",
+            "client-portal",
+            "va-claims-catalog",
+            "veterans-pipeline",
+            ".modesty/vault.enc",
+            ".modesty/master.key",
+        ],
+        "allow_reads": True,
+        "no_rsi_export": False,
+        "encrypt_timelines": False,
+    },
+    "accounting": {
+        "allowed_roots": [
+            str(Path.home() / "client-ledger"),
+            str(Path.home() / "client-portal"),
+        ],
+        "denied_subpaths": [
+            ".modesty/vault.enc",
+            ".modesty/master.key",
+        ],
+        "allow_reads": True,
+        "no_rsi_export": True,
+        "encrypt_timelines": True,
+    },
+    "fleet": {
+        "allowed_roots": [
+            str(Path.home() / "modesty"),
+            str(Path.home() / ".hermes" / "skills"),
+            str(Path.home() / ".hermes" / "memories"),
+        ],
+        "denied_subpaths": [
+            "client-ledger",
+            "client-portal",
+            "va-claims-catalog",
+            "veterans-pipeline",
+            ".modesty/vault.enc",
+            ".modesty/master.key",
+        ],
+        "allow_reads": True,
+        "no_rsi_export": False,
+        "encrypt_timelines": False,
+    },
+    "personal": {
+        "allowed_roots": [str(Path.home())],
+        "denied_subpaths": [
+            "client-ledger",
+            "client-portal",
+            "va-claims-catalog",
+            "veterans-pipeline",
+            ".modesty/vault.enc",
+            ".modesty/master.key",
+        ],
+        "allow_reads": True,
+        "no_rsi_export": True,
+        "encrypt_timelines": False,
+    },
+}
+
+
+def load_scope_policy(
+    scope: str | None,
+    scopes_path: Path | None = None,
+) -> tuple[TirPolicy, dict[str, Any]]:
+    """Load compartment `TirPolicy` and metadata for `X-Basalt-Scope`.
+
+    - When `scope` is None, empty, or `"default"`, returns the existing default `TirPolicy`.
+    - Reads `~/.modesty/scopes.toml` (or explicit `scopes_path`) via `tomllib`, falling back
+      to safe built-in defaults for `code`, `accounting`, `fleet`, and `personal`.
+    - Unknown scope names FAIL CLOSED (`allowed_roots=()`, `allow_reads=False`, `no_rsi_export=True`).
+    """
+    if scope is None or str(scope).strip() == "" or str(scope).strip().lower() == "default":
+        default_pol = TirPolicy()
+        return default_pol, {
+            "scope": "default",
+            "allow_reads": True,
+            "allowed_roots": [str(r) for r in default_pol.allowed_roots],
+            "denied_subpaths": list(default_pol.denied_subpaths),
+            "no_rsi_export": False,
+            "encrypt_timelines": False,
+            "source": "default",
+        }
+
+    scope_key = str(scope).strip().lower()
+    env_path = os.environ.get("MODESTY_SCOPES_PATH", "").strip()
+    cfg_path = (
+        Path(scopes_path)
+        if scopes_path is not None
+        else (Path(env_path) if env_path else Path.home() / ".modesty" / "scopes.toml")
+    )
+
+    toml_cfg: dict[str, Any] | None = None
+    source = "builtin"
+    if cfg_path.exists():
+        try:
+            parsed = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            closed = TirPolicy(
+                allowed_roots=(),
+                denied_subpaths=(),
+                allow_reads=False,
+                no_rsi_export=True,
+                scope_name=scope_key,
+            )
+            return closed, {
+                "scope": scope_key,
+                "allow_reads": False,
+                "allowed_roots": [],
+                "denied_subpaths": [],
+                "no_rsi_export": True,
+                "encrypt_timelines": True,
+                "unknown_scope": True,
+                "error": f"invalid scopes.toml: {exc}",
+                "source": "fail_closed",
+            }
+        scopes_table = parsed.get("scopes") if isinstance(parsed.get("scopes"), dict) else None
+        if scopes_table is not None and isinstance(scopes_table.get(scope_key), dict):
+            toml_cfg = scopes_table[scope_key]
+            source = str(cfg_path)
+        elif isinstance(parsed.get(scope_key), dict):
+            toml_cfg = parsed[scope_key]
+            source = str(cfg_path)
+
+    cfg = toml_cfg if toml_cfg is not None else BUILTIN_SCOPE_POLICIES.get(scope_key)
+    if cfg is None:
+        # Unknown scope MUST fail closed!
+        closed = TirPolicy(
+            allowed_roots=(),
+            denied_subpaths=(),
+            allow_reads=False,
+            no_rsi_export=True,
+            scope_name=scope_key,
+        )
+        return closed, {
+            "scope": scope_key,
+            "allow_reads": False,
+            "allowed_roots": [],
+            "denied_subpaths": [],
+            "no_rsi_export": True,
+            "encrypt_timelines": True,
+            "unknown_scope": True,
+            "source": "fail_closed",
+        }
+
+    allow_reads = bool(cfg.get("allow_reads", True))
+    raw_roots = cfg.get("allowed_roots") or ()
+    resolved_roots = tuple(
+        Path(os.path.realpath(os.path.expanduser(str(r))))
+        for r in raw_roots
+        if str(r).strip()
+    )
+    if not allow_reads or not resolved_roots:
+        allow_reads = False
+        resolved_roots = ()
+
+    raw_denied = list(cfg.get("denied_subpaths") or ()) + list(cfg.get("denied_prefixes") or ())
+    denied_subpaths = tuple(str(p).strip() for p in raw_denied if str(p).strip())
+    no_rsi_export = bool(cfg.get("no_rsi_export", scope_key in ("accounting", "personal")))
+    encrypt_timelines = bool(cfg.get("encrypt_timelines", scope_key == "accounting"))
+
+    pol = TirPolicy(
+        allowed_roots=resolved_roots,
+        denied_subpaths=denied_subpaths,
+        allow_reads=allow_reads,
+        no_rsi_export=no_rsi_export,
+        scope_name=scope_key,
+    )
+    meta = {
+        "scope": scope_key,
+        "allow_reads": allow_reads,
+        "allowed_roots": [str(r) for r in resolved_roots],
+        "denied_subpaths": list(denied_subpaths),
+        "no_rsi_export": no_rsi_export,
+        "encrypt_timelines": encrypt_timelines,
+        "source": source,
+    }
+    return pol, meta
 
 
 def _parse_pipe_filter(stage2_cmd: str) -> dict[str, Any] | None:
@@ -369,6 +621,8 @@ def classify_readonly_terminal(command: str, cwd: str | None, policy: TirPolicy)
     inside `tir_worker` — zero shell!). Returns `None` for any mutation, chain, redirect, subshell,
     unknown binary, or policy-denied path so it passes straight through to Hermes.
     """
+    if not policy.allow_reads or not policy.allowed_roots:
+        return None
     if not command or not isinstance(command, str):
         return None
     cmd = command.strip()
