@@ -857,6 +857,13 @@ function renderMd(raw) {
     blocks.push(renderCodeBlock(lang, code, true));
     return `\u0000B${id}\u0000`;
   });
+  const liftDoc = (doc) => {
+    const id = blocks.length;
+    blocks.push(renderCodeBlock('html', doc, true));
+    return `\n\u0000B${id}\u0000\n`;
+  };
+  text = text.replace(/<!DOCTYPE html[\s\S]*?<\/html>/gi, liftDoc);
+  text = text.replace(/<html[\s\S]*?<\/html>/gi, liftDoc);
   const openFence = text.match(/```([a-zA-Z0-9_+-]*)\n([\s\S]*)$/);
   if (openFence) {
     const id = blocks.length;
@@ -867,7 +874,8 @@ function renderMd(raw) {
     .replace(/`([^`\n]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/\[([^\]]+)\]\(((?:~\/|\/)[^)\s]+)\)/g, (_, t, p) => `<a class="file-chip" href="${API_PREFIX}/api/file?path=${encodeURIComponent(p)}" target="_blank" rel="noopener">📎 ${t}</a>`);
 
   const out = [];
   let inUl = false;
@@ -1306,6 +1314,10 @@ async function selectSession(id) {
   currentSession = id; toggleSidebar(false); await refresh();
   const r = await fetch(API_PREFIX + '/api/sessions/' + id + '/messages'); const msgs = await r.json();
   const inner = $('#chat-inner'); inner.innerHTML = '';
+  const attachedOk = new Set();
+  for (const m of msgs) {
+    if (m.role === 'tool' && m.name === 'file_attach' && m.tool_call_id && String(m.content || '').startsWith('attached')) attachedOk.add(m.tool_call_id);
+  }
   for (const m of msgs) {
     if (m.role === 'system' || m.role === 'tool') continue;
     const body = (m.content || '').trim();
@@ -1314,6 +1326,15 @@ async function selectSession(id) {
     if (m.role === 'assistant' && !body && !reasoning) continue;
     const atts = imgs.map((url, idx) => ({ kind: 'image', name: 'image-' + (idx + 1), dataUrl: url }));
     const div = addMessage(m.role, m.content || '', m.role === 'user', false, atts);
+    if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
+      for (const tc of m.tool_calls) {
+        const nm = (tc.function && tc.function.name) || tc.name;
+        if (nm !== 'file_attach' || !attachedOk.has(tc.id)) continue;
+        let a = {};
+        try { a = JSON.parse((tc.function && tc.function.arguments) || tc.arguments || '{}'); } catch(e) {}
+        if (a.path) addFileAttach(div, { path: a.path, label: a.label || null, name: String(a.path).split('/').pop(), size: 0 });
+      }
+    }
     if (m.role === 'assistant' && reasoning) {
       attachReasoningBox(div, `Thought (${reasoning.length} chars · tap to view)`, reasoning);
     }
@@ -4619,7 +4640,7 @@ async fn api_file(
         return (StatusCode::BAD_REQUEST, "missing path").into_response();
     };
     // Resolve and restrict to existing files (no traversal escape beyond home)
-    let resolved = match std::path::Path::new(path).canonicalize() {
+    let resolved = match ModestyConfig::expand_path(path).canonicalize() {
         Ok(p) => p,
         Err(_) => return (StatusCode::NOT_FOUND, "file not found").into_response(),
     };
