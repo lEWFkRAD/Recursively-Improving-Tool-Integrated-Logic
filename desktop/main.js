@@ -73,6 +73,10 @@ function saveDesktopPrefs(patch) {
 const ACTIVE_GLASS_WINDOW =
   process.env.MODESTY_GLASS_WINDOW === '1' || Boolean(loadDesktopPrefs().glassWindow);
 
+if (ACTIVE_GLASS_WINDOW) {
+  app.commandLine.appendSwitch('enable-transparent-visuals');
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1340,
@@ -143,7 +147,9 @@ ipcMain.handle('modesty:set-glass-window', (_event, enabled) => {
 });
 
 ipcMain.handle('modesty:relaunch', () => {
-  app.relaunch();
+  app.relaunch({
+    args: ['--no-sandbox', '--enable-transparent-visuals', __dirname],
+  });
   app.exit(0);
   return true;
 });
@@ -184,6 +190,9 @@ ipcMain.handle('modesty:open-path', (_event, target) => {
 
 app.whenReady().then(async () => {
   await ensureBackend();
+  if (ACTIVE_GLASS_WINDOW && process.platform === 'linux') {
+    await new Promise((r) => setTimeout(r, 150));
+  }
   createWindow();
 
   app.on('activate', () => {

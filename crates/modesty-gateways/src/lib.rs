@@ -26,6 +26,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use tokio::sync::Mutex as TokioMutex;
+
+mod push;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
@@ -3271,13 +3273,22 @@ async fn api_chat(
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
     let rt_clone = rt.clone();
     tokio::spawn(async move {
-        if let Err(e) = rt_clone
+        match rt_clone
             .run_turn_with_images(&sid, &full_msg, images_opt, tx.clone())
             .await
         {
-            let _ = tx.send(StreamEvent::Error {
-                message: e.to_string(),
-            });
+            Ok(_) => {
+                let data_dir = rt_clone.data_dir_path();
+                let done_sid = sid.clone();
+                tokio::spawn(async move {
+                    push::notify_turn_done(data_dir, done_sid).await;
+                });
+            }
+            Err(e) => {
+                let _ = tx.send(StreamEvent::Error {
+                    message: e.to_string(),
+                });
+            }
         }
     });
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
@@ -3287,6 +3298,19 @@ async fn api_chat(
         })
     });
     Sse::new(stream)
+}
+
+#[derive(Deserialize)]
+struct PushRegisterReq {
+    token: String,
+}
+
+async fn api_push_register(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(body): Json<PushRegisterReq>,
+) -> Json<Value> {
+    push::register_token(&rt.data_dir_path(), &body.token);
+    Json(json!({"ok": true}))
 }
 
 async fn api_approvals(State(rt): State<Arc<ModestyRuntime>>) -> Json<Vec<PendingApproval>> {
@@ -5311,6 +5335,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/sessions/:id", patch(api_rename_session).delete(api_delete_session))
         .route("/api/sessions/:id/messages", get(api_messages))
         .route("/api/chat", post(api_chat))
+        .route("/api/push/register", post(api_push_register))
         .route("/api/chat-stream", post(api_chat))
         .route("/api/tasks", get(api_tasks_list))
         .route("/api/tasks/:id/output", get(api_task_output))

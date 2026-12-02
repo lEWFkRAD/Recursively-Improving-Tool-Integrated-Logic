@@ -3842,6 +3842,7 @@ body[data-chrome-topbar-status="0"] #auto-exec-btn,
 body[data-chrome-topbar-status="0"] #condition-pill { display: none; }
 body[data-chrome-pulse-rail="0"] .pulse-rail:not(.expanded):not(.has-cases) { display: none; }
 body[data-chrome-composer-extra="0"] #composer-think-seg,
+body[data-chrome-composer-extra="0"] #spec-mode-toggle,
 body[data-chrome-composer-extra="0"] .composer-toggle { display: none; }
 
 /* Sleek 2-Button Sidebar Footer & Unified Settings Sub-Navigation */
