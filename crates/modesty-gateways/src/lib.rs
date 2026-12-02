@@ -187,21 +187,25 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     border-bottom:1px solid var(--border);
     background:color-mix(in srgb, var(--bg) 74%, transparent);
     backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px);
-    overflow-x:auto; scrollbar-width:none; flex-shrink:0;
+    overflow:hidden; scrollbar-width:none; flex-shrink:0;
   }
   #statusbar::-webkit-scrollbar { display:none; }
   .pill {
     background:var(--panel); border:1px solid var(--border); border-radius:999px;
-    padding:5px 11px; font-size:.7rem; color:var(--muted); font-family:var(--mono);
+    padding:4px 9px; font-size:.68rem; color:var(--muted); font-family:var(--mono);
     display:inline-flex; align-items:center; gap:6px; white-space:nowrap; flex-shrink:0;
   }
+  #statusbar .spacer { flex:1 1 auto; }
+  #basalt-pill { min-width:0; flex:0 1 auto; }
+  .pill-txt { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .pill.hbtn { font-family:var(--font); font-size:.88rem; padding:4px 8px; }
   .pill.btn { cursor:pointer; transition:border-color .16s ease, color .16s ease, transform .12s ease; }
   .pill.btn:active { transform:scale(.96); }
   .pill.ok { border-color:color-mix(in srgb, var(--accent) 36%, transparent); color:var(--accent); }
   .pill.auto-on { border-color:color-mix(in srgb, var(--amber) 45%, transparent); color:var(--amber); }
   .pill .dot { width:6px; height:6px; border-radius:50%; background:var(--green); box-shadow:0 0 8px var(--green); }
   #ctrl-btn {
-    margin-left:auto; width:34px; height:34px; border-radius:10px; flex-shrink:0;
+    width:34px; height:34px; border-radius:10px; flex-shrink:0;
     background:var(--panel); color:var(--muted); border:1px solid var(--border);
     display:grid; place-items:center; cursor:pointer; font-size:.95rem;
     transition:border-color .16s ease, color .16s ease;
@@ -704,12 +708,11 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
 <main id="main">
   <header id="statusbar">
     <button id="menu-btn" title="Sessions" aria-label="Sessions">☰</button>
-    <button type="button" class="pill ok btn" id="basalt-pill" title="Open Controls"><span class="dot"></span>Basalt: …</button>
-    <span class="pill" id="think-pill">think:…</span>
-    <span class="pill" id="vram-pill">VRAM: …</span>
-    <span class="pill" id="temp-pill">Temp: …</span>
-    <button type="button" class="pill btn" id="goal-pill" title="Standing goal" style="display:none">🎯 Goal</button>
-    <button type="button" class="pill btn" id="plan-pill" title="Session plan" style="display:none">📋 Plan</button>
+    <button type="button" class="pill ok btn" id="basalt-pill" title="Open Controls"><span class="dot"></span><span class="pill-txt">Basalt: …</span></button>
+    <span class="pill" id="think-pill" title="Thinking level">…</span>
+    <span class="spacer"></span>
+    <button type="button" class="pill btn hbtn" id="goal-pill" title="Standing goal" style="display:none">🎯</button>
+    <button type="button" class="pill btn hbtn" id="plan-pill" title="Session plan" style="display:none">📋</button>
     <button type="button" id="ctrl-btn" title="Controls &amp; Settings" aria-label="Controls">⚙</button>
   </header>
 
@@ -758,6 +761,10 @@ pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
     <button type="button" class="sheet-close" id="sheet-close" aria-label="Close">×</button>
   </div>
 
+  <div class="sheet-group">
+    <div class="sheet-lbl">Engine</div>
+    <div class="seg-row"><span class="pill" id="vram-pill">VRAM: …</span><span class="pill" id="temp-pill">Temp: …</span></div>
+  </div>
   <div class="sheet-group">
     <div class="sheet-lbl">Model</div>
     <select id="sheet-model" class="sheet-select"></select>
@@ -1463,9 +1470,9 @@ async function pollStatus() {
     activeModel = d.active_model || b.model || activeModel;
     activeThink = d.thinking_level || activeThink;
     activeScope = d.active_scope || activeScope;
-    $('#basalt-pill').innerHTML = '<span class="dot"></span>' + esc(activeModel);
+    $('#basalt-pill').innerHTML = '<span class="dot"></span><span class="pill-txt">' + esc(activeModel) + '</span>';
     const tp = $('#think-pill');
-    tp.textContent = 'think:' + activeThink + (d.auto_approve ? ' · auto' : '');
+    tp.textContent = activeThink + (d.auto_approve ? ' · auto' : '');
     tp.classList.toggle('auto-on', Boolean(d.auto_approve));
     const used = b.vram_used_mib != null ? (b.vram_used_mib / 1024).toFixed(1) : '?';
     const tot = b.vram_total_mib != null ? (b.vram_total_mib / 1024).toFixed(0) : '?';
