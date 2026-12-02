@@ -1327,7 +1327,8 @@ async function selectSession(id) {
     const body = (m.content || '').trim();
     const reasoning = (m.reasoning_content || '').trim();
     const imgs = Array.isArray(m.images) ? m.images : [];
-    if (m.role === 'assistant' && !body && !reasoning) continue;
+    const hasAttach = m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.some(tc => ((tc.function && tc.function.name) || tc.name) === 'file_attach' && attachedOk.has(tc.id));
+    if (m.role === 'assistant' && !body && !reasoning && !hasAttach) continue;
     const atts = imgs.map((url, idx) => ({ kind: 'image', name: 'image-' + (idx + 1), dataUrl: url }));
     const div = addMessage(m.role, m.content || '', m.role === 'user', false, atts);
     if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
@@ -1405,6 +1406,7 @@ function addFileAttach(parent, ev) {
     parent.appendChild(wrap);
   };
   if (/\.html?$/i.test(fname)) {
+    a.href = API_PREFIX + '/api/raw' + (String(ev.path || '').startsWith('/') ? ev.path : '/' + (ev.path || ''));
     const fr = document.createElement('iframe');
     fr.className = 'html-frame';
     fr.setAttribute('sandbox', 'allow-scripts');
@@ -4670,6 +4672,17 @@ async fn api_file(
     let Some(path) = q.get("path") else {
         return (StatusCode::BAD_REQUEST, "missing path").into_response();
     };
+    serve_file(path, &req_headers).await
+}
+
+async fn api_raw(
+    Path(rest): Path<String>,
+    req_headers: axum::http::HeaderMap,
+) -> impl axum::response::IntoResponse {
+    serve_file(&format!("/{}", rest), &req_headers).await
+}
+
+async fn serve_file(path: &str, req_headers: &axum::http::HeaderMap) -> axum::response::Response {
     // Resolve and restrict to existing files (no traversal escape beyond home)
     let resolved = match ModestyConfig::expand_path(path).canonicalize() {
         Ok(p) => p,
@@ -4762,6 +4775,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/modules/:file", get(api_static_module))
         .route("/api/health", get(api_health))
         .route("/api/file", get(api_file))
+        .route("/api/raw/*rest", get(api_raw))
         .route("/api/voice/stt", post(api_voice_stt))
         .route("/api/voice/tts", post(api_voice_tts))
         .route("/api/personas", get(api_personas))
