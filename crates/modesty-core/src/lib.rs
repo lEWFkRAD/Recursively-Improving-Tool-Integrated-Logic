@@ -69,6 +69,10 @@ fn default_reasoning_budget_tokens() -> u32 {
     DEFAULT_REASONING_BUDGET_TOKENS
 }
 
+fn default_eager_plugins() -> Vec<String> {
+    vec!["fleet".to_string()]
+}
+
 fn default_true() -> bool {
     true
 }
@@ -213,6 +217,11 @@ pub struct ModestyConfig {
     pub max_tokens: u32,
     #[serde(default = "default_reasoning_budget_tokens")]
     pub reasoning_budget_tokens: u32,
+    /// MCP plugin names whose tool schemas are eagerly included in every turn's `tools`
+    /// array. All other installed plugins stay deferred behind the compact prompt catalog
+    /// and the `mcp_plugin` tool to keep base prompt tokens low. Set to `["*"]` to load all eagerly.
+    #[serde(default = "default_eager_plugins")]
+    pub eager_plugins: Vec<String>,
 }
 
 impl Default for ModestyConfig {
@@ -240,6 +249,7 @@ impl Default for ModestyConfig {
             max_tool_rounds: default_max_tool_rounds(),
             max_tokens: default_max_tokens(),
             reasoning_budget_tokens: default_reasoning_budget_tokens(),
+            eager_plugins: default_eager_plugins(),
         }
     }
 }
@@ -2373,9 +2383,138 @@ impl SessionStore {
     }
 }
 
-/// Harness-side "Outer KV-Fold": keeps the active user turn (from the last user message onward)
-/// completely verbatim (preserving reasoning_content + active tool outputs for Basalt KV prefix cache),
-/// while stripping older reasoning and folding stale >2KB tool outputs from completed prior turns.
+/// Extract `(id, name)` pairs from an assistant message's `tool_calls` JSON array.
+/// Supports both Modesty's flat `{id, name, arguments}` shape and standard OpenAI
+/// `{id, type, function: {name, arguments}}` objects.
+fn extract_tool_call_descriptors(tool_calls: &Value) -> Vec<(String, Option<String>)> {
+    let Some(arr) = tool_calls.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let id = item
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("synthetic_call_{idx}"));
+        let name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .or_else(|| item.pointer("/function/name").and_then(|v| v.as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        out.push((id, name));
+    }
+    out
+}
+
+/// Sanitize loaded conversation history so every `assistant` message with `tool_calls`
+/// is immediately followed by matching `role == "tool"` messages for every call ID, and
+/// any stray orphan `role == "tool"` messages (e.g. from a late timeout or interrupted turn)
+/// are dropped. Returns the number of repairs made (inserted closures + dropped orphans).
+pub fn sanitize_tool_call_history(history: &mut Vec<ChatMessage>) -> usize {
+    if history.is_empty() {
+        return 0;
+    }
+    let old = std::mem::take(history);
+    let mut clean: Vec<ChatMessage> = Vec::with_capacity(old.len() + 4);
+    let mut repairs = 0usize;
+    let mut i = 0usize;
+
+    while i < old.len() {
+        let msg = &old[i];
+        if msg.role == "tool" {
+            // Orphan tool message not immediately following an assistant tool_calls block.
+            repairs += 1;
+            i += 1;
+            continue;
+        }
+        if msg.role == "assistant" {
+            let calls = msg
+                .tool_calls
+                .as_ref()
+                .map(extract_tool_call_descriptors)
+                .unwrap_or_default();
+            if !calls.is_empty() {
+                clean.push(msg.clone());
+                i += 1;
+
+                // Collect the immediately following contiguous run of `tool` messages.
+                let mut seen_ids: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                let mut matched_without_id = 0usize;
+                let expected_ids: std::collections::HashSet<&str> =
+                    calls.iter().map(|(id, _)| id.as_str()).collect();
+
+                while i < old.len() && old[i].role == "tool" {
+                    let tmsg = &old[i];
+                    let matches_call = match tmsg.tool_call_id.as_deref() {
+                        Some(cid) if !cid.is_empty() => {
+                            if expected_ids.contains(cid) && !seen_ids.contains(cid) {
+                                seen_ids.insert(cid.to_string());
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        _ => {
+                            if seen_ids.len() + matched_without_id < calls.len() {
+                                matched_without_id += 1;
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    };
+                    if matches_call {
+                        clean.push(tmsg.clone());
+                    } else {
+                        // Duplicate or mismatched orphan tool message
+                        repairs += 1;
+                    }
+                    i += 1;
+                }
+
+                // Synthesize closure tool responses for any unanswered calls in this block.
+                let mut remaining_unidentified = matched_without_id;
+                for (tc_id, tc_name) in calls {
+                    if seen_ids.contains(&tc_id) {
+                        continue;
+                    }
+                    if remaining_unidentified > 0 {
+                        remaining_unidentified -= 1;
+                        continue;
+                    }
+                    clean.push(ChatMessage {
+                        role: "tool".to_string(),
+                        content: "[tool call interrupted before completing]".to_string(),
+                        reasoning_content: None,
+                        tool_call_id: Some(tc_id),
+                        name: tc_name,
+                        tool_calls: None,
+                        images: None,
+                    });
+                    repairs += 1;
+                }
+                continue;
+            }
+        }
+        clean.push(msg.clone());
+        i += 1;
+    }
+
+    *history = clean;
+    repairs
+}
+
+/// Harness-side "Outer KV-Fold": keeps the active user turn completely verbatim
+/// (preserving reasoning_content, images, and active tool outputs for Basalt KV prefix cache),
+/// strips older reasoning/images from completed turns, and keeps the last 3 user turns' tool
+/// outputs unfolded so immediate follow-ups never lose data or churn KV cache. Only tool outputs
+/// older than the last 3 user turns and larger than 6 KB are folded.
 pub fn fold_completed_turns_history(history: &mut [ChatMessage]) {
     let _ = fold_completed_turns_history_with_todos(history, &[]);
 }
@@ -2387,10 +2526,26 @@ pub fn fold_completed_turns_history_with_todos(
     history: &mut [ChatMessage],
     todos: &[TodoItem],
 ) -> bool {
-    const FOLD_THRESHOLD_BYTES: usize = 2048;
-    let Some(last_user_idx) = history.iter().rposition(|m| m.role == "user") else {
+    const FOLD_THRESHOLD_BYTES: usize = 6144;
+    const KEEP_RECENT_USER_TURNS: usize = 3;
+    const FOLD_HEAD_BYTES: usize = 480;
+    const FOLD_TAIL_BYTES: usize = 280;
+
+    let user_positions: Vec<usize> = history
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| (m.role == "user").then_some(i))
+        .collect();
+    let Some(&last_user_idx) = user_positions.last() else {
         return false;
     };
+    // Keep tool outputs for the active turn plus the 2 preceding completed turns verbatim.
+    let tool_fold_cutoff_idx = if user_positions.len() > KEEP_RECENT_USER_TURNS {
+        user_positions[user_positions.len() - KEEP_RECENT_USER_TURNS]
+    } else {
+        0
+    };
+
     let mut last_folded_idx: Option<usize> = None;
     for (idx, msg) in history[..last_user_idx].iter_mut().enumerate() {
         msg.reasoning_content = None;
@@ -2399,12 +2554,17 @@ pub fn fold_completed_turns_history_with_todos(
                 msg.content = "[attached image omitted from prior turn]".to_string();
             }
         }
-        if msg.role == "tool" && msg.content.len() > FOLD_THRESHOLD_BYTES {
+        if idx < tool_fold_cutoff_idx
+            && msg.role == "tool"
+            && msg.content.len() > FOLD_THRESHOLD_BYTES
+        {
             let orig_len = msg.content.len();
             let line_count = msg.content.lines().count();
             let tool_name = msg.name.as_deref().unwrap_or("tool");
-            let head_end = msg.content.floor_char_boundary(320);
-            let tail_start = msg.content.ceil_char_boundary(orig_len.saturating_sub(200));
+            let head_end = msg.content.floor_char_boundary(FOLD_HEAD_BYTES);
+            let tail_start = msg
+                .content
+                .ceil_char_boundary(orig_len.saturating_sub(FOLD_TAIL_BYTES));
             let head = &msg.content[..head_end];
             let tail = &msg.content[tail_start..];
             msg.content = format!(
@@ -5264,6 +5424,107 @@ async fn execute_subagent_tool(
             let reg = SkillRegistry::scan(&ctx.data_dir, Path::new(&ctx.config.cwd));
             format_loaded_skill(&reg, name).1
         }
+        "mcp_plugin" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let plugin = args
+                .get("plugin")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let allowed_plugins = ctx
+                .active_scope
+                .as_ref()
+                .filter(|s| !s.enabled_plugins.is_empty())
+                .map(|s| s.enabled_plugins.as_slice());
+            match action.as_str() {
+                "list" => {
+                    let reg = ctx.plugins.lock().await;
+                    let catalog = reg.deferred_plugin_catalog(allowed_plugins, &[]);
+                    if catalog.is_empty() {
+                        "No MCP plugins available in the active scope.".to_string()
+                    } else {
+                        catalog
+                    }
+                }
+                "describe" => {
+                    let reg = ctx.plugins.lock().await;
+                    reg.describe_plugin(plugin, allowed_plugins)
+                        .unwrap_or_else(|e| format!("mcp_plugin describe error: {e}"))
+                }
+                "call" => {
+                    let eff = tool_call_to_effect_with_cwd(&ctx.config.cwd, tc);
+                    if let Err(e) =
+                        enforce_scope_for_effect(ctx.active_scope.as_ref(), &ctx.config.cwd, &eff)
+                    {
+                        let out = ctx
+                            .effects
+                            .record_denied(&ctx.parent_session_id, &eff, &e.to_string());
+                        return format!("DENIED: {}", out.output);
+                    }
+                    let decision = match ctx.effects.evaluate(&eff) {
+                        EffectDecision::Confirm if ctx.force_auto => EffectDecision::Auto,
+                        other => other,
+                    };
+                    if let EffectDecision::Auto = decision {
+                        if let EffectRequest::PluginTool {
+                            ref plugin,
+                            ref tool,
+                            ref args,
+                        } = eff
+                        {
+                            let qualified = format!("mcp__{plugin}__{tool}");
+                            let resolved = {
+                                let reg = ctx.plugins.lock().await;
+                                if let Ok(r) = reg.resolve_qualified_client(&qualified) {
+                                    Ok(r)
+                                } else if let Some(c) = reg.get_client(plugin) {
+                                    Ok((plugin.clone(), tool.clone(), c))
+                                } else {
+                                    Err(anyhow::anyhow!("plugin '{plugin}' not started"))
+                                }
+                            };
+                            match resolved {
+                                Ok((res_plugin, res_tool, client)) => {
+                                    if let Err(e) = enforce_scope_plugin_for_def(
+                                        ctx.active_scope.as_ref(),
+                                        &res_plugin,
+                                    ) {
+                                        return format!("DENIED: {e}");
+                                    }
+                                    match PluginRegistry::call_tool_detached(
+                                        client,
+                                        &res_tool,
+                                        args.clone(),
+                                    )
+                                    .await
+                                    {
+                                        Ok(out) => scrub_with_rwlock(&ctx.redactor, &out),
+                                        Err(e) => format!(
+                                            "plugin error: {}",
+                                            scrub_with_rwlock(&ctx.redactor, &e.to_string())
+                                        ),
+                                    }
+                                }
+                                Err(e) => format!(
+                                    "plugin error: {}",
+                                    scrub_with_rwlock(&ctx.redactor, &e.to_string())
+                                ),
+                            }
+                        } else {
+                            "mcp_plugin call requires plugin and tool.".to_string()
+                        }
+                    } else {
+                        "DENIED or requires user approval for plugin tool call.".to_string()
+                    }
+                }
+                _ => "mcp_plugin requires action: list, describe, or call.".to_string(),
+            }
+        }
         "hindsight_recall" => {
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
             let budget = args.get("budget").and_then(|v| v.as_str()).unwrap_or("mid");
@@ -5634,6 +5895,33 @@ fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectReque
                 .unwrap_or("")
                 .to_string(),
         },
+        "mcp_plugin" => {
+            let raw_plugin = args
+                .get("plugin")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let raw_tool = args
+                .get("tool")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let prefix = format!("mcp__{raw_plugin}__");
+            let tool = raw_tool
+                .strip_prefix(&prefix)
+                .unwrap_or(raw_tool)
+                .to_string();
+            let tool_args = args
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            EffectRequest::PluginTool {
+                plugin: raw_plugin,
+                tool,
+                args: tool_args,
+            }
+        }
         "self_rebuild" => EffectRequest::SelfRebuild {
             commit_message: args
                 .get("commit_message")
@@ -5691,9 +5979,14 @@ struct FrozenSessionPrompt {
     last_used_seq: u64,
 }
 
+struct PendingAskEntry {
+    session_id: Option<String>,
+    sender: oneshot::Sender<AskUserResponse>,
+}
+
 struct PendingAskGuard {
     id: String,
-    pending: Arc<std::sync::Mutex<HashMap<String, oneshot::Sender<AskUserResponse>>>>,
+    pending: Arc<std::sync::Mutex<HashMap<String, PendingAskEntry>>>,
 }
 
 impl Drop for PendingAskGuard {
@@ -5702,6 +5995,59 @@ impl Drop for PendingAskGuard {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.id);
+    }
+}
+
+struct SessionTurnControl {
+    turn_lock: Arc<Mutex<()>>,
+    active_cancel: std::sync::Mutex<Option<(u64, tokio::sync::watch::Sender<bool>)>>,
+}
+
+impl SessionTurnControl {
+    fn new() -> Self {
+        Self {
+            turn_lock: Arc::new(Mutex::new(())),
+            active_cancel: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn signal_cancel(&self) -> bool {
+        let g = self.active_cancel.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, tx)) = g.as_ref() {
+            let _ = tx.send(true);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+struct ActiveTurnGuard {
+    ctrl: Arc<SessionTurnControl>,
+    seq: u64,
+}
+
+impl Drop for ActiveTurnGuard {
+    fn drop(&mut self) {
+        let mut g = self
+            .ctrl
+            .active_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if g.as_ref().map(|(s, _)| *s) == Some(self.seq) {
+            *g = None;
+        }
+    }
+}
+
+async fn wait_turn_cancelled(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
     }
 }
 
@@ -5723,7 +6069,9 @@ pub struct ModestyRuntime {
     pub bg_tasks: Arc<BackgroundTaskManager>,
     pub subagents: Arc<SubagentManager>,
     pub checkpoints: CheckpointManager,
-    pending_asks: Arc<std::sync::Mutex<HashMap<String, oneshot::Sender<AskUserResponse>>>>,
+    pending_asks: Arc<std::sync::Mutex<HashMap<String, PendingAskEntry>>>,
+    session_turns: std::sync::Mutex<HashMap<String, Arc<SessionTurnControl>>>,
+    turn_seq_counter: std::sync::atomic::AtomicU64,
     vault_mtime: Mutex<Option<SystemTime>>,
     vault_passphrase: std::sync::RwLock<PassphraseBox>,
     session_prompt_cache: std::sync::Mutex<HashMap<String, FrozenSessionPrompt>>,
@@ -5796,6 +6144,8 @@ impl ModestyRuntime {
             subagents,
             checkpoints,
             pending_asks: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            session_turns: std::sync::Mutex::new(HashMap::new()),
+            turn_seq_counter: std::sync::atomic::AtomicU64::new(1),
             vault_mtime: Mutex::new(initial_vault_mtime),
             vault_passphrase: std::sync::RwLock::new(PassphraseBox(
                 passphrase.filter(|s| !s.is_empty()),
@@ -5877,19 +6227,99 @@ impl ModestyRuntime {
         answer: String,
         selected: Vec<String>,
     ) -> bool {
-        let tx = self
+        let entry = self
             .pending_asks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
-        match tx {
-            Some(sender) => sender.send(AskUserResponse { answer, selected }).is_ok(),
+        match entry {
+            Some(e) => e.sender.send(AskUserResponse { answer, selected }).is_ok(),
             None => false,
         }
     }
 
+    /// Cancel all pending `ask_user` prompts belonging to `session_id` (e.g. when a newer
+    /// user turn arrives in that session). Dropping each oneshot sender immediately unblocks
+    /// the waiting tool call with a `cancelled` outcome instead of stalling until timeout.
+    pub fn cancel_session_asks(&self, session_id: &str) -> usize {
+        let mut map = self.pending_asks.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<String> = map
+            .iter()
+            .filter(|(_, e)| e.session_id.as_deref() == Some(session_id))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let count = keys.len();
+        for k in keys {
+            map.remove(&k);
+        }
+        count
+    }
+
+    fn session_turn_control(&self, session_id: &str) -> Arc<SessionTurnControl> {
+        let mut map = self.session_turns.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ctrl) = map.get(session_id) {
+            return Arc::clone(ctrl);
+        }
+        if map.len() > 256 {
+            map.retain(|_, v| Arc::strong_count(v) > 1);
+        }
+        let ctrl = Arc::new(SessionTurnControl::new());
+        map.insert(session_id.to_string(), Arc::clone(&ctrl));
+        ctrl
+    }
+
+    /// Signal cancellation of any currently running turn (and any pending `ask_user` prompt)
+    /// for `session_id`.
+    pub fn cancel_active_turn(&self, session_id: &str) -> bool {
+        let asks_cancelled = self.cancel_session_asks(session_id) > 0;
+        let ctrl = {
+            let map = self.session_turns.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(session_id).cloned()
+        };
+        let turn_cancelled = ctrl.map(|c| c.signal_cancel()).unwrap_or(false);
+        asks_cancelled || turn_cancelled
+    }
+
+    async fn acquire_session_turn(
+        &self,
+        session_id: &str,
+    ) -> (
+        tokio::sync::OwnedMutexGuard<()>,
+        ActiveTurnGuard,
+        tokio::sync::watch::Receiver<bool>,
+    ) {
+        let ctrl = self.session_turn_control(session_id);
+        // Cancel any in-flight turn + blocked `ask_user` on this session first so it unwinds
+        // promptly instead of holding the session lock or interleaving messages.
+        self.cancel_session_asks(session_id);
+        let _ = ctrl.signal_cancel();
+        let lock_guard = Arc::clone(&ctrl.turn_lock).lock_owned().await;
+        let seq = self
+            .turn_seq_counter
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        {
+            let mut active = ctrl.active_cancel.lock().unwrap_or_else(|e| e.into_inner());
+            *active = Some((seq, cancel_tx));
+        }
+        (lock_guard, ActiveTurnGuard { ctrl, seq }, cancel_rx)
+    }
+
     pub async fn wait_ask_user(
         &self,
+        question: String,
+        options: Vec<String>,
+        multi_select: bool,
+        timeout: Duration,
+        stream_tx: &UnboundedSender<StreamEvent>,
+    ) -> EffectOutcome {
+        self.wait_ask_user_for_session(None, question, options, multi_select, timeout, stream_tx)
+            .await
+    }
+
+    pub async fn wait_ask_user_for_session(
+        &self,
+        session_id: Option<String>,
         question: String,
         options: Vec<String>,
         multi_select: bool,
@@ -5901,7 +6331,13 @@ impl ModestyRuntime {
         self.pending_asks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(id.clone(), resp_tx);
+            .insert(
+                id.clone(),
+                PendingAskEntry {
+                    session_id,
+                    sender: resp_tx,
+                },
+            );
         // RAII guard ensures `id` is removed from `pending_asks` even if this future is dropped/cancelled.
         let _guard = PendingAskGuard {
             id: id.clone(),
@@ -6226,6 +6662,7 @@ impl ModestyRuntime {
         }];
         if let Some(sid) = session_id {
             if let Ok(mut history) = self.sessions.get_messages(sid).await {
+                let _ = sanitize_tool_call_history(&mut history);
                 fold_completed_turns_history(&mut history);
                 base_messages.extend(history);
             }
@@ -6693,6 +7130,21 @@ impl ModestyRuntime {
                 skill_reg.render_catalog()
             ));
         }
+        // Deferred MCP plugin catalog (keeps base prompt lean while preserving KV cache determinism)
+        let eager_list = self.effective_eager_plugins_for_scope(scope);
+        let allowed_plugins = scope
+            .filter(|s| !s.enabled_plugins.is_empty())
+            .map(|s| s.enabled_plugins.as_slice());
+        let deferred_catalog = {
+            let plugins = self.plugins.lock().await;
+            plugins.deferred_plugin_catalog(allowed_plugins, &eager_list)
+        };
+        if !deferred_catalog.is_empty() {
+            sections.push(format!(
+                "## Available MCP Plugins (deferred — call `mcp_plugin(action=\"describe\", plugin=\"...\")` for tool schemas, then `mcp_plugin(action=\"call\", plugin=\"...\", tool=\"...\", arguments={{...}})`)\n{}",
+                deferred_catalog
+            ));
+        }
         let hs_bank = scope
             .map(|s| s.hindsight_bank.as_str())
             .filter(|b| !b.trim().is_empty())
@@ -6716,7 +7168,7 @@ impl ModestyRuntime {
         sections.push(format!(
             "## Memory & Device Integrations\n\
              - Hindsight long-term memory is active on `{}` (bank `{}`): use Basalt native `kb_recall` or `hindsight_recall` / `hindsight_reflect` to look up past facts, and `hindsight_retain` or `memory_update` to save durable facts.\n\
-             - Any configured `mcp__*` plugin tools are exposed directly as outer tools.",
+             - Eager `mcp__*` tools are exposed directly; deferred MCP plugins in Available MCP Plugins are inspected/invoked via `mcp_plugin`.",
             self.hindsight.base_url, hs_bank
         ));
         sections.join("\n\n")
@@ -7144,6 +7596,23 @@ impl ModestyRuntime {
                         }
                     }
                 }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "mcp_plugin",
+                        "description": "Inspect or call deferred MCP plugins listed under Available MCP Plugins. Use action='describe' to inspect tool schemas for a plugin, or action='call' to invoke a plugin tool.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "action": {"type": "string", "enum": ["list", "describe", "call"]},
+                                "plugin": {"type": "string", "description": "Plugin name (for describe/call)"},
+                                "tool": {"type": "string", "description": "Tool name within the plugin (for call)"},
+                                "arguments": {"type": "object", "description": "JSON arguments object for the tool (for call)"}
+                            },
+                            "required": ["action"]
+                        }
+                    }
+                }),
             ]
         })
     }
@@ -7156,13 +7625,36 @@ impl ModestyRuntime {
         self.all_tool_specs_for_scope(None).await
     }
 
-    /// Return built-in tool specs plus MCP plugin tool specs filtered by `scope.enabled_plugins`.
-    /// When `enabled_plugins` is empty (or contains `"*"` / `"all"`), all installed plugins pass.
+    /// Compute which MCP plugins should have their compacted tool schemas eagerly included
+    /// in the `tools` array for `scope`.
+    /// - If a scope explicitly specifies a narrow allow-list (`enabled_plugins` without `*`/`all`),
+    ///   those scoped plugins are included eagerly (already tightly bounded by the scope).
+    /// - Otherwise (`None` or default wildcard scope), only `config.eager_plugins` (default `["fleet"]`)
+    ///   plus manifests marked `eager = true` are included eagerly; all other plugins remain
+    ///   deferred behind the compact system-prompt catalog + `mcp_plugin` tool.
+    fn effective_eager_plugins_for_scope(&self, scope: Option<&ScopeDefinition>) -> Vec<String> {
+        if let Some(sc) = scope {
+            let has_explicit_allowlist = !sc.enabled_plugins.is_empty()
+                && !sc
+                    .enabled_plugins
+                    .iter()
+                    .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"));
+            if has_explicit_allowlist {
+                return sc.enabled_plugins.clone();
+            }
+        }
+        self.config.eager_plugins.clone()
+    }
+
+    /// Return built-in tool specs plus compacted eager MCP plugin tool specs filtered by
+    /// `scope.enabled_plugins`. Deferred plugins are advertised in the system prompt catalog
+    /// and invoked on demand via `mcp_plugin`.
     pub async fn all_tool_specs_for_scope(&self, scope: Option<&ScopeDefinition>) -> Vec<Value> {
         let mut specs = Self::builtin_tool_specs();
+        let eager = self.effective_eager_plugins_for_scope(scope);
         let plugin_specs = {
             let plugins = self.plugins.lock().await;
-            plugins.openai_tool_specs()
+            plugins.openai_tool_specs_compact(Some(&eager))
         };
         specs.extend(Self::filter_plugin_specs_for_scope(plugin_specs, scope));
         specs
@@ -7205,9 +7697,10 @@ impl ModestyRuntime {
         &self,
         scope: Option<&ScopeDefinition>,
     ) -> Cow<'static, [Value]> {
+        let eager = self.effective_eager_plugins_for_scope(scope);
         let plugin_specs = {
             let plugins = self.plugins.lock().await;
-            plugins.openai_tool_specs()
+            plugins.openai_tool_specs_compact(Some(&eager))
         };
         let filtered = Self::filter_plugin_specs_for_scope(plugin_specs, scope);
         if filtered.is_empty() {
@@ -7792,6 +8285,7 @@ impl ModestyRuntime {
         images: Option<Vec<String>>,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
+        let (_turn_lock, _active_guard, cancel_rx) = self.acquire_session_turn(session_id).await;
         let images_filtered = images.filter(|v| !v.is_empty());
         let user_msg = ChatMessage {
             role: "user".to_string(),
@@ -7803,7 +8297,7 @@ impl ModestyRuntime {
             images: images_filtered.clone(),
         };
         self.sessions.append_message(session_id, &user_msg).await?;
-        self.run_rounds(session_id, user_text, false, tx, images_filtered)
+        self.run_rounds(session_id, user_text, false, tx, images_filtered, cancel_rx)
             .await
     }
 
@@ -7827,6 +8321,7 @@ impl ModestyRuntime {
         images: Option<Vec<String>>,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
+        let (_turn_lock, _active_guard, cancel_rx) = self.acquire_session_turn(session_id).await;
         let images_filtered = images.filter(|v| !v.is_empty());
         let user_msg = ChatMessage {
             role: "user".to_string(),
@@ -7838,7 +8333,8 @@ impl ModestyRuntime {
             images: images_filtered.clone(),
         };
         self.sessions.append_message(session_id, &user_msg).await?;
-        self.run_rounds(session_id, user_text, true, tx, images_filtered).await
+        self.run_rounds(session_id, user_text, true, tx, images_filtered, cancel_rx)
+            .await
     }
 
     pub async fn continue_turn(
@@ -7846,8 +8342,16 @@ impl ModestyRuntime {
         session_id: &str,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
-        self.run_rounds(session_id, "[continued after approval]", false, tx, None)
-            .await
+        let (_turn_lock, _active_guard, cancel_rx) = self.acquire_session_turn(session_id).await;
+        self.run_rounds(
+            session_id,
+            "[continued after approval]",
+            false,
+            tx,
+            None,
+            cancel_rx,
+        )
+        .await
     }
 
     async fn run_rounds(
@@ -7857,6 +8361,7 @@ impl ModestyRuntime {
         force_auto: bool,
         tx: UnboundedSender<StreamEvent>,
         images: Option<Vec<String>>,
+        mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<TurnTrace> {
         if let Some(reply) = self.slash_command_pre(session_id, prompt_label) {
             let assistant_msg = ChatMessage {
@@ -7915,6 +8420,7 @@ impl ModestyRuntime {
         let dynamic_tail_note =
             self.build_dynamic_tail_context(session_id, memory_delta.as_deref());
         let mut history = self.sessions.get_messages(session_id).await?;
+        let _ = sanitize_tool_call_history(&mut history);
         let session_todos = self
             .sessions
             .get_session_todos(session_id)
@@ -7986,10 +8492,15 @@ impl ModestyRuntime {
 
         let max_rounds = self.config.max_tool_rounds.clamp(10, 200);
         let mut hit_round_cap = false;
+        let mut cancelled = false;
         let mut tir_continuations = 0u32;
         let mut pending_tir_nudge: Option<String> = None;
 
         for round in 0..max_rounds {
+            if *cancel_rx.borrow() {
+                cancelled = true;
+                break;
+            }
             let base_len = messages.len();
             if let Some(nudge) = pending_tir_nudge.take() {
                 messages.push(ChatMessage {
@@ -8012,17 +8523,23 @@ impl ModestyRuntime {
                 });
             }
 
-            let completion = self
-                .basalt
-                .stream_chat_with_options(
-                    &active_model,
-                    active_thinking,
-                    &messages,
-                    &tools,
-                    &basalt_opts,
-                    tx.clone(),
-                )
-                .await?;
+            let completion = tokio::select! {
+                biased;
+                _ = wait_turn_cancelled(&mut cancel_rx) => {
+                    cancelled = true;
+                    break;
+                }
+                res = self
+                    .basalt
+                    .stream_chat_with_options(
+                        &active_model,
+                        active_thinking,
+                        &messages,
+                        &tools,
+                        &basalt_opts,
+                        tx.clone(),
+                    ) => res?,
+            };
             // Strip any ephemeral per-round harness nudge before appending persistent turn messages
             messages.truncate(base_len);
 
@@ -8099,6 +8616,11 @@ impl ModestyRuntime {
                 },
             }
 
+            let pending_tool_calls: Vec<(String, String)> = completion
+                .tool_calls
+                .iter()
+                .map(|tc| (tc.id.clone(), tc.name.clone()))
+                .collect();
             let round_verify_passed = last_verify_passed;
             let futs = completion.tool_calls.into_iter().map(|tc| {
                 let scope_ref = active_scope.as_ref();
@@ -8342,7 +8864,28 @@ impl ModestyRuntime {
                 }
             });
 
-            let results = futures_util::future::join_all(futs).await;
+            let results = tokio::select! {
+                biased;
+                _ = wait_turn_cancelled(&mut cancel_rx) => {
+                    cancelled = true;
+                    // Close out the just-appended assistant tool_calls so SQLite history
+                    // stays balanced and the superseding turn sees no dangling calls.
+                    for (tc_id, tc_name) in &pending_tool_calls {
+                        let closed_msg = ChatMessage {
+                            role: "tool".to_string(),
+                            content: "[interrupted: superseded by a newer user message]".to_string(),
+                            reasoning_content: None,
+                            tool_call_id: Some(tc_id.clone()),
+                            name: Some(tc_name.clone()),
+                            tool_calls: None,
+                            images: None,
+                        };
+                        let _ = self.sessions.append_message(session_id, &closed_msg).await;
+                    }
+                    break;
+                }
+                res = futures_util::future::join_all(futs) => res,
+            };
             total_client_tools += results.len() as u32;
             let mut paused_for_approval = false;
             for res in results {
@@ -8423,6 +8966,10 @@ impl ModestyRuntime {
             if paused_for_approval {
                 break;
             }
+            if *cancel_rx.borrow() {
+                cancelled = true;
+                break;
+            }
             if round + 1 == max_rounds {
                 hit_round_cap = true;
             }
@@ -8430,7 +8977,7 @@ impl ModestyRuntime {
 
         // Guaranteed final summary turn if we reached max_tool_rounds right after a tool call
         // so the user never sees a silent mid-task stop.
-        if hit_round_cap {
+        if hit_round_cap && !cancelled {
             messages.push(ChatMessage {
                 role: "user".to_string(),
                 content: format!(
@@ -8514,7 +9061,8 @@ impl ModestyRuntime {
             self.rsi.record_turn(&trace, &redactor_snap)?;
         }
         // Non-blocking async retain of completed turn to Hindsight (routed to active scope's bank, scrubbed of secrets).
-        if self.hindsight.auto_retain
+        if !cancelled
+            && self.hindsight.auto_retain
             && !final_content.trim().is_empty()
             && prompt_label != "[continued after approval]"
             && prompt_label.len() >= 8
@@ -8525,7 +9073,7 @@ impl ModestyRuntime {
             let clipped_asst: String = scrubbed_asst.chars().take(1800).collect();
             let summary = format!("User: {clipped_user}\nModesty: {clipped_asst}");
             let hs = self.hindsight_for_scope(active_scope.as_ref());
-            let doc_id = format!("modesty-session-{session_id}");
+            let doc_id = format!("modesty-session-{session_id}-{turn_id}");
             tokio::spawn(async move {
                 let _ = hs
                     .retain(&summary, Some("Modesty conversation turn"), Some(&doc_id))
@@ -8997,6 +9545,7 @@ impl ModestyRuntime {
                 | "goal_update"
                 | "load_skill"
                 | "ask_user"
+                | "mcp_plugin"
         ) {
             return None;
         }
@@ -9267,6 +9816,86 @@ impl ModestyRuntime {
                     })
                 }
             }
+            "mcp_plugin" => {
+                let action = args
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let allowed_plugins = scope
+                    .filter(|s| !s.enabled_plugins.is_empty())
+                    .map(|s| s.enabled_plugins.as_slice());
+                match action.as_str() {
+                    "list" => {
+                        let reg = self.plugins.lock().await;
+                        let catalog = reg.deferred_plugin_catalog(allowed_plugins, &[]);
+                        let out = if catalog.is_empty() {
+                            "No MCP plugins available in the active scope.".to_string()
+                        } else {
+                            catalog
+                        };
+                        Some(EffectOutcome {
+                            ok: true,
+                            status: "ok".to_string(),
+                            output: self.scrub(&out),
+                            audit_id: Uuid::new_v4().to_string(),
+                        })
+                    }
+                    "describe" => {
+                        let plugin = args
+                            .get("plugin")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        let reg = self.plugins.lock().await;
+                        match reg.describe_plugin(plugin, allowed_plugins) {
+                            Ok(desc) => Some(EffectOutcome {
+                                ok: true,
+                                status: "ok".to_string(),
+                                output: self.scrub(&desc),
+                                audit_id: Uuid::new_v4().to_string(),
+                            }),
+                            Err(e) => Some(EffectOutcome {
+                                ok: false,
+                                status: "error".to_string(),
+                                output: self.scrub(&e.to_string()),
+                                audit_id: Uuid::new_v4().to_string(),
+                            }),
+                        }
+                    }
+                    // `action = "call"` falls through to `tool_call_to_effect` -> `EffectRequest::PluginTool`
+                    // so policy evaluation, scope enforcement, Kindle origin injection, and audit logging all run.
+                    "call" => {
+                        let plugin = args
+                            .get("plugin")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        let tool = args
+                            .get("tool")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if plugin.is_empty() || tool.is_empty() {
+                            Some(EffectOutcome {
+                                ok: false,
+                                status: "error".to_string(),
+                                output: "mcp_plugin(action='call') requires non-empty 'plugin' and 'tool'.".to_string(),
+                                audit_id: Uuid::new_v4().to_string(),
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    _ => Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: "mcp_plugin requires action: 'list', 'describe', or 'call'.".to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                }
+            }
             "ask_user" => {
                 let question = args
                     .get("question")
@@ -9296,7 +9925,8 @@ impl ModestyRuntime {
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
                     Some(
-                        self.wait_ask_user(
+                        self.wait_ask_user_for_session(
+                            Some(session_id.to_string()),
                             question,
                             options,
                             multi_select,
@@ -9739,68 +10369,224 @@ mod tests {
         let list = store.list_sessions().await.unwrap();
         assert_eq!(list[0].title, "renamed title");
 
-        let big_tool_out = "x".repeat(4000);
+        let big_tool_out = "x".repeat(7000);
+        let mk_user = |s: &str| ChatMessage {
+            role: "user".into(),
+            content: s.into(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+        };
+        let mk_asst = |r: Option<&str>| ChatMessage {
+            role: "assistant".into(),
+            content: "".into(),
+            reasoning_content: r.map(|s| s.to_string()),
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+        };
+        let mk_tool = |id: &str, body: String| ChatMessage {
+            role: "tool".into(),
+            content: body,
+            reasoning_content: None,
+            tool_call_id: Some(id.into()),
+            name: Some("terminal".into()),
+            tool_calls: None,
+            images: None,
+        };
+
+        // 4 user turns: turn 1 is older than the 3-turn retention window so its >6KB tool
+        // output gets folded; turns 2, 3, and 4 (active) keep their tool outputs unfolded.
         let mut history = vec![
-            ChatMessage {
-                role: "user".into(),
-                content: "turn 1".into(),
-                reasoning_content: None,
-                tool_call_id: None,
-                name: None,
-                tool_calls: None, images: None,
-            },
-            ChatMessage {
-                role: "assistant".into(),
-                content: "".into(),
-                reasoning_content: Some("old reasoning".into()),
-                tool_call_id: None,
-                name: None,
-                tool_calls: None, images: None,
-            },
-            ChatMessage {
-                role: "tool".into(),
-                content: big_tool_out.clone(),
-                reasoning_content: None,
-                tool_call_id: Some("c1".into()),
-                name: Some("terminal".into()),
-                tool_calls: None, images: None,
-            },
-            ChatMessage {
-                role: "user".into(),
-                content: "turn 2".into(),
-                reasoning_content: None,
-                tool_call_id: None,
-                name: None,
-                tool_calls: None, images: None,
-            },
-            ChatMessage {
-                role: "assistant".into(),
-                content: "".into(),
-                reasoning_content: Some("active reasoning".into()),
-                tool_call_id: None,
-                name: None,
-                tool_calls: None, images: None,
-            },
-            ChatMessage {
-                role: "tool".into(),
-                content: big_tool_out.clone(),
-                reasoning_content: None,
-                tool_call_id: Some("c2".into()),
-                name: Some("terminal".into()),
-                tool_calls: None, images: None,
-            },
+            mk_user("turn 1"),
+            mk_asst(Some("old reasoning")),
+            mk_tool("c1", big_tool_out.clone()),
+            mk_user("turn 2"),
+            mk_asst(Some("recent reasoning 2")),
+            mk_tool("c2", big_tool_out.clone()),
+            mk_user("turn 3"),
+            mk_asst(Some("recent reasoning 3")),
+            mk_tool("c3", big_tool_out.clone()),
+            mk_user("turn 4"),
+            mk_asst(Some("active reasoning")),
+            mk_tool("c4", big_tool_out.clone()),
         ];
         fold_completed_turns_history(&mut history);
-        // Prior turn folded & reasoning stripped
+        // Turn 1 (older than last 3 user turns, >6KB) is folded & reasoning stripped
         assert!(history[1].reasoning_content.is_none());
-        assert!(history[2].content.starts_with("[folded prior tool output (terminal): 4000 bytes"));
-        assert!(history[2].content.len() < 1000);
-        // Active turn preserved verbatim for Basalt KV prefix cache
-        assert_eq!(history[4].reasoning_content.as_deref(), Some("active reasoning"));
-        assert_eq!(history[5].content.len(), 4000);
+        assert!(history[2]
+            .content
+            .starts_with("[folded prior tool output (terminal): 7000 bytes"));
+        assert!(history[2].content.len() < 1200);
+        // Turns 2 and 3 (within last 3 user turns) strip reasoning but keep tool outputs verbatim
+        assert!(history[4].reasoning_content.is_none());
+        assert_eq!(history[5].content.len(), 7000);
+        assert!(history[7].reasoning_content.is_none());
+        assert_eq!(history[8].content.len(), 7000);
+        // Active turn 4 preserved verbatim for Basalt KV prefix cache
+        assert_eq!(
+            history[10].reasoning_content.as_deref(),
+            Some("active reasoning")
+        );
+        assert_eq!(history[11].content.len(), 7000);
 
         assert!(store.delete_session(&sid).await.unwrap());
         assert!(store.list_sessions().await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn sanitize_tool_call_history_closes_dangling_and_drops_orphans() {
+        let mut history = vec![
+            ChatMessage {
+                role: "user".into(),
+                content: "check something".into(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+            },
+            // Assistant emitted 2 tool calls, only 1 got a tool response before interruption
+            ChatMessage {
+                role: "assistant".into(),
+                content: "".into(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: Some(json!([
+                    {"id": "call_1", "name": "terminal", "arguments": "{}"},
+                    {"id": "call_2", "type": "function", "function": {"name": "ask_user", "arguments": "{}"}}
+                ])),
+                images: None,
+            },
+            ChatMessage {
+                role: "tool".into(),
+                content: "ok".into(),
+                reasoning_content: None,
+                tool_call_id: Some("call_1".into()),
+                name: Some("terminal".into()),
+                tool_calls: None,
+                images: None,
+            },
+            ChatMessage {
+                role: "user".into(),
+                content: "never mind, new question".into(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+            },
+            ChatMessage {
+                role: "assistant".into(),
+                content: "Sure!".into(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+            },
+            // Late orphan tool result from the earlier timed-out ask_user
+            ChatMessage {
+                role: "tool".into(),
+                content: "ask_user timed out".into(),
+                reasoning_content: None,
+                tool_call_id: Some("call_2".into()),
+                name: Some("ask_user".into()),
+                tool_calls: None,
+                images: None,
+            },
+        ];
+
+        let repairs = sanitize_tool_call_history(&mut history);
+        assert_eq!(repairs, 2); // 1 synthetic closure + 1 dropped orphan
+        assert_eq!(history.len(), 6);
+        assert_eq!(history[2].tool_call_id.as_deref(), Some("call_1"));
+        assert_eq!(history[3].role, "tool");
+        assert_eq!(history[3].tool_call_id.as_deref(), Some("call_2"));
+        assert_eq!(history[3].name.as_deref(), Some("ask_user"));
+        assert!(history[3].content.contains("interrupted"));
+        assert_eq!(history[4].role, "user");
+        assert_eq!(history[5].role, "assistant");
+    }
+
+    #[tokio::test]
+    async fn cancel_active_turn_cancels_only_target_session_ask_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = dir.path().to_string_lossy().to_string();
+        let vault = SecretVault::in_memory();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+        let (tx1, _rx1) = tokio::sync::mpsc::unbounded_channel();
+        let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+
+        let rt1 = Arc::clone(&rt);
+        let h1 = tokio::spawn(async move {
+            rt1.wait_ask_user_for_session(
+                Some("sess-a".into()),
+                "Q1?".into(),
+                vec![],
+                false,
+                Duration::from_secs(30),
+                &tx1,
+            )
+            .await
+        });
+        let rt2 = Arc::clone(&rt);
+        let h2 = tokio::spawn(async move {
+            rt2.wait_ask_user_for_session(
+                Some("sess-b".into()),
+                "Q2?".into(),
+                vec![],
+                false,
+                Duration::from_secs(30),
+                &tx2,
+            )
+            .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert!(rt.cancel_active_turn("sess-a"));
+        let out1 = tokio::time::timeout(Duration::from_secs(2), h1)
+            .await
+            .expect("sess-a ask_user must cancel promptly")
+            .unwrap();
+        assert_eq!(out1.status, "cancelled");
+        // sess-b should still be pending until explicitly cancelled
+        assert!(!h2.is_finished());
+        assert!(rt.cancel_active_turn("sess-b"));
+        let out2 = tokio::time::timeout(Duration::from_secs(2), h2)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(out2.status, "cancelled");
+    }
+
+    #[test]
+    fn mcp_plugin_call_routes_to_plugin_tool_effect() {
+        let tc = ToolCall {
+            id: "c1".into(),
+            name: "mcp_plugin".into(),
+            arguments: json!({
+                "action": "call",
+                "plugin": "browser",
+                "tool": "mcp__browser__browser_open",
+                "arguments": {"url": "https://example.com"}
+            })
+            .to_string(),
+        };
+        let eff = tool_call_to_effect_with_cwd("/tmp", &tc);
+        match eff {
+            EffectRequest::PluginTool { plugin, tool, args } => {
+                assert_eq!(plugin, "browser");
+                assert_eq!(tool, "browser_open");
+                assert_eq!(args["url"], "https://example.com");
+            }
+            other => panic!("expected PluginTool, got {:?}", other),
+        }
     }
 
     #[test]
@@ -9815,7 +10601,8 @@ mod tests {
     #[test]
     fn builtin_tools_minimal() {
         let tools = ModestyRuntime::builtin_tool_specs();
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 22);
+        assert!(tools.iter().any(|t| t["function"]["name"] == "mcp_plugin"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "terminal"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "read_file"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "search_files"));

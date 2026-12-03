@@ -57,6 +57,10 @@ pub struct PluginManifest {
     pub description: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// When `true`, this plugin's tool schemas are eagerly included in every turn's `tools`
+    /// array rather than deferred to the compact catalog + `mcp_plugin` tool.
+    #[serde(default)]
+    pub eager: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -722,6 +726,222 @@ impl PluginRegistry {
             })
         }).collect()
     }
+
+    /// Return compacted OpenAI tool specs (trimming verbose JSON Schema metadata and
+    /// long descriptions) optionally filtered to eager plugins (`eager_plugins` allow-list
+    /// OR manifests with `eager = true`).
+    pub fn openai_tool_specs_compact(&self, eager_plugins: Option<&[String]>) -> Vec<Value> {
+        self.tools
+            .iter()
+            .filter(|t| {
+                let Some(allow) = eager_plugins else {
+                    return true;
+                };
+                if allow
+                    .iter()
+                    .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"))
+                {
+                    return true;
+                }
+                if allow
+                    .iter()
+                    .any(|p| p.trim().eq_ignore_ascii_case(&t.plugin))
+                {
+                    return true;
+                }
+                self.manifests
+                    .iter()
+                    .find(|m| m.name.eq_ignore_ascii_case(&t.plugin))
+                    .map(|m| m.eager)
+                    .unwrap_or(false)
+            })
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.qualified_name,
+                        "description": compact_text(&t.description, 220),
+                        "parameters": compact_tool_schema(&t.input_schema),
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// Render a deterministic, sorted 1-line-per-plugin catalog of deferred MCP plugins
+    /// (installed plugins that pass `allowed_plugins` and are not already eagerly loaded).
+    pub fn deferred_plugin_catalog(
+        &self,
+        allowed_plugins: Option<&[String]>,
+        eager_plugins: &[String],
+    ) -> String {
+        let mut by_plugin: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for t in &self.tools {
+            if let Some(allowed) = allowed_plugins {
+                let allow_all = allowed.is_empty()
+                    || allowed
+                        .iter()
+                        .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"));
+                if !allow_all
+                    && !allowed
+                        .iter()
+                        .any(|p| p.trim().eq_ignore_ascii_case(&t.plugin))
+                {
+                    continue;
+                }
+            }
+            let is_eager = eager_plugins
+                .iter()
+                .any(|p| {
+                    p.trim() == "*"
+                        || p.trim().eq_ignore_ascii_case("all")
+                        || p.trim().eq_ignore_ascii_case(&t.plugin)
+                })
+                || self
+                    .manifests
+                    .iter()
+                    .find(|m| m.name.eq_ignore_ascii_case(&t.plugin))
+                    .map(|m| m.eager)
+                    .unwrap_or(false);
+            if is_eager {
+                continue;
+            }
+            by_plugin
+                .entry(t.plugin.as_str())
+                .or_default()
+                .push(t.name.as_str());
+        }
+        let mut lines = Vec::with_capacity(by_plugin.len());
+        for (plugin, mut tool_names) in by_plugin {
+            tool_names.sort_unstable();
+            let desc = self
+                .manifests
+                .iter()
+                .find(|m| m.name.eq_ignore_ascii_case(plugin))
+                .map(|m| compact_text(&m.description, 110))
+                .unwrap_or_default();
+            if desc.is_empty() {
+                lines.push(format!("- `{plugin}` ({}): {}", tool_names.len(), tool_names.join(", ")));
+            } else {
+                lines.push(format!(
+                    "- `{plugin}` ({}): {} — {}",
+                    tool_names.len(),
+                    tool_names.join(", "),
+                    desc
+                ));
+            }
+        }
+        lines.join("\n")
+    }
+
+    /// Return detailed tool schemas for a single plugin (used by `mcp_plugin(action="describe")`).
+    pub fn describe_plugin(
+        &self,
+        plugin_name: &str,
+        allowed_plugins: Option<&[String]>,
+    ) -> Result<String> {
+        let target = plugin_name.trim();
+        if target.is_empty() {
+            return Err(anyhow!("plugin name is required"));
+        }
+        if let Some(allowed) = allowed_plugins {
+            let allow_all = allowed.is_empty()
+                || allowed
+                    .iter()
+                    .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"));
+            if !allow_all
+                && !allowed
+                    .iter()
+                    .any(|p| p.trim().eq_ignore_ascii_case(target))
+            {
+                return Err(anyhow!("plugin '{target}' is not enabled in the active scope"));
+            }
+        }
+        let mut matching: Vec<&PluginToolDef> = self
+            .tools
+            .iter()
+            .filter(|t| t.plugin.eq_ignore_ascii_case(target))
+            .collect();
+        matching.sort_by(|a, b| a.name.cmp(&b.name));
+        if matching.is_empty() {
+            let mut avail: Vec<&str> = self
+                .tools
+                .iter()
+                .map(|t| t.plugin.as_str())
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            avail.sort_unstable();
+            return Err(anyhow!(
+                "no loaded tools for plugin '{target}'. Available plugins: {}",
+                avail.join(", ")
+            ));
+        }
+        let payload: Vec<Value> = matching
+            .into_iter()
+            .map(|t| {
+                json!({
+                    "plugin": t.plugin,
+                    "tool": t.name,
+                    "qualified_name": t.qualified_name,
+                    "description": compact_text(&t.description, 320),
+                    "parameters": compact_tool_schema(&t.input_schema),
+                })
+            })
+            .collect();
+        Ok(serde_json::to_string_pretty(&payload)?)
+    }
+}
+
+fn compact_text(input: &str, max_chars: usize) -> String {
+    let collapsed: String = input.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    let keep = max_chars.saturating_sub(1);
+    let mut out: String = collapsed.chars().take(keep).collect();
+    out.push('…');
+    out
+}
+
+/// Strip noisy JSON Schema metadata (`$schema`, `title`, `examples`, `$id`, `$comment`)
+/// and cap deeply nested property descriptions to keep prompt tool declarations lean.
+pub fn compact_tool_schema(schema: &Value) -> Value {
+    compact_schema_node(schema, 0)
+}
+
+fn compact_schema_node(node: &Value, depth: usize) -> Value {
+    match node {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                if matches!(
+                    k.as_str(),
+                    "$schema" | "title" | "examples" | "$id" | "$comment"
+                ) {
+                    continue;
+                }
+                if k == "description" {
+                    if let Some(s) = v.as_str() {
+                        let limit = if depth == 0 { 200 } else { 140 };
+                        let trimmed = compact_text(s, limit);
+                        if !trimmed.is_empty() {
+                            out.insert(k.clone(), Value::String(trimmed));
+                        }
+                        continue;
+                    }
+                }
+                out.insert(k.clone(), compact_schema_node(v, depth + 1));
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|v| compact_schema_node(v, depth + 1))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -820,6 +1040,7 @@ for line in sys.stdin:
             secret_scopes: vec![],
             description: "mock".into(),
             enabled: true,
+            eager: false,
         };
 
         let mut client = McpStdioClient::spawn(&manifest, &BTreeMap::new()).await.unwrap();
@@ -851,6 +1072,7 @@ for line in sys.stdin:
             secret_scopes: vec![],
             description: "short".into(),
             enabled: true,
+            eager: false,
         });
         reg.register_manifest(PluginManifest {
             name: "fs__local".into(),
@@ -863,6 +1085,7 @@ for line in sys.stdin:
             secret_scopes: vec![],
             description: "longer prefix".into(),
             enabled: true,
+            eager: false,
         });
 
         let (p1, t1) = reg.resolve_qualified("mcp__fs__local__read").unwrap();
@@ -887,5 +1110,85 @@ for line in sys.stdin:
         let n = read_line_bounded(&mut reader2, &mut out, 64).await.unwrap();
         assert_eq!(n, small.len());
         assert_eq!(&out[..], small);
+    }
+
+    #[test]
+    fn compact_tool_schema_strips_noise_and_defers_idle_plugins() {
+        let mut reg = PluginRegistry::new();
+        reg.register_manifest(PluginManifest {
+            name: "fleet".into(),
+            transport: PluginTransport::Stdio,
+            command: "true".into(),
+            args: vec![],
+            url: None,
+            headers: BTreeMap::new(),
+            env: BTreeMap::new(),
+            secret_scopes: vec![],
+            description: "Fleet relay tools".into(),
+            enabled: true,
+            eager: false,
+        });
+        reg.register_manifest(PluginManifest {
+            name: "heavy".into(),
+            transport: PluginTransport::Stdio,
+            command: "true".into(),
+            args: vec![],
+            url: None,
+            headers: BTreeMap::new(),
+            env: BTreeMap::new(),
+            secret_scopes: vec![],
+            description: "Big document parser".into(),
+            enabled: true,
+            eager: false,
+        });
+        reg.tools.push(PluginToolDef {
+            plugin: "fleet".into(),
+            name: "health".into(),
+            qualified_name: "mcp__fleet__health".into(),
+            description: "Check   health".into(),
+            input_schema: json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "title": "HealthArgs",
+                "type": "object",
+                "properties": {
+                    "verbose": {
+                        "type": "boolean",
+                        "title": "VerboseFlag",
+                        "examples": [true],
+                        "description": "A".repeat(300)
+                    }
+                }
+            }),
+        });
+        reg.tools.push(PluginToolDef {
+            plugin: "heavy".into(),
+            name: "parse_doc".into(),
+            qualified_name: "mcp__heavy__parse_doc".into(),
+            description: "Parse a large document".into(),
+            input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        });
+
+        let eager = vec!["fleet".to_string()];
+        let specs = reg.openai_tool_specs_compact(Some(&eager));
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0]["function"]["name"], "mcp__fleet__health");
+        assert_eq!(specs[0]["function"]["description"], "Check health");
+        let params = &specs[0]["function"]["parameters"];
+        assert!(params.get("$schema").is_none());
+        assert!(params.get("title").is_none());
+        assert!(params["properties"]["verbose"].get("title").is_none());
+        assert!(params["properties"]["verbose"].get("examples").is_none());
+        let prop_desc = params["properties"]["verbose"]["description"].as_str().unwrap();
+        assert!(prop_desc.chars().count() <= 140);
+
+        let catalog = reg.deferred_plugin_catalog(None, &eager);
+        assert!(catalog.contains("`heavy` (1): parse_doc"));
+        assert!(!catalog.contains("`fleet`"));
+
+        let described = reg.describe_plugin("heavy", None).unwrap();
+        assert!(described.contains("parse_doc"));
+        assert!(reg
+            .describe_plugin("heavy", Some(&["fleet".to_string()]))
+            .is_err());
     }
 }
