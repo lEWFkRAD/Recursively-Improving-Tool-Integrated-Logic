@@ -874,7 +874,7 @@ mod tests {
         );
 
         // Google API key AIza
-        let gkey = "AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe";
+        let gkey = "AIzaFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE123";
         assert_eq!(r.scrub(&format!("key={gkey}")), "key=[REDACTED]");
 
         // URL credentials

@@ -14,6 +14,7 @@ C:\\Users\\Administrator\\AppData\\Local\\hermes\\wiki\\team-wiki on SHATNER.
 from __future__ import annotations
 
 import base64
+import os
 import json
 import re
 import subprocess
@@ -23,7 +24,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-HOSTS = ["Administrator@shatner", "Administrator@100.114.202.27"]
+# Optional fallback (e.g. a raw tailnet IP) via env so no private address lives in the repo.
+HOSTS = ["Administrator@shatner"] + [h for h in [os.environ.get("TEAM_WIKI_HOST_FALLBACK")] if h]
 WIN_ROOT = "C:/Users/Administrator/AppData/Local/hermes/wiki/team-wiki"
 WIN_ROOT_PS = "C:\\Users\\Administrator\\AppData\\Local\\hermes\\wiki\\team-wiki"
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
