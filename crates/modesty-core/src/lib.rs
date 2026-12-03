@@ -196,7 +196,30 @@ pub struct ModelInfo {
 pub struct RouterApiKeys {
     pub openrouter: Option<String>,
     pub nous: Option<String>,
+    pub nous_proxy_url: Option<String>,
     pub gemini: Option<String>,
+}
+
+impl RouterApiKeys {
+    pub fn has_nous(&self) -> bool {
+        self.nous.is_some() || self.nous_proxy_url.is_some()
+    }
+
+    pub fn nous_endpoint_and_token(&self) -> Option<(String, String)> {
+        if let Some(key) = self.nous.as_deref() {
+            return Some((
+                "https://inference-api.nousresearch.com/v1".to_string(),
+                key.to_string(),
+            ));
+        }
+        if let Some(proxy) = self.nous_proxy_url.as_deref() {
+            return Some((
+                proxy.trim_end_matches('/').to_string(),
+                "modesty-local-proxy".to_string(),
+            ));
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2801,9 +2824,17 @@ impl BasaltClient {
             .read()
             .map(|g| g.clone())
             .unwrap_or_default();
+        let nous_mode = if keys.nous.is_some() {
+            "api_key"
+        } else if keys.nous_proxy_url.is_some() {
+            "portal_proxy"
+        } else {
+            "unconfigured"
+        };
         json!({
             "local": true,
-            "nous": keys.nous.is_some(),
+            "nous": keys.has_nous(),
+            "nous_mode": nous_mode,
             "openrouter": keys.openrouter.is_some(),
             "gemini": keys.gemini.is_some(),
         })
@@ -2820,8 +2851,8 @@ impl BasaltClient {
         if lower.starts_with("openrouter/") && keys.openrouter.is_none() {
             return Err("OpenRouter API key not configured. Add secret 'openrouter' under scope 'routers' in Vault (or set OPENROUTER_API_KEY).".to_string());
         }
-        if lower.starts_with("nous/") && keys.nous.is_none() {
-            return Err("Nous API key not configured. Add secret 'nous' under scope 'routers' in Vault (or set NOUS_API_KEY).".to_string());
+        if lower.starts_with("nous/") && !keys.has_nous() {
+            return Err("Nous Portal / API not configured. Start hermes-nous-proxy (NOUS_PROXY_URL) or add secret 'nous' under scope 'routers' in Vault.".to_string());
         }
         if lower.starts_with("gemini/") && keys.gemini.is_none() {
             return Err("Google Gemini API key not configured. Add secret 'gemini' under scope 'routers' in Vault (or set GEMINI_API_KEY).".to_string());
@@ -2908,21 +2939,124 @@ impl BasaltClient {
             .map(|g| g.clone())
             .unwrap_or_default();
 
-        if keys.nous.is_some() {
-            for (id, ctx, note) in [
-                ("nous/Hermes-4-70B", 131_072u64, "Nous API · Reasoning & agentic"),
-                ("nous/Hermes-4-405B", 131_072u64, "Nous API · Flagship frontier"),
-                ("nous/DeepHermes-3-Mistral-24B", 32_768u64, "Nous API · Fast reasoning"),
-            ] {
-                if !models.iter().any(|m| m.id == id) {
-                    models.push(ModelInfo {
-                        id: id.to_string(),
-                        owned_by: "nous".to_string(),
-                        max_model_len: Some(ctx),
-                        loaded: true,
-                        provider: Some("nous".to_string()),
-                        note: Some(note.to_string()),
-                    });
+        if let Some((nous_base, nous_token)) = keys.nous_endpoint_and_token() {
+            let mut added_live = 0usize;
+            let preferred_slugs: &[&str] = &[
+                "anthropic/claude-opus-4.7",
+                "anthropic/claude-sonnet-4.6",
+                "anthropic/claude-sonnet-5.5",
+                "anthropic/claude-haiku-5.5",
+                "openai/gpt-5.4",
+                "openai/gpt-5.4-mini",
+                "openai/gpt-5.5-pro",
+                "openai/gpt-5.3-codex",
+                "google/gemini-4-neon",
+                "google/gemini-4-hydrogen",
+                "google/gemini-3.8-flash",
+                "deepseek/deepseek-v4-pro-0813",
+                "deepseek/deepseek-v4-flash",
+                "qwen/qwen4-max",
+                "qwen/qwen3.8-flash",
+                "z-ai/glm-5.4",
+                "moonshotai/kimi-pro-latest",
+                "thinkingmachines/inkling-2-mini",
+            ];
+            let mode_note = if keys.nous.is_some() {
+                "Nous API"
+            } else {
+                "Nous Portal"
+            };
+            if let Ok(resp) = self
+                .external_http
+                .get(format!("{nous_base}/models"))
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {nous_token}"))
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(v) = resp.json::<Value>().await {
+                        if let Some(arr) = v.get("data").and_then(|x| x.as_array()) {
+                            let mut by_id: std::collections::HashMap<String, (Option<u64>, String)> =
+                                std::collections::HashMap::new();
+                            let mut fallback_live: Vec<(String, Option<u64>, String)> = Vec::new();
+                            for item in arr {
+                                let Some(raw_id) = item.get("id").and_then(|x| x.as_str()) else {
+                                    continue;
+                                };
+                                if raw_id.starts_with('~')
+                                    || raw_id.contains(":batch")
+                                    || raw_id.to_ascii_lowercase().contains("embed")
+                                {
+                                    continue;
+                                }
+                                let ctx = item
+                                    .get("context_length")
+                                    .and_then(|x| x.as_u64())
+                                    .or_else(|| item.get("max_model_len").and_then(|x| x.as_u64()));
+                                let display = item
+                                    .get("name")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or(raw_id)
+                                    .to_string();
+                                by_id.insert(raw_id.to_string(), (ctx, display.clone()));
+                                if fallback_live.len() < 12 {
+                                    fallback_live.push((raw_id.to_string(), ctx, display));
+                                }
+                            }
+                            for slug in preferred_slugs {
+                                if let Some((ctx, display)) = by_id.get(*slug) {
+                                    let full_id = format!("nous/{slug}");
+                                    if !models.iter().any(|m| m.id == full_id) {
+                                        models.push(ModelInfo {
+                                            id: full_id,
+                                            owned_by: "nous".to_string(),
+                                            max_model_len: *ctx,
+                                            loaded: true,
+                                            provider: Some("nous".to_string()),
+                                            note: Some(format!("{mode_note} · {display}")),
+                                        });
+                                        added_live += 1;
+                                    }
+                                }
+                            }
+                            if added_live == 0 {
+                                for (slug, ctx, display) in fallback_live {
+                                    let full_id = format!("nous/{slug}");
+                                    if !models.iter().any(|m| m.id == full_id) {
+                                        models.push(ModelInfo {
+                                            id: full_id,
+                                            owned_by: "nous".to_string(),
+                                            max_model_len: ctx,
+                                            loaded: true,
+                                            provider: Some("nous".to_string()),
+                                            note: Some(format!("{mode_note} · {display}")),
+                                        });
+                                        added_live += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if added_live == 0 {
+                for (id, ctx, note) in [
+                    ("nous/anthropic/claude-sonnet-4.6", 200_000u64, "Nous Portal · Claude Sonnet"),
+                    ("nous/openai/gpt-5.4", 200_000u64, "Nous Portal · GPT-5.4"),
+                    ("nous/google/gemini-4-neon", 1_000_000u64, "Nous Portal · Gemini"),
+                    ("nous/z-ai/glm-5.4", 1_000_000u64, "Nous Portal · GLM 5.4"),
+                ] {
+                    if !models.iter().any(|m| m.id == id) {
+                        models.push(ModelInfo {
+                            id: id.to_string(),
+                            owned_by: "nous".to_string(),
+                            max_model_len: Some(ctx),
+                            loaded: true,
+                            provider: Some("nous".to_string()),
+                            note: Some(note.to_string()),
+                        });
+                    }
                 }
             }
         }
@@ -3124,8 +3258,8 @@ impl BasaltClient {
             .strip_prefix("nous/")
             .or_else(|| trimmed_model.strip_prefix("NOUS/"))
         {
-            let Some(api_key) = keys.nous.as_deref() else {
-                let msg = "Nous API key not configured. Add secret 'nous' under scope 'routers' in Vault (or set NOUS_API_KEY).".to_string();
+            let Some((nous_base, nous_token)) = keys.nous_endpoint_and_token() else {
+                let msg = "Nous Portal / API not configured. Start hermes-nous-proxy (NOUS_PROXY_URL) or add secret 'nous' under scope 'routers' in Vault.".to_string();
                 let _ = tx.send(StreamEvent::Error { message: msg.clone() });
                 return Err(anyhow::anyhow!(msg));
             };
@@ -3144,14 +3278,17 @@ impl BasaltClient {
             if let Some(t) = opts.temperature {
                 body["temperature"] = json!(t);
             }
+            if thinking_level != ThinkingLevel::Off {
+                body["reasoning"] = json!({ "effort": thinking_level.reasoning_effort() });
+            }
             let r = self
                 .external_http
-                .post("https://inference-api.nousresearch.com/v1/chat/completions")
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
+                .post(format!("{nous_base}/chat/completions"))
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {nous_token}"))
                 .json(&body)
                 .send()
                 .await
-                .context("nous api request failed")?;
+                .context("nous portal/api request failed")?;
             ("nous", r)
         } else if lower_model.starts_with("gemini/") {
             let remote_model = &trimmed_model[7..];
@@ -3716,6 +3853,7 @@ pub fn extract_router_keys_from_vault(vault: &SecretVault) -> RouterApiKeys {
     RouterApiKeys {
         openrouter: pick(&["openrouter", "openrouter_api_key"], &["OPENROUTER_API_KEY"]),
         nous: pick(&["nous", "nous_api_key"], &["NOUS_API_KEY"]),
+        nous_proxy_url: pick(&["nous_proxy_url"], &["NOUS_PROXY_URL", "MODESTY_NOUS_PROXY_URL"]),
         gemini: pick(&["gemini", "google", "gemini_api_key"], &["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
     }
 }
