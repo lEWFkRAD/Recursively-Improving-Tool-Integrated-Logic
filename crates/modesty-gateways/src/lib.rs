@@ -4588,6 +4588,11 @@ async fn csrf_origin_guard(
             let is_loopback_host = host.eq_ignore_ascii_case("127.0.0.1")
                 || host.eq_ignore_ascii_case("localhost")
                 || host == "[::1]";
+            // The Electron desktop app usually runs on a DIFFERENT machine than
+            // the gateway (Mac mini app -> onyx gateway) and reaches it through
+            // the gateway's own public host, so the desktop exception must
+            // accept the public host too, not only loopback. (2026-12-03)
+            let is_public_host = host.eq_ignore_ascii_case(&public_host_name());
             let is_electron_desktop = req
                 .headers()
                 .get(header::USER_AGENT)
@@ -4598,7 +4603,7 @@ async fn csrf_origin_guard(
                     .get(header::REFERER)
                     .and_then(|v| v.to_str().ok())
                     .is_some_and(|r| r.starts_with("file://"));
-            if !(is_loopback_host && is_electron_desktop) {
+            if !((is_loopback_host || is_public_host) && is_electron_desktop) {
                 return (StatusCode::FORBIDDEN, "forbidden cross-site request").into_response();
             }
         }
