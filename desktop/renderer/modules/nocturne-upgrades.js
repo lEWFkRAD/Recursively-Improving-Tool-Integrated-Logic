@@ -11,6 +11,10 @@
   const SAVED_ART_KEY = 'modesty_saved_artifacts_v1';
 
   const BUILTIN_COMMANDS = [
+    // Model & System
+    { trigger: 'model', title: 'Switch Model & Favorites (⌘M)', cat: 'System', summary: 'Open searchable model picker, or type /model <name> [effort]', special: 'models' },
+    { trigger: 'effort', title: 'Set Thinking Effort', cat: 'System', summary: 'Switch reasoning effort: /effort off|low|medium|high|max', template: '/effort ' },
+    { trigger: 'library', title: 'Open Artifact Library', cat: 'System', summary: 'Browse HTML apps, SVGs, code blocks & saved replies', special: 'artifacts' },
     // Create & Visuals
     { trigger: 'html', title: 'Interactive HTML App', cat: 'Create', summary: 'Self-contained HTML/CSS/JS app rendered inline', template: 'Build a clean, self-contained interactive HTML/CSS/JS mini-app in a single ```html code block (dark theme, zero external CDN dependencies) for: ' },
     { trigger: 'svg', title: 'SVG Diagram / Visual', cat: 'Create', summary: 'Crisp inline SVG diagram, architecture chart, or graphic', template: 'Create a crisp, clean vector graphic in a single ```svg code block with clear labels and generous padding for: ' },
@@ -43,7 +47,6 @@
     { trigger: 'sql', title: 'Write / Optimize SQL', cat: 'Code', summary: 'Clean indexed SQL query with edge cases', template: 'Write a clean, well-indexed SQL query (and briefly explain any edge cases) for: ' },
     { trigger: 'regex', title: 'Regex Builder & Tests', cat: 'Code', summary: 'Pattern with breakdown + passing/failing tests', template: 'Build a clean regular expression, break down each token, and give passing + failing edge-case test strings for: ' },
     { trigger: 'fleet', title: 'Fleet & System Check', cat: 'Code', summary: 'Check services, GPU, disk, and flag anything off', template: 'Check my system / fleet status, recent errors, disk/memory/GPU health, and flag anything that needs attention.' },
-    { trigger: 'library', title: 'Open Artifact Library', cat: 'System', summary: 'Browse HTML apps, SVGs, code blocks & saved replies', special: 'artifacts' },
   ];
 
   const STARTER_POOL = [
@@ -177,6 +180,16 @@
       openArtifactModal();
       return;
     }
+    if (cmd.special === 'models') {
+      if (msg) msg.value = '';
+      openModelModal();
+      return;
+    }
+    if (cmd.special === 'switchModel' && cmd.modelId) {
+      if (msg) msg.value = '';
+      switchModelLive(cmd.modelId);
+      return;
+    }
     if (msg) {
       msg.value = cmd.template;
       msg.dispatchEvent(new Event('input', { bubbles: true }));
@@ -211,7 +224,33 @@
 
     function currentMatches() {
       const raw = msg.value.trimStart();
-      if (!raw.startsWith('/') || raw.includes('\n') || raw.includes(' ')) return [];
+      if (!raw.startsWith('/') || raw.includes('\n')) return [];
+      // Live inline /model <query> model autocomplete!
+      const modelPrefix = raw.match(/^\/(?:model|models|m)\s+(.*)$/i);
+      if (modelPrefix) {
+        const q = (modelPrefix[1] || '').trim().toLowerCase();
+        if (q.startsWith('fav') || q.startsWith('unfav') || q.startsWith('list') || q.startsWith('search')) {
+          return [];
+        }
+        const favSet = new Set((modelState.favorites || []).map((f) => f.toLowerCase()));
+        const list = (modelState.models || []).slice().sort((a, b) => {
+          const af = favSet.has(a.id.toLowerCase()) ? 0 : 1;
+          const bf = favSet.has(b.id.toLowerCase()) ? 0 : 1;
+          return af - bf;
+        });
+        const hits = list.filter((m) => {
+          if (!q) return true;
+          return m.id.toLowerCase().includes(q) || (m.note || '').toLowerCase().includes(q);
+        });
+        return hits.slice(0, 8).map((m) => ({
+          trigger: `model ${shortModelLabel(m.id)}`,
+          title: `${favSet.has(m.id.toLowerCase()) ? '★ ' : ''}${shortModelLabel(m.id)}`,
+          summary: `${m.note || m.id}${m.id === modelState.active ? ' · active' : ''}`,
+          special: 'switchModel',
+          modelId: m.id,
+        }));
+      }
+      if (raw.includes(' ')) return [];
       const q = raw.slice(1).toLowerCase();
       return allCommands().filter((c) =>
         !q || c.trigger.toLowerCase().includes(q) || c.title.toLowerCase().includes(q) || c.summary.toLowerCase().includes(q)
@@ -261,6 +300,23 @@
     });
 
     msg.addEventListener('keydown', (e) => {
+      // Refresh models/effort after user sends /model ... or /effort ... directly
+      if (e.key === 'Enter' && !e.shiftKey && tray.classList.contains('hidden')) {
+        const raw = msg.value.trim();
+        if (/^\/(?:model|models|m)$/i.test(raw)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          msg.value = '';
+          openModelModal();
+          return;
+        }
+        if (/^\/(?:model|models|m|effort|think|thinking)\b/i.test(raw)) {
+          setTimeout(() => {
+            refreshModelState(true);
+            if (typeof window.loadModels === 'function') window.loadModels(true);
+          }, 700);
+        }
+      }
       if (tray.classList.contains('hidden')) return;
       const matches = currentMatches().slice(0, 8);
       if (!matches.length) return;
@@ -660,7 +716,11 @@
           const pill = document.getElementById(`router-pill-${k}`);
           if (!pill) continue;
           const on = Boolean(routers[k]);
-          pill.textContent = on ? 'Active' : 'Not set';
+          if (k === 'nous' && on && routers.nous_mode === 'portal_proxy') {
+            pill.textContent = 'Portal Active';
+          } else {
+            pill.textContent = on ? 'Active' : 'Not set';
+          }
           pill.classList.toggle('active', on);
         }
       } catch {}
@@ -698,11 +758,430 @@
     setInterval(refreshRouterBadges, 15000);
   }
 
+  // ── 5. Searchable Model & Favorites Picker (⌘M / /model / Composer Pill) ──
+  function escapeHtml(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  const modelState = {
+    active: 'inkling2-mini',
+    thinking: 'high',
+    models: [],
+    favorites: [],
+    routers: { local: true, nous: false, openrouter: false, gemini: false },
+  };
+
+  function shortModelLabel(id) {
+    if (!id) return 'model';
+    const parts = String(id).split('/');
+    return parts[parts.length - 1] || id;
+  }
+
+  function inferProvider(m) {
+    const p = String(m.provider || '').toLowerCase();
+    if (p) return p;
+    const id = String(m.id || '').toLowerCase();
+    if (id.startsWith('nous/')) return 'nous';
+    if (id.startsWith('openrouter/')) return 'openrouter';
+    if (id.startsWith('gemini/')) return 'gemini';
+    return 'local';
+  }
+
+  function formatCtx(n) {
+    if (!n || typeof n !== 'number') return '';
+    if (n >= 1000000) return `${Math.round(n / 100000) / 10}M`.replace('.0M', 'M');
+    if (n >= 1000) return `${Math.round(n / 1000)}K`;
+    return String(n);
+  }
+
+  function updateModelTriggerPill() {
+    const btn = document.getElementById('nocturne-model-trigger');
+    if (!btn) return;
+    const isFav = modelState.favorites.some((f) => f.toLowerCase() === modelState.active.toLowerCase());
+    const prov = inferProvider({ id: modelState.active });
+    const provDot = prov === 'nous' ? 'nous' : prov === 'openrouter' ? 'openrouter' : prov === 'gemini' ? 'gemini' : 'local';
+    btn.innerHTML = `
+      <span class="nm-dot nm-dot-${provDot}"></span>
+      ${isFav ? '<span class="nm-star-inline">★</span>' : ''}
+      <span class="nm-trigger-label">${escapeHtml(shortModelLabel(modelState.active))}</span>
+      <span class="nm-caret">⌄</span>
+    `;
+    btn.title = `${modelState.active} · Thinking: ${modelState.thinking} (⌘M or /model)`;
+  }
+
+  async function refreshModelState(force = false) {
+    try {
+      const apiFn = window.apiFetch || fetch;
+      const r = await apiFn('/api/models');
+      if (!r.ok) return;
+      const d = await r.json();
+      if (d.active_model) modelState.active = d.active_model;
+      if (d.thinking_level) modelState.thinking = d.thinking_level;
+      if (Array.isArray(d.models)) modelState.models = d.models;
+      if (Array.isArray(d.favorite_models)) modelState.favorites = d.favorite_models;
+      if (d.routers) modelState.routers = d.routers;
+      updateModelTriggerPill();
+    } catch {}
+  }
+
+  async function switchModelLive(modelId, thinkingLevel) {
+    try {
+      const apiFn = window.apiFetch || fetch;
+      const payload = { model: modelId };
+      if (thinkingLevel) payload.thinking_level = thinkingLevel;
+      const r = await apiFn('/api/model', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!r.ok) {
+        const errText = await r.text().catch(() => `HTTP ${r.status}`);
+        return { ok: false, error: errText };
+      }
+      const d = await r.json().catch(() => ({}));
+      if (d.active_model) modelState.active = d.active_model;
+      else modelState.active = modelId;
+      if (d.thinking_level) modelState.thinking = d.thinking_level;
+      updateModelTriggerPill();
+      if (typeof window.loadModels === 'function') await window.loadModels(true);
+      await refreshModelState(true);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e.message || 'Network error' };
+    }
+  }
+
+  async function toggleFavoriteLive(modelId) {
+    const exists = modelState.favorites.some((f) => f.toLowerCase() === modelId.toLowerCase());
+    // Optimistic update
+    if (exists) {
+      modelState.favorites = modelState.favorites.filter((f) => f.toLowerCase() !== modelId.toLowerCase());
+    } else {
+      modelState.favorites = [modelId, ...modelState.favorites];
+    }
+    updateModelTriggerPill();
+    try {
+      const apiFn = window.apiFetch || fetch;
+      const r = await apiFn('/api/models/favorite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: modelId, favorite: !exists }),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        if (Array.isArray(d.favorite_models)) {
+          modelState.favorites = d.favorite_models;
+          updateModelTriggerPill();
+        }
+      }
+    } catch {}
+  }
+
+  function openModelModal() {
+    let modal = document.getElementById('nocturne-model-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'nocturne-model-modal';
+      modal.className = 'nocturne-modal-backdrop';
+      document.body.appendChild(modal);
+    }
+
+    let filterTab = 'all';
+    let searchQ = '';
+    let searchResults = null;
+    let searchTimer = null;
+    let feedbackMsg = '';
+    let feedbackErr = false;
+
+    const EFFORTS = [
+      ['off', 'Off'],
+      ['low', 'Low'],
+      ['medium', 'Med'],
+      ['high', 'High'],
+      ['max', 'Max'],
+    ];
+    const TABS = [
+      ['all', 'All'],
+      ['favs', '★ Favorites'],
+      ['local', 'Local GPU'],
+      ['nous', 'Nous Portal'],
+      ['openrouter', 'OpenRouter'],
+      ['gemini', 'Gemini'],
+    ];
+
+    function buildVisibleList() {
+      const base = searchResults !== null ? searchResults : modelState.models;
+      const favSet = new Set(modelState.favorites.map((f) => f.toLowerCase()));
+      const byId = new Map();
+      for (const m of base) byId.set(m.id.toLowerCase(), m);
+      // Ensure favorites always appear even when not in default slice
+      if (searchResults === null) {
+        for (const f of modelState.favorites) {
+          if (!byId.has(f.toLowerCase())) {
+            byId.set(f.toLowerCase(), {
+              id: f,
+              provider: inferProvider({ id: f }),
+              loaded: true,
+              note: '★ Favorite',
+            });
+          }
+        }
+      }
+      let list = Array.from(byId.values());
+      if (filterTab === 'favs') {
+        list = list.filter((m) => favSet.has(m.id.toLowerCase()));
+      } else if (filterTab !== 'all') {
+        list = list.filter((m) => inferProvider(m) === filterTab);
+      }
+      if (searchQ.trim() && searchResults === null) {
+        const ql = searchQ.trim().toLowerCase();
+        list = list.filter((m) =>
+          m.id.toLowerCase().includes(ql) || (m.note || '').toLowerCase().includes(ql)
+        );
+      }
+      // Sort: active first, then favorites, then router order
+      const order = { local: 0, nous: 1, openrouter: 2, gemini: 3 };
+      list.sort((a, b) => {
+        const aa = a.id.toLowerCase() === modelState.active.toLowerCase() ? 0 : 1;
+        const ba = b.id.toLowerCase() === modelState.active.toLowerCase() ? 0 : 1;
+        if (aa !== ba) return aa - ba;
+        const af = favSet.has(a.id.toLowerCase()) ? 0 : 1;
+        const bf = favSet.has(b.id.toLowerCase()) ? 0 : 1;
+        if (af !== bf) return af - bf;
+        return (order[inferProvider(a)] ?? 9) - (order[inferProvider(b)] ?? 9);
+      });
+      return list;
+    }
+
+    function renderModal(preserveFocus = false) {
+      const favSet = new Set(modelState.favorites.map((f) => f.toLowerCase()));
+      const visible = buildVisibleList();
+      const selStart = preserveFocus ? document.getElementById('nm-search-input')?.selectionStart : null;
+
+      modal.innerHTML = `
+        <div class="nocturne-modal nm-modal">
+          <div class="nocturne-modal-head">
+            <div>
+              <h3>Model &amp; Thinking Effort</h3>
+              <div class="nocturne-modal-sub">Active: <code>${escapeHtml(modelState.active)}</code> · Star ★ models to pin them across Mac, Linux &amp; iOS.</div>
+            </div>
+            <button type="button" class="icon-btn" id="nm-close">✕</button>
+          </div>
+
+          <div class="nm-effort-bar">
+            <span class="nm-effort-label">THINKING EFFORT</span>
+            <div class="nm-effort-seg">
+              ${EFFORTS.map(([k, lbl]) => `
+                <button type="button" class="nm-effort-btn ${modelState.thinking === k ? 'active' : ''}" data-effort="${k}">${lbl}</button>
+              `).join('')}
+            </div>
+          </div>
+
+          ${modelState.favorites.length ? `
+            <div class="nm-fav-strip">
+              <span class="nm-fav-label">★ FAVORITES</span>
+              <div class="nm-fav-pills">
+                ${modelState.favorites.map((f) => `
+                  <button type="button" class="nm-fav-pill ${f.toLowerCase() === modelState.active.toLowerCase() ? 'active' : ''}" data-pick-model="${escapeHtml(f)}" title="${escapeHtml(f)}">
+                    <span>★</span> ${escapeHtml(shortModelLabel(f))}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          <div class="nocturne-modal-toolbar">
+            <input type="text" id="nm-search-input" class="nocturne-search" placeholder="Search all 400+ Nous Portal, Local GPU, OpenRouter &amp; Gemini models…" value="${escapeHtml(searchQ)}" />
+            <div class="nocturne-chip-row">
+              ${TABS.map(([k, lbl]) => {
+                const count = k === 'favs' ? ` (${modelState.favorites.length})` : '';
+                return `<button type="button" class="nocturne-chip ${filterTab === k ? 'active' : ''}" data-mtab="${k}">${lbl}${count}</button>`;
+              }).join('')}
+            </div>
+          </div>
+
+          ${feedbackMsg ? `<div class="nm-feedback ${feedbackErr ? 'err' : 'ok'}">${escapeHtml(feedbackMsg)}</div>` : ''}
+
+          <div class="nocturne-modal-body nm-list-body">
+            ${visible.length ? visible.map((m) => {
+              const isActive = m.id.toLowerCase() === modelState.active.toLowerCase();
+              const isFav = favSet.has(m.id.toLowerCase());
+              const prov = inferProvider(m);
+              const ctx = formatCtx(m.max_model_len);
+              return `
+                <div class="nm-row ${isActive ? 'active' : ''}" data-pick-model="${escapeHtml(m.id)}">
+                  <div class="nm-row-main">
+                    <div class="nm-row-top">
+                      <span class="nm-dot nm-dot-${prov}"></span>
+                      <span class="nm-row-name">${escapeHtml(shortModelLabel(m.id))}</span>
+                      <span class="nm-badge nm-badge-${prov}">${prov.toUpperCase()}</span>
+                      ${ctx ? `<span class="nm-ctx">${ctx}</span>` : ''}
+                      ${isActive ? '<span class="nm-active-pill">ACTIVE</span>' : ''}
+                    </div>
+                    <div class="nm-row-sub">${escapeHtml(m.note || m.id)}</div>
+                  </div>
+                  <button type="button" class="nm-star-btn ${isFav ? 'starred' : ''}" data-star-model="${escapeHtml(m.id)}" title="${isFav ? 'Remove from Favorites' : 'Add to Favorites'}">${isFav ? '★' : '☆'}</button>
+                </div>
+              `;
+            }).join('') : `<div class="nocturne-empty">No matching models. Try searching a different term (e.g. <code>claude</code>, <code>gpt</code>, <code>gemini</code>, <code>deepseek</code>, <code>glm</code>).</div>`}
+          </div>
+
+          <div class="nm-custom-foot">
+            <input type="text" id="nm-custom-route" class="nocturne-search" placeholder="Custom route slug (e.g. nous/z-ai/glm-5.4 or openrouter/anthropic/claude-sonnet-4)" />
+            <button type="button" class="btn-primary nocturne-sm" id="nm-custom-go">Route</button>
+          </div>
+        </div>
+      `;
+
+      modal.querySelector('#nm-close')?.addEventListener('click', () => modal.classList.add('hidden'));
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.add('hidden'); };
+
+      const searchEl = modal.querySelector('#nm-search-input');
+      if (searchEl) {
+        if (preserveFocus) {
+          searchEl.focus();
+          if (typeof selStart === 'number') searchEl.setSelectionRange(selStart, selStart);
+        }
+        searchEl.addEventListener('input', (e) => {
+          searchQ = e.target.value;
+          if (searchTimer) clearTimeout(searchTimer);
+          const q = searchQ.trim();
+          if (!q) {
+            searchResults = null;
+            renderModal(true);
+            return;
+          }
+          renderModal(true);
+          searchTimer = setTimeout(async () => {
+            try {
+              const apiFn = window.apiFetch || fetch;
+              const r = await apiFn(`/api/models?all=1&q=${encodeURIComponent(q)}`);
+              if (r.ok) {
+                const d = await r.json();
+                if (searchQ.trim() === q && Array.isArray(d.models)) {
+                  searchResults = d.models;
+                  renderModal(true);
+                }
+              }
+            } catch {}
+          }, 220);
+        });
+        searchEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') modal.classList.add('hidden');
+          if (e.key === 'Enter' && visible.length) {
+            e.preventDefault();
+            handlePick(visible[0].id);
+          }
+        });
+      }
+
+      modal.querySelectorAll('[data-mtab]').forEach((b) => {
+        b.addEventListener('click', () => {
+          filterTab = b.dataset.mtab;
+          renderModal(false);
+        });
+      });
+
+      modal.querySelectorAll('[data-effort]').forEach((b) => {
+        b.addEventListener('click', async () => {
+          const lvl = b.dataset.effort;
+          modelState.thinking = lvl;
+          renderModal(false);
+          const res = await switchModelLive(modelState.active, lvl);
+          feedbackErr = !res.ok;
+          feedbackMsg = res.ok ? `Thinking effort set to ${lvl}` : (res.error || 'Failed to set effort');
+          // Sync composer thinking segmented buttons
+          document.querySelectorAll('#composer-think-seg .think-opt').forEach((opt) => {
+            opt.classList.toggle('active', opt.dataset.think === lvl);
+          });
+          renderModal(false);
+        });
+      });
+
+      modal.querySelectorAll('[data-star-model]').forEach((btn) => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          await toggleFavoriteLive(btn.dataset.starModel);
+          renderModal(false);
+        });
+      });
+
+      async function handlePick(id) {
+        const res = await switchModelLive(id);
+        if (res.ok) {
+          modal.classList.add('hidden');
+        } else {
+          feedbackErr = true;
+          feedbackMsg = res.error || 'Could not switch model';
+          renderModal(false);
+        }
+      }
+
+      modal.querySelectorAll('[data-pick-model]').forEach((el) => {
+        el.addEventListener('click', (e) => {
+          if (e.target.closest('[data-star-model]')) return;
+          handlePick(el.dataset.pickModel);
+        });
+      });
+
+      const customInp = modal.querySelector('#nm-custom-route');
+      modal.querySelector('#nm-custom-go')?.addEventListener('click', () => {
+        const slug = (customInp?.value || '').trim();
+        if (slug) handlePick(slug);
+      });
+    }
+
+    modal.classList.remove('hidden');
+    renderModal(false);
+    setTimeout(() => modal.querySelector('#nm-search-input')?.focus(), 20);
+    refreshModelState(true).then(() => {
+      if (!modal.classList.contains('hidden')) renderModal(false);
+    });
+  }
+
+  function mountModelPickerButton() {
+    const sel = document.getElementById('composer-model-select');
+    const wrap = sel?.closest('.composer-model-wrap');
+    if (!sel || !wrap || document.getElementById('nocturne-model-trigger')) return;
+
+    sel.classList.add('nocturne-replaced');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'nocturne-model-trigger';
+    btn.className = 'nm-trigger-btn';
+    btn.addEventListener('click', () => openModelModal());
+    wrap.appendChild(btn);
+
+    // Keep synced when app.js updates select
+    sel.addEventListener('change', () => {
+      if (sel.value) {
+        modelState.active = sel.value;
+        updateModelTriggerPill();
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        openModelModal();
+      }
+    });
+
+    refreshModelState(true);
+    setInterval(() => { if (!document.hidden) refreshModelState(false); }, 20000);
+  }
+
   function init() {
     mountStarterCards();
     mountSlashCommands();
     mountTopbarArtifactsButton();
     mountRouterSetupCard();
+    mountModelPickerButton();
   }
 
   if (document.readyState === 'loading') {
@@ -711,5 +1190,5 @@
     init();
   }
 
-  window.ModestyNocturne = { openArtifactModal, openSlashModal };
+  window.ModestyNocturne = { openArtifactModal, openSlashModal, openModelModal };
 })();

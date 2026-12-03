@@ -3163,6 +3163,89 @@ impl BasaltClient {
         status
     }
 
+    /// Fetch the full searchable model catalog (Local GPU + all non-batch/non-embed
+    /// live Nous Portal models + OpenRouter / Gemini routes), optionally filtered by `query`.
+    pub async fn fetch_catalog_models(&self, fallback_model: &str, query: Option<&str>) -> Vec<ModelInfo> {
+        let mut models = self.fetch_models(fallback_model).await;
+        let keys = self
+            .router_keys
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+
+        if let Some((nous_base, nous_token)) = keys.nous_endpoint_and_token() {
+            let mode_note = if keys.nous.is_some() {
+                "Nous API"
+            } else {
+                "Nous Portal"
+            };
+            if let Ok(resp) = self
+                .external_http
+                .get(format!("{nous_base}/models"))
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {nous_token}"))
+                .timeout(Duration::from_secs(4))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(v) = resp.json::<Value>().await {
+                        if let Some(arr) = v.get("data").and_then(|x| x.as_array()) {
+                            let mut existing: std::collections::HashSet<String> =
+                                models.iter().map(|m| m.id.clone()).collect();
+                            for item in arr {
+                                let Some(raw_id) = item.get("id").and_then(|x| x.as_str()) else {
+                                    continue;
+                                };
+                                if raw_id.starts_with('~')
+                                    || raw_id.contains(":batch")
+                                    || raw_id.to_ascii_lowercase().contains("embed")
+                                {
+                                    continue;
+                                }
+                                let full_id = format!("nous/{raw_id}");
+                                if !existing.insert(full_id.clone()) {
+                                    continue;
+                                }
+                                let ctx = item
+                                    .get("context_length")
+                                    .and_then(|x| x.as_u64())
+                                    .or_else(|| item.get("max_model_len").and_then(|x| x.as_u64()));
+                                let display = item
+                                    .get("name")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or(raw_id);
+                                models.push(ModelInfo {
+                                    id: full_id,
+                                    owned_by: "nous".to_string(),
+                                    max_model_len: ctx,
+                                    loaded: true,
+                                    provider: Some("nous".to_string()),
+                                    note: Some(format!("{mode_note} · {display}")),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
+            let ql = q.to_ascii_lowercase();
+            let tokens: Vec<&str> = ql.split_whitespace().collect();
+            models.retain(|m| {
+                let hay = format!(
+                    "{} {} {}",
+                    m.id.to_ascii_lowercase(),
+                    m.note.as_deref().unwrap_or("").to_ascii_lowercase(),
+                    m.provider.as_deref().unwrap_or("").to_ascii_lowercase()
+                );
+                tokens.iter().all(|t| hay.contains(t))
+            });
+            models.truncate(120);
+        }
+        models
+    }
+
     pub async fn stream_chat(
         &self,
         messages: &[ChatMessage],
@@ -7455,9 +7538,136 @@ impl ModestyRuntime {
         *self.live_thinking_level.write().await = level;
     }
 
+    fn model_favorites_path(&self) -> PathBuf {
+        PathBuf::from(&self.config.data_dir).join("model_favorites.json")
+    }
+
+    pub fn favorite_models(&self) -> Vec<String> {
+        let path = self.model_favorites_path();
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        serde_json::from_str::<Vec<String>>(&raw)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+
+    pub fn save_favorite_models(&self, favs: &[String]) -> Result<Vec<String>> {
+        let mut dedup: Vec<String> = Vec::new();
+        for f in favs {
+            let t = f.trim();
+            if !t.is_empty() && !dedup.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                dedup.push(t.to_string());
+            }
+        }
+        let path = self.model_favorites_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(&dedup)?)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(dedup)
+    }
+
+    pub fn toggle_favorite_model(
+        &self,
+        model_id: &str,
+        force_state: Option<bool>,
+    ) -> Result<(bool, Vec<String>)> {
+        let target = model_id.trim();
+        if target.is_empty() {
+            anyhow::bail!("model id cannot be empty");
+        }
+        let mut favs = self.favorite_models();
+        let existing_idx = favs.iter().position(|x| x.eq_ignore_ascii_case(target));
+        let now_fav = match force_state {
+            Some(true) => {
+                if existing_idx.is_none() {
+                    favs.insert(0, target.to_string());
+                }
+                true
+            }
+            Some(false) => {
+                if let Some(idx) = existing_idx {
+                    favs.remove(idx);
+                }
+                false
+            }
+            None => {
+                if let Some(idx) = existing_idx {
+                    favs.remove(idx);
+                    false
+                } else {
+                    favs.insert(0, target.to_string());
+                    true
+                }
+            }
+        };
+        let saved = self.save_favorite_models(&favs)?;
+        Ok((now_fav, saved))
+    }
+
     pub async fn list_models(&self) -> Vec<ModelInfo> {
         let cur = self.active_model().await;
-        self.basalt.fetch_models(&cur).await
+        let mut models = self.basalt.fetch_models(&cur).await;
+        // Ensure any starred favorite model is always present in the list
+        for fav in self.favorite_models() {
+            if !models.iter().any(|m| m.id.eq_ignore_ascii_case(&fav)) {
+                let lower = fav.to_ascii_lowercase();
+                let (provider, owned_by, note) = if lower.starts_with("nous/") {
+                    ("nous", "nous", "★ Favorite · Nous Portal")
+                } else if lower.starts_with("openrouter/") {
+                    ("openrouter", "openrouter", "★ Favorite · OpenRouter")
+                } else if lower.starts_with("gemini/") {
+                    ("gemini", "gemini", "★ Favorite · Google Gemini")
+                } else {
+                    ("local", "basalt", "★ Favorite · Local GPU")
+                };
+                models.push(ModelInfo {
+                    id: fav,
+                    owned_by: owned_by.to_string(),
+                    max_model_len: None,
+                    loaded: true,
+                    provider: Some(provider.to_string()),
+                    note: Some(note.to_string()),
+                });
+            }
+        }
+        models
+    }
+
+    pub async fn list_catalog_models(&self, query: Option<&str>) -> Vec<ModelInfo> {
+        let cur = self.active_model().await;
+        let mut models = self.basalt.fetch_catalog_models(&cur, query).await;
+        if query.map(str::trim).unwrap_or("").is_empty() {
+            for fav in self.favorite_models() {
+                if !models.iter().any(|m| m.id.eq_ignore_ascii_case(&fav)) {
+                    let lower = fav.to_ascii_lowercase();
+                    let provider = if lower.starts_with("nous/") {
+                        "nous"
+                    } else if lower.starts_with("openrouter/") {
+                        "openrouter"
+                    } else if lower.starts_with("gemini/") {
+                        "gemini"
+                    } else {
+                        "local"
+                    };
+                    models.push(ModelInfo {
+                        id: fav,
+                        owned_by: provider.to_string(),
+                        max_model_len: None,
+                        loaded: true,
+                        provider: Some(provider.to_string()),
+                        note: Some("★ Favorite".to_string()),
+                    });
+                }
+            }
+        }
+        models
     }
 
     pub fn scrub(&self, text: &str) -> String {
@@ -8701,6 +8911,235 @@ impl ModestyRuntime {
         }
     }
 
+    async fn resolve_model_query(&self, query: &str) -> String {
+        let q = query.trim();
+        let ql = q.to_ascii_lowercase();
+        let favs = self.favorite_models();
+        let curated = self.list_models().await;
+
+        // 1. Exact match in curated/favorites
+        if let Some(m) = curated.iter().find(|m| m.id.eq_ignore_ascii_case(q)) {
+            return m.id.clone();
+        }
+        // 2. Direct explicit provider route (accept as-is if contains '/')
+        if ql.starts_with("nous/") || ql.starts_with("openrouter/") || ql.starts_with("gemini/") {
+            return q.to_string();
+        }
+        // 3. Substring match in favorites first
+        if let Some(f) = favs.iter().find(|f| f.to_ascii_lowercase().contains(&ql)) {
+            return f.clone();
+        }
+        // 4. Substring match in curated models (id or note)
+        let tokens: Vec<&str> = ql.split_whitespace().collect();
+        if let Some(m) = curated.iter().find(|m| {
+            let hay = format!(
+                "{} {}",
+                m.id.to_ascii_lowercase(),
+                m.note.as_deref().unwrap_or("").to_ascii_lowercase()
+            );
+            tokens.iter().all(|t| hay.contains(t))
+        }) {
+            return m.id.clone();
+        }
+        // 5. Fallback to full live catalog search (all 400+ Nous Portal models)
+        let catalog = self.list_catalog_models(Some(q)).await;
+        if let Some(m) = catalog.first() {
+            return m.id.clone();
+        }
+        q.to_string()
+    }
+
+    async fn model_command(&self, rest: &str) -> String {
+        let trimmed = rest.trim();
+        let active = self.active_model().await;
+        let effort = self.active_thinking_level().await;
+        let favs = self.favorite_models();
+
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("status") {
+            let models = self.list_models().await;
+            let mut out = format!(
+                "**Active Model:** `{active}`  ·  **Thinking Effort:** `{}`
+",
+                effort.as_str()
+            );
+            if !favs.is_empty() {
+                out.push_str("
+**★ Favorites:**
+");
+                for f in &favs {
+                    let mark = if f.eq_ignore_ascii_case(&active) { " ●" } else { "" };
+                    out.push_str(&format!("- `{f}`{mark}
+"));
+                }
+            }
+            out.push_str("
+**Available Models:**
+");
+            for m in models.iter().take(24) {
+                let star = if favs.iter().any(|f| f.eq_ignore_ascii_case(&m.id)) { "★ " } else { "" };
+                let mark = if m.id.eq_ignore_ascii_case(&active) { " ●" } else { "" };
+                out.push_str(&format!("- {star}`{}`{mark}
+", m.id));
+            }
+            out.push_str("
+*Usage:* `/model <name> [off|low|medium|high|max]` · `/model fav <name>` · `/model unfav <name>` · `/model search <query>`");
+            return out;
+        }
+
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let sub = parts.next().unwrap_or("").to_ascii_lowercase();
+        let sub_rest = parts.next().unwrap_or("").trim();
+
+        match sub.as_str() {
+            "list" | "ls" => {
+                let models = self.list_models().await;
+                let mut out = format!("**Models ({}):**
+", models.len());
+                for m in &models {
+                    let star = if favs.iter().any(|f| f.eq_ignore_ascii_case(&m.id)) { "★ " } else { "" };
+                    let mark = if m.id.eq_ignore_ascii_case(&active) { " ●" } else { "" };
+                    let note = m.note.as_deref().unwrap_or("");
+                    out.push_str(&format!("- {star}`{}`{mark} — {note}
+", m.id));
+                }
+                return out;
+            }
+            "search" | "find" => {
+                if sub_rest.is_empty() {
+                    return "Usage: `/model search <query>` (searches all live Nous Portal & local models)".to_string();
+                }
+                let hits = self.list_catalog_models(Some(sub_rest)).await;
+                if hits.is_empty() {
+                    return format!("No models matched `{sub_rest}`.");
+                }
+                let mut out = format!("**Matches for `{sub_rest}` ({} shown):**
+", hits.len().min(25));
+                for m in hits.iter().take(25) {
+                    out.push_str(&format!("- `{}` — {}
+", m.id, m.note.as_deref().unwrap_or("")));
+                }
+                out.push_str("
+Switch with `/model <id>` or star with `/model fav <id>`.");
+                return out;
+            }
+            "fav" | "star" | "favorite" => {
+                let target_q = if sub_rest.is_empty() { active.as_str() } else { sub_rest };
+                let resolved = self.resolve_model_query(target_q).await;
+                match self.toggle_favorite_model(&resolved, Some(true)) {
+                    Ok((_, list)) => {
+                        return format!(
+                            "★ Added `{resolved}` to **Favorites** ({} total).",
+                            list.len()
+                        );
+                    }
+                    Err(e) => return format!("Could not save favorite: {e}"),
+                }
+            }
+            "unfav" | "unstar" | "rmfav" => {
+                let target_q = if sub_rest.is_empty() { active.as_str() } else { sub_rest };
+                let resolved = self.resolve_model_query(target_q).await;
+                match self.toggle_favorite_model(&resolved, Some(false)) {
+                    Ok((_, list)) => {
+                        return format!(
+                            "Removed `{resolved}` from Favorites ({} remaining).",
+                            list.len()
+                        );
+                    }
+                    Err(e) => return format!("Could not update favorites: {e}"),
+                }
+            }
+            "favs" | "favorites" => {
+                if favs.is_empty() {
+                    return "No favorite models yet. Star one with `/model fav <name>` (or tap ★ in the Model Picker).".to_string();
+                }
+                let mut out = String::from("**★ Favorite Models:**
+");
+                for f in &favs {
+                    let mark = if f.eq_ignore_ascii_case(&active) { " ●" } else { "" };
+                    out.push_str(&format!("- `{f}`{mark}
+"));
+                }
+                return out;
+            }
+            _ => {}
+        }
+
+        // Check if trailing word is a thinking effort level (e.g. "/model opus max")
+        let words: Vec<&str> = trimmed.split_whitespace().collect();
+        let (model_query, requested_effort) = if words.len() >= 2 {
+            if let Some(lvl) = ThinkingLevel::parse_str(words[words.len() - 1]) {
+                (words[..words.len() - 1].join(" "), Some(lvl))
+            } else {
+                (trimmed.to_string(), None)
+            }
+        } else {
+            (trimmed.to_string(), None)
+        };
+
+        let resolved = self.resolve_model_query(&model_query).await;
+        if let Err(err) = self.basalt.validate_model_route(&resolved) {
+            return format!("Cannot switch to `{resolved}`: {err}");
+        }
+
+        let mut cfg = ModestyConfig::load_or_default(Some(&self.config.config_file_path()));
+        self.set_model(&resolved).await;
+        cfg.model = resolved.clone();
+        if let Some(lvl) = requested_effort {
+            self.set_thinking_level(lvl).await;
+            cfg.thinking_level = lvl;
+        } else {
+            cfg.thinking_level = self.active_thinking_level().await;
+        }
+        let _ = cfg.save_to(&self.config.config_file_path());
+        let final_effort = self.active_thinking_level().await;
+        format!(
+            "✓ Switched model to **`{resolved}`** · Thinking effort: **`{}`**",
+            final_effort.as_str()
+        )
+    }
+
+    async fn effort_command(&self, rest: &str) -> String {
+        let trimmed = rest.trim();
+        if trimmed.is_empty() {
+            let cur = self.active_thinking_level().await;
+            return format!(
+                "**Thinking Effort:** `{}`
+*Usage:* `/effort off|low|medium|high|max`",
+                cur.as_str()
+            );
+        }
+        let Some(level) = ThinkingLevel::parse_str(trimmed) else {
+            return format!(
+                "Invalid effort `{trimmed}`. Choose one of: `off`, `low`, `medium`, `high`, `max`."
+            );
+        };
+        let mut cfg = ModestyConfig::load_or_default(Some(&self.config.config_file_path()));
+        self.set_thinking_level(level).await;
+        cfg.model = self.active_model().await;
+        cfg.thinking_level = level;
+        let _ = cfg.save_to(&self.config.config_file_path());
+        format!(
+            "✓ Thinking effort set to **`{}`** (Active model: `{}`)",
+            level.as_str(),
+            cfg.model
+        )
+    }
+
+    pub async fn slash_command_pre_async(&self, session_id: &str, text: &str) -> Option<String> {
+        if let Some(r) = self.slash_command_pre(session_id, text) {
+            return Some(r);
+        }
+        let trimmed = text.trim();
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
+        let rest = parts.next().unwrap_or("").trim();
+        match cmd.as_str() {
+            "/model" | "/models" | "/m" => Some(self.model_command(rest).await),
+            "/effort" | "/think" | "/thinking" => Some(self.effort_command(rest).await),
+            _ => None,
+        }
+    }
+
     pub async fn run_turn(
         &self,
         session_id: &str,
@@ -8795,7 +9234,7 @@ impl ModestyRuntime {
         images: Option<Vec<String>>,
         mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<TurnTrace> {
-        if let Some(reply) = self.slash_command_pre(session_id, prompt_label) {
+        if let Some(reply) = self.slash_command_pre_async(session_id, prompt_label).await {
             let assistant_msg = ChatMessage {
                 role: "assistant".to_string(),
                 content: reply.clone(),

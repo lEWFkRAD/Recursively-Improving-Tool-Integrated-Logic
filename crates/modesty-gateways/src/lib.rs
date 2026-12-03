@@ -3281,10 +3281,38 @@ struct ModelSelectReq {
     thinking_level: Option<String>,
 }
 
-async fn api_models(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+#[derive(Deserialize, Default)]
+struct ModelsQuery {
+    #[serde(default)]
+    all: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FavoriteModelReq {
+    model: String,
+    #[serde(default)]
+    favorite: Option<bool>,
+}
+
+async fn api_models(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Query(query): Query<ModelsQuery>,
+) -> Json<Value> {
     let active_model = rt.active_model().await;
     let thinking_level = rt.active_thinking_level().await;
-    let models = rt.list_models().await;
+    let search_q = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let want_all = matches!(
+        query.all.as_deref().map(|s| s.to_ascii_lowercase()).as_deref(),
+        Some("1" | "true" | "yes")
+    ) || search_q.is_some();
+    let models = if want_all {
+        rt.list_catalog_models(search_q).await
+    } else {
+        rt.list_models().await
+    };
+    let favorite_models = rt.favorite_models();
     let routers = rt.basalt.router_status();
     let thinking_levels: Vec<&'static str> = ThinkingLevel::ALL.iter().map(|l| l.as_str()).collect();
     Json(json!({
@@ -3292,8 +3320,28 @@ async fn api_models(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
         "thinking_level": thinking_level,
         "thinking_levels": thinking_levels,
         "routers": routers,
+        "favorite_models": favorite_models,
         "models": models,
     }))
+}
+
+async fn api_toggle_favorite_model(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(req): Json<FavoriteModelReq>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let m = req.model.trim();
+    if m.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "model id required".to_string()));
+    }
+    match rt.toggle_favorite_model(m, req.favorite) {
+        Ok((is_fav, favorite_models)) => Ok(Json(json!({
+            "ok": true,
+            "model": m,
+            "favorite": is_fav,
+            "favorite_models": favorite_models,
+        }))),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+    }
 }
 
 async fn api_set_model(
@@ -7363,6 +7411,8 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/voice/tts", post(api_voice_tts))
         .route("/api/personas", get(api_personas))
         .route("/api/models", get(api_models))
+        .route("/api/models/favorite", post(api_toggle_favorite_model))
+        .route("/api/model/favorite", post(api_toggle_favorite_model))
         .route("/api/model", post(api_set_model))
         .route("/api/status", get(api_status))
         .route("/api/scopes", get(api_scopes))
