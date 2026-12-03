@@ -6887,6 +6887,8 @@ mod tests {
                 owned_by: "basalt".into(),
                 max_model_len: Some(131072),
                 loaded: true,
+                provider: Some("local".into()),
+                note: None,
             }],
             selected: 0,
         });

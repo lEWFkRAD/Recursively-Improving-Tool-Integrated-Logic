@@ -1,0 +1,715 @@
+/* Modesty Nocturne Upgrades:
+ * - 30+ / Slash Commands live autocomplete + Custom Command modal
+ * - Artifact Library (HTML/SVG live runner, Code, Saved Replies, file export)
+ * - 42-prompt diverse empty-state starter cards with Shuffle
+ * - 1-click Inference Router key setup (Nous API, OpenRouter, Google Gemini)
+ */
+(function () {
+  'use strict';
+
+  const CUSTOM_CMD_KEY = 'modesty_custom_slash_commands_v1';
+  const SAVED_ART_KEY = 'modesty_saved_artifacts_v1';
+
+  const BUILTIN_COMMANDS = [
+    // Create & Visuals
+    { trigger: 'html', title: 'Interactive HTML App', cat: 'Create', summary: 'Self-contained HTML/CSS/JS app rendered inline', template: 'Build a clean, self-contained interactive HTML/CSS/JS mini-app in a single ```html code block (dark theme, zero external CDN dependencies) for: ' },
+    { trigger: 'svg', title: 'SVG Diagram / Visual', cat: 'Create', summary: 'Crisp inline SVG diagram, architecture chart, or graphic', template: 'Create a crisp, clean vector graphic in a single ```svg code block with clear labels and generous padding for: ' },
+    { trigger: 'dashboard', title: 'Interactive Dashboard', cat: 'Create', summary: 'Live interactive tracker, calculator, or visualizer', template: 'Build a sleek, interactive HTML dashboard with live controls and calculations inside a single ```html code block for: ' },
+    { trigger: 'mockup', title: 'UI Prototype Mockup', cat: 'Create', summary: 'Clickable mobile or web UI prototype inline', template: 'Design a clickable, high-craft UI prototype rendered in a single ```html code block with realistic sample data for: ' },
+    { trigger: 'chart', title: 'Visual Chart', cat: 'Create', summary: 'Turn data or ideas into an interactive chart', template: 'Visualize this data as a clean, interactive chart in a single ```html or ```svg code block: ' },
+    { trigger: 'flashcards', title: 'Interactive Study Deck', cat: 'Create', summary: 'Flippable flashcards to master any topic', template: 'Build an interactive flippable flashcard study deck in a single ```html code block covering: ' },
+    // Plan & Goals
+    { trigger: 'plan', title: 'Bullet-Point Action Plan', cat: 'Plan', summary: 'Break a goal into concrete sequential steps', template: 'Turn this into a crisp, realistic step-by-step bullet plan with concrete milestones and immediate first action: ' },
+    { trigger: 'today', title: "Today's Focus & Schedule", cat: 'Plan', summary: 'Prioritize top 3 outcomes and time-block today', template: "Help me organize today into a Top 3 priority list and a realistic time-blocked plan. Here's what's on my plate: " },
+    { trigger: 'brief', title: 'Executive Briefing', cat: 'Plan', summary: 'What matters, what is blocked, and recommended next moves', template: 'Give me a crisp executive briefing covering what matters most right now, anything stuck or risky, and recommended next moves regarding: ' },
+    { trigger: 'checklist', title: 'Pre-Flight Checklist', cat: 'Plan', summary: 'Thorough markdown checkbox list', template: 'Create a thorough markdown `- [ ]` pre-flight checklist with nothing important missed for: ' },
+    { trigger: 'decide', title: 'Decision Matrix', cat: 'Plan', summary: 'Compare options in a table with trade-offs and clear call', template: 'Help me make a clean decision. Compare the options in a concise markdown table with trade-offs, hidden risks, and your clear recommendation for: ' },
+    // Analyze & Research
+    { trigger: 'tldr', title: '3-Bullet TL;DR', cat: 'Analyze', summary: '3 sharp bullets + 1 bottom-line takeaway', template: 'Give me a razor-sharp TL;DR in 3 bullets plus 1 bottom-line takeaway for: ' },
+    { trigger: 'eli5', title: 'Explain Simply', cat: 'Analyze', summary: 'Plain-English explanation with a real-world analogy', template: 'Explain this simply from first principles using a concrete real-world analogy (no jargon): ' },
+    { trigger: 'deepdive', title: 'Technical Deep Dive', cat: 'Analyze', summary: 'Mechanics, trade-offs, failure modes, and best practices', template: 'Give me an authoritative technical deep dive covering how it works under the hood, trade-offs, failure modes, and best practices for: ' },
+    { trigger: 'compare', title: 'Side-by-Side Table', cat: 'Analyze', summary: 'Structured comparison table + winner by use case', template: 'Compare these side-by-side in a clean markdown table (cost, performance, trade-offs, best fit): ' },
+    { trigger: 'critique', title: 'Adversarial Critique', cat: 'Analyze', summary: 'Find blind spots, weak assumptions, and edge cases', template: 'Give me a brutally honest, constructive adversarial review. Find weak assumptions, edge cases, and blind spots in: ' },
+    { trigger: 'brainstorm', title: '10 Angles Brainstorm', cat: 'Analyze', summary: '10 creative angles from practical to wild', template: 'Brainstorm 10 distinct, non-obvious ideas (grouped from immediately practical to ambitious wildcards) for: ' },
+    // Write
+    { trigger: 'rewrite', title: 'Tighten & Polish', cat: 'Write', summary: 'Clearer, punchier, zero corporate fluff', template: "Rewrite this so it's tighter, clearer, and punchier while keeping my natural voice (zero corporate fluff): " },
+    { trigger: 'email', title: 'Draft Crisp Email', cat: 'Write', summary: 'Short, direct human email with subject line', template: 'Draft a short, direct, natural-sounding email (with a crisp subject line) to: ' },
+    { trigger: 'reply', title: '3 Reply Options', cat: 'Write', summary: 'Direct, warm, and diplomatic reply drafts', template: 'Draft 3 reply options (1: concise & direct, 2: warm & collaborative, 3: firm & diplomatic) to this message: ' },
+    { trigger: 'outline', title: 'Structured Outline', cat: 'Write', summary: 'Logical skeleton before you start writing', template: 'Build a crisp, logical outline with section goals and key talking points for: ' },
+    // Code & Ops
+    { trigger: 'debug', title: 'Root-Cause Debug', cat: 'Code', summary: 'Top hypotheses, diagnostic commands, and clean fix', template: 'Help me diagnose the root cause systematically — list top hypotheses, exact checks to confirm, and the cleanest fix for: ' },
+    { trigger: 'refactor', title: 'Clean Refactor', cat: 'Code', summary: 'Simplify code while preserving exact behavior', template: 'Refactor this code to be cleaner, simpler, and safer while preserving exact behavior — explain only the key improvements: ' },
+    { trigger: 'arch', title: 'System Architecture', cat: 'Code', summary: 'Components, data flow, failure modes, and scaling', template: 'Design a clean system architecture covering components, data flow, storage, failure modes, and trade-offs for: ' },
+    { trigger: 'sql', title: 'Write / Optimize SQL', cat: 'Code', summary: 'Clean indexed SQL query with edge cases', template: 'Write a clean, well-indexed SQL query (and briefly explain any edge cases) for: ' },
+    { trigger: 'regex', title: 'Regex Builder & Tests', cat: 'Code', summary: 'Pattern with breakdown + passing/failing tests', template: 'Build a clean regular expression, break down each token, and give passing + failing edge-case test strings for: ' },
+    { trigger: 'fleet', title: 'Fleet & System Check', cat: 'Code', summary: 'Check services, GPU, disk, and flag anything off', template: 'Check my system / fleet status, recent errors, disk/memory/GPU health, and flag anything that needs attention.' },
+    { trigger: 'library', title: 'Open Artifact Library', cat: 'System', summary: 'Browse HTML apps, SVGs, code blocks & saved replies', special: 'artifacts' },
+  ];
+
+  const STARTER_POOL = [
+    { cat: 'Visual', icon: '◈', text: 'Build an interactive HTML Pomodoro & focus timer' },
+    { cat: 'Visual', icon: '◈', text: 'Create a sleek interactive HTML habit tracker for this week' },
+    { cat: 'Visual', icon: '◈', text: 'Draw a clean SVG architecture diagram for my next project' },
+    { cat: 'Visual', icon: '◈', text: 'Build an interactive HTML ROI / budget calculator' },
+    { cat: 'Visual', icon: '◈', text: 'Make flippable HTML flashcards to quiz me on a topic' },
+    { cat: 'Visual', icon: '◈', text: 'Mock up a sleek mobile UI concept in interactive HTML' },
+    { cat: 'Plan', icon: '◎', text: 'Draft a focused Top-3 plan for today' },
+    { cat: 'Plan', icon: '◎', text: 'Help me break a big hairy goal into 5 concrete steps' },
+    { cat: 'Plan', icon: '◎', text: 'Give me a realistic timeline and milestones for a project' },
+    { cat: 'Plan', icon: '◎', text: 'Brief me on what needs my attention right now' },
+    { cat: 'Plan', icon: '◎', text: 'Build a pre-launch checklist so nothing slips through' },
+    { cat: 'Plan', icon: '◎', text: 'Find anything stuck or waiting on me' },
+    { cat: 'Tech', icon: '⌘', text: 'Check the fleet and flag anything off' },
+    { cat: 'Tech', icon: '⌘', text: 'Walk me through debugging a stubborn bug step-by-step' },
+    { cat: 'Tech', icon: '⌘', text: 'Pressure-test a system design before I write code' },
+    { cat: 'Tech', icon: '⌘', text: 'Audit an idea for security and edge-case blind spots' },
+    { cat: 'Tech', icon: '⌘', text: 'Write a clean shell one-liner or automation script' },
+    { cat: 'Tech', icon: '⌘', text: 'Refactor a messy function into something clean' },
+    { cat: 'Research', icon: '✦', text: 'Pull together a sharp 1-page research brief' },
+    { cat: 'Research', icon: '✦', text: 'Explain a tricky concept from first principles with an analogy' },
+    { cat: 'Research', icon: '✦', text: 'Compare two tools side-by-side with clear pros and cons' },
+    { cat: 'Research', icon: '✦', text: 'Summarize my latest notes or files into 3 key takeaways' },
+    { cat: 'Research', icon: '✦', text: 'Steelman the opposing view on a decision I am making' },
+    { cat: 'Write', icon: '✎', text: 'Draft a short, human email without corporate fluff' },
+    { cat: 'Write', icon: '✎', text: 'Brainstorm 10 unconventional angles on a problem' },
+    { cat: 'Write', icon: '✎', text: 'Tighten and punch up a rough draft I am about to paste' },
+    { cat: 'Write', icon: '✎', text: 'Prep me with sharp questions for an upcoming meeting' },
+    { cat: 'Write', icon: '✎', text: 'Give me 3 reply options: direct, warm, and diplomatic' },
+    { cat: 'Everyday', icon: '◇', text: 'Let us talk through an idea — ask me one question at a time' },
+    { cat: 'Everyday', icon: '◇', text: 'Prep a crisp wrap-up and plan for tomorrow morning' },
+  ];
+
+  function loadCustomCommands() {
+    try { return JSON.parse(localStorage.getItem(CUSTOM_CMD_KEY) || '[]'); } catch { return []; }
+  }
+  function saveCustomCommands(arr) {
+    try { localStorage.setItem(CUSTOM_CMD_KEY, JSON.stringify(arr)); } catch {}
+  }
+  function allCommands() {
+    return [...loadCustomCommands(), ...BUILTIN_COMMANDS];
+  }
+
+  function loadSavedArtifacts() {
+    try { return JSON.parse(localStorage.getItem(SAVED_ART_KEY) || '[]'); } catch { return []; }
+  }
+  function saveSavedArtifacts(arr) {
+    try { localStorage.setItem(SAVED_ART_KEY, JSON.stringify(arr)); } catch {}
+  }
+  function hashId(kind, content) {
+    let h = 2166136261;
+    const s = kind + '|' + content;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return kind + '-' + (h >>> 0).toString(16);
+  }
+
+  // ── 1. Diverse Empty-State Starter Prompts + Shuffle ──────────────────────
+  function pickDiverseStarters() {
+    const byCat = {};
+    for (const item of STARTER_POOL) {
+      (byCat[item.cat] = byCat[item.cat] || []).push(item);
+    }
+    const cats = Object.keys(byCat).sort(() => Math.random() - 0.5).slice(0, 4);
+    return cats.map((c) => {
+      const list = byCat[c];
+      return list[Math.floor(Math.random() * list.length)];
+    });
+  }
+
+  function mountStarterCards() {
+    const empty = document.getElementById('empty-state');
+    if (!empty || document.getElementById('nocturne-starters')) return;
+
+    const wrap = document.createElement('div');
+    wrap.id = 'nocturne-starters';
+    wrap.className = 'nocturne-starters';
+
+    function render() {
+      const picks = pickDiverseStarters();
+      wrap.innerHTML = `
+        <div class="nocturne-starters-head">
+          <span>IDEAS TO START</span>
+          <div class="nocturne-starters-actions">
+            <button type="button" class="nocturne-mini-btn" id="nocturne-shuffle-btn">↻ Shuffle</button>
+            <button type="button" class="nocturne-mini-btn" id="nocturne-open-cmds-btn">/ Commands</button>
+          </div>
+        </div>
+        <div class="nocturne-starters-grid">
+          ${picks.map((p) => `
+            <button type="button" class="nocturne-starter-card" data-prompt="${p.text.replace(/"/g, '&quot;')}">
+              <span class="nocturne-starter-ico">${p.icon}</span>
+              <span class="nocturne-starter-copy">
+                <span class="nocturne-starter-cat">${p.cat}</span>
+                <span class="nocturne-starter-txt">${p.text}</span>
+              </span>
+            </button>
+          `).join('')}
+        </div>
+      `;
+      wrap.querySelector('#nocturne-shuffle-btn')?.addEventListener('click', render);
+      wrap.querySelector('#nocturne-open-cmds-btn')?.addEventListener('click', () => openSlashModal());
+      wrap.querySelectorAll('.nocturne-starter-card').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const msg = document.getElementById('msg');
+          if (!msg) return;
+          msg.value = btn.dataset.prompt || '';
+          msg.dispatchEvent(new Event('input', { bubbles: true }));
+          document.getElementById('send')?.click();
+        });
+      });
+    }
+
+    empty.appendChild(wrap);
+    render();
+  }
+
+  // ── 2. Slash Commands Autocomplete + Modal ────────────────────────────────
+  let activeSlashIndex = 0;
+
+  function applyCommand(cmd) {
+    const msg = document.getElementById('msg');
+    const tray = document.getElementById('slash-autocomplete-tray');
+    if (tray) tray.classList.add('hidden');
+    if (cmd.special === 'artifacts') {
+      if (msg) msg.value = '';
+      openArtifactModal();
+      return;
+    }
+    if (msg) {
+      msg.value = cmd.template;
+      msg.dispatchEvent(new Event('input', { bubbles: true }));
+      msg.focus();
+      msg.setSelectionRange(msg.value.length, msg.value.length);
+    }
+  }
+
+  function mountSlashCommands() {
+    const dock = document.querySelector('.composer-dock');
+    const msg = document.getElementById('msg');
+    if (!dock || !msg || document.getElementById('slash-autocomplete-tray')) return;
+
+    const tray = document.createElement('div');
+    tray.id = 'slash-autocomplete-tray';
+    tray.className = 'slash-tray hidden';
+    dock.insertBefore(tray, document.getElementById('composer-card'));
+
+    // Add compact "/" button in composer-left
+    const left = document.querySelector('.composer-left');
+    const attachBtn = document.getElementById('attach-btn');
+    if (left && attachBtn && !document.getElementById('slash-btn')) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'slash-btn';
+      btn.className = 'slash-trigger-btn';
+      btn.title = 'Slash Commands (type / or click)';
+      btn.textContent = '/';
+      btn.addEventListener('click', () => openSlashModal());
+      attachBtn.insertAdjacentElement('afterend', btn);
+    }
+
+    function currentMatches() {
+      const raw = msg.value.trimStart();
+      if (!raw.startsWith('/') || raw.includes('\n') || raw.includes(' ')) return [];
+      const q = raw.slice(1).toLowerCase();
+      return allCommands().filter((c) =>
+        !q || c.trigger.toLowerCase().includes(q) || c.title.toLowerCase().includes(q) || c.summary.toLowerCase().includes(q)
+      );
+    }
+
+    function renderTray() {
+      const matches = currentMatches();
+      if (!matches.length) {
+        tray.classList.add('hidden');
+        return;
+      }
+      if (activeSlashIndex >= matches.length) activeSlashIndex = 0;
+      const shown = matches.slice(0, 8);
+      tray.innerHTML = `
+        <div class="slash-tray-head">
+          <span>SLASH COMMANDS (${matches.length})</span>
+          <button type="button" class="nocturne-mini-btn" id="slash-browse-all">Browse all + Custom ›</button>
+        </div>
+        <div class="slash-tray-list">
+          ${shown.map((c, i) => `
+            <button type="button" class="slash-tray-row ${i === activeSlashIndex ? 'active' : ''}" data-idx="${i}">
+              <span class="slash-cmd-code">/${c.trigger}</span>
+              <span class="slash-cmd-title">${c.title}</span>
+              <span class="slash-cmd-sum">${c.summary}</span>
+            </button>
+          `).join('')}
+        </div>
+      `;
+      tray.classList.remove('hidden');
+      tray.querySelector('#slash-browse-all')?.addEventListener('click', () => {
+        tray.classList.add('hidden');
+        openSlashModal();
+      });
+      tray.querySelectorAll('.slash-tray-row').forEach((row) => {
+        row.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          const idx = Number(row.dataset.idx);
+          if (shown[idx]) applyCommand(shown[idx]);
+        });
+      });
+    }
+
+    msg.addEventListener('input', () => {
+      activeSlashIndex = 0;
+      renderTray();
+    });
+
+    msg.addEventListener('keydown', (e) => {
+      if (tray.classList.contains('hidden')) return;
+      const matches = currentMatches().slice(0, 8);
+      if (!matches.length) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        activeSlashIndex = (activeSlashIndex + 1) % matches.length;
+        renderTray();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        activeSlashIndex = (activeSlashIndex - 1 + matches.length) % matches.length;
+        renderTray();
+      } else if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        applyCommand(matches[activeSlashIndex] || matches[0]);
+      } else if (e.key === 'Escape') {
+        tray.classList.add('hidden');
+      }
+    }, true);
+  }
+
+  function openSlashModal() {
+    let modal = document.getElementById('nocturne-slash-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'nocturne-slash-modal';
+      modal.className = 'nocturne-modal-backdrop';
+      document.body.appendChild(modal);
+    }
+
+    let filterQ = '';
+    let filterCat = 'All';
+
+    function renderModal() {
+      const cmds = allCommands();
+      const cats = ['All', 'Create', 'Plan', 'Analyze', 'Write', 'Code', 'Custom'];
+      const filtered = cmds.filter((c) => {
+        if (filterCat !== 'All' && c.cat !== filterCat) return false;
+        if (!filterQ) return true;
+        const q = filterQ.toLowerCase();
+        return c.trigger.toLowerCase().includes(q) || c.title.toLowerCase().includes(q) || c.summary.toLowerCase().includes(q);
+      });
+
+      modal.innerHTML = `
+        <div class="nocturne-modal">
+          <div class="nocturne-modal-head">
+            <div>
+              <h3>Slash Commands</h3>
+              <div class="nocturne-modal-sub">${cmds.length} built-in &amp; custom prompts — type <code>/</code> in chat anytime.</div>
+            </div>
+            <button type="button" class="icon-btn" id="slash-modal-close">✕</button>
+          </div>
+          <div class="nocturne-modal-toolbar">
+            <input type="text" id="slash-modal-search" class="nocturne-search" placeholder="Search commands (html, debug, brief…)" value="${filterQ.replace(/"/g, '&quot;')}" />
+            <div class="nocturne-chip-row">
+              ${cats.map((c) => `<button type="button" class="nocturne-chip ${c === filterCat ? 'active' : ''}" data-cat="${c}">${c}</button>`).join('')}
+            </div>
+          </div>
+          <div class="nocturne-modal-body">
+            <div class="nocturne-cmd-grid">
+              ${filtered.map((c) => `
+                <div class="nocturne-cmd-card" data-trig="${c.trigger}">
+                  <div class="nocturne-cmd-top">
+                    <span class="slash-cmd-code">/${c.trigger}</span>
+                    <span class="nocturne-cmd-cat">${c.cat}</span>
+                    ${c.isCustom ? `<button type="button" class="nocturne-del-btn" data-del="${c.trigger}" title="Delete custom command">✕</button>` : ''}
+                  </div>
+                  <div class="nocturne-cmd-name">${c.title}</div>
+                  <div class="nocturne-cmd-desc">${c.summary}</div>
+                </div>
+              `).join('')}
+            </div>
+            <div class="nocturne-custom-box">
+              <div class="nocturne-custom-title">Create Custom /Command</div>
+              <div class="nocturne-custom-row">
+                <input type="text" id="custom-cmd-trig" placeholder="trigger (e.g. standup)" />
+                <input type="text" id="custom-cmd-title" placeholder="Title" />
+              </div>
+              <textarea id="custom-cmd-tpl" rows="2" placeholder="Prompt template to insert…"></textarea>
+              <button type="button" class="btn-primary" id="custom-cmd-save">Save /Command</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      modal.querySelector('#slash-modal-close')?.addEventListener('click', () => modal.classList.add('hidden'));
+      modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.add('hidden'); });
+      const searchEl = modal.querySelector('#slash-modal-search');
+      searchEl?.addEventListener('input', (e) => { filterQ = e.target.value; renderModal(); });
+      modal.querySelectorAll('.nocturne-chip').forEach((b) => {
+        b.addEventListener('click', () => { filterCat = b.dataset.cat; renderModal(); });
+      });
+      modal.querySelectorAll('.nocturne-cmd-card').forEach((card) => {
+        card.addEventListener('click', (e) => {
+          if (e.target.closest('.nocturne-del-btn')) return;
+          const found = allCommands().find((x) => x.trigger === card.dataset.trig);
+          if (found) {
+            modal.classList.add('hidden');
+            applyCommand(found);
+          }
+        });
+      });
+      modal.querySelectorAll('.nocturne-del-btn').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const next = loadCustomCommands().filter((x) => x.trigger !== btn.dataset.del);
+          saveCustomCommands(next);
+          renderModal();
+        });
+      });
+      modal.querySelector('#custom-cmd-save')?.addEventListener('click', () => {
+        const trig = (modal.querySelector('#custom-cmd-trig')?.value || '').trim().toLowerCase().replace(/^\/+/, '').replace(/\s+/g, '-');
+        const title = (modal.querySelector('#custom-cmd-title')?.value || '').trim() || ('/' + trig);
+        const tpl = (modal.querySelector('#custom-cmd-tpl')?.value || '').trim();
+        if (!trig || !tpl) return;
+        const next = [{ trigger: trig, title, cat: 'Custom', summary: 'Custom saved prompt', template: tpl, isCustom: true }, ...loadCustomCommands().filter((x) => x.trigger !== trig)];
+        saveCustomCommands(next);
+        renderModal();
+      });
+    }
+
+    modal.classList.remove('hidden');
+    renderModal();
+  }
+
+  // ── 3. Artifact Library Modal (HTML/SVG live runner + Code + Saved Replies) ─
+  function extractArtifactsFromChatDOM() {
+    const items = [];
+    const seen = new Set();
+    const chat = document.getElementById('chat');
+    if (!chat) return items;
+
+    chat.querySelectorAll('pre code').forEach((codeEl) => {
+      const raw = codeEl.textContent || '';
+      if (raw.trim().length < 20) return;
+      const cls = codeEl.className || '';
+      const langMatch = cls.match(/language-([a-zA-Z0-9_+-]+)/);
+      const lang = (langMatch ? langMatch[1] : '').toLowerCase();
+      const lower = raw.trim().toLowerCase();
+      let kind = 'code';
+      if (lang === 'html' || lang === 'htm' || lower.startsWith('<!doctype html') || lower.includes('<html')) {
+        kind = 'html';
+      } else if (lang === 'svg' || (lower.startsWith('<svg') && lower.includes('</svg>'))) {
+        kind = 'svg';
+      }
+      const id = hashId(kind, raw);
+      if (seen.has(id)) return;
+      seen.add(id);
+      const titleMatch = raw.match(/<title[^>]*>([^<]+)<\/title>/i);
+      const firstLine = raw.split('\n').find((l) => l.trim()) || 'Artifact';
+      const title = titleMatch ? titleMatch[1].trim() : (kind === 'html' ? 'Interactive HTML' : kind === 'svg' ? 'SVG Graphic' : firstLine.trim().slice(0, 48));
+      items.push({
+        id,
+        kind,
+        title,
+        subtitle: `${lang || kind} · ${raw.split('\n').length} lines`,
+        content: raw,
+        lang: lang || kind,
+      });
+    });
+
+    return items.reverse();
+  }
+
+  function downloadArtifact(item) {
+    const ext = item.kind === 'html' ? 'html' : item.kind === 'svg' ? 'svg' : item.kind === 'reply' ? 'md' : (item.lang || 'txt');
+    const blob = new Blob([item.content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(item.title || 'artifact').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 36)}.${ext}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function openArtifactModal() {
+    let modal = document.getElementById('nocturne-artifact-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'nocturne-artifact-modal';
+      modal.className = 'nocturne-modal-backdrop';
+      document.body.appendChild(modal);
+    }
+
+    let filter = 'all';
+    let q = '';
+    let previewItem = null;
+
+    function render() {
+      const saved = loadSavedArtifacts();
+      const savedIds = new Set(saved.map((s) => s.id));
+      const discovered = extractArtifactsFromChatDOM();
+      const merged = [...saved];
+      for (const d of discovered) {
+        if (!savedIds.has(d.id)) merged.push(d);
+      }
+
+      const list = merged.filter((item) => {
+        if (filter === 'saved' && !savedIds.has(item.id)) return false;
+        if (filter !== 'all' && filter !== 'saved' && item.kind !== filter) return false;
+        if (!q) return true;
+        const lq = q.toLowerCase();
+        return (item.title || '').toLowerCase().includes(lq) || (item.content || '').toLowerCase().includes(lq);
+      });
+
+      if (previewItem) {
+        const isHtml = previewItem.kind === 'html' || previewItem.kind === 'svg';
+        modal.innerHTML = `
+          <div class="nocturne-modal wide">
+            <div class="nocturne-modal-head">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <button type="button" class="nocturne-mini-btn" id="art-back">← Back</button>
+                <h3>${previewItem.title}</h3>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <button type="button" class="nocturne-mini-btn" id="art-copy">Copy</button>
+                <button type="button" class="nocturne-mini-btn" id="art-dl">Download</button>
+                <button type="button" class="icon-btn" id="art-close">✕</button>
+              </div>
+            </div>
+            <div class="nocturne-modal-body" style="padding:0;height:72vh;">
+              ${isHtml
+                ? `<iframe id="art-iframe" sandbox="allow-scripts" style="width:100%;height:100%;border:none;background:#0d0d11;"></iframe>`
+                : `<pre style="margin:0;padding:18px;overflow:auto;height:100%;font-size:12.5px;white-space:pre-wrap;"><code></code></pre>`}
+            </div>
+          </div>
+        `;
+        if (isHtml) {
+          const iframe = modal.querySelector('#art-iframe');
+          if (iframe) iframe.srcdoc = previewItem.content;
+        } else {
+          const code = modal.querySelector('pre code');
+          if (code) code.textContent = previewItem.content;
+        }
+        modal.querySelector('#art-back')?.addEventListener('click', () => { previewItem = null; render(); });
+        modal.querySelector('#art-copy')?.addEventListener('click', () => navigator.clipboard?.writeText(previewItem.content));
+        modal.querySelector('#art-dl')?.addEventListener('click', () => downloadArtifact(previewItem));
+        modal.querySelector('#art-close')?.addEventListener('click', () => modal.classList.add('hidden'));
+        return;
+      }
+
+      modal.innerHTML = `
+        <div class="nocturne-modal wide">
+          <div class="nocturne-modal-head">
+            <div>
+              <h3>Artifact Library</h3>
+              <div class="nocturne-modal-sub">Interactive HTML apps, SVGs, code blocks, and saved highlights across your workspace.</div>
+            </div>
+            <button type="button" class="icon-btn" id="art-close">✕</button>
+          </div>
+          <div class="nocturne-modal-toolbar">
+            <input type="text" id="art-search" class="nocturne-search" placeholder="Search artifacts…" value="${q.replace(/"/g, '&quot;')}" />
+            <div class="nocturne-chip-row">
+              ${[['all','All'],['saved','Saved'],['html','HTML'],['svg','SVG'],['code','Code'],['reply','Replies']].map(([k,lbl]) =>
+                `<button type="button" class="nocturne-chip ${filter === k ? 'active' : ''}" data-f="${k}">${lbl}</button>`
+              ).join('')}
+            </div>
+          </div>
+          <div class="nocturne-modal-body">
+            ${list.length ? `
+              <div class="nocturne-art-grid">
+                ${list.map((it) => {
+                  const isSaved = savedIds.has(it.id);
+                  return `
+                    <div class="nocturne-art-card">
+                      <div class="nocturne-art-top">
+                        <span class="nocturne-art-badge">${it.kind.toUpperCase()}</span>
+                        <span class="nocturne-art-sub">${it.subtitle || ''}</span>
+                        <button type="button" class="nocturne-save-btn ${isSaved ? 'saved' : ''}" data-save="${it.id}" title="${isSaved ? 'Remove bookmark' : 'Save permanently'}">${isSaved ? '★' : '☆'}</button>
+                      </div>
+                      <div class="nocturne-art-title">${it.title}</div>
+                      <pre class="nocturne-art-snippet"></pre>
+                      <div class="nocturne-art-actions">
+                        <button type="button" class="btn-primary nocturne-sm" data-open="${it.id}">${(it.kind === 'html' || it.kind === 'svg') ? '▶ Run Preview' : 'Open'}</button>
+                        <button type="button" class="nocturne-mini-btn" data-dl="${it.id}">Export</button>
+                        <button type="button" class="nocturne-mini-btn" data-copy="${it.id}">Copy</button>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            ` : `<div class="nocturne-empty">No artifacts in this view yet. Try <code>/html</code> or <code>/svg</code> in chat to generate an interactive artifact.</div>`}
+          </div>
+        </div>
+      `;
+
+      // Populate code snippets safely via textContent
+      const snippets = modal.querySelectorAll('.nocturne-art-snippet');
+      list.forEach((it, idx) => {
+        if (snippets[idx]) snippets[idx].textContent = (it.content || '').trim().slice(0, 220);
+      });
+
+      modal.querySelector('#art-close')?.addEventListener('click', () => modal.classList.add('hidden'));
+      modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.add('hidden'); });
+      modal.querySelector('#art-search')?.addEventListener('input', (e) => { q = e.target.value; render(); });
+      modal.querySelectorAll('.nocturne-chip').forEach((b) => b.addEventListener('click', () => { filter = b.dataset.f; render(); }));
+      modal.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => {
+        previewItem = list.find((x) => x.id === b.dataset.open) || null;
+        render();
+      }));
+      modal.querySelectorAll('[data-dl]').forEach((b) => b.addEventListener('click', () => {
+        const it = list.find((x) => x.id === b.dataset.dl);
+        if (it) downloadArtifact(it);
+      }));
+      modal.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', () => {
+        const it = list.find((x) => x.id === b.dataset.copy);
+        if (it) navigator.clipboard?.writeText(it.content);
+      }));
+      modal.querySelectorAll('[data-save]').forEach((b) => b.addEventListener('click', () => {
+        const it = list.find((x) => x.id === b.dataset.save);
+        if (!it) return;
+        const cur = loadSavedArtifacts();
+        if (cur.some((x) => x.id === it.id)) {
+          saveSavedArtifacts(cur.filter((x) => x.id !== it.id));
+        } else {
+          saveSavedArtifacts([it, ...cur]);
+        }
+        render();
+      }));
+    }
+
+    modal.classList.remove('hidden');
+    render();
+  }
+
+  // ── 4. Topbar Artifacts Button + Inference Routers Quick-Setup Card ───────
+  function mountTopbarArtifactsButton() {
+    const right = document.querySelector('.topbar-right');
+    const splitBtn = document.getElementById('split-toggle-btn');
+    if (!right || document.getElementById('artifacts-toggle-btn')) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'artifacts-toggle-btn';
+    btn.className = 'icon-btn';
+    btn.title = 'Artifact Library (Ctrl+Shift+A)';
+    btn.setAttribute('aria-label', 'Artifact Library');
+    btn.innerHTML = `<svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M2 9.5h3.5l1 1.5h3l1-1.5H14" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>`;
+    btn.addEventListener('click', () => openArtifactModal());
+    if (splitBtn) splitBtn.insertAdjacentElement('beforebegin', btn);
+    else right.prepend(btn);
+
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        openArtifactModal();
+      }
+    });
+  }
+
+  function mountRouterSetupCard() {
+    const pluginsView = document.getElementById('view-plugins');
+    if (!pluginsView || document.getElementById('router-keys-card')) return;
+    const col = pluginsView.querySelector('.page-column');
+    const firstCard = col?.querySelector('.panel-card');
+    if (!col || !firstCard) return;
+
+    const card = document.createElement('div');
+    card.id = 'router-keys-card';
+    card.className = 'panel-card';
+    card.innerHTML = `
+      <div class="card-head">
+        <div>
+          <h3>Inference Routers (Nous · OpenRouter · Gemini)</h3>
+          <div class="card-sub">Route models behind your Modesty gateway while keeping tools, memory, Goals &amp; Plan, and Kokoro voice active. Keys seal into <code>~/.modesty/vault.enc</code> under scope <code>routers</code>.</div>
+        </div>
+      </div>
+      <div class="router-grid" id="router-grid">
+        ${[
+          ['nous', 'Nous Research API', 'Hermes 4 70B / 405B · inference-api.nousresearch.com'],
+          ['openrouter', 'OpenRouter', 'Claude, GPT-4.1, DeepSeek, Llama · openrouter.ai'],
+          ['gemini', 'Google Gemini', 'Gemini 2.5 Pro & Flash · generativelanguage.googleapis.com'],
+        ].map(([key, name, desc]) => `
+          <div class="router-row" data-router="${key}">
+            <div class="router-meta">
+              <div class="router-name">${name} <span class="router-pill" id="router-pill-${key}">Not set</span></div>
+              <div class="router-desc">${desc}</div>
+            </div>
+            <div class="router-input-row">
+              <input type="password" id="router-key-${key}" placeholder="Paste ${name} API key…" />
+              <button type="button" class="btn-primary nocturne-sm" data-save-router="${key}">Save</button>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+      <div class="inline-msg" id="router-save-msg" style="margin-top:8px;"></div>
+    `;
+    firstCard.insertAdjacentElement('beforebegin', card);
+
+    async function refreshRouterBadges() {
+      try {
+        const apiFn = window.apiFetch || fetch;
+        const r = await apiFn('/api/models');
+        if (!r.ok) return;
+        const d = await r.json();
+        const routers = d.routers || {};
+        for (const k of ['nous', 'openrouter', 'gemini']) {
+          const pill = document.getElementById(`router-pill-${k}`);
+          if (!pill) continue;
+          const on = Boolean(routers[k]);
+          pill.textContent = on ? 'Active' : 'Not set';
+          pill.classList.toggle('active', on);
+        }
+      } catch {}
+    }
+
+    card.querySelectorAll('[data-save-router]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.dataset.saveRouter;
+        const inp = document.getElementById(`router-key-${key}`);
+        const val = (inp?.value || '').trim();
+        const msg = document.getElementById('router-save-msg');
+        if (!val) return;
+        try {
+          const apiFn = window.apiFetch || fetch;
+          const r = await apiFn('/api/secrets', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ scope: 'routers', name: key, value: val }),
+          });
+          if (r.ok) {
+            if (inp) inp.value = '';
+            if (msg) msg.textContent = `Sealed routers/${key} in encrypted vault — models unlocked live!`;
+            await refreshRouterBadges();
+            if (typeof window.loadModels === 'function') await window.loadModels(true);
+          } else if (msg) {
+            msg.textContent = 'Failed to seal key in vault.';
+          }
+        } catch {
+          if (msg) msg.textContent = 'Error contacting gateway.';
+        }
+      });
+    });
+
+    refreshRouterBadges();
+    setInterval(refreshRouterBadges, 15000);
+  }
+
+  function init() {
+    mountStarterCards();
+    mountSlashCommands();
+    mountTopbarArtifactsButton();
+    mountRouterSetupCard();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+
+  window.ModestyNocturne = { openArtifactModal, openSlashModal };
+})();

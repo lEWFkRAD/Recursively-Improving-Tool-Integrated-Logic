@@ -184,6 +184,19 @@ pub struct ModelInfo {
     pub owned_by: String,
     pub max_model_len: Option<u64>,
     pub loaded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// API keys for external OpenAI-compatible inference routers behind the Modesty
+/// gateway (loaded from encrypted `vault.enc` under scope `"routers"` or env).
+#[derive(Debug, Clone, Default)]
+pub struct RouterApiKeys {
+    pub openrouter: Option<String>,
+    pub nous: Option<String>,
+    pub gemini: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2723,6 +2736,8 @@ struct SseChunk<'a> {
 pub struct BasaltClient {
     config: ModestyConfig,
     http: reqwest::Client,
+    external_http: reqwest::Client,
+    router_keys: Arc<std::sync::RwLock<RouterApiKeys>>,
     status_url: String,
     models_url: String,
     chat_url: String,
@@ -2755,6 +2770,12 @@ impl BasaltClient {
             .default_headers(headers)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let external_http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(4)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         let base = config.base_url.trim_end_matches('/');
         Self {
             status_url: format!("{base}/status"),
@@ -2762,8 +2783,50 @@ impl BasaltClient {
             chat_url: format!("{base}/chat/completions"),
             config: config.clone(),
             http,
+            external_http,
+            router_keys: Arc::new(std::sync::RwLock::new(RouterApiKeys::default())),
             status_cache: std::sync::Mutex::new(None),
         }
+    }
+
+    pub fn set_router_keys(&self, keys: RouterApiKeys) {
+        if let Ok(mut guard) = self.router_keys.write() {
+            *guard = keys;
+        }
+    }
+
+    pub fn router_status(&self) -> Value {
+        let keys = self
+            .router_keys
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        json!({
+            "local": true,
+            "nous": keys.nous.is_some(),
+            "openrouter": keys.openrouter.is_some(),
+            "gemini": keys.gemini.is_some(),
+        })
+    }
+
+    /// Validates whether a requested model route has credentials configured.
+    pub fn validate_model_route(&self, model: &str) -> std::result::Result<(), String> {
+        let lower = model.trim().to_ascii_lowercase();
+        let keys = self
+            .router_keys
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        if lower.starts_with("openrouter/") && keys.openrouter.is_none() {
+            return Err("OpenRouter API key not configured. Add secret 'openrouter' under scope 'routers' in Vault (or set OPENROUTER_API_KEY).".to_string());
+        }
+        if lower.starts_with("nous/") && keys.nous.is_none() {
+            return Err("Nous API key not configured. Add secret 'nous' under scope 'routers' in Vault (or set NOUS_API_KEY).".to_string());
+        }
+        if lower.starts_with("gemini/") && keys.gemini.is_none() {
+            return Err("Google Gemini API key not configured. Add secret 'gemini' under scope 'routers' in Vault (or set GEMINI_API_KEY).".to_string());
+        }
+        Ok(())
     }
 
     /// Cheaply clone the HTTP client + endpoints for concurrent subagent workers.
@@ -2771,6 +2834,8 @@ impl BasaltClient {
         Self {
             config: self.config.clone(),
             http: self.http.clone(),
+            external_http: self.external_http.clone(),
+            router_keys: Arc::clone(&self.router_keys),
             status_url: self.status_url.clone(),
             models_url: self.models_url.clone(),
             chat_url: self.chat_url.clone(),
@@ -2818,6 +2883,8 @@ impl BasaltClient {
                                 owned_by,
                                 max_model_len,
                                 loaded: loaded_id == Some(id),
+                                provider: Some("local".to_string()),
+                                note: Some("Local GPU · Basalt TIR v4".to_string()),
                             });
                         }
                     }
@@ -2830,8 +2897,75 @@ impl BasaltClient {
                 owned_by: "configured".to_string(),
                 max_model_len: (status.ctx > 0).then_some(status.ctx),
                 loaded: loaded_id == Some(fallback_model),
+                provider: Some("local".to_string()),
+                note: Some("Configured gateway model".to_string()),
             });
         }
+
+        let keys = self
+            .router_keys
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+
+        if keys.nous.is_some() {
+            for (id, ctx, note) in [
+                ("nous/Hermes-4-70B", 131_072u64, "Nous API · Reasoning & agentic"),
+                ("nous/Hermes-4-405B", 131_072u64, "Nous API · Flagship frontier"),
+                ("nous/DeepHermes-3-Mistral-24B", 32_768u64, "Nous API · Fast reasoning"),
+            ] {
+                if !models.iter().any(|m| m.id == id) {
+                    models.push(ModelInfo {
+                        id: id.to_string(),
+                        owned_by: "nous".to_string(),
+                        max_model_len: Some(ctx),
+                        loaded: true,
+                        provider: Some("nous".to_string()),
+                        note: Some(note.to_string()),
+                    });
+                }
+            }
+        }
+
+        if keys.openrouter.is_some() {
+            for (id, ctx, note) in [
+                ("openrouter/anthropic/claude-sonnet-4", 200_000u64, "OpenRouter · Coding & craft"),
+                ("openrouter/anthropic/claude-opus-4", 200_000u64, "OpenRouter · Deepest reasoning"),
+                ("openrouter/openai/gpt-4.1", 1_000_000u64, "OpenRouter · Broad general"),
+                ("openrouter/deepseek/deepseek-r1", 128_000u64, "OpenRouter · Open reasoning"),
+                ("openrouter/meta-llama/llama-4-maverick", 1_000_000u64, "OpenRouter · Fast multimodal"),
+            ] {
+                if !models.iter().any(|m| m.id == id) {
+                    models.push(ModelInfo {
+                        id: id.to_string(),
+                        owned_by: "openrouter".to_string(),
+                        max_model_len: Some(ctx),
+                        loaded: true,
+                        provider: Some("openrouter".to_string()),
+                        note: Some(note.to_string()),
+                    });
+                }
+            }
+        }
+
+        if keys.gemini.is_some() {
+            for (id, ctx, note) in [
+                ("gemini/gemini-2.5-pro", 1_000_000u64, "Google Gemini · Deep multimodal"),
+                ("gemini/gemini-2.5-flash", 1_000_000u64, "Google Gemini · Ultra-fast"),
+            ] {
+                if !models.iter().any(|m| m.id == id) {
+                    models.push(ModelInfo {
+                        id: id.to_string(),
+                        owned_by: "gemini".to_string(),
+                        max_model_len: Some(ctx),
+                        loaded: true,
+                        provider: Some("gemini".to_string()),
+                        note: Some(note.to_string()),
+                    });
+                }
+            }
+        }
+
         models
     }
 
@@ -2939,38 +3073,160 @@ impl BasaltClient {
         opts: &BasaltRequestOptions,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnCompletion> {
-        let payload = ChatCompletionPayload {
-            model,
-            messages,
-            tools,
-            stream: true,
-            stream_options: StreamOptionsPayload {
-                include_usage: true,
-            },
-            max_tokens: (self.config.max_tokens > 0).then_some(self.config.max_tokens),
-            temperature: opts.temperature,
-            reasoning_effort: Some(thinking_level.reasoning_effort()),
-            reasoning_budget: thinking_level.reasoning_budget_flag(),
-            reasoning_budget_tokens: thinking_level
-                .budget_tokens(self.config.reasoning_budget_tokens),
+        let t_start = Instant::now();
+        let trimmed_model = model.trim();
+        let lower_model = trimmed_model.to_ascii_lowercase();
+        let keys = self
+            .router_keys
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+
+        let (provider_label, resp) = if let Some(remote_model) = trimmed_model
+            .strip_prefix("openrouter/")
+            .or_else(|| trimmed_model.strip_prefix("OPENROUTER/"))
+        {
+            let Some(api_key) = keys.openrouter.as_deref() else {
+                let msg = "OpenRouter API key not configured. Add secret 'openrouter' under scope 'routers' in Vault (or set OPENROUTER_API_KEY).".to_string();
+                let _ = tx.send(StreamEvent::Error { message: msg.clone() });
+                return Err(anyhow::anyhow!(msg));
+            };
+            let mut body = json!({
+                "model": remote_model,
+                "messages": messages,
+                "stream": true,
+                "stream_options": { "include_usage": true },
+            });
+            if !tools.is_empty() {
+                body["tools"] = json!(tools);
+            }
+            if self.config.max_tokens > 0 {
+                body["max_tokens"] = json!(self.config.max_tokens);
+            }
+            if let Some(t) = opts.temperature {
+                body["temperature"] = json!(t);
+            }
+            if thinking_level != ThinkingLevel::Off {
+                body["reasoning"] = json!({ "effort": thinking_level.reasoning_effort() });
+            }
+            let r = self
+                .external_http
+                .post("https://openrouter.ai/api/v1/chat/completions")
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
+                .header("HTTP-Referer", "https://modesty.onyxisystems.com")
+                .header("X-Title", "Modesty")
+                .json(&body)
+                .send()
+                .await
+                .context("openrouter request failed")?;
+            ("openrouter", r)
+        } else if let Some(remote_model) = trimmed_model
+            .strip_prefix("nous/")
+            .or_else(|| trimmed_model.strip_prefix("NOUS/"))
+        {
+            let Some(api_key) = keys.nous.as_deref() else {
+                let msg = "Nous API key not configured. Add secret 'nous' under scope 'routers' in Vault (or set NOUS_API_KEY).".to_string();
+                let _ = tx.send(StreamEvent::Error { message: msg.clone() });
+                return Err(anyhow::anyhow!(msg));
+            };
+            let mut body = json!({
+                "model": remote_model,
+                "messages": messages,
+                "stream": true,
+                "stream_options": { "include_usage": true },
+            });
+            if !tools.is_empty() {
+                body["tools"] = json!(tools);
+            }
+            if self.config.max_tokens > 0 {
+                body["max_tokens"] = json!(self.config.max_tokens);
+            }
+            if let Some(t) = opts.temperature {
+                body["temperature"] = json!(t);
+            }
+            let r = self
+                .external_http
+                .post("https://inference-api.nousresearch.com/v1/chat/completions")
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
+                .json(&body)
+                .send()
+                .await
+                .context("nous api request failed")?;
+            ("nous", r)
+        } else if lower_model.starts_with("gemini/") {
+            let remote_model = &trimmed_model[7..];
+            let Some(api_key) = keys.gemini.as_deref() else {
+                let msg = "Google Gemini API key not configured. Add secret 'gemini' under scope 'routers' in Vault (or set GEMINI_API_KEY).".to_string();
+                let _ = tx.send(StreamEvent::Error { message: msg.clone() });
+                return Err(anyhow::anyhow!(msg));
+            };
+            let mut body = json!({
+                "model": remote_model,
+                "messages": messages,
+                "stream": true,
+            });
+            if !tools.is_empty() {
+                body["tools"] = json!(tools);
+            }
+            if self.config.max_tokens > 0 {
+                body["max_tokens"] = json!(self.config.max_tokens);
+            }
+            if let Some(t) = opts.temperature {
+                body["temperature"] = json!(t);
+            }
+            if thinking_level != ThinkingLevel::Off {
+                body["reasoning_effort"] = json!(thinking_level.reasoning_effort());
+            }
+            let r = self
+                .external_http
+                .post("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
+                .json(&body)
+                .send()
+                .await
+                .context("gemini request failed")?;
+            ("gemini", r)
+        } else {
+            let payload = ChatCompletionPayload {
+                model: trimmed_model,
+                messages,
+                tools,
+                stream: true,
+                stream_options: StreamOptionsPayload {
+                    include_usage: true,
+                },
+                max_tokens: (self.config.max_tokens > 0).then_some(self.config.max_tokens),
+                temperature: opts.temperature,
+                reasoning_effort: Some(thinking_level.reasoning_effort()),
+                reasoning_budget: thinking_level.reasoning_budget_flag(),
+                reasoning_budget_tokens: thinking_level
+                    .budget_tokens(self.config.reasoning_budget_tokens),
+            };
+            let mut req = self.http.post(&self.chat_url).json(&payload);
+            if let Some(scope) = opts.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                req = req.header("X-Basalt-Scope", scope);
+            }
+            if let Some(sid) = opts
+                .session_header
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                req = req.header("X-Basalt-Session", sid);
+            }
+            let r = req.send().await.context("basalt request failed")?;
+            ("basalt", r)
         };
 
-        let t_start = Instant::now();
-        let mut req = self.http.post(&self.chat_url).json(&payload);
-        if let Some(scope) = opts.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            req = req.header("X-Basalt-Scope", scope);
-        }
-        if let Some(sid) = opts
-            .session_header
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            req = req.header("X-Basalt-Session", sid);
-        }
-        let resp = req.send().await.context("basalt request failed")?;
         if !resp.status().is_success() {
-            let msg = format!("basalt returned {}", resp.status());
+            let status = resp.status();
+            let err_body = resp.text().await.unwrap_or_default();
+            let snippet = err_body.trim().chars().take(280).collect::<String>();
+            let msg = if snippet.is_empty() {
+                format!("{provider_label} returned {status}")
+            } else {
+                format!("{provider_label} returned {status}: {snippet}")
+            };
             let _ = tx.send(StreamEvent::Error { message: msg.clone() });
             return Err(anyhow::anyhow!(msg));
         }
@@ -3430,6 +3686,37 @@ pub fn extract_search_keys_from_vault(vault: &SecretVault) -> SearchApiKeys {
         brave,
         tavily,
         exa,
+    }
+}
+
+pub fn extract_router_keys_from_vault(vault: &SecretVault) -> RouterApiKeys {
+    let pick = |names: &[&str], env_vars: &[&str]| -> Option<String> {
+        for scope in ["routers", "llm"] {
+            for name in names {
+                if let Some(val) = vault
+                    .get_unscoped(scope, name)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(val);
+                }
+            }
+        }
+        for env_k in env_vars {
+            if let Ok(val) = std::env::var(env_k) {
+                let t = val.trim().to_string();
+                if !t.is_empty() {
+                    return Some(t);
+                }
+            }
+        }
+        None
+    };
+
+    RouterApiKeys {
+        openrouter: pick(&["openrouter", "openrouter_api_key"], &["OPENROUTER_API_KEY"]),
+        nous: pick(&["nous", "nous_api_key"], &["NOUS_API_KEY"]),
+        gemini: pick(&["gemini", "google", "gemini_api_key"], &["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
     }
 }
 
@@ -6125,8 +6412,10 @@ impl ModestyRuntime {
         let bg_tasks = Arc::new(BackgroundTaskManager::new(data_dir.join("tasks")));
         let subagents = Arc::new(SubagentManager::default());
         let checkpoints = CheckpointManager::new(PathBuf::from(&config.cwd));
+        let basalt = BasaltClient::new(&config);
+        basalt.set_router_keys(extract_router_keys_from_vault(&vault));
         let runtime = Arc::new(Self {
-            basalt: BasaltClient::new(&config),
+            basalt,
             hindsight,
             live_system_prompt: RwLock::new(initial_prompt),
             live_model: RwLock::new(initial_model),
@@ -7042,14 +7331,19 @@ impl ModestyRuntime {
     }
 
     pub async fn sync_redactor(&self) {
-        let (fresh, search_keys) = {
+        let (fresh, search_keys, router_keys) = {
             let v = self.vault.read().await;
-            (v.redactor(), extract_search_keys_from_vault(&v))
+            (
+                v.redactor(),
+                extract_search_keys_from_vault(&v),
+                extract_router_keys_from_vault(&v),
+            )
         };
         if let Ok(mut guard) = self.redactor.write() {
             *guard = fresh;
         }
         self.effects.set_search_keys(search_keys);
+        self.basalt.set_router_keys(router_keys);
         let mtime = std::fs::metadata(self.data_dir_path().join("vault.enc"))
             .ok()
             .and_then(|m| m.modified().ok());

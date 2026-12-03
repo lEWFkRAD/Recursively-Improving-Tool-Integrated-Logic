@@ -3038,8 +3038,149 @@ struct SecretSetReq {
     value: String,
 }
 
-async fn api_health() -> Json<Value> {
-    Json(json!({"ok": true}))
+/// Process-global start time for uptime reporting.
+static GATEWAY_START: OnceLock<std::time::Instant> = OnceLock::new();
+
+fn gateway_start() -> std::time::Instant {
+    *GATEWAY_START.get_or_init(std::time::Instant::now)
+}
+
+/// Read this process's RSS and swap from /proc/self/status (MiB).
+/// Returns (rss_mib, swap_mib); (0.0, 0.0) when /proc is unavailable.
+fn read_process_memory_mib() -> (f64, f64) {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return (0.0, 0.0);
+    };
+    let mut rss_kb = 0.0f64;
+    let mut swap_kb = 0.0f64;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            rss_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        } else if let Some(rest) = line.strip_prefix("VmSwap:") {
+            swap_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        }
+    }
+    (rss_kb / 1024.0, swap_kb / 1024.0)
+}
+
+/// System-wide swap and memory from /proc/meminfo (MiB).
+/// Returns (swap_total_mib, swap_free_mib, mem_total_mib, mem_available_mib).
+fn read_system_memory_mib() -> (f64, f64, f64, f64) {
+    let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
+        return (0.0, 0.0, 0.0, 0.0);
+    };
+    let mut swap_total = 0.0f64;
+    let mut swap_free = 0.0f64;
+    let mut mem_total = 0.0f64;
+    let mut mem_avail = 0.0f64;
+    for line in meminfo.lines() {
+        let mut parts = line.split_whitespace();
+        let key = parts.next().unwrap_or("");
+        let val_kb: f64 = parts
+            .next()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0.0);
+        match key {
+            "SwapTotal:" => swap_total = val_kb / 1024.0,
+            "SwapFree:" => swap_free = val_kb / 1024.0,
+            "MemTotal:" => mem_total = val_kb / 1024.0,
+            "MemAvailable:" => mem_avail = val_kb / 1024.0,
+            _ => {}
+        }
+    }
+    (swap_total, swap_free, mem_total, mem_avail)
+}
+
+async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    let basalt = rt.basalt.fetch_status().await;
+    let hindsight = rt.hindsight.status().await;
+    let pending = rt.effects.pending_count();
+    let plugins = rt.plugins.lock().await.tool_count();
+    let open_sentinels = rt
+        .list_sentinel_cases(Some("open"))
+        .await
+        .map(|v| v.len())
+        .unwrap_or(0);
+    let auto_approve = rt.effects.is_auto_approve();
+    let active_model = rt.active_model().await;
+    let thinking_level = rt.active_thinking_level().await;
+    let goal = rt.load_goal();
+
+    let g = gw_state().lock().await;
+    let telegram_running = g.telegram.as_ref().is_some_and(|h| !h.is_finished());
+    let discord_running = g.discord.as_ref().is_some_and(|h| !h.is_finished());
+    let telegram_username = g.telegram_username.clone();
+    let telegram_error = g.telegram_error.clone();
+    drop(g);
+
+    let (rss_mib, process_swap_mib) = read_process_memory_mib();
+    let (swap_total_mib, swap_free_mib, mem_total_mib, mem_available_mib) =
+        read_system_memory_mib();
+
+    let repo_dir = std::env::var("MODESTY_REPO_DIR").unwrap_or_else(|_| {
+        std::env::var("HOME")
+            .map(|h| format!("{h}/modesty"))
+            .unwrap_or_else(|_| ".".to_string())
+    });
+    let git_rev = read_git_short_rev(&repo_dir);
+
+    let uptime_secs = gateway_start().elapsed().as_secs();
+
+    let basalt_ok = basalt.reachable && basalt.loaded;
+    let status = if basalt_ok && hindsight.healthy {
+        "healthy"
+    } else if basalt.reachable {
+        "degraded"
+    } else {
+        "down"
+    };
+
+    Json(json!({
+        "ok": basalt.reachable,
+        "status": status,
+        "version": env!("CARGO_PKG_VERSION"),
+        "pid": std::process::id(),
+        "uptime_secs": uptime_secs,
+        "git_rev": git_rev,
+        "basalt": {
+            "reachable": basalt.reachable,
+            "loaded": basalt.loaded,
+            "model": basalt.model,
+            "ctx": basalt.ctx,
+            "vram_used_mib": basalt.vram_used_mib,
+            "vram_total_mib": basalt.vram_total_mib,
+            "temp_c": basalt.temp_c,
+        },
+        "hindsight": {
+            "healthy": hindsight.healthy,
+            "bank": hindsight.bank,
+            "database": hindsight.database,
+            "auto_retain": hindsight.auto_retain,
+        },
+        "telegram": {
+            "running": telegram_running,
+            "username": telegram_username,
+            "last_error": telegram_error,
+        },
+        "discord": {
+            "running": discord_running,
+        },
+        "model": active_model,
+        "thinking_level": thinking_level,
+        "auto_approve": auto_approve,
+        "pending_approvals": pending,
+        "open_sentinel_cases": open_sentinels,
+        "plugins": plugins,
+        "goal": goal,
+        "memory": {
+            "process_rss_mib": rss_mib,
+            "process_swap_mib": process_swap_mib,
+            "system_swap_total_mib": swap_total_mib,
+            "system_swap_free_mib": swap_free_mib,
+            "system_mem_total_mib": mem_total_mib,
+            "system_mem_available_mib": mem_available_mib,
+        },
+    }))
 }
 
 /// Percent-encode a query value for the pairing payload.
@@ -3144,11 +3285,13 @@ async fn api_models(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     let active_model = rt.active_model().await;
     let thinking_level = rt.active_thinking_level().await;
     let models = rt.list_models().await;
+    let routers = rt.basalt.router_status();
     let thinking_levels: Vec<&'static str> = ThinkingLevel::ALL.iter().map(|l| l.as_str()).collect();
     Json(json!({
         "active_model": active_model,
         "thinking_level": thinking_level,
         "thinking_levels": thinking_levels,
+        "routers": routers,
         "models": models,
     }))
 }
@@ -3159,6 +3302,9 @@ async fn api_set_model(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let mut cfg = ModestyConfig::load_or_default(Some(&rt.config.config_file_path()));
     if let Some(m) = req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Err(err) = rt.basalt.validate_model_route(m) {
+            return Err((StatusCode::BAD_REQUEST, err));
+        }
         rt.set_model(m).await;
         cfg.model = m.to_string();
     } else {

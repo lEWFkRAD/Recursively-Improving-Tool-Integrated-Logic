@@ -12,7 +12,7 @@ let busy = false;
 let activeAbort = null;
 let frameSeq = 0;
 
-const VALID_THEMES = ['glassos', 'glassos-light', 'fireside', 'obsidian', 'matcha', 'twilight', 'daylight', 'synthwave'];
+const VALID_THEMES = ['nocturne', 'nocturne-paper', 'glassos', 'glassos-light', 'fireside', 'obsidian', 'matcha', 'twilight', 'daylight', 'synthwave'];
 
 const VIEW_TITLES = {
   chat: 'Chat',
@@ -1099,11 +1099,31 @@ function renderModelAndThinking() {
     const hasActive = list.some((m) => m.id === activeModel);
     const items = hasActive ? list : [{ id: activeModel, loaded: false }, ...list];
     sel.innerHTML = '';
+    const groups = { local: [], nous: [], openrouter: [], gemini: [], other: [] };
     for (const m of items) {
-      const opt = document.createElement('option');
-      opt.value = m.id;
-      opt.textContent = m.loaded ? `${m.id} ●` : m.id;
-      sel.appendChild(opt);
+      const p = (m.provider || (m.id.startsWith('nous/') ? 'nous' : m.id.startsWith('openrouter/') ? 'openrouter' : m.id.startsWith('gemini/') ? 'gemini' : 'local')).toLowerCase();
+      (groups[p] || groups.other).push(m);
+    }
+    const labels = [
+      ['local', 'Local GPU'],
+      ['nous', 'Nous API'],
+      ['openrouter', 'OpenRouter'],
+      ['gemini', 'Google Gemini'],
+      ['other', 'Other'],
+    ];
+    const multiGroup = labels.filter(([k]) => groups[k].length > 0).length > 1;
+    for (const [k, lbl] of labels) {
+      if (!groups[k].length) continue;
+      const container = multiGroup ? document.createElement('optgroup') : sel;
+      if (multiGroup) container.label = lbl;
+      for (const m of groups[k]) {
+        const opt = document.createElement('option');
+        opt.value = m.id;
+        const shortName = m.id.includes('/') ? m.id.split('/').slice(-1)[0] : m.id;
+        opt.textContent = m.loaded ? `${shortName} ●` : shortName;
+        container.appendChild(opt);
+      }
+      if (multiGroup) sel.appendChild(container);
     }
     sel.value = activeModel;
   }
@@ -1121,6 +1141,8 @@ function renderModelAndThinking() {
 }
 
 let loadModelsInFlight = false;
+window.loadModels = loadModels;
+window.apiFetch = apiFetch;
 async function loadModels(force = false) {
   if (!force && document.hidden) return;
   if (loadModelsInFlight) return;
