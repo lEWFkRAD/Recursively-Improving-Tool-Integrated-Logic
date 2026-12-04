@@ -169,6 +169,25 @@ fn real_main() -> Result<()> {
             let outcome = resume_job(&store, job_id, &effector, &opts)?;
             print_json(&serde_json::to_value(&outcome)?);
         }
+        "tick" => {
+            let opts = ResumeOptions {
+                run: run_options(rest, &args.workdir, "scheduler"),
+                data_dir: data_dir.clone(),
+                current_pin: current_pin(rest),
+                accept_new_version: has_flag(rest, "--accept-new-version"),
+            };
+            let report = scheduler_tick(&store, "systemd-timer", &effector, &opts)?;
+            print_json(&serde_json::to_value(&report)?);
+        }
+        "scheduler-health" => {
+            let pos = positional(rest, &[]);
+            let interval: i64 = pos
+                .get(1)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(300_000);
+            let health = scheduler_health(&store, interval)?;
+            print_json(&serde_json::to_value(&health)?);
+        }
         "status" => {
             let pos = positional(rest, &[]);
             let job_id = pos.get(1).context("status needs <job_id>")?;
@@ -229,6 +248,12 @@ fn real_main() -> Result<()> {
             let job_id = pos.get(1).context("narrative needs <job_id>")?;
             let entries = store.narrative_active(job_id)?;
             print_json(&serde_json::to_value(&entries)?);
+        }
+        "reports" => {
+            let pos = positional(rest, &[]);
+            let job_id = pos.get(1).context("reports needs <job_id>")?;
+            let report = collect_reports(&store, job_id)?;
+            print_json(&serde_json::to_value(&report)?);
         }
         "reconcile" => {
             let pos = positional(rest, &[]);

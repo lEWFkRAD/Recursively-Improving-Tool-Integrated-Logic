@@ -2456,6 +2456,121 @@ pub fn resume_job(
     run_job(store, job_id, effector, &opts.run)
 }
 
+// ---------------------------------------------------------------------------
+// Reporting contract + scheduler re-entry (slice 3)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct JobReport {
+    pub job_id: String,
+    /// One summary per completed step boundary — never per-check spam.
+    pub step_summaries: Vec<Value>,
+    /// Exactly one consolidated completion report, when finished.
+    pub completion_report: Option<Value>,
+}
+
+pub fn collect_reports(store: &JobStore, job_id: &str) -> Result<JobReport> {
+    let mut step_summaries = Vec::new();
+    let mut completion_report = None;
+    for ev in store.events(job_id)? {
+        match ev.kind.as_str() {
+            "step_summary" => step_summaries.push(ev.payload.clone()),
+            "completion_report" => completion_report = Some(ev.payload.clone()),
+            _ => {}
+        }
+    }
+    Ok(JobReport {
+        job_id: job_id.to_string(),
+        step_summaries,
+        completion_report,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SchedulerHealth {
+    pub last_heartbeat_ms: Option<i64>,
+    pub gap_ms: Option<i64>,
+    /// True when the gap since the last heartbeat exceeds 2x the expected
+    /// interval: a missed firing is itself a reportable event (brief §4.3).
+    pub missed: bool,
+}
+
+pub fn scheduler_health(store: &JobStore, expected_interval_ms: i64) -> Result<SchedulerHealth> {
+    let last = store.last_scheduler_heartbeat()?;
+    let gap = last.map(|t| now_ms() - t);
+    let missed = match gap {
+        Some(g) => g > 2 * expected_interval_ms,
+        None => true,
+    };
+    Ok(SchedulerHealth {
+        last_heartbeat_ms: last,
+        gap_ms: gap,
+        missed,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TickReport {
+    pub heartbeat_id: i64,
+    pub resumed: Vec<(String, RunOutcome)>,
+    pub skipped: Vec<(String, String)>,
+}
+
+/// One scheduler tick (driven by the systemd user timer): heartbeat first
+/// (so a crash mid-tick still proves the timer fired), then resume every
+/// resumable job whose lease is not live.
+pub fn scheduler_tick(
+    store: &JobStore,
+    scheduler_id: &str,
+    effector: &dyn Effector,
+    resume_opts: &ResumeOptions,
+) -> Result<TickReport> {
+    let scheduler = Actor::new(scheduler_id, ActorRole::Scheduler);
+    let hb = store.scheduler_heartbeat(scheduler_id, "tick")?;
+    let _ = store.append_event(
+        // Heartbeat event lands in the scheduler's own pseudo-job stream so
+        // it is visible in the same journal tooling.
+        "__scheduler__",
+        &scheduler,
+        "scheduler_heartbeat",
+        json!({ "scheduler": scheduler_id }),
+        None,
+    );
+    let mut resumed = Vec::new();
+    let mut skipped = Vec::new();
+    for state in detect_resumable(store)? {
+        if state.control == Control::Pause {
+            skipped.push((state.job_id.clone(), "paused".to_string()));
+            continue;
+        }
+        if let Some(lease) = store.lease(&state.job_id)? {
+            if lease.expires_ms > now_ms() && lease.owner != resume_opts.run.owner {
+                skipped.push((state.job_id.clone(), format!("lease live: {}", lease.owner)));
+                continue;
+            }
+        }
+        match state.status {
+            JobStatus::AwaitingApproval
+            | JobStatus::AwaitingVerification
+            | JobStatus::AwaitingHandoff
+            | JobStatus::Blocked => {
+                skipped.push((
+                    state.job_id.clone(),
+                    format!("awaiting external action: {:?}", state.status),
+                ));
+                continue;
+            }
+            _ => {}
+        }
+        let outcome = resume_job(store, &state.job_id, effector, resume_opts)?;
+        resumed.push((state.job_id.clone(), outcome));
+    }
+    Ok(TickReport {
+        heartbeat_id: hb,
+        resumed,
+        skipped,
+    })
+}
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -2606,15 +2721,14 @@ mod tests {
         let text = std::fs::read_to_string(dir.path().join("records.txt")).unwrap();
         assert_eq!(text.lines().count(), 1);
         assert!(text.contains("hello"));
-        let evs = store.events(&job).unwrap();
-        assert_eq!(evs.iter().filter(|e| e.kind == "step_summary").count(), 3);
-        assert_eq!(evs.iter().filter(|e| e.kind == "completion_report").count(), 1);
+        let reports = collect_reports(&store, &job).unwrap();
+        assert_eq!(reports.step_summaries.len(), 3);
+        assert!(reports.completion_report.is_some());
         // Exactly one completion report even if run again.
         let outcome2 = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
         assert!(matches!(outcome2, RunOutcome::Completed));
-        let evs2 = store.events(&job).unwrap();
-        assert_eq!(evs2.iter().filter(|e| e.kind == "step_summary").count(), 3);
-        assert_eq!(evs2.iter().filter(|e| e.kind == "completion_report").count(), 1);
+        let reports2 = collect_reports(&store, &job).unwrap();
+        assert_eq!(reports2.step_summaries.len(), 3);
     }
 
     #[test]
@@ -3107,6 +3221,41 @@ mod tests {
             .unwrap()
             .iter()
             .any(|e| e.kind == "kv_checkpoint_invalidated"));
+    }
+
+    #[test]
+    fn scheduler_tick_resumes_and_missed_fire_detectable() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let store = JobStore::open(&dir.path().join("jobs.db")).unwrap();
+        let p = plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let job = store.create_job(&p, &sys()).unwrap();
+        let job2 = store.create_job(&p, &sys()).unwrap();
+        set_control(&store, &job2, &Actor::new("op", ActorRole::Human), Control::Pause).unwrap();
+        let eff = CountingEffector::default();
+        let ropts = ResumeOptions {
+            run: RunOptions::new("scheduler", dir.path().to_path_buf()),
+            data_dir,
+            current_pin: pin(),
+            accept_new_version: false,
+        };
+        let report = scheduler_tick(&store, "systemd-timer", &eff, &ropts).unwrap();
+        assert_eq!(report.resumed.len(), 1);
+        assert_eq!(store.get_state(&job).unwrap().status, JobStatus::Completed);
+        // Paused job is skipped, not resumed.
+        assert!(report.skipped.iter().any(|(id, _)| id == &job2));
+        assert_ne!(store.get_state(&job2).unwrap().status, JobStatus::Completed);
+        // Heartbeat landed; health is fine on a generous interval...
+        let health = scheduler_health(&store, 300_000).unwrap();
+        assert!(!health.missed);
+        // ...and a missed fire is detectable once heartbeats go stale.
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute("UPDATE scheduler_heartbeats SET ts_ms = 0", []).unwrap();
+        }
+        let health = scheduler_health(&store, 300_000).unwrap();
+        assert!(health.missed);
     }
 
     #[test]

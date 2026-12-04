@@ -1,0 +1,18 @@
+[Unit]
+Description=Modesty durable jobs re-entry tick
+Documentation=file:%h/modesty/docs/long-running-jobs.md
+After=network.target
+
+# Re-entry for durable long-running jobs (docs/long-running-tasks-brief.md
+# slice 3). Each firing writes a scheduler heartbeat FIRST, then resumes
+# every resumable job whose lease is not live. A missed firing is
+# detectable via `modesty-jobs scheduler-health` (gap > 2x interval).
+#
+# NOT installed by default. To install for the real data dir:
+#   cp deploy/systemd/modesty-jobs-reentry.{service,timer} ~/.config/systemd/user/
+#   systemctl --user enable --now modesty-jobs-reentry.timer
+# The tick only ever touches jobs.db; it never restarts the gateway.
+
+[Service]
+Type=oneshot
+ExecStart=%h/modesty/target/release/modesty-jobs --db %h/.modesty/jobs.db --workdir %h/.modesty/job-work tick

@@ -1,0 +1,13 @@
+[Unit]
+Description=Periodic re-entry for Modesty durable jobs
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+# Persistent: a firing missed while the machine was off is caught up on
+# boot, and the heartbeat table makes any remaining gap observable.
+Persistent=true
+Unit=modesty-jobs-reentry.service
+
+[Install]
+WantedBy=timers.target
