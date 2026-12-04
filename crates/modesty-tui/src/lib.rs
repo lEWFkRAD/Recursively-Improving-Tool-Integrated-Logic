@@ -51,6 +51,7 @@ use modesty_rsi::RsiStore;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum TuiTheme {
     #[default]
+    Instrument,
     Synthwave,
     Fireside,
     Obsidian,
@@ -80,6 +81,7 @@ struct Palette {
 impl TuiTheme {
     fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "instrument" | "te" | "braun" | "teenage" | "orange" => Some(Self::Instrument),
             "synthwave" | "synth" | "neon" | "outrun" | "cyber" => Some(Self::Synthwave),
             "fireside" | "warm" => Some(Self::Fireside),
             "obsidian" | "grok" | "mono" | "dark" => Some(Self::Obsidian),
@@ -91,6 +93,7 @@ impl TuiTheme {
 
     fn as_str(self) -> &'static str {
         match self {
+            Self::Instrument => "instrument",
             Self::Synthwave => "synthwave",
             Self::Fireside => "fireside",
             Self::Obsidian => "obsidian",
@@ -101,16 +104,34 @@ impl TuiTheme {
 
     fn next(self) -> Self {
         match self {
+            Self::Instrument => Self::Synthwave,
             Self::Synthwave => Self::Twilight,
             Self::Twilight => Self::Fireside,
             Self::Fireside => Self::Matcha,
             Self::Matcha => Self::Obsidian,
-            Self::Obsidian => Self::Synthwave,
+            Self::Obsidian => Self::Instrument,
         }
     }
 
     fn palette(self) -> Palette {
         match self {
+            Self::Instrument => Palette {
+                accent: Color::Rgb(240, 84, 40),      // TE Signal Orange (#F05428)
+                secondary: Color::Rgb(236, 234, 227), // Bead-Blasted Stone (#ECEAE3)
+                accent_fg: Color::Rgb(20, 20, 18),    // Matte Charcoal Ink
+                text: Color::Rgb(242, 240, 234),      // Warm Stone White
+                muted: Color::Rgb(168, 165, 156),     // Machined Graphite
+                dim: Color::Rgb(112, 109, 101),       // Silkscreen Gray
+                border: Color::Rgb(74, 72, 66),       // Anodized Seam
+                user_tag: Color::Rgb(240, 84, 40),    // Signal Orange
+                asst_tag: Color::Rgb(236, 234, 227),  // Warm Stone
+                code_fg: Color::Rgb(242, 152, 92),    // Warm Amber-Orange
+                code_bg: Color::Rgb(28, 28, 26),      // Matte Charcoal Keycap
+                ok: Color::Rgb(27, 158, 104),         // Encoder Mint (#1B9E68)
+                warn: Color::Rgb(212, 150, 26),       // Encoder Ochre (#D4961A)
+                err: Color::Rgb(212, 53, 44),         // Signal Red (#D4352C)
+                tir: Color::Rgb(64, 134, 245),        // Encoder Cobalt (#4086F5)
+            },
             Self::Synthwave => Palette {
                 accent: Color::Rgb(56, 242, 255),     // electric neon cyan
                 secondary: Color::Rgb(255, 62, 165),  // hot laser magenta
@@ -242,6 +263,67 @@ const EMBLEM_ART: &[&str] = &[
     "  ╔╩═╩╗   ╰──══  · ✦ ·  ══──╯   ╔╩═╩╗  ",
     "══╩═══╩═══╗╔═══════════════╗╔═══╩═══╩══",
 ];
+
+/// Sleek minimalist Teenage Engineering / Braun geometric crowned-mouse emblem.
+fn render_instrument_emblem_lines(pulse: f32) -> Vec<Line<'static>> {
+    let orange = brighten_rgb(Color::Rgb(240, 84, 40), pulse * 0.16);
+    let stone = Color::Rgb(236, 234, 227);
+    let dim = Color::Rgb(112, 109, 101);
+    let cobalt = Color::Rgb(64, 134, 245);
+
+    let s_orange = Style::default().fg(orange).add_modifier(Modifier::BOLD);
+    let s_stone = Style::default().fg(stone).add_modifier(Modifier::BOLD);
+    let s_dim = Style::default().fg(dim);
+    let s_cobalt = Style::default().fg(cobalt);
+
+    vec![
+        Line::from(vec![
+            Span::raw("         "),
+            Span::styled("▲  ▲  ▲", s_orange),
+            Span::raw("         "),
+        ]),
+        Line::from(vec![
+            Span::raw("      "),
+            Span::styled("╭──╮ ", s_stone),
+            Span::styled("━━━━━", s_orange),
+            Span::styled(" ╭──╮", s_stone),
+            Span::raw("      "),
+        ]),
+        Line::from(vec![
+            Span::raw("     "),
+            Span::styled("╭╯  ╰───────╯  ╰╮", s_stone),
+            Span::raw("     "),
+        ]),
+        Line::from(vec![
+            Span::raw("     "),
+            Span::styled("╰─╮  ", s_stone),
+            Span::styled("▪", s_stone),
+            Span::raw("     "),
+            Span::styled("▪", s_stone),
+            Span::styled("  ╭─╯", s_stone),
+            Span::raw("     "),
+        ]),
+        Line::from(vec![
+            Span::raw("       "),
+            Span::styled("│    ", s_stone),
+            Span::styled("▾", s_orange),
+            Span::styled("    │", s_stone),
+            Span::raw("       "),
+        ]),
+        Line::from(vec![
+            Span::raw("       "),
+            Span::styled("╰─────────╯", s_stone),
+            Span::raw("       "),
+        ]),
+        Line::from(vec![
+            Span::styled("   ── ", s_dim),
+            Span::styled("MODESTY", s_stone),
+            Span::styled(" · ", s_dim),
+            Span::styled("INSTRUMENT", s_cobalt),
+            Span::styled(" ──   ", s_dim),
+        ]),
+    ]
+}
 
 /// Render the artistic Greco-neon mouse + crown sanctuary emblem with true RGB glow.
 fn render_mouse_emblem_lines(pulse: f32) -> Vec<Line<'static>> {
@@ -775,7 +857,7 @@ impl Default for AppState {
             sidebar_visible: false,
             motion_enabled: true,
             smooth_reveal: false,
-            theme: TuiTheme::Synthwave,
+            theme: TuiTheme::Instrument,
             active_model: "inkling2-mini".to_string(),
             thinking_level: ThinkingLevel::High,
             active_scope: None,
@@ -4982,8 +5064,22 @@ fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppState) {
         let show_emblem = inner.width >= 40 && inner.height >= 18;
         let mut content: Vec<Line<'static>> = Vec::new();
         if show_emblem {
-            content.extend(render_mouse_emblem_lines(breathe));
+            if state.theme == TuiTheme::Instrument {
+                content.extend(render_instrument_emblem_lines(breathe));
+            } else {
+                content.extend(render_mouse_emblem_lines(breathe));
+            }
             content.push(Line::from(""));
+        } else if state.theme == TuiTheme::Instrument {
+            content.push(Line::from(vec![
+                Span::styled("▲ ", Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
+                Span::styled("(", Style::default().fg(pal.secondary).add_modifier(Modifier::BOLD)),
+                Span::styled("▪", Style::default().fg(pal.text).add_modifier(Modifier::BOLD)),
+                Span::styled(" ▾ ", Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
+                Span::styled("▪", Style::default().fg(pal.text).add_modifier(Modifier::BOLD)),
+                Span::styled(")", Style::default().fg(pal.secondary).add_modifier(Modifier::BOLD)),
+                Span::styled("  MODESTY", Style::default().fg(pal.muted).add_modifier(Modifier::BOLD)),
+            ]));
         } else {
             content.push(Line::from(vec![
                 Span::styled("═╗ ", Style::default().fg(Color::Rgb(204, 168, 92))),
@@ -5152,6 +5248,20 @@ fn bar_meter(pct: u32, width: usize) -> String {
     format!("{}{}", "━".repeat(filled), "─".repeat(empty))
 }
 
+fn led_bar_line(pct: u32, width: usize, active: Color, off: Color) -> Line<'static> {
+    let clamped = pct.min(100) as usize;
+    let filled = if pct > 0 {
+        ((clamped * width + 50) / 100).max(1).min(width)
+    } else {
+        0
+    };
+    let empty = width.saturating_sub(filled);
+    Line::from(vec![
+        Span::styled("▪".repeat(filled), Style::default().fg(active)),
+        Span::styled("▫".repeat(empty), Style::default().fg(off)),
+    ])
+}
+
 fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
     let pal = state.theme.palette();
     let block = Block::default()
@@ -5185,30 +5295,51 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
     let kv_pct = (state.kv_used * 100).checked_div(kv_total).unwrap_or(0) as u32;
     let bar_w = inner.width.clamp(8, 22) as usize;
 
+    let is_instrument = state.theme == TuiTheme::Instrument;
+    let kv_led_color = if kv_pct >= 90 {
+        pal.err
+    } else if kv_pct >= 75 {
+        pal.warn
+    } else {
+        pal.tir
+    };
+
     let mut items: Vec<ListItem> = vec![
         ListItem::from(Line::from(Span::styled(
-            "telemetry",
-            Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
+            if is_instrument { "TELEMETRY" } else { "telemetry" },
+            if is_instrument {
+                Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
+            },
         ))),
         ListItem::from(Line::from("")),
         ListItem::from(Line::from(vec![
-            Span::styled("vram  ", Style::default().fg(pal.dim)),
+            Span::styled(if is_instrument { "VRAM  " } else { "vram  " }, Style::default().fg(pal.dim)),
             Span::styled(vram_label, Style::default().fg(pal.muted)),
         ])),
-        ListItem::from(Line::from(Span::styled(
-            bar_meter(vram_pct, bar_w),
-            Style::default().fg(pal.accent),
-        ))),
+        ListItem::from(if is_instrument {
+            led_bar_line(vram_pct, bar_w, pal.accent, pal.border)
+        } else {
+            Line::from(Span::styled(
+                bar_meter(vram_pct, bar_w),
+                Style::default().fg(pal.accent),
+            ))
+        }),
         ListItem::from(Line::from(vec![
-            Span::styled("kv    ", Style::default().fg(pal.dim)),
+            Span::styled(if is_instrument { "KV    " } else { "kv    " }, Style::default().fg(pal.dim)),
             Span::styled(format!("{}% · {}", kv_pct, state.kv_used), Style::default().fg(pal.muted)),
         ])),
-        ListItem::from(Line::from(Span::styled(
-            bar_meter(kv_pct, bar_w),
-            Style::default().fg(pal.tir),
-        ))),
+        ListItem::from(if is_instrument {
+            led_bar_line(kv_pct, bar_w, kv_led_color, pal.border)
+        } else {
+            Line::from(Span::styled(
+                bar_meter(kv_pct, bar_w),
+                Style::default().fg(pal.tir),
+            ))
+        }),
         ListItem::from(Line::from(vec![
-            Span::styled("flow  ", Style::default().fg(pal.dim)),
+            Span::styled(if is_instrument { "FLOW  " } else { "flow  " }, Style::default().fg(pal.dim)),
             Span::styled(format!("{:.0} t/s", state.last_tok_s), Style::default().fg(pal.ok)),
             Span::styled(
                 format!(" · {}rb {}f", state.rollbacks, state.folds),
@@ -5217,8 +5348,12 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
         ])),
         ListItem::from(Line::from("")),
         ListItem::from(Line::from(Span::styled(
-            "tir hops",
-            Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
+            if is_instrument { "STEPS" } else { "tir hops" },
+            if is_instrument {
+                Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
+            },
         ))),
     ];
 

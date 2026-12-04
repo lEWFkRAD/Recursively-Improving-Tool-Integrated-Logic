@@ -3,6 +3,48 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+// Teenage Engineering / Braun Instrument true-color ANSI palette for interactive stderr.
+mod te_ansi {
+    use std::io::{self, IsTerminal};
+
+    fn enabled() -> bool {
+        io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none()
+    }
+
+    fn paint(code: &str, s: &str) -> String {
+        if enabled() {
+            format!("\x1b[{code}m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn orange(s: &str) -> String { paint("1;38;2;240;84;40", s) }   // #F05428 Signal Orange
+    pub fn cobalt(s: &str) -> String { paint("38;2;64;134;245", s) }    // #4086F5 Encoder Cobalt
+    pub fn mint(s: &str) -> String   { paint("38;2;27;158;104", s) }    // #1B9E68 Encoder Mint
+    pub fn ochre(s: &str) -> String  { paint("38;2;212;150;26", s) }    // #D4961A Encoder Ochre
+    pub fn red(s: &str) -> String    { paint("1;38;2;212;53;44", s) }   // #D4352C Signal Red
+    pub fn dim(s: &str) -> String    { paint("38;2;138;135;126", s) }   // Silkscreen Stone
+    pub fn stone(s: &str) -> String  { paint("1;38;2;236;234;227", s) } // Warm Stone
+
+    pub fn kv_led(used: u64, ctx: u64, width: usize) -> String {
+        let cap = ctx.max(1);
+        let pct = ((used.saturating_mul(100)) / cap).min(100) as usize;
+        let filled = if used > 0 { ((pct * width + 50) / 100).max(1).min(width) } else { 0 };
+        let empty = width.saturating_sub(filled);
+        let lit = "▪".repeat(filled);
+        let off = "▫".repeat(empty);
+        let lit_colored = if pct >= 90 {
+            red(&lit)
+        } else if pct >= 75 {
+            ochre(&lit)
+        } else {
+            cobalt(&lit)
+        };
+        format!("{lit_colored}{}", dim(&off))
+    }
+}
+
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
@@ -650,41 +692,45 @@ async fn cmd_ask(
                 ok,
                 ..
             } => {
-                let mark = if ok { "⚡" } else { "⚠" };
-                eprintln!("\n[TIR {mark} {tool} {latency_ms:.1}ms] {summary}");
+                let tag = if ok {
+                    te_ansi::cobalt(&format!("▪ STEP {tool}"))
+                } else {
+                    te_ansi::ochre(&format!("▪ STEP {tool}"))
+                };
+                eprintln!("\n{tag} {} {}", te_ansi::dim(&format!("{latency_ms:.1}ms")), summary);
             }
             StreamEvent::KvRollback {
                 tokens_reclaimed,
                 tool,
             } => {
-                eprintln!("\n[KV-ROLLBACK -{tokens_reclaimed} tok after {tool}]");
+                eprintln!("\n{} {}", te_ansi::ochre("▪ KV ROLLBACK"), te_ansi::dim(&format!("-{tokens_reclaimed} tok after {tool}")));
             }
             StreamEvent::KvFold {
                 hops_compressed,
                 tokens_saved,
             } => {
-                eprintln!("\n[KV-FOLD {hops_compressed} hops, -{tokens_saved} tok]");
+                eprintln!("\n{} {}", te_ansi::ochre("▪ KV FOLD"), te_ansi::dim(&format!("{hops_compressed} steps · -{tokens_saved} tok")));
             }
             StreamEvent::ToolCallProgress { .. } => {}
             StreamEvent::ToolCallPending { approval } => {
                 eprintln!(
-                    "\n[APPROVAL REQUIRED {:?}] {} — {}",
-                    approval.risk,
-                    approval.request.kind_name(),
+                    "\n{} {} — {}",
+                    te_ansi::orange(&format!("▲ APPROVAL {:?}", approval.risk)),
+                    te_ansi::stone(approval.request.kind_name()),
                     approval.summary
                 );
                 pending_ids.push(approval.id);
             }
             StreamEvent::ToolExecuted { tool, outcome } => {
-                eprintln!("\n[EFFECT {tool} -> {}] {}", outcome.status, outcome.output);
+                eprintln!("\n{} {}", te_ansi::mint(&format!("▪ {tool} · {}", outcome.status)), outcome.output);
             }
             StreamEvent::FileAttached { name, size, label, .. } => {
                 let l = label.as_deref().unwrap_or(name.as_str());
-                eprintln!("\n[ATTACHED] {} ({})", l, size);
+                eprintln!("\n{} {} {}", te_ansi::cobalt("▪ FILE"), l, te_ansi::dim(&format!("({size})")));
             }
             StreamEvent::TodoUpdated { items } => {
                 let done = items.iter().filter(|i| i.status == "done").count();
-                eprintln!("\n[CHECKLIST] {done}/{} items", items.len());
+                eprintln!("\n{} {}", te_ansi::mint("▪ TASKS"), te_ansi::dim(&format!("{done}/{}", items.len())));
             }
             StreamEvent::AskUser {
                 id,
@@ -702,7 +748,7 @@ async fn cmd_ask(
                 persona,
                 prompt_preview,
             } => {
-                eprintln!("\n[SUBAGENT START {id} {role}/{persona}] {prompt_preview}");
+                eprintln!("\n{} {}", te_ansi::cobalt(&format!("▪ AGENT {id} {role}/{persona}")), prompt_preview);
             }
             StreamEvent::SubagentDone {
                 id,
@@ -713,7 +759,9 @@ async fn cmd_ask(
                 ..
             } => {
                 eprintln!(
-                    "\n[SUBAGENT DONE {id} {role}] status={status} tir_hops={tir_hops} elapsed={elapsed_ms}ms"
+                    "\n{} {}",
+                    te_ansi::mint(&format!("▪ AGENT DONE {id} {role}")),
+                    te_ansi::dim(&format!("{status} · {tir_hops} steps · {elapsed_ms}ms"))
                 );
             }
             StreamEvent::CheckpointCreated {
@@ -723,19 +771,22 @@ async fn cmd_ask(
             } => {
                 let end = tree_hash.floor_char_boundary(tree_hash.len().min(10));
                 let short = &tree_hash[..end];
-                eprintln!("\n[CHECKPOINT] turn={turn_id} tree={short}");
+                eprintln!("\n{} {}", te_ansi::mint("▪ CHECKPOINT"), te_ansi::dim(&format!("turn={turn_id} tree={short}")));
             }
             StreamEvent::Done { trace } => {
+                let kv_tok = trace.prompt_tokens + trace.completion_tokens;
+                let kv_bar = te_ansi::kv_led(kv_tok, 262_144, 12);
                 eprintln!(
-                    "\n--- session={} tir_hops={} rollbacks={} decode={:.1} tok/s ---",
-                    sid,
-                    trace.tir_hops.len(),
-                    trace.kv_rollbacks,
-                    trace.decode_tok_s
+                    "\n{} {} {} {} {}",
+                    te_ansi::orange("▲"),
+                    te_ansi::dim(&format!("{} steps · {:.0} tok/s", trace.tir_hops.len(), trace.decode_tok_s)),
+                    te_ansi::dim("· KV"),
+                    kv_bar,
+                    te_ansi::dim(&format!("{} tok", kv_tok))
                 );
             }
             StreamEvent::Error { message } => {
-                eprintln!("\n[ERROR] {message}");
+                eprintln!("\n{} {message}", te_ansi::red("✕ ERROR"));
             }
         }
     }
