@@ -419,6 +419,7 @@ html, body {
 .sessions {
   flex: 1;
   overflow-y: auto;
+  overflow-anchor: none;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -428,6 +429,7 @@ html, body {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-height: 36px;
   padding: 7px 9px;
   border-radius: 9px;
   cursor: pointer;
@@ -443,6 +445,7 @@ html, body {
 .session-title {
   flex: 1;
   min-width: 0;
+  line-height: 22px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -528,10 +531,21 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   font-size: 11px;
+  white-space: nowrap;
 }
-.gpu-model { font-weight: 600; color: var(--text); font-family: var(--font-mono); }
+.gpu-model {
+  font-weight: 600;
+  color: var(--text);
+  font-family: var(--font-mono);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .gpu-meta-right, .gpu-sub { color: var(--text-dim); font-family: var(--font-mono); font-size: 10.5px; }
+.gpu-meta-right { flex-shrink: 0; white-space: nowrap; }
 .vram-bar {
   height: 3.5px;
   border-radius: 99px;

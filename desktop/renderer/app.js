@@ -1477,7 +1477,8 @@ async function pollStatus(force = false) {
   }
 }
 
-async function refreshSessions() {
+let lastSessionsSig = '';
+async function refreshSessions(force = false) {
   try {
     const q = ($('#session-search')?.value || '').trim();
     const url = q ? `/api/sessions?q=${encodeURIComponent(q)}` : '/api/sessions';
@@ -1485,7 +1486,19 @@ async function refreshSessions() {
     const list = await r.json();
     cachedSessions = Array.isArray(list) ? list : [];
     const el = $('#sessions');
-    el.innerHTML = '';
+    if (!el) return;
+    if (!force && el.querySelector('.session-rename-input')) {
+      window.StudioModules?.SplitChat?.refreshSessions?.();
+      return;
+    }
+    const sig = `${q}|${currentSession || ''}|` + cachedSessions.map((s) => `${s.id}:${s.title || ''}:${s.message_count || 0}`).join(';');
+    if (!force && sig === lastSessionsSig && el.children.length > 0) {
+      window.StudioModules?.SplitChat?.refreshSessions?.();
+      return;
+    }
+    lastSessionsSig = sig;
+    const prevScrollTop = el.scrollTop;
+    const frag = document.createDocumentFragment();
     for (const s of cachedSessions) {
       const cnt = s.message_count || 0;
       const rawTitle = (s.title || '').trim();
@@ -1497,6 +1510,7 @@ async function refreshSessions() {
         }
       }
       const item = document.createElement('div');
+      item.dataset.sessionId = s.id;
       item.className = 'session-item'
         + (s.id === currentSession ? ' active' : '')
         + (cnt === 0 ? ' empty-sess' : '');
@@ -1550,7 +1564,7 @@ async function refreshSessions() {
               }
             }
           }
-          refreshSessions();
+          refreshSessions(true);
         };
         inp.onclick = (e) => e.stopPropagation();
         inp.onkeydown = (e) => {
@@ -1585,8 +1599,11 @@ async function refreshSessions() {
       item.appendChild(actions);
       item.onclick = () => selectSession(s.id, label);
       window.StudioModules?.SplitChat?.attachDragToSessionItem?.(item, s.id, label);
-      el.appendChild(item);
+      frag.appendChild(item);
     }
+    el.innerHTML = '';
+    el.appendChild(frag);
+    el.scrollTop = prevScrollTop;
     window.StudioModules?.SplitChat?.refreshSessions?.();
   } catch {}
 }
@@ -1633,7 +1650,18 @@ async function selectSession(id, label) {
   if (label) currentSessionTitle = label;
   switchView('chat');
   if (label) $('#header-title').textContent = label;
-  await refreshSessions();
+  let foundInList = false;
+  $$('#sessions .session-item').forEach((item) => {
+    const isAct = item.dataset.sessionId === id;
+    if (isAct) foundInList = true;
+    item.classList.toggle('active', isAct);
+  });
+  if (!foundInList) {
+    await refreshSessions();
+  } else {
+    lastSessionsSig = '';
+    window.StudioModules?.SplitChat?.refreshSessions?.();
+  }
   let msgs = [];
   try {
     const r = await apiFetch(`/api/sessions/${encodeURIComponent(id)}/messages`);
