@@ -28,6 +28,7 @@ use modesty_plugins::PluginRegistry;
 use modesty_rsi::{RsiStore, TirHopRecord, TurnTrace};
 use modesty_secrets::{SecretRedactor, SecretVault};
 
+pub mod jobs;
 pub mod personas;
 
 pub use personas::{persona_by_name, persona_names, Persona};

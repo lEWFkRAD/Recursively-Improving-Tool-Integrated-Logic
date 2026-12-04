@@ -1,0 +1,194 @@
+//! `modesty-jobs` — durable long-running job runner / inspector.
+//!
+//! This binary is the executable surface for the jobs engine in
+//! `modesty_core::jobs`. It is used by:
+//! - the systemd user timer (`modesty jobs tick` equivalent: `tick`),
+//! - operators inspecting or steering jobs (status / control / approve),
+//! - the chaos test harness, which kills this process mid-step and restarts
+//!   it to prove crash recovery. Fault-injection hooks are env-gated:
+//!   MODESTY_JOBS_CRASH_AFTER_INTENT / MODESTY_JOBS_CRASH_AFTER_EFFECT name
+//!   a step id (or `*`) at which the process aborts at the exact crash
+//!   windows the idempotency protocol exists for.
+//!
+//! It never touches the live gateway: it operates only on the jobs.db and
+//! workdir it is pointed at.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{Context, Result};
+use modesty_core::jobs::*;
+use serde_json::json;
+
+struct Args {
+    db: PathBuf,
+    workdir: PathBuf,
+    data_dir: Option<PathBuf>,
+    rest: Vec<String>,
+}
+
+fn parse_args() -> Result<Args> {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut db: Option<PathBuf> = None;
+    let mut workdir: Option<PathBuf> = None;
+    let mut data_dir: Option<PathBuf> = None;
+    let mut rest: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "--db" => {
+                i += 1;
+                db = Some(PathBuf::from(argv.get(i).context("--db needs a value")?));
+            }
+            "--workdir" => {
+                i += 1;
+                workdir = Some(PathBuf::from(argv.get(i).context("--workdir needs a value")?));
+            }
+            "--data-dir" => {
+                i += 1;
+                data_dir = Some(PathBuf::from(argv.get(i).context("--data-dir needs a value")?));
+            }
+            other => rest.push(other.to_string()),
+        }
+        i += 1;
+    }
+    Ok(Args {
+        db: db.context("missing --db")?,
+        workdir: workdir.unwrap_or_else(|| PathBuf::from(".")),
+        data_dir,
+        rest,
+    })
+}
+
+fn flag(rest: &[String], name: &str) -> Option<String> {
+    rest.windows(2)
+        .find(|w| w[0] == name)
+        .map(|w| w[1].clone())
+}
+
+fn has_flag(rest: &[String], name: &str) -> bool {
+    rest.iter().any(|a| a == name)
+}
+
+fn positional(rest: &[String], skip_flags: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        if skip_flags.contains(&rest[i].as_str()) {
+            i += 2;
+        } else if rest[i].starts_with("--") {
+            i += 1;
+        } else {
+            out.push(rest[i].clone());
+            i += 1;
+        }
+    }
+    out
+}
+
+fn run_options(rest: &[String], workdir: &PathBuf, default_owner: &str) -> RunOptions {
+    let owner = flag(rest, "--owner")
+        .or_else(|| std::env::var("MODESTY_JOBS_OWNER").ok())
+        .unwrap_or_else(|| default_owner.to_string());
+    let mut opts = RunOptions::new(owner, workdir.clone());
+    if let Some(ttl) = flag(rest, "--lease-ttl-ms").and_then(|v| v.parse().ok()) {
+        opts.lease_ttl_ms = ttl;
+    }
+    opts.crash_after_intent_step = std::env::var("MODESTY_JOBS_CRASH_AFTER_INTENT").ok();
+    opts.crash_after_effect_step = std::env::var("MODESTY_JOBS_CRASH_AFTER_EFFECT").ok();
+    opts
+}
+
+fn print_json(v: &serde_json::Value) {
+    println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+}
+
+fn main() -> ExitCode {
+    match real_main() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn real_main() -> Result<()> {
+    let args = parse_args()?;
+    let rest = &args.rest;
+    let cmd = rest.first().map(|s| s.as_str()).context("missing command")?;
+    let store = JobStore::open(&args.db)?;
+    let data_dir = args
+        .data_dir
+        .clone()
+        .or_else(|| args.db.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let _ = &data_dir;
+    let effector = FsEffector;
+    let human = Actor::new("operator", ActorRole::Human);
+    let system = Actor::new("cli", ActorRole::System);
+
+    match cmd {
+        "create" => {
+            let pos = positional(rest, &["--plan"]);
+            let plan_path = flag(rest, "--plan")
+                .or_else(|| pos.get(1).cloned())
+                .context("create needs --plan <file>")?;
+            let text = std::fs::read_to_string(&plan_path)?;
+            let plan: JobPlan = serde_json::from_str(&text).context("plan is not valid JSON")?;
+            let job_id = store.create_job(&plan, &system)?;
+            print_json(&json!({ "job_id": job_id }));
+        }
+        "run" => {
+            let pos = positional(rest, &["--owner", "--lease-ttl-ms"]);
+            let job_id = pos.get(1).context("run needs <job_id>")?;
+            let opts = run_options(rest, &args.workdir, "worker-1");
+            let outcome = run_job(&store, job_id, &effector, &opts)?;
+            print_json(&serde_json::to_value(&outcome)?);
+        }
+        "status" => {
+            let pos = positional(rest, &[]);
+            let job_id = pos.get(1).context("status needs <job_id>")?;
+            let state = store.get_state(job_id)?;
+            print_json(&serde_json::to_value(&state)?);
+        }
+        "control" => {
+            let pos = positional(rest, &[]);
+            let job_id = pos.get(1).context("control needs <job_id>")?;
+            let c = pos.get(2).context("control needs <run|pause|stop|kill>")?;
+            let control = Control::parse(c).context("unknown control value")?;
+            set_control(&store, job_id, &human, control)?;
+            print_json(&json!({ "ok": true }));
+        }
+        "verify" => {
+            let pos = positional(rest, &[]);
+            let job_id = pos.get(1).context("verify needs <job_id>")?;
+            let verifier = Actor::new("verifier", ActorRole::Verifier);
+            let passes = verify_job(&store, job_id, &verifier, &args.workdir)?;
+            print_json(&json!({ "passes": passes }));
+            // Finish the job (completion + report) after a passing verify.
+            if passes {
+                let opts = run_options(rest, &args.workdir, "worker-1");
+                let outcome = run_job(&store, job_id, &effector, &opts)?;
+                print_json(&serde_json::to_value(&outcome)?);
+            }
+        }
+        "narrate" => {
+            let pos = positional(rest, &["--supersedes"]);
+            let job_id = pos.get(1).context("narrate needs <job_id>")?;
+            let kind = pos.get(2).context("narrate needs <kind>")?;
+            let text = pos[3..].join(" ");
+            let supersedes = flag(rest, "--supersedes").and_then(|v| v.parse().ok());
+            let id = store.append_narrative(job_id, &system, kind, &text, &[], supersedes)?;
+            print_json(&json!({ "narrative_id": id }));
+        }
+        "narrative" => {
+            let pos = positional(rest, &[]);
+            let job_id = pos.get(1).context("narrative needs <job_id>")?;
+            let entries = store.narrative_active(job_id)?;
+            print_json(&serde_json::to_value(&entries)?);
+        }
+        other => anyhow::bail!("unknown command: {other}"),
+    }
+    Ok(())
+}
