@@ -122,50 +122,8 @@
   }
 
   function mountStarterCards() {
-    const slot = document.getElementById('empty-starters-slot') || document.getElementById('empty-state');
-    if (!slot || document.getElementById('nocturne-starters')) return;
-
-    const wrap = document.createElement('div');
-    wrap.id = 'nocturne-starters';
-    wrap.className = 'nocturne-starters';
-
-    function render() {
-      const picks = pickDiverseStarters();
-      wrap.innerHTML = `
-        <div class="nocturne-starters-head">
-          <span>IDEAS TO START</span>
-          <div class="nocturne-starters-actions">
-            <button type="button" class="nocturne-mini-btn" id="nocturne-shuffle-btn">↻ Shuffle</button>
-            <button type="button" class="nocturne-mini-btn" id="nocturne-open-cmds-btn">/ Commands</button>
-          </div>
-        </div>
-        <div class="nocturne-starters-grid">
-          ${picks.map((p) => `
-            <button type="button" class="nocturne-starter-card" data-prompt="${escapeHtml(p.text)}">
-              <span class="nocturne-starter-ico">${escapeHtml(p.icon)}</span>
-              <span class="nocturne-starter-copy">
-                <span class="nocturne-starter-cat">${escapeHtml(p.cat)}</span>
-                <span class="nocturne-starter-txt">${escapeHtml(p.text)}</span>
-              </span>
-            </button>
-          `).join('')}
-        </div>
-      `;
-      wrap.querySelector('#nocturne-shuffle-btn')?.addEventListener('click', render);
-      wrap.querySelector('#nocturne-open-cmds-btn')?.addEventListener('click', () => openSlashModal());
-      wrap.querySelectorAll('.nocturne-starter-card').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const msg = document.getElementById('msg');
-          if (!msg) return;
-          msg.value = btn.dataset.prompt || '';
-          msg.dispatchEvent(new Event('input', { bubbles: true }));
-          document.getElementById('send')?.click();
-        });
-      });
-    }
-
-    slot.appendChild(wrap);
-    render();
+    // Kept empty intentionally for a calm, uncluttered empty chat view.
+    document.getElementById('nocturne-starters')?.remove();
   }
 
   // ── 2. Slash Commands Autocomplete + Modal ────────────────────────────────

@@ -1783,7 +1783,7 @@ body[data-theme="synthwave"] .md h3 {
 /* Reactive Hairline Composer (subtle solid accent on clean themes, aurora on synthwave) */
 .composer-card {
   position: relative;
-  overflow: hidden;
+  overflow: visible;
   background-clip: padding-box;
   transition: border-color 0.18s ease, box-shadow 0.2s ease;
 }
@@ -3899,14 +3899,18 @@ body[data-chrome-composer-extra="0"] .composer-toggle { display: none; }
 }
 
 /* Crowned Mouse Mascot — theme-harmonized across all palettes */
-.mouse-mascot .mouse-crown { stroke: var(--amber); }
-.mouse-mascot .mouse-head  { stroke: var(--accent); }
+.mouse-mascot .mouse-crown { fill: var(--accent); stroke: var(--accent); }
+.mouse-mascot .mouse-head  { stroke: var(--text); }
 .mouse-mascot .mouse-eye   { fill: var(--text); }
-.mouse-mascot .mouse-nose  { fill: var(--secondary, var(--accent)); }
-body[data-theme="synthwave"] .mouse-mascot .mouse-crown { stroke: #ffd25a; }
+.mouse-mascot .mouse-nose  { fill: var(--accent); stroke: var(--accent); }
+body[data-theme="instrument"] .mouse-mascot .mouse-crown { fill: #f05428; stroke: #f05428; }
+body[data-theme="instrument"] .mouse-mascot .mouse-head  { stroke: #181816; }
+body[data-theme="instrument"] .mouse-mascot .mouse-eye   { fill: #181816; }
+body[data-theme="instrument"] .mouse-mascot .mouse-nose  { fill: #f05428; stroke: #f05428; }
+body[data-theme="synthwave"] .mouse-mascot .mouse-crown { fill: #ffd25a; stroke: #ffd25a; }
 body[data-theme="synthwave"] .mouse-mascot .mouse-head  { stroke: #3af3ff; }
 body[data-theme="synthwave"] .mouse-mascot .mouse-eye   { fill: #d7fdff; }
-body[data-theme="synthwave"] .mouse-mascot .mouse-nose  { fill: #ff3ea5; }
+body[data-theme="synthwave"] .mouse-mascot .mouse-nose  { fill: #ff3ea5; stroke: #ff3ea5; }
 
 /* ==========================================================================
    GlassOS — Liquid Frosted Glass Theme & Optical Specular Rim Physics
