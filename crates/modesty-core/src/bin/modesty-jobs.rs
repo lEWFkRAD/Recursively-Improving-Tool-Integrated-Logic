@@ -255,6 +255,15 @@ fn real_main() -> Result<()> {
             let report = collect_reports(&store, job_id)?;
             print_json(&serde_json::to_value(&report)?);
         }
+        "handoff-return" => {
+            let pos = positional(rest, &[]);
+            let job_id = pos.get(1).context("handoff-return needs <job_id>")?;
+            let step = pos.get(2).context("handoff-return needs <step_id>")?;
+            let result = pos[3..].join(" ");
+            let sub = Actor::new(format!("subagent:{step}"), ActorRole::Subagent);
+            let late = return_handoff(&store, job_id, step, &result, &sub)?;
+            print_json(&json!({ "late": late }));
+        }
         "reconcile" => {
             let pos = positional(rest, &[]);
             let job_id = pos.get(1).context("reconcile needs <job_id>")?;

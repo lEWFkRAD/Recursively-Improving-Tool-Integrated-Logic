@@ -2009,10 +2009,20 @@ fn run_loop(
                 });
             }
             StepClass::Handoff => {
-                return Ok(RunOutcome::Failed {
-                    step: step.id.clone(),
-                    error: "handoff steps land in slice 4".to_string(),
-                });
+                match handoff_boundary(store, job_id, step, &state, fence, worker)? {
+                    HandoffStep::Parked => {
+                        return Ok(RunOutcome::AwaitingHandoff {
+                            step: step.id.clone(),
+                        })
+                    }
+                    HandoffStep::Advance => continue,
+                    HandoffStep::Failed(reason) => {
+                        return Ok(RunOutcome::Failed {
+                            step: step.id.clone(),
+                            error: reason,
+                        })
+                    }
+                }
             }
             _ => {}
         }
@@ -2150,6 +2160,157 @@ fn run_loop(
         step: String::new(),
         error: "executor iteration bound exceeded".to_string(),
     })
+}
+
+enum HandoffStep {
+    Parked,
+    Advance,
+    Failed(String),
+}
+
+/// Handoff step boundary (slice 4): open a handoff and park; on later
+/// boundaries, notice a return or an expiry. Expiry follows the step's
+/// on_expire policy; a late return is journaled but never resurrects the
+/// step (see `return_handoff`).
+fn handoff_boundary(
+    store: &JobStore,
+    job_id: &str,
+    step: &StepSpec,
+    state: &JobState,
+    fence: &Fence,
+    worker: &Actor,
+) -> Result<HandoffStep> {
+    let sstate = state
+        .steps
+        .iter()
+        .find(|s| s.id == step.id)
+        .ok_or_else(|| anyhow!("handoff step missing from state"))?;
+    if sstate.status == StepStatus::Pending {
+        fenced_append(
+            store,
+            job_id,
+            worker,
+            "step_started",
+            json!({ "step": step.id, "attempt": 1 }),
+            fence,
+        )?;
+        let ttl = step.handoff_ttl_ms.unwrap_or(60_000);
+        let deadline = now_ms() + ttl;
+        let worker_id = if step.worker.is_empty() {
+            format!("subagent:{}", step.id)
+        } else {
+            step.worker.clone()
+        };
+        let hid = store.open_handoff(job_id, &step.id, &worker_id, deadline)?;
+        fenced_append(
+            store,
+            job_id,
+            worker,
+            "handoff_started",
+            json!({ "step": step.id, "handoff_id": hid, "worker": worker_id, "deadline_ms": deadline }),
+            fence,
+        )?;
+        return Ok(HandoffStep::Parked);
+    }
+    // Started: returned already? (fold marks Done on handoff_returned, so a
+    // still-Started step has no return yet.) Check expiry.
+    if let Some((hid, _w, deadline)) = store.open_handoff_for(job_id, &step.id)? {
+        if now_ms() > deadline {
+            let _ = store.close_handoff(&hid, "expired", None);
+            let policy = match step.on_expire {
+                ExpirePolicy::Continue => "continue",
+                ExpirePolicy::FailJob => "fail",
+                ExpirePolicy::RetryOnce => {
+                    if sstate.attempts >= 2 {
+                        "continue"
+                    } else {
+                        "retry"
+                    }
+                }
+            };
+            fenced_append(
+                store,
+                job_id,
+                worker,
+                "handoff_expired",
+                json!({ "step": step.id, "handoff_id": hid, "policy": policy }),
+                fence,
+            )?;
+            match policy {
+                "fail" => {
+                    fenced_append(
+                        store,
+                        job_id,
+                        worker,
+                        "job_failed",
+                        json!({ "step": step.id, "error": "handoff expired" }),
+                        fence,
+                    )?;
+                    return Ok(HandoffStep::Failed("handoff expired".to_string()));
+                }
+                "retry" => {
+                    let ttl = step.handoff_ttl_ms.unwrap_or(60_000);
+                    let deadline = now_ms() + ttl;
+                    let worker_id = if step.worker.is_empty() {
+                        format!("subagent:{}", step.id)
+                    } else {
+                        step.worker.clone()
+                    };
+                    let hid2 = store.open_handoff(job_id, &step.id, &worker_id, deadline)?;
+                    fenced_append(
+                        store,
+                        job_id,
+                        worker,
+                        "step_started",
+                        json!({ "step": step.id, "attempt": sstate.attempts + 1 }),
+                        fence,
+                    )?;
+                    fenced_append(
+                        store,
+                        job_id,
+                        worker,
+                        "handoff_started",
+                        json!({ "step": step.id, "handoff_id": hid2, "worker": worker_id, "deadline_ms": deadline }),
+                        fence,
+                    )?;
+                    return Ok(HandoffStep::Parked);
+                }
+                _ => return Ok(HandoffStep::Advance), // fold marks Done on expiry-continue
+            }
+        }
+    }
+    Ok(HandoffStep::Parked)
+}
+
+/// A subagent returns its handoff. If the handoff already expired and the
+/// job moved on, the return is journaled as late and changes nothing
+/// (amendment: late subagent return after takeover).
+pub fn return_handoff(
+    store: &JobStore,
+    job_id: &str,
+    step_id: &str,
+    result: &str,
+    actor: &Actor,
+) -> Result<bool> {
+    let state = store.get_state(job_id)?;
+    let step_state = state
+        .steps
+        .iter()
+        .find(|s| s.id == step_id)
+        .ok_or_else(|| anyhow!("unknown step {step_id}"))?;
+    let open = store.open_handoff_for(job_id, step_id)?;
+    let late = open.is_none() || step_state.status == StepStatus::Done;
+    if let Some((hid, _w, _d)) = &open {
+        let _ = store.close_handoff(hid, "returned", Some(result));
+    }
+    store.append_event(
+        job_id,
+        actor,
+        "handoff_returned",
+        json!({ "step": step_id, "result": result, "late": late }),
+        None,
+    )?;
+    Ok(late)
 }
 
 // ---------------------------------------------------------------------------
@@ -3256,6 +3417,74 @@ mod tests {
         }
         let health = scheduler_health(&store, 300_000).unwrap();
         assert!(health.missed);
+    }
+
+    #[test]
+    fn handoff_return_completes_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::in_memory().unwrap();
+        let mut h = step("delegate", StepClass::Handoff, Idempotency::Unsafe, StepAction::Noop);
+        h.handoff_ttl_ms = Some(60_000);
+        let p = plan(vec![h, step("after", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let job = store.create_job(&p, &sys()).unwrap();
+        let eff = CountingEffector::default();
+        let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
+        assert!(matches!(outcome, RunOutcome::AwaitingHandoff { .. }), "{outcome:?}");
+        assert_eq!(store.get_state(&job).unwrap().status, JobStatus::AwaitingHandoff);
+        let sub = Actor::new("subagent:delegate", ActorRole::Subagent);
+        let late = return_handoff(&store, &job, "delegate", "done: 3 files", &sub).unwrap();
+        assert!(!late);
+        let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
+        assert!(matches!(outcome, RunOutcome::Completed), "{outcome:?}");
+    }
+
+    #[test]
+    fn handoff_expiry_continue_and_late_return_journaled() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::in_memory().unwrap();
+        let mut h = step("delegate", StepClass::Handoff, Idempotency::Unsafe, StepAction::Noop);
+        h.handoff_ttl_ms = Some(40);
+        h.on_expire = ExpirePolicy::Continue;
+        let p = plan(vec![h, step("after", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let job = store.create_job(&p, &sys()).unwrap();
+        let eff = CountingEffector::default();
+        let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
+        assert!(matches!(outcome, RunOutcome::AwaitingHandoff { .. }));
+        std::thread::sleep(std::time::Duration::from_millis(70));
+        // The subagent never returns: expiry lets the job move on.
+        let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
+        assert!(matches!(outcome, RunOutcome::Completed), "{outcome:?}");
+        let state = store.get_state(&job).unwrap();
+        assert_eq!(state.steps_done, 2);
+        // A late return is journaled as late and resurrects nothing.
+        let sub = Actor::new("subagent:delegate", ActorRole::Subagent);
+        let late = return_handoff(&store, &job, "delegate", "sorry, late", &sub).unwrap();
+        assert!(late);
+        let state = store.get_state(&job).unwrap();
+        assert_eq!(state.status, JobStatus::Completed);
+        assert_eq!(state.steps_done, 2);
+        let evs = store.events(&job).unwrap();
+        assert!(evs.iter().any(|e| e.kind == "handoff_expired"));
+        assert!(evs
+            .iter()
+            .any(|e| e.kind == "handoff_returned" && e.payload["late"] == json!(true)));
+    }
+
+    #[test]
+    fn handoff_expiry_fail_job_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::in_memory().unwrap();
+        let mut h = step("delegate", StepClass::Handoff, Idempotency::Unsafe, StepAction::Noop);
+        h.handoff_ttl_ms = Some(40);
+        h.on_expire = ExpirePolicy::FailJob;
+        let p = plan(vec![h]);
+        let job = store.create_job(&p, &sys()).unwrap();
+        let eff = CountingEffector::default();
+        run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(70));
+        let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
+        assert!(matches!(outcome, RunOutcome::Failed { .. }), "{outcome:?}");
+        assert_eq!(store.get_state(&job).unwrap().status, JobStatus::Failed);
     }
 
     #[test]
