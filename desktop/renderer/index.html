@@ -231,11 +231,17 @@
                         <span class="effort-caret" aria-hidden="true">▾</span>
                       </button>
                       <div class="composer-effort-popover hidden" id="composer-effort-popover" role="menu" aria-label="Thinking effort">
-                        <button type="button" class="effort-menu-item" data-effort-pick="off" role="menuitem"><span>Off</span><span class="effort-hint">No reasoning</span></button>
-                        <button type="button" class="effort-menu-item" data-effort-pick="low" role="menuitem"><span>Low</span><span class="effort-hint">Fast · 2K</span></button>
-                        <button type="button" class="effort-menu-item" data-effort-pick="medium" role="menuitem"><span>Med</span><span class="effort-hint">Balanced · 6K</span></button>
-                        <button type="button" class="effort-menu-item active" data-effort-pick="high" role="menuitem"><span>High</span><span class="effort-hint">Deep · 12K</span></button>
-                        <button type="button" class="effort-menu-item" data-effort-pick="max" role="menuitem"><span>Max</span><span class="effort-hint">Unbounded</span></button>
+                        <div class="popover-head">
+                          <span>Thinking effort</span>
+                          <kbd>Ctrl+T</kbd>
+                        </div>
+                        <div class="effort-menu-list">
+                          <button type="button" class="effort-menu-item" data-effort-pick="off" role="menuitem"><span class="effort-name">Off</span><span class="effort-hint">No reasoning</span></button>
+                          <button type="button" class="effort-menu-item" data-effort-pick="low" role="menuitem"><span class="effort-name">Low</span><span class="effort-hint">Fast · 2K</span></button>
+                          <button type="button" class="effort-menu-item" data-effort-pick="medium" role="menuitem"><span class="effort-name">Med</span><span class="effort-hint">Balanced · 6K</span></button>
+                          <button type="button" class="effort-menu-item active" data-effort-pick="high" role="menuitem"><span class="effort-name">High</span><span class="effort-hint">Deep · 12K</span></button>
+                          <button type="button" class="effort-menu-item" data-effort-pick="max" role="menuitem"><span class="effort-name">Max</span><span class="effort-hint">Unbounded</span></button>
+                        </div>
                       </div>
                     </div>
                     <button type="button" class="composer-scope-chip hidden" id="composer-scope-chip" title="Active workspace scope (click to switch)"></button>
