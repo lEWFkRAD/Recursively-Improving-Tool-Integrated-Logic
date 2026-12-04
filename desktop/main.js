@@ -263,8 +263,15 @@ ipcMain.handle('modesty:set-glass-window', (_event, enabled) => {
 });
 
 ipcMain.handle('modesty:relaunch', () => {
+  const prefs = loadDesktopPrefs();
+  const wantGlass = process.env.MODESTY_GLASS_WINDOW === '1' || Boolean(prefs.glassWindow);
+  const relaunchArgs = ['--no-sandbox'];
+  if (wantGlass) {
+    relaunchArgs.push('--enable-transparent-visuals');
+  }
+  relaunchArgs.push(__dirname);
   app.relaunch({
-    args: ['--no-sandbox', '--enable-transparent-visuals', __dirname],
+    args: relaunchArgs,
   });
   app.exit(0);
   return true;

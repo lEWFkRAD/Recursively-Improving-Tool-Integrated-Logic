@@ -284,7 +284,7 @@
           <div class="jobs-alert warn">
             <div class="jobs-alert-copy">
               <strong>Human Approval Required (${esc(curSpec.id)})</strong>
-              <div>${esc(curSpec.title || curSpec.description || 'Confirm-first step parked for operator approval.')}</div>
+              <div>${esc(curSpec.title || curSpec.description || 'Waiting for your approval before continuing.')}</div>
             </div>
             <div class="jobs-alert-actions">
               <button type="button" class="btn-primary btn-xs" id="job-approve-btn" data-step="${escA(curSpec.id)}">Approve Step</button>
@@ -344,7 +344,7 @@
                   <div class="jobs-list-goal">${esc(j.plan?.goal || j.job_id)}</div>
                   <div class="jobs-list-sub">${esc(j.plan?.scope || 'code')} · active ${esc(fmtMs(j.active_wall_ms))}</div>
                 </button>
-              `).join('') : '<div class="nocturne-empty">No durable jobs yet. Start one with <code>modesty jobs</code> or ask Modesty to run a long-running job.</div>'}
+              `).join('') : '<div class="nocturne-empty">No background jobs yet. Ask Modesty to start a long-running task.</div>'}
             </div>
             <div class="jobs-detail-col">
               ${selected ? renderDetailBody(selected, state.detail) : '<div class="nocturne-empty">Select a job to inspect milestones, narrative, and controls.</div>'}

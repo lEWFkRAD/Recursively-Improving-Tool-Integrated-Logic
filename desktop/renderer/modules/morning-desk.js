@@ -84,8 +84,8 @@
 
       const esc = host.escHtml;
       const hasPack = Boolean(brief.staged_pack);
-      const title = hasPack ? 'Morning Dream Brief · Candidate Pack Ready' : 'Morning Dream Brief';
-      const summary = brief.summary || 'Overnight sleep consolidation completed.';
+      const title = hasPack ? 'Morning Briefing · Update Ready' : 'Morning Briefing';
+      const summary = brief.summary || 'Overnight review completed.';
 
       banner.innerHTML = `
         <div class="morning-banner-inner">
@@ -95,7 +95,7 @@
             <div class="morning-banner-sub">${esc(summary)}</div>
           </div>
           <div class="morning-banner-actions">
-            <button type="button" class="btn-primary btn-xs" id="morning-banner-open">Open Morning Desk</button>
+            <button type="button" class="btn-primary btn-xs" id="morning-banner-open">Open Briefing</button>
             <button type="button" class="icon-btn-xs" id="morning-banner-dismiss" title="Dismiss banner" aria-label="Dismiss">×</button>
           </div>
         </div>
@@ -163,21 +163,21 @@
 
       const summaryText = brief?.summary
         || (deskData
-          ? 'No 3 AM sleep consolidation run has staged a candidate pack yet. Accumulate ≥10 new trajectories or run sleep_consolidate.py.'
-          : 'Connecting to /api/morning-desk…');
+          ? 'No overnight update is staged yet. Complete more sessions to generate a briefing.'
+          : 'Connecting to briefing service…');
 
       const promoteLocked = !staged;
-      const promoteReason = 'No passing candidate .basalt pack is currently staged for live promotion.';
+      const promoteReason = 'No passing update package is currently staged for live promotion.';
 
       el.innerHTML = `
         <div class="morning-hero-card">
           <div class="card-head">
             <div>
-              <div class="morning-eyebrow">Morning Dream Brief ${brief?.date ? `· ${esc(brief.date)}` : ''}</div>
-              <h3>${staged ? `Staged Candidate: ${esc(staged.name || staged.id || 'pack')}` : 'Overnight Consolidation Summary'}</h3>
+              <div class="morning-eyebrow">Morning Briefing ${brief?.date ? `· ${esc(brief.date)}` : ''}</div>
+              <h3>${staged ? `Staged Update: ${esc(staged.name || staged.id || 'pack')}` : 'Overnight Summary'}</h3>
               <div class="card-sub">${esc(summaryText)}</div>
             </div>
-            <span class="state-pill ${staged ? 'live' : ''}">${staged ? 'All Gates Ready' : 'Resting'}</span>
+            <span class="state-pill ${staged ? 'live' : ''}">${staged ? 'Ready to Apply' : 'Resting'}</span>
           </div>
 
           <div class="gate-strip">
@@ -194,11 +194,11 @@
           </div>
 
           <div class="card-actions">
-            <button type="button" class="btn-primary ${promoteLocked ? 'btn-locked' : ''}" id="morning-promote-btn" title="${host.escAttr(promoteLocked ? promoteReason : 'Swap staged candidate pack to live Basalt with instant rollback')}">
-              ${promoteLocked ? '🔒 Promote Pack' : 'Promote Pack'}
+            <button type="button" class="btn-primary ${promoteLocked ? 'btn-locked' : ''}" id="morning-promote-btn" title="${host.escAttr(promoteLocked ? promoteReason : 'Promote staged update to live with instant rollback')}">
+              ${promoteLocked ? '🔒 Promote Update' : 'Promote Update'}
             </button>
             <button type="button" class="btn-ghost" id="morning-journal-btn">
-              ${journalOpen ? 'Hide Dream Journal' : 'Read Dream Journal'}
+              ${journalOpen ? 'Hide Journal' : 'Read Journal'}
             </button>
             <span class="inline-msg" id="morning-hero-msg"></span>
           </div>
@@ -281,7 +281,7 @@
               </div>
             `;
           }).join('')
-        : '<div class="triage-empty">No mechanical harness or TIR regressions queued.</div>';
+        : '<div class="triage-empty">No tool or workflow fixes queued.</div>';
 
       // Lane 2: Model Learning Queue
       const lane2Html = queue.length
@@ -303,7 +303,7 @@
               </div>
             `;
           }).join('')
-        : '<div class="triage-empty">No counterfactual GSPO pairs staged for tonight yet.</div>';
+        : '<div class="triage-empty">No learning pairs staged for tonight yet.</div>';
 
       // Lane 3: Drafter & Speed
       const avgDl = drafter.avg_dl ?? drafter.dl ?? null;
@@ -316,8 +316,8 @@
           <div class="triage-lane">
             <div class="triage-lane-head">
               <div>
-                <h4>1. Harness &amp; TIR Fixes</h4>
-                <div class="triage-lane-sub">Mechanical bugs · cheapest layer</div>
+                <h4>1. Tool &amp; Workflow Fixes</h4>
+                <div class="triage-lane-sub">Automated fixes · verified before apply</div>
               </div>
               <span class="triage-count">${proposals.length}</span>
             </div>
@@ -327,8 +327,8 @@
           <div class="triage-lane">
             <div class="triage-lane-head">
               <div>
-                <h4>2. Model Learning Queue</h4>
-                <div class="triage-lane-sub">Curated Counterfactual GSPO pairs</div>
+                <h4>2. Learning Queue</h4>
+                <div class="triage-lane-sub">Curated improvement examples</div>
               </div>
               <span class="triage-count">${queue.length}</span>
             </div>
@@ -338,19 +338,19 @@
           <div class="triage-lane">
             <div class="triage-lane-head">
               <div>
-                <h4>3. Drafter &amp; Speed</h4>
-                <div class="triage-lane-sub">.bng corpus + DFlash2 acceptance</div>
+                <h4>3. Draft Speed</h4>
+                <div class="triage-lane-sub">Local prediction cache &amp; acceptance</div>
               </div>
               <span class="triage-chip">${avgDl != null ? `dl ${Number(avgDl).toFixed(2)}` : 'Idle'}</span>
             </div>
             <div class="drafter-metrics">
               <div class="drafter-kv"><span>Avg accepted draft (dl)</span><strong>${avgDl != null ? Number(avgDl).toFixed(2) : '—'}</strong></div>
-              <div class="drafter-kv"><span>.bng hit rate</span><strong>${hitRate != null ? `${Number(hitRate).toFixed(1)}%` : '—'}</strong></div>
-              <div class="drafter-kv"><span>Corpus freshness</span><span>${esc(freshness)}</span></div>
+              <div class="drafter-kv"><span>Cache hit rate</span><strong>${hitRate != null ? `${Number(hitRate).toFixed(1)}%` : '—'}</strong></div>
+              <div class="drafter-kv"><span>Cache freshness</span><span>${esc(freshness)}</span></div>
             </div>
             ${renderSparkline(sparkPoints)}
             <div class="triage-item-actions">
-              <button type="button" class="btn-primary btn-xs" id="morning-refresh-bng">Refresh .bng Now</button>
+              <button type="button" class="btn-primary btn-xs" id="morning-refresh-bng">Refresh Cache Now</button>
               <span class="inline-msg" id="morning-bng-msg"></span>
             </div>
           </div>

@@ -75,6 +75,7 @@
 
   function init(host) {
     const esc = (s) => host.escHtml(String(s ?? ''));
+    const escA = (s) => (host.escAttr ? host.escAttr(String(s ?? '')) : esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
 
     const prefs = loadPrefs();
     let changesOnly = false;
@@ -120,7 +121,7 @@
                   </button>
                 </div>
                 <button type="button" class="optics-action-btn" id="opt-split-chat-btn">
-                  <span>▥ Split View (Two Chats)</span>
+                  <span>▥ Split Chat (Two Chats)</span>
                   <kbd>Ctrl+Shift+D</kbd>
                 </button>
               </div>
@@ -361,7 +362,7 @@
 
       const miniBars = meta.hops.slice(-24).map((h) => {
         const { w, h: pct } = barDimensions(h.cls, h.ms);
-        return `<span class="seismo-bar cls-${h.cls}" style="width:${Math.max(2, Math.round(w * 0.7))}px;height:${pct}%" title="${esc(h.tip)}"></span>`;
+        return `<span class="seismo-bar cls-${h.cls}" style="width:${Math.max(2, Math.round(w * 0.7))}px;height:${pct}%" title="${escA(h.tip)}"></span>`;
       }).join('');
 
       note.innerHTML = `

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Modesty · Sovereign Studio</title>
+  <title>Modesty</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body data-sys-state="normal" data-theme="fireside" data-scope="code">
@@ -28,26 +28,27 @@
         </div>
 
         <div class="theme-dots" aria-label="Theme switcher">
-          <button class="theme-dot" data-pick-theme="glassos" title="GlassOS (Liquid Glass)" style="background:linear-gradient(135deg,#9bd0ff,#1b2840)"></button>
-          <button class="theme-dot" data-pick-theme="fireside" title="Fireside (Warm Dark)" style="background:#e09b52"></button>
-          <button class="theme-dot" data-pick-theme="obsidian" title="Obsidian (Grok Dark)" style="background:#e4e4e7"></button>
-          <button class="theme-dot" data-pick-theme="matcha" title="Matcha (Deep Sage)" style="background:#8cc29b"></button>
-          <button class="theme-dot" data-pick-theme="twilight" title="Twilight (Soft Dusk)" style="background:#a699ed"></button>
-          <button class="theme-dot" data-pick-theme="daylight" title="Daylight (Warm Paper)" style="background:#f5efe6"></button>
-          <button class="theme-dot" data-pick-theme="synthwave" title="Synthwave (Neon Minimal)" style="background:linear-gradient(135deg,#38f2ff,#ff3ea5)"></button>
+          <button class="theme-dot" data-pick-theme="nocturne" title="Nocturne" style="background:linear-gradient(135deg,#e5b454,#0c0c0f)"></button>
+          <button class="theme-dot" data-pick-theme="nocturne-paper" title="Paper" style="background:linear-gradient(135deg,#f8f5ef,#b4741d)"></button>
+          <button class="theme-dot" data-pick-theme="instrument" title="Instrument" style="background:linear-gradient(135deg,#f2efe9,#e85d2a)"></button>
+          <button class="theme-dot" data-pick-theme="oled" title="OLED" style="background:linear-gradient(135deg,#0a84ff,#000000)"></button>
+          <button class="theme-dot" data-pick-theme="fireside" title="Fireside" style="background:#e09b52"></button>
+          <button class="theme-dot" data-pick-theme="glassos" title="Glass" style="background:linear-gradient(135deg,#8ec5ff,#101726)"></button>
+          <button class="theme-dot" data-pick-theme="daylight" title="Daylight" style="background:#f5efe6"></button>
+          <button class="theme-dot" data-pick-theme="synthwave" title="Synthwave" style="background:linear-gradient(135deg,#38f2ff,#ff3ea5)"></button>
         </div>
       </div>
 
       <button class="new-chat-btn" id="new-session" title="New chat (Ctrl+N)">
         <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         <span>New chat</span>
-        <kbd>Ctrl N</kbd>
+        <kbd>Ctrl+N</kbd>
       </button>
 
       <div class="search-wrap">
         <svg class="search-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.7 10.7L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-        <input type="text" class="session-search" id="session-search" placeholder="Search or jump…" />
-        <button type="button" class="search-kbd-btn" id="omnibox-trigger" title="Open Universal Omnibox (Ctrl+K)">Ctrl K</button>
+        <input type="text" class="session-search" id="session-search" placeholder="Search threads…" />
+        <button type="button" class="search-kbd-btn" id="omnibox-trigger" title="Open Command Palette (Ctrl+K)">Ctrl+K</button>
       </div>
 
       <div class="sessions-wrap">
@@ -67,7 +68,7 @@
             <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 3.5h10a1.5 1.5 0 011.5 1.5v6A1.5 1.5 0 0113 12.5H6.5L3 15v-2.5A1.5 1.5 0 011.5 11V5A1.5 1.5 0 013 3.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
             <span class="nav-lbl">Chat</span>
           </button>
-          <button class="nav-item" data-view="settings" title="Settings, Memory, Morning Desk, Vault &amp; Audit">
+          <button class="nav-item" data-view="settings" title="Settings — General, Memory, Channels, Keys &amp; Plugins, Approvals, Activity Log, Briefing">
             <svg viewBox="0 0 16 16" width="14" height="14"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
             <span class="nav-lbl">Settings</span>
           </button>
@@ -133,8 +134,8 @@
             <svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="3.5" width="12" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M6.5 6.2L10.3 8l-3.8 1.8V6.2z" fill="currentColor"/></svg>
           </button>
 
-          <!-- Split-Canvas Inspector Toggle -->
-          <button class="icon-btn" id="split-toggle-btn" title="Toggle Split-Canvas Inspector (Ctrl+\)" aria-label="Toggle Split Inspector">
+          <!-- Inspector Toggle -->
+          <button class="icon-btn" id="split-toggle-btn" title="Toggle Inspector (Ctrl+\)" aria-label="Toggle Inspector">
             <svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M8.5 2.5v11" stroke="currentColor" stroke-width="1.35"/></svg>
           </button>
 
@@ -197,7 +198,7 @@
                   <h1 class="empty-heading">What shall we build?</h1>
                   <div class="synth-horizon" aria-hidden="true"><span class="horizon-core">◈</span></div>
                   <p class="empty-sub">
-                    Lightweight Rust agent harness running <strong id="empty-model-name">inkling2-mini</strong> on Basalt TIR v4 (<code id="tir-chip">kernel_merge</code>).
+                    Running <strong id="empty-model-name">inkling2-mini</strong> · <code id="tir-chip">local</code>
                   </p>
                 </div>
               </div>
@@ -273,14 +274,14 @@
             </div>
           </div>
 
-          <!-- ADAPTIVE SPLIT-CANVAS INSPECTOR STAGE (Ctrl+\) -->
-          <aside class="split-inspector hidden" id="split-inspector" aria-label="Inspector Stage">
+          <!-- ADAPTIVE INSPECTOR STAGE (Ctrl+\) -->
+          <aside class="split-inspector hidden" id="split-inspector" aria-label="Inspector">
             <div class="split-head">
               <div class="split-head-copy">
-                <div class="split-title" id="split-title">Inspector Stage</div>
+                <div class="split-title" id="split-title">Inspector</div>
                 <div class="split-subtitle" id="split-subtitle">Diffs, previews, steps, and provenance</div>
               </div>
-              <button type="button" class="icon-btn" id="split-close-btn" title="Close Split View (Ctrl+\)" aria-label="Close Split View">×</button>
+              <button type="button" class="icon-btn" id="split-close-btn" title="Close Inspector (Ctrl+\)" aria-label="Close Inspector">×</button>
             </div>
             <div class="split-tabs" id="split-tabs" role="tablist">
               <button type="button" class="split-tab active" data-split-tab="screen" role="tab">Screen / Diff</button>
@@ -888,8 +889,8 @@
                 </label>
                 <label class="toggle-row">
                   <div>
-                    <div class="toggle-title">Topbar recording &amp; split buttons</div>
-                    <div class="toggle-sub">Always show <code>Ctrl+R</code> and <code>Ctrl+\</code> icons.</div>
+                    <div class="toggle-title">Topbar recording &amp; inspector buttons</div>
+                    <div class="toggle-sub">Always show <code>Ctrl+R</code>, Library, and <code>Ctrl+\</code> icons.</div>
                   </div>
                   <input type="checkbox" id="chrome-topbar-tools" />
                 </label>
@@ -933,7 +934,7 @@
   <div class="omnibox-backdrop hidden" id="omnibox-backdrop" role="dialog" aria-modal="true" aria-label="Universal Command Palette">
     <div class="omnibox-modal" id="omnibox-modal">
       <div class="omnibox-input-wrap">
-        <span class="omnibox-search-ico">⌘</span>
+        <span class="omnibox-search-ico">⌕</span>
         <input type="text" class="omnibox-input" id="omnibox-input" placeholder="Search threads, type > for actions &amp; scopes, or @ for steps…" autocomplete="off" />
         <kbd class="omnibox-esc">Esc</kbd>
       </div>

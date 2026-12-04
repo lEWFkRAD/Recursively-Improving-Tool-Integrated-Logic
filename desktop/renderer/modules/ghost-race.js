@@ -155,7 +155,7 @@
         const metricsLine = `${lane.tir_hops} hop${lane.tir_hops === 1 ? '' : 's'} · ${lane.tok_s > 0 ? Math.round(lane.tok_s) + ' t/s' : '— t/s'}`;
 
         return `
-          <button type="button" class="ghost-lane ${statusClass}" data-ghost-lane="${escA(lane.id)}" title="${escA(`Click to inspect Ghost ${lane.id} in Split View`)}">
+          <button type="button" class="ghost-lane ${statusClass}" data-ghost-lane="${escA(lane.id)}" title="${escA(`Click to inspect Ghost ${lane.id} in Inspector`)}">
             <div class="ghost-lane-top">
               <span class="ghost-lane-name">Ghost ${esc(lane.id)}</span>
               ${badgeHtml}
@@ -183,7 +183,7 @@
           </span>
           <div class="ghost-action-btns">
             ${winner ? `<button type="button" class="btn-primary btn-xs ${hasDiff ? '' : 'btn-locked'}" id="ghost-apply-diff-btn" title="${escA(hasDiff ? 'Queue verified diff for safe application' : 'This branch returned prose without a unified patch diff')}">${hasDiff ? 'Apply Verified Diff' : '🔒 Apply Verified Diff'}</button>` : ''}
-            <button type="button" class="btn-ghost btn-xs" id="ghost-compare-btn">Compare in Split View</button>
+            <button type="button" class="btn-ghost btn-xs" id="ghost-compare-btn">Compare in Inspector</button>
             <button type="button" class="btn-ghost btn-xs" id="ghost-open-melange-btn">Open in Melange</button>
           </div>
         </div>
@@ -247,7 +247,7 @@
       host.openSplitCanvas({
         tab: 'screen',
         title: `Ghost ${lane.id} · ${lane.strategy}`,
-        subtitle: `Branch ${lane.branch} · ${lane.tir_hops} TIR hops · ${lane.tok_s > 0 ? Math.round(lane.tok_s) + ' t/s · ' : ''}${lane.status.toUpperCase()}`,
+        subtitle: `Branch ${lane.branch} · ${lane.tir_hops} step${lane.tir_hops === 1 ? '' : 's'} · ${lane.tok_s > 0 ? Math.round(lane.tok_s) + ' t/s · ' : ''}${lane.status.toUpperCase()}`,
         kind: lane.diff ? 'diff' : (htmlDoc ? 'html' : 'markdown'),
         diff: lane.diff || '',
         html: htmlDoc || '',
@@ -287,6 +287,11 @@
         return;
       }
       try {
+        const activeScope = host.getActiveScope?.();
+        const scopeName = typeof activeScope === 'string' ? activeScope : (activeScope?.name || 'code');
+        const verifiedPass = winner?.verified_pass != null
+          ? Boolean(winner.verified_pass)
+          : Boolean(winner?.passed ?? (winner?.status !== 'folded'));
         const res = await host.apiFetch('/api/speculate/apply', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -295,21 +300,23 @@
             branch: winner.branch,
             lane: winner.id,
             diff: winner.diff,
+            verified_pass: verifiedPass,
+            scope: scopeName,
           }),
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d.ok === false) {
           const reason = d.locked_reason || d.error || d.message
             || (res.status === 404
-              ? 'Backend /api/speculate/apply is not available on this gateway yet. Inspect the diff in Split View or approve via Approvals.'
-              : `Backend did not auto-apply (HTTP ${res.status}). Inspect the diff in Split View or approve via Approvals.`);
+              ? 'Backend /api/speculate/apply is not available on this gateway yet. Inspect the diff in Inspector or approve via Approvals.'
+              : `Backend did not auto-apply (HTTP ${res.status}). Inspect the diff in Inspector or approve via Approvals.`);
           host.showToast(reason, 'warn');
         } else {
           host.showToast(d.message || `Verified diff from Ghost ${winner.id} applied safely with backup.`, 'ok');
           host.pollStatus();
         }
       } catch {
-        host.showToast('Could not reach /api/speculate/apply — inspect the verified diff in Split View.', 'warn');
+        host.showToast('Could not reach /api/speculate/apply — inspect the verified diff in Inspector.', 'warn');
       }
     }
 

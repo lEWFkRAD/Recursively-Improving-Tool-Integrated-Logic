@@ -6,6 +6,8 @@ let HOME_DIR = '';
 let API_TOKEN = '';
 let CSRF_TOKEN = '';
 let currentSession = null;
+let currentSessionTitle = '';
+let lastModelsData = null;
 let cachedSessions = [];
 let lastTurnSteps = [];
 let busy = false;
@@ -81,7 +83,7 @@ function showToast(message, kind = 'info') {
 const splitState = {
   open: false,
   tab: 'screen', // screen | steps | inside | provenance
-  title: 'Inspector Stage',
+  title: 'Inspector',
   subtitle: 'Diffs, previews, steps, and provenance',
   kind: 'empty', // empty | diff | compare | html | image | markdown | melange-screen | terminal
   diff: '',
@@ -126,7 +128,7 @@ function renderSplitCanvas() {
   toggleBtn?.classList.toggle('active', splitState.open);
   if (!splitState.open) return;
 
-  if ($('#split-title')) $('#split-title').textContent = splitState.title || 'Inspector Stage';
+  if ($('#split-title')) $('#split-title').textContent = splitState.title || 'Inspector';
   if ($('#split-subtitle')) $('#split-subtitle').textContent = splitState.subtitle || '';
 
   $$('#split-tabs .split-tab').forEach((btn) => {
@@ -288,7 +290,7 @@ function renderSplitCanvas() {
         `).join('')}</div>
       `;
     } else {
-      body.innerHTML = '<div class="split-empty"><p>Look inside shows Melange outline parts or live TIR hop trees once a step or turn runs.</p></div>';
+      body.innerHTML = '<div class="split-empty"><p>Look inside shows Melange outline parts or live step traces once a step or turn runs.</p></div>';
     }
   } else if (splitState.tab === 'provenance') {
     const prov = splitState.provenance;
@@ -299,7 +301,7 @@ function renderSplitCanvas() {
         ${prov
           ? `<div class="split-prov-sentence">${escHtml(prov.sentence || '')}</div>
              ${prov.snippet ? `<div class="split-prov-snip">Selected: <code>${escHtml(prov.snippet)}</code></div>` : ''}`
-          : '<div class="muted">Click <strong>Where did this come from?</strong> in the Melange Recording Ribbon (<code>Ctrl+R</code>), then click any word or number in chat or Split View.</div>'}
+          : '<div class="muted">Click <strong>Where did this come from?</strong> in the Melange Recording Ribbon (<code>Ctrl+R</code>), then click any word or number in chat or Inspector.</div>'}
       </div>
       <div class="split-prov-card">
         <div class="split-prov-k">House rules</div>
@@ -565,21 +567,21 @@ function renderHtmlCard(lang, code, streaming) {
   const isSvg = lang.toLowerCase() === 'svg';
   const label = isSvg ? 'SVG' : 'HTML';
   if (streaming) {
-    return `<div class="html-card seamless-artifact is-streaming"><div class="artifact-streaming-bar"><span class="html-pill">${label}</span><span class="muted">Rendering live…</span></div><pre class="html-source-pre"><code>${escHtml(code)}</code></pre></div>`;
+    return `<div class="html-card seamless-artifact is-streaming"><div class="artifact-streaming-bar"><span class="html-pill">${label}</span><span class="muted">Rendering live…</span></div><pre class="html-source-pre"><code class="language-${isSvg ? 'svg' : 'html'}">${escHtml(code)}</code></pre></div>`;
   }
   const srcdoc = buildSandboxedSrcdoc(code, id, isSvg);
   return `<div class="html-card seamless-artifact" data-html-card="${id}">
     <div class="artifact-float-tools" role="toolbar" aria-label="${label} artifact actions">
       <button type="button" class="html-tab active" data-mode="preview" data-target="${id}">View</button>
       <button type="button" class="html-tab" data-mode="source" data-target="${id}">Source</button>
-      <button type="button" class="html-action" data-split-html="${id}" title="Open in Split Inspector">Split</button>
+      <button type="button" class="html-action" data-split-html="${id}" title="Open in Inspector">Inspector</button>
       <button type="button" class="copy-btn" data-copy="src_${id}">Copy</button>
     </div>
     <div class="html-preview-pane" id="prev_${id}">
       <iframe class="html-frame" id="frame_${id}" sandbox="allow-scripts" scrolling="no" srcdoc="${escAttr(srcdoc)}"></iframe>
     </div>
     <div class="html-source-pane hidden" id="srcwrap_${id}">
-      <pre><code id="src_${id}">${escHtml(code)}</code></pre>
+      <pre><code id="src_${id}" class="language-${isSvg ? 'svg' : 'html'}">${escHtml(code)}</code></pre>
     </div>
   </div>`;
 }
@@ -631,7 +633,7 @@ function renderMarkdown(raw, streaming = false) {
     if (flang === 'html' || flang === 'htm' || flang === 'svg') {
       trailingFenceHtml = renderHtmlCard(flang, fcode, true);
     } else {
-      trailingFenceHtml = `<div class="code-wrap"><div class="code-head"><span>${escHtml(flang)}</span></div><pre><code>${highlightCode(fcode, flang)}</code></pre></div>`;
+      trailingFenceHtml = `<div class="code-wrap"><div class="code-head"><span>${escHtml(flang)}</span></div><pre><code class="language-${escAttr(flang || 'text')}">${highlightCode(fcode, flang)}</code></pre></div>`;
     }
   }
 
@@ -648,9 +650,9 @@ function renderMarkdown(raw, streaming = false) {
       } else {
         const id = 'code_' + Math.random().toString(36).slice(2, 9);
         const inspectBtn = langLow === 'diff'
-          ? `<button class="html-action" data-inspect-diff="${id}">Split View</button>`
+          ? `<button class="html-action" data-inspect-diff="${id}">Inspector</button>`
           : '';
-        html += `<div class="code-wrap"><div class="code-head"><span>${escHtml(lang || 'text')}</span><div class="code-head-btns">${inspectBtn}<button class="copy-btn" data-copy="${id}">Copy</button></div></div><pre><code id="${id}">${highlightCode(code, langLow)}</code></pre></div>`;
+        html += `<div class="code-wrap"><div class="code-head"><span>${escHtml(lang || 'text')}</span><div class="code-head-btns">${inspectBtn}<button class="copy-btn" data-copy="${id}">Copy</button></div></div><pre><code id="${id}" class="language-${escAttr(langLow || 'text')}">${highlightCode(code, langLow)}</code></pre></div>`;
       }
     }
   }
@@ -952,6 +954,30 @@ document.addEventListener('keydown', (e) => {
       window.StudioModules.HarnessErgonomics.closeTasksPopover();
       return;
     }
+    const scopePop = document.getElementById('scope-popover');
+    const auditPop = document.getElementById('audit-seal-popover');
+    if ((scopePop && !scopePop.classList.contains('hidden')) || (auditPop && !auditPop.classList.contains('hidden'))) {
+      window.StudioModules?.ScopeFrame?.closeAllPopovers?.();
+      scopePop?.classList.add('hidden');
+      auditPop?.classList.add('hidden');
+      return;
+    }
+    const melPop = document.getElementById('mel-popover');
+    if ((melPop && !melPop.classList.contains('hidden')) || window.StudioModules?.MelangeRibbon?.isPopoverOpen?.()) {
+      window.StudioModules?.MelangeRibbon?.closePopover?.();
+      melPop?.classList.add('hidden');
+      return;
+    }
+    const splitCtx = document.getElementById('split-pane-ctx-menu');
+    if (splitCtx && !splitCtx.classList.contains('hidden')) {
+      splitCtx.classList.add('hidden');
+      return;
+    }
+    const slashTray = document.getElementById('slash-autocomplete-tray');
+    if (slashTray && !slashTray.classList.contains('hidden')) {
+      slashTray.classList.add('hidden');
+      return;
+    }
     const lb = document.getElementById('modesty-lightbox');
     if (lb?.classList.contains('open')) {
       lb.classList.remove('open');
@@ -959,6 +985,8 @@ document.addEventListener('keydown', (e) => {
       activeAbort.abort();
     } else if (window.StudioModules?.GhostRace?.isRunning?.()) {
       window.StudioModules.GhostRace.abort();
+    } else if (window.StudioModules?.SplitChat?.isStreaming?.()) {
+      window.StudioModules.SplitChat.abort();
     }
     return;
   }
@@ -1033,23 +1061,10 @@ document.addEventListener('click', async (ev) => {
       openSplitCanvas({
         tab: 'screen',
         title: 'HTML Preview',
-        subtitle: 'Interactive artifact in Split-Canvas',
+        subtitle: 'Interactive artifact in Inspector',
         kind: 'html',
         html: codeEl.textContent || '',
       });
-    }
-    return;
-  }
-
-  const expBtn = ev.target.closest('[data-expand]');
-  if (expBtn) {
-    const id = expBtn.dataset.expand;
-    const iframe = document.getElementById('frame_' + id);
-    if (iframe) {
-      const expanded = iframe.dataset.expanded === '1';
-      iframe.dataset.expanded = expanded ? '0' : '1';
-      iframe.style.height = expanded ? '360px' : '80vh';
-      expBtn.textContent = expanded ? 'Expand' : 'Collapse';
     }
     return;
   }
@@ -1067,7 +1082,7 @@ document.addEventListener('click', async (ev) => {
       openSplitCanvas({
         tab: 'screen',
         title: 'Unified Diff',
-        subtitle: 'Inspecting patch in Split-Canvas',
+        subtitle: 'Inspecting patch in Inspector',
         kind: 'diff',
         diff: codeEl.textContent || '',
       });
@@ -1217,6 +1232,8 @@ async function setAutoApprove(enabled) {
     const d = await r.json();
     autoApproveEnabled = Boolean(d.auto_approve);
     renderAutoExecBtn();
+    const setAuto = $('#set-auto-approve');
+    if (setAuto) setAuto.checked = autoApproveEnabled;
   } catch {}
 }
 
@@ -1254,9 +1271,10 @@ async function createNewChat() {
   } catch {
     currentSession = null;
   }
+  currentSessionTitle = 'New chat';
   resetChatView();
   switchView('chat');
-  $('#header-title').textContent = 'New chat';
+  $('#header-title').textContent = currentSessionTitle;
   studioEmit('session:changed', currentSession);
   await refreshSessions();
   $('#msg')?.focus();
@@ -1288,7 +1306,9 @@ function switchView(name) {
   const subnav = $('#settings-subnav');
   if (subnav) subnav.classList.toggle('hidden', !inSettingsHub);
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
-  if (name !== 'chat' || !currentSession) {
+  if (name === 'chat') {
+    $('#header-title').textContent = currentSession ? (currentSessionTitle || 'Chat') : 'Chat';
+  } else {
     $('#header-title').textContent = VIEW_TITLES[name] || 'Modesty';
   }
   if (name === 'memory') loadMemory();
@@ -1321,7 +1341,7 @@ function renderModelAndThinking() {
     }
     const labels = [
       ['local', 'Local GPU'],
-      ['nous', 'Nous API'],
+      ['nous', 'Nous Portal'],
       ['openrouter', 'OpenRouter'],
       ['gemini', 'Google Gemini'],
       ['other', 'Other'],
@@ -1359,6 +1379,7 @@ function renderModelAndThinking() {
 let loadModelsInFlight = false;
 window.loadModels = loadModels;
 window.apiFetch = apiFetch;
+window.loadPluginsAndVault = loadPluginsAndVault;
 async function loadModels(force = false) {
   if (!force && document.hidden) return;
   if (loadModelsInFlight) return;
@@ -1367,10 +1388,12 @@ async function loadModels(force = false) {
     const r = await apiFetch('/api/models');
     if (!r.ok) return;
     const d = await r.json();
+    lastModelsData = d;
     if (d.active_model) activeModel = d.active_model;
     if (d.thinking_level) activeThinkingLevel = d.thinking_level;
     if (Array.isArray(d.models)) availableModels = d.models;
     renderModelAndThinking();
+    studioEmit('models:updated', d);
   } catch {} finally {
     loadModelsInFlight = false;
   }
@@ -1387,6 +1410,7 @@ async function selectModelOrThinking(model, thinkingLevel) {
     payload.thinking_level = thinkingLevel;
   }
   renderModelAndThinking();
+  studioEmit('model:changed', { active_model: activeModel, thinking_level: activeThinkingLevel });
   try {
     const r = await apiFetch('/api/model', {
       method: 'POST',
@@ -1398,6 +1422,7 @@ async function selectModelOrThinking(model, thinkingLevel) {
       if (d.active_model) activeModel = d.active_model;
       if (d.thinking_level) activeThinkingLevel = d.thinking_level;
       renderModelAndThinking();
+      studioEmit('model:changed', { active_model: activeModel, thinking_level: activeThinkingLevel });
     }
   } catch {}
 }
@@ -1465,6 +1490,12 @@ async function refreshSessions() {
       const cnt = s.message_count || 0;
       const rawTitle = (s.title || '').trim();
       const label = (!rawTitle || rawTitle === 'New session') ? 'New chat' : rawTitle;
+      if (s.id === currentSession && label && (!currentSessionTitle || currentSessionTitle === 'New chat') && label !== 'New chat') {
+        currentSessionTitle = label;
+        if ($('#view-chat')?.classList.contains('active')) {
+          $('#header-title').textContent = currentSessionTitle;
+        }
+      }
       const item = document.createElement('div');
       item.className = 'session-item'
         + (s.id === currentSession ? ' active' : '')
@@ -1512,7 +1543,12 @@ async function refreshSessions() {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ title: next }),
             });
-            if (s.id === currentSession) $('#header-title').textContent = next;
+            if (s.id === currentSession) {
+              currentSessionTitle = next;
+              if ($('#view-chat')?.classList.contains('active')) {
+                $('#header-title').textContent = next;
+              }
+            }
           }
           refreshSessions();
         };
@@ -1534,6 +1570,7 @@ async function refreshSessions() {
         window.StudioModules?.SplitChat?.onSessionDeleted?.(s.id);
         if (s.id === currentSession) {
           currentSession = null;
+          currentSessionTitle = '';
           resetChatView();
           $('#header-title').textContent = 'Chat';
           studioEmit('session:changed', null);
@@ -1593,6 +1630,7 @@ function extractMessageTextAndImages(m) {
 
 async function selectSession(id, label) {
   currentSession = id;
+  if (label) currentSessionTitle = label;
   switchView('chat');
   if (label) $('#header-title').textContent = label;
   await refreshSessions();
@@ -1606,9 +1644,14 @@ async function selectSession(id, label) {
   } catch {}
   if (currentSession !== id) return;
   const banner = $('#morning-brief-banner');
+  const empty = $('#empty-state');
   const chat = $('#chat');
   chat.innerHTML = '';
   if (banner) chat.appendChild(banner);
+  if (empty) {
+    empty.classList.add('hidden');
+    chat.appendChild(empty);
+  }
   let rendered = 0;
   const assistantRows = [];
   for (const m of msgs) {
@@ -2014,7 +2057,7 @@ function createReasoningPanel(autoOpen) {
       const parts = [];
       if (elapsedSec != null) parts.push(`Thought for ${elapsedSec}s`);
       else parts.push('Reasoning');
-      if (hopCount > 0) parts.push(`${hopCount} TIR hop${hopCount === 1 ? '' : 's'}`);
+      if (hopCount > 0) parts.push(`${hopCount} step${hopCount === 1 ? '' : 's'}`);
       labelEl.textContent = parts.join(' · ');
       if (!userToggled) el.classList.remove('open');
     },
@@ -2045,7 +2088,7 @@ function ensureTirBar(row) {
     splitBtn.type = 'button';
     splitBtn.className = 'tir-split-link';
     splitBtn.textContent = 'Inspector';
-    splitBtn.title = 'Inspect hop tree in Split-Canvas';
+    splitBtn.title = 'Inspect steps in Inspector';
     splitBtn.onclick = () => openSplitCanvas({ tab: 'inside', title: 'TIR & Tool Trace', subtitle: 'Inner-loop hops and outer effects' });
 
     headRow.appendChild(summaryBtn);
@@ -2431,7 +2474,8 @@ async function consumeSseStream(res, onToolExecuted) {
           const tokS = Number(ev.trace.decode_tok_s || 0).toFixed(0);
           const meta = document.createElement('span');
           meta.className = 'meta-txt';
-          meta.textContent = `${ev.trace.tir_hops?.length || 0} TIR · ${tokS} tok/s · ${totalSec}s`;
+          const stepCount = ev.trace.tir_hops?.length || 0;
+          meta.textContent = `${stepCount} step${stepCount === 1 ? '' : 's'} · ${tokS} tok/s · ${totalSec}s`;
           foot.appendChild(meta);
 
           if (rawMarkdown.trim()) {
@@ -2456,11 +2500,11 @@ async function consumeSseStream(res, onToolExecuted) {
             || 'RSI feedback is disabled in vaulted scopes.';
           const up = document.createElement('button');
           up.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '');
-          up.title = rsiLocked ? lockReason : 'Good turn (RSI)';
+          up.title = rsiLocked ? lockReason : 'Good response';
           up.textContent = rsiLocked ? '🔒 👍' : '👍';
           const down = document.createElement('button');
           down.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '');
-          down.title = rsiLocked ? lockReason : 'Needs improvement (RSI)';
+          down.title = rsiLocked ? lockReason : 'Needs improvement';
           down.textContent = rsiLocked ? '🔒 👎' : '👎';
           const sendFb = async (fb, btn) => {
             if (window.StudioModules?.ScopeFrame?.isRsiExportLocked?.()) {
@@ -2537,6 +2581,7 @@ function makeApprovalCard(ap, container) {
     actions.textContent = approve ? 'Executing & continuing…' : 'Denied — notifying model…';
     activeAbort = new AbortController();
     setStreamingUi(true);
+    let decided = false;
     try {
       const r = await apiFetch(`/api/approvals/${encodeURIComponent(ap.id)}/decide-stream`, {
         method: 'POST',
@@ -2544,7 +2589,9 @@ function makeApprovalCard(ap, container) {
         body: JSON.stringify({ approve }),
         signal: activeAbort.signal,
       });
+      if (r.ok) decided = true;
       await consumeSseStream(r, (tool, outcome) => {
+        decided = true;
         const preview = (outcome.output || outcome.status || '').trim();
         const clipped = preview.length > 220 ? preview.slice(0, 220) + '…' : preview;
         actions.textContent = (approve ? `✓ Approved (${tool}: ${outcome.status})` : `✗ Denied (${tool})`)
@@ -2557,6 +2604,12 @@ function makeApprovalCard(ap, container) {
     } finally {
       activeAbort = null;
       setStreamingUi(false);
+      if (decided && container && container.id === 'approvals-list') {
+        card.remove();
+        await loadApprovals();
+      } else if (decided && $('#view-approvals')?.classList.contains('active')) {
+        await loadApprovals();
+      }
       pollStatus(true);
     }
   };
@@ -2870,6 +2923,20 @@ async function loadApprovals() {
       return;
     }
     const list = await r.json().catch(() => []);
+    const count = Array.isArray(list) ? list.length : 0;
+    pendingCount = count;
+    const badge = $('#approval-count');
+    if (badge) {
+      badge.textContent = count;
+      badge.classList.toggle('hidden', count === 0);
+    }
+    const sideAlert = $('#sidebar-approvals-alert');
+    const sideCount = $('#sidebar-approval-count');
+    if (sideAlert && sideCount) {
+      sideCount.textContent = count;
+      sideAlert.classList.toggle('hidden', count === 0);
+    }
+    updateSysState();
     if (!Array.isArray(list) || !list.length) {
       el.innerHTML = '<div class="panel-card muted">No pending approvals. Verified shadow diffs auto-apply with backup snapshots.</div>';
       return;
@@ -2889,14 +2956,14 @@ async function loadRsi() {
     $('#rsi-body').innerHTML = `
       <div class="stat-grid">
         <div class="stat-card"><div class="k">Total Turns</div><div class="v">${Number(sc.total_turns || 0)}</div><div class="s">👍 ${Number(sc.feedback_good || 0)} · 👎 ${Number(sc.feedback_bad || 0)}</div></div>
-        <div class="stat-card"><div class="k">TIR Efficiency</div><div class="v">${Number(sc.tir_efficiency_pct || 0).toFixed(1)}%</div><div class="s">${Number(sc.total_tir_hops || 0)} TIR hops (${Number(sc.tir_ok_hops || 0)} ok)</div></div>
-        <div class="stat-card"><div class="k">KV Cache Hit</div><div class="v">${Number(sc.kv_cache_hit_pct || 0).toFixed(1)}%</div><div class="s">${Number(sc.total_kv_folds || 0)} folds · ${Number(sc.total_kv_rollbacks || 0)} rollbacks</div></div>
-        <div class="stat-card"><div class="k">Median Decode</div><div class="v">${Number(sc.median_decode_tok_s || 0).toFixed(0)} tok/s</div><div class="s">Verified diffs: ${Number(sc.verified_diffs_applied || 0)}</div></div>
-        <div class="stat-card"><div class="k">Client Tools / Turn</div><div class="v">${Number(sc.mean_client_tools_per_turn || 0).toFixed(2)}</div><div class="s">Pre-TIR 9.9 · p90 ${Number(sc.p90_client_tools_per_turn || 0)}</div></div>
-        <div class="stat-card"><div class="k">Anomalies Tagged</div><div class="v">${Number(sc.anomalous_turns || 0)}</div><div class="s">Prioritized for RSI export</div></div>
+        <div class="stat-card"><div class="k">Step Efficiency</div><div class="v">${Number(sc.tir_efficiency_pct || 0).toFixed(1)}%</div><div class="s">${Number(sc.total_tir_hops || 0)} steps (${Number(sc.tir_ok_hops || 0)} ok)</div></div>
+        <div class="stat-card"><div class="k">Memory Cache Hit</div><div class="v">${Number(sc.kv_cache_hit_pct || 0).toFixed(1)}%</div><div class="s">${Number(sc.total_kv_folds || 0)} folds · ${Number(sc.total_kv_rollbacks || 0)} rollbacks</div></div>
+        <div class="stat-card"><div class="k">Median Speed</div><div class="v">${Number(sc.median_decode_tok_s || 0).toFixed(0)} tok/s</div><div class="s">Verified diffs: ${Number(sc.verified_diffs_applied || 0)}</div></div>
+        <div class="stat-card"><div class="k">Tools / Turn</div><div class="v">${Number(sc.mean_client_tools_per_turn || 0).toFixed(2)}</div><div class="s">Baseline 9.9 · p90 ${Number(sc.p90_client_tools_per_turn || 0)}</div></div>
+        <div class="stat-card"><div class="k">Flagged Turns</div><div class="v">${Number(sc.anomalous_turns || 0)}</div><div class="s">Prioritized for review</div></div>
       </div>
       <div class="panel-card">
-        <div class="card-sub">Top In-GPU TIR Tools</div>
+        <div class="card-sub">Most Used Tools</div>
         <div style="font-family:var(--font-mono);font-size:12.5px;">${escHtml(topTools)}</div>
       </div>
     `;
@@ -3140,6 +3207,8 @@ async function savePolicySettings() {
     }
     autoApproveEnabled = Boolean(d.auto_approve);
     renderAutoExecBtn();
+    const setAuto = $('#set-auto-approve');
+    if (setAuto) setAuto.checked = autoApproveEnabled;
     msg.textContent = 'Safety policy applied live & saved!';
   } catch (err) {
     msg.textContent = `⚠ ${err.message}`;
@@ -3176,6 +3245,9 @@ async function init() {
     getActiveScope: () => window.StudioModules?.ScopeFrame?.getActive?.() || { name: 'code', label: 'Code', no_rsi_export: false },
     getModel: () => activeModel,
     getThinkingLevel: () => activeThinkingLevel,
+    cycleThinkingEffort,
+    getLastModelsData: () => lastModelsData,
+    loadPluginsAndVault,
     escHtml,
     escAttr,
     renderMarkdown,
@@ -3369,14 +3441,15 @@ async function init() {
       glassCheckbox.onchange = async () => {
         try {
           const res = await window.modestyDesktop.setGlassWindow(glassCheckbox.checked);
-          if (glassCheckbox.checked && document.documentElement.dataset.theme !== 'glassos') {
+          const curTheme = document.documentElement.dataset.theme;
+          if (glassCheckbox.checked && curTheme !== 'glassos' && curTheme !== 'glassos-light') {
             applyTheme('glassos');
             localStorage.setItem('modesty_theme', 'glassos');
           }
           if (glassRelaunchBtn) glassRelaunchBtn.classList.toggle('hidden', !res?.needsRelaunch);
           showToast(
             res?.needsRelaunch
-              ? 'Saved — click "Relaunch Window" to apply desktop translucency.'
+              ? 'Saved — click Relaunch to apply desktop translucency.'
               : 'Desktop translucency preference updated.',
             'info'
           );
@@ -3448,6 +3521,11 @@ async function init() {
     localStorage.setItem('modesty_default_trace', $('#set-default-trace').checked ? '1' : '0');
     $('#show-thinking').checked = $('#set-default-trace').checked;
   };
+  $('#show-thinking')?.addEventListener('change', () => {
+    const on = $('#show-thinking').checked;
+    localStorage.setItem('modesty_default_trace', on ? '1' : '0');
+    if ($('#set-default-trace')) $('#set-default-trace').checked = on;
+  });
 
   let searchTimer = null;
   $('#session-search').addEventListener('input', () => {
@@ -3473,7 +3551,7 @@ async function init() {
       const img = $('#pairing-qr');
       const opening = area.classList.contains('hidden');
       area.classList.toggle('hidden');
-      pairBtn.textContent = opening ? 'Hide code' : 'Show code';
+      pairBtn.textContent = opening ? 'Hide QR' : 'Show QR';
       if (!opening) return;
       img.src = `${API}/api/pairing.svg?t=${Date.now()}`;
       caption.textContent = 'Loading...';
@@ -3515,4 +3593,4 @@ async function init() {
   });
 }
 
-init();
+window.__modestyReady = init();

@@ -87,10 +87,10 @@
         {
           group: 'Actions',
           icon: '☀',
-          title: 'Open Morning Desk',
-          sub: 'Dream Brief scorecard, Co-Evolution triage, and Active RSI telemetry',
+          title: 'Open Briefing',
+          sub: 'Overnight summary, staged updates, and performance telemetry',
           shortcut: '',
-          search: 'open morning desk dream brief rsi triage',
+          search: 'open briefing morning desk dream brief rsi triage',
           run: () => host.switchView('rsi'),
         },
         {
@@ -114,10 +114,10 @@
         {
           group: 'Actions',
           icon: '▤',
-          title: 'Toggle Notebook Workbench Layout',
-          sub: 'Switch between Tufte Notebook + margin rail and classic chat bubbles',
+          title: 'Toggle Page / Bubbles Layout',
+          sub: 'Switch between document page layout and classic chat bubbles',
           shortcut: 'Ctrl+Shift+W',
-          search: 'toggle notebook workbench tufte margin rail bubbles layout',
+          search: 'toggle page bubbles notebook workbench tufte margin rail layout',
           run: () => {
             const wo = window.StudioModules.WorkbenchOptics;
             if (wo) wo.setWorkbenchMode(!document.body.classList.contains('workbench-mode'));
@@ -126,10 +126,10 @@
         {
           group: 'Actions',
           icon: '⛨',
-          title: 'Toggle Effects Only Lens',
-          sub: 'Filter chat into a pure chronological changelog of real-world mutations',
+          title: 'Toggle Changes Only Filter',
+          sub: 'Filter chat to show only file edits and commands run',
           shortcut: 'Ctrl+Shift+E',
-          search: 'toggle effects only lens membrane ledger changelog mutations',
+          search: 'toggle changes only filter effects lens membrane ledger changelog mutations',
           run: () => {
             const wo = window.StudioModules.WorkbenchOptics;
             const chat = document.getElementById('chat');
@@ -138,11 +138,11 @@
         },
         {
           group: 'Actions',
-          icon: '▥',
-          title: 'Toggle Split Inspector',
-          sub: 'Open or close the 50/50 Split-Canvas (Diff, Preview, Steps, Provenance)',
+          icon: '◫',
+          title: 'Toggle Inspector',
+          sub: 'Open or close the Inspector panel (Diff, Preview, Steps, Provenance)',
           shortcut: 'Ctrl+\\',
-          search: 'toggle split inspector canvas diff preview',
+          search: 'toggle inspector split canvas diff preview',
           run: () => host.toggleSplitCanvas(),
         },
         {
@@ -178,28 +178,37 @@
         {
           group: 'Navigate',
           icon: '◎',
-          title: 'Open Memory & Identity',
+          title: 'Open Memory',
           sub: 'Edit SOUL.md, USER.md, MEMORY.md and Hindsight state',
           shortcut: '',
-          search: 'open memory soul user hindsight',
+          search: 'open memory identity soul user hindsight',
           run: () => host.switchView('memory'),
         },
         {
           group: 'Navigate',
-          icon: '⚿',
-          title: 'Open Vault & MCP',
-          sub: 'Encrypted secret handles and MCP plugins',
+          icon: '⇄',
+          title: 'Open Channels',
+          sub: 'Connect Telegram, Discord, and Twilio SMS',
           shortcut: '',
-          search: 'open vault mcp plugins secrets',
+          search: 'open channels gateways telegram discord sms bot',
+          run: () => host.switchView('gateways'),
+        },
+        {
+          group: 'Navigate',
+          icon: '⚿',
+          title: 'Open Keys & Plugins',
+          sub: 'External model keys, encrypted secrets, and MCP plugins',
+          shortcut: '',
+          search: 'open keys plugins vault mcp secrets',
           run: () => host.switchView('plugins'),
         },
         {
           group: 'Navigate',
           icon: '☰',
-          title: 'Open Audit Log',
-          sub: 'Inspect append-only audit log records',
+          title: 'Open Activity Log',
+          sub: 'Inspect append-only activity log records',
           shortcut: '',
-          search: 'open audit log history',
+          search: 'open activity audit log history',
           run: () => host.switchView('audit'),
         },
         {
@@ -436,12 +445,6 @@
         searchBtn.addEventListener('click', (e) => {
           e.stopPropagation();
           open('');
-        });
-      }
-      const searchInput = $('#session-search');
-      if (searchInput) {
-        searchInput.addEventListener('click', () => {
-          open(searchInput.value || '');
         });
       }
     }

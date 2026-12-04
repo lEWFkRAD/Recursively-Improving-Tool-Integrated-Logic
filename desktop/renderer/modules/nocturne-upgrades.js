@@ -12,9 +12,9 @@
 
   const BUILTIN_COMMANDS = [
     // Model & System
-    { trigger: 'model', title: 'Switch Model & Favorites (⌘M)', cat: 'System', summary: 'Open searchable model picker, or type /model <name> [effort]', special: 'models' },
+    { trigger: 'model', title: 'Switch Model & Favorites (Ctrl+M)', cat: 'System', summary: 'Open searchable model picker, or type /model <name> [effort]', special: 'models' },
     { trigger: 'effort', title: 'Set Thinking Effort', cat: 'System', summary: 'Switch reasoning effort: /effort off|low|medium|high|max', template: '/effort ' },
-    { trigger: 'library', title: 'Open Artifact Library', cat: 'System', summary: 'Browse HTML apps, SVGs, code blocks & saved replies', special: 'artifacts' },
+    { trigger: 'library', title: 'Open Artifact Library', cat: 'System', summary: 'Browse HTML apps, SVGs, and code blocks', special: 'artifacts' },
     // Create & Visuals
     { trigger: 'html', title: 'Interactive HTML App', cat: 'Create', summary: 'Self-contained HTML/CSS/JS app rendered inline', template: 'Build a clean, self-contained interactive HTML/CSS/JS mini-app in a single ```html code block (dark theme, zero external CDN dependencies) for: ' },
     { trigger: 'svg', title: 'SVG Diagram / Visual', cat: 'Create', summary: 'Crisp inline SVG diagram, architecture chart, or graphic', template: 'Create a crisp, clean vector graphic in a single ```svg code block with clear labels and generous padding for: ' },
@@ -333,6 +333,8 @@
         e.stopImmediatePropagation();
         applyCommand(matches[activeSlashIndex] || matches[0]);
       } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         tray.classList.add('hidden');
       }
     }, true);
@@ -353,7 +355,7 @@
     function renderModal(preserveFocus = false) {
       const selStart = preserveFocus ? document.getElementById('slash-modal-search')?.selectionStart : null;
       const cmds = allCommands();
-      const cats = ['All', 'Create', 'Plan', 'Analyze', 'Write', 'Code', 'Custom'];
+      const cats = ['All', 'System', 'Create', 'Plan', 'Analyze', 'Write', 'Code', 'Custom'];
       const filtered = cmds.filter((c) => {
         if (filterCat !== 'All' && c.cat !== filterCat) return false;
         if (!filterQ) return true;
@@ -447,47 +449,82 @@
     renderModal();
   }
 
-  // ── 3. Artifact Library Modal (HTML/SVG live runner + Code + Saved Replies) ─
+  // ── 3. Artifact Library Modal (HTML/SVG live runner + Code) ───────────────
   function extractArtifactsFromChatDOM() {
     const items = [];
     const seen = new Set();
     const chat = document.getElementById('chat');
     if (!chat) return items;
 
-    chat.querySelectorAll('pre code').forEach((codeEl) => {
-      const raw = codeEl.textContent || '';
-      if (raw.trim().length < 20) return;
-      const cls = codeEl.className || '';
-      const langMatch = cls.match(/language-([a-zA-Z0-9_+-]+)/);
-      const lang = (langMatch ? langMatch[1] : '').toLowerCase();
-      const lower = raw.trim().toLowerCase();
-      let kind = 'code';
-      if (lang === 'html' || lang === 'htm' || lower.startsWith('<!doctype html') || lower.includes('<html')) {
-        kind = 'html';
-      } else if (lang === 'svg' || (lower.startsWith('<svg') && lower.includes('</svg>'))) {
-        kind = 'svg';
+    const pushArtifact = (raw, langHint, forceKind) => {
+      const text = String(raw || '');
+      if (text.trim().length < 20) return;
+      const lang = String(langHint || '').trim().toLowerCase();
+      const lower = text.trim().toLowerCase();
+      let kind = forceKind || 'code';
+      if (!forceKind) {
+        if (lang === 'html' || lang === 'htm' || lower.startsWith('<!doctype html') || lower.includes('<html')) {
+          kind = 'html';
+        } else if (lang === 'svg' || (lower.startsWith('<svg') && lower.includes('</svg>'))) {
+          kind = 'svg';
+        }
       }
-      const id = hashId(kind, raw);
+      const id = hashId(kind, text);
       if (seen.has(id)) return;
       seen.add(id);
-      const titleMatch = raw.match(/<title[^>]*>([^<]+)<\/title>/i);
-      const firstLine = raw.split('\n').find((l) => l.trim()) || 'Artifact';
+      const titleMatch = text.match(/<title[^>]*>([^<]+)<\/title>/i);
+      const firstLine = text.split('\n').find((l) => l.trim()) || 'Artifact';
       const title = titleMatch ? titleMatch[1].trim() : (kind === 'html' ? 'Interactive HTML' : kind === 'svg' ? 'SVG Graphic' : firstLine.trim().slice(0, 48));
       items.push({
         id,
         kind,
         title,
-        subtitle: `${lang || kind} · ${raw.split('\n').length} lines`,
-        content: raw,
+        subtitle: `${lang || kind} · ${text.split('\n').length} lines`,
+        content: text,
         lang: lang || kind,
       });
+    };
+
+    chat.querySelectorAll('.html-card, .seamless-artifact').forEach((card) => {
+      const codeEl = card.querySelector('pre code');
+      const iframe = card.querySelector('iframe.html-frame');
+      const raw = codeEl ? (codeEl.textContent || '') : (iframe?.getAttribute('srcdoc') || '');
+      const pill = (card.querySelector('.html-pill')?.textContent || '').trim().toLowerCase();
+      const cls = codeEl?.className || '';
+      const langMatch = cls.match(/language-([a-zA-Z0-9_+-]+)/);
+      const lang = (langMatch ? langMatch[1] : pill || (/^\s*<svg/i.test(raw) ? 'svg' : 'html')).toLowerCase();
+      const kind = lang === 'svg' ? 'svg' : 'html';
+      pushArtifact(raw, lang, kind);
+    });
+
+    chat.querySelectorAll('pre code').forEach((codeEl) => {
+      if (codeEl.closest('.html-card, .seamless-artifact')) return;
+      const raw = codeEl.textContent || '';
+      const cls = codeEl.className || '';
+      const langMatch = cls.match(/language-([a-zA-Z0-9_+-]+)/);
+      const headLang = codeEl.closest('.code-wrap')?.querySelector('.code-head > span')?.textContent || '';
+      const lang = (langMatch ? langMatch[1] : headLang).trim().toLowerCase();
+      pushArtifact(raw, lang, null);
     });
 
     return items.reverse();
   }
 
   function downloadArtifact(item) {
-    const ext = item.kind === 'html' ? 'html' : item.kind === 'svg' ? 'svg' : item.kind === 'reply' ? 'md' : (item.lang || 'txt');
+    const extMap = {
+      rust: 'rs', rs: 'rs',
+      python: 'py', py: 'py',
+      javascript: 'js', js: 'js', jsx: 'jsx',
+      typescript: 'ts', ts: 'ts', tsx: 'tsx',
+      bash: 'sh', sh: 'sh', shell: 'sh', zsh: 'sh',
+      markdown: 'md', md: 'md',
+      yaml: 'yml', yml: 'yml',
+      sql: 'sql', json: 'json', toml: 'toml', css: 'css',
+      html: 'html', htm: 'html', svg: 'svg',
+      text: 'txt', plain: 'txt', code: 'txt',
+    };
+    const rawLang = String(item.lang || '').toLowerCase();
+    const ext = item.kind === 'html' ? 'html' : item.kind === 'svg' ? 'svg' : (extMap[rawLang] || rawLang || 'txt');
     const blob = new Blob([item.content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -570,14 +607,14 @@
           <div class="nocturne-modal-head">
             <div>
               <h3>Artifact Library</h3>
-              <div class="nocturne-modal-sub">Interactive HTML apps, SVGs, code blocks, and saved highlights across your workspace.</div>
+              <div class="nocturne-modal-sub">Interactive HTML apps, SVGs, and code blocks across your workspace.</div>
             </div>
             <button type="button" class="icon-btn" id="art-close">✕</button>
           </div>
           <div class="nocturne-modal-toolbar">
             <input type="text" id="art-search" class="nocturne-search" placeholder="Search artifacts…" value="${escapeHtml(q)}" />
             <div class="nocturne-chip-row">
-              ${[['all','All'],['saved','Saved'],['html','HTML'],['svg','SVG'],['code','Code'],['reply','Replies']].map(([k,lbl]) =>
+              ${[['all','All'],['saved','Saved'],['html','HTML'],['svg','SVG'],['code','Code']].map(([k,lbl]) =>
                 `<button type="button" class="nocturne-chip ${filter === k ? 'active' : ''}" data-f="${escapeHtml(k)}">${escapeHtml(lbl)}</button>`
               ).join('')}
             </div>
@@ -674,7 +711,12 @@
     document.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
-        openArtifactModal();
+        const m = document.getElementById('nocturne-artifact-modal');
+        if (m && !m.classList.contains('hidden')) {
+          m.classList.add('hidden');
+        } else {
+          openArtifactModal();
+        }
       }
     });
   }
@@ -698,7 +740,7 @@
       </div>
       <div class="router-grid" id="router-grid">
         ${[
-          ['nous', 'Nous Research', 'Hermes 4 · inference-api.nousresearch.com'],
+          ['nous', 'Nous Portal', 'Hermes 4 · inference-api.nousresearch.com'],
           ['openrouter', 'OpenRouter', 'Claude, GPT, DeepSeek, Llama'],
           ['gemini', 'Google Gemini', 'Gemini Pro & Flash'],
         ].map(([key, name, desc]) => `
@@ -718,26 +760,33 @@
     `;
     firstCard.insertAdjacentElement('beforebegin', card);
 
-    async function refreshRouterBadges() {
+    function updateRouterBadges(routers) {
+      const r = routers || {};
+      for (const k of ['nous', 'openrouter', 'gemini']) {
+        const pill = document.getElementById(`router-pill-${k}`);
+        if (!pill) continue;
+        const on = Boolean(r[k]);
+        if (k === 'nous' && on && r.nous_mode === 'portal_proxy') {
+          pill.textContent = 'Portal Active';
+        } else {
+          pill.textContent = on ? 'Active' : 'Not set';
+        }
+        pill.classList.toggle('active', on);
+      }
+    }
+
+    async function refreshRouterBadges(force = false) {
+      if (!force && document.hidden) return;
       try {
-        const apiFn = window.apiFetch || fetch;
+        const apiFn = window.StudioHost?.apiFetch || window.apiFetch || fetch;
         const r = await apiFn('/api/models');
         if (!r.ok) return;
         const d = await r.json();
-        const routers = d.routers || {};
-        for (const k of ['nous', 'openrouter', 'gemini']) {
-          const pill = document.getElementById(`router-pill-${k}`);
-          if (!pill) continue;
-          const on = Boolean(routers[k]);
-          if (k === 'nous' && on && routers.nous_mode === 'portal_proxy') {
-            pill.textContent = 'Portal Active';
-          } else {
-            pill.textContent = on ? 'Active' : 'Not set';
-          }
-          pill.classList.toggle('active', on);
-        }
+        applyModelsPayload(d);
       } catch {}
     }
+
+    card._updateRouterBadges = updateRouterBadges;
 
     card.querySelectorAll('[data-save-router]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -747,7 +796,7 @@
         const msg = document.getElementById('router-save-msg');
         if (!val) return;
         try {
-          const apiFn = window.apiFetch || fetch;
+          const apiFn = window.StudioHost?.apiFetch || window.apiFetch || fetch;
           const r = await apiFn('/api/secrets', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -756,8 +805,10 @@
           if (r.ok) {
             if (inp) inp.value = '';
             if (msg) msg.textContent = `Saved ${key} API key.`;
-            await refreshRouterBadges();
             if (typeof window.loadModels === 'function') await window.loadModels(true);
+            else await refreshRouterBadges(true);
+            const reloadVault = window.StudioHost?.loadPluginsAndVault || window.loadPluginsAndVault;
+            if (typeof reloadVault === 'function') await reloadVault();
           } else if (msg) {
             msg.textContent = 'Failed to seal key in vault.';
           }
@@ -766,9 +817,6 @@
         }
       });
     });
-
-    refreshRouterBadges();
-    setInterval(refreshRouterBadges, 15000);
   }
 
   // ── 5. Searchable Model & Favorites Picker (⌘M / /model / Composer Pill) ──
@@ -824,27 +872,37 @@
       <span class="nm-trigger-label">${escapeHtml(shortModelLabel(modelState.active))}</span>
       <span class="nm-caret">⌄</span>
     `;
-    btn.title = `${modelState.active} · Thinking: ${modelState.thinking} (⌘M or /model)`;
+    btn.title = `${modelState.active} · Thinking: ${modelState.thinking} (Ctrl+M or /model)`;
+  }
+
+  function applyModelsPayload(d) {
+    if (!d || typeof d !== 'object') return;
+    if (d.active_model) modelState.active = d.active_model;
+    if (d.thinking_level) modelState.thinking = d.thinking_level;
+    if (Array.isArray(d.models)) modelState.models = d.models;
+    if (Array.isArray(d.favorite_models)) modelState.favorites = d.favorite_models;
+    if (d.routers) {
+      modelState.routers = d.routers;
+      const card = document.getElementById('router-keys-card');
+      card?._updateRouterBadges?.(d.routers);
+    }
+    updateModelTriggerPill();
   }
 
   async function refreshModelState(force = false) {
+    if (!force && document.hidden) return;
     try {
-      const apiFn = window.apiFetch || fetch;
+      const apiFn = window.StudioHost?.apiFetch || window.apiFetch || fetch;
       const r = await apiFn('/api/models');
       if (!r.ok) return;
       const d = await r.json();
-      if (d.active_model) modelState.active = d.active_model;
-      if (d.thinking_level) modelState.thinking = d.thinking_level;
-      if (Array.isArray(d.models)) modelState.models = d.models;
-      if (Array.isArray(d.favorite_models)) modelState.favorites = d.favorite_models;
-      if (d.routers) modelState.routers = d.routers;
-      updateModelTriggerPill();
+      applyModelsPayload(d);
     } catch {}
   }
 
   async function switchModelLive(modelId, thinkingLevel) {
     try {
-      const apiFn = window.apiFetch || fetch;
+      const apiFn = window.StudioHost?.apiFetch || window.apiFetch || fetch;
       const payload = { model: modelId };
       if (thinkingLevel) payload.thinking_level = thinkingLevel;
       const r = await apiFn('/api/model', {
@@ -861,8 +919,12 @@
       else modelState.active = modelId;
       if (d.thinking_level) modelState.thinking = d.thinking_level;
       updateModelTriggerPill();
+      window.StudioHost?.emit?.('model:changed', {
+        active_model: modelState.active,
+        thinking_level: modelState.thinking,
+      });
       if (typeof window.loadModels === 'function') await window.loadModels(true);
-      await refreshModelState(true);
+      else await refreshModelState(true);
       return { ok: true };
     } catch (e) {
       return { ok: false, error: e.message || 'Network error' };
@@ -1189,20 +1251,49 @@
     document.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
-        openModelModal();
+        const m = document.getElementById('nocturne-model-modal');
+        if (m && !m.classList.contains('hidden')) {
+          m.classList.add('hidden');
+        } else {
+          openModelModal();
+        }
       }
     });
-
-    refreshModelState(true);
-    setInterval(() => { if (!document.hidden) refreshModelState(false); }, 20000);
   }
 
-  function init() {
+  async function init() {
     mountStarterCards();
     mountSlashCommands();
     mountTopbarArtifactsButton();
     mountRouterSetupCard();
     mountModelPickerButton();
+
+    // Await app.js config/boot before initial model & router state sync (no boot race, single poller)
+    try {
+      if (window.__modestyReady) {
+        await window.__modestyReady;
+      } else if (window.modestyDesktop?.getConfig) {
+        await window.modestyDesktop.getConfig();
+      }
+    } catch {}
+
+    if (window.StudioHost) {
+      window.StudioHost.on?.('models:updated', (d) => applyModelsPayload(d));
+      window.StudioHost.on?.('model:changed', (d) => {
+        if (d?.active_model) modelState.active = d.active_model;
+        if (d?.thinking_level) modelState.thinking = d.thinking_level;
+        updateModelTriggerPill();
+      });
+      const cached = window.StudioHost.getLastModelsData?.();
+      if (cached) {
+        applyModelsPayload(cached);
+      } else {
+        await refreshModelState(true);
+      }
+    } else {
+      await refreshModelState(true);
+      setInterval(() => { if (!document.hidden) refreshModelState(false); }, 20000);
+    }
   }
 
   if (document.readyState === 'loading') {

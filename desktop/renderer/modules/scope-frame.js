@@ -181,7 +181,7 @@
         exportBtn.title = lockedRsi
           ? exportBtn.dataset.lockedReason
           : 'Export zero-PII traces for nightly RSI consolidation';
-        exportBtn.textContent = lockedRsi ? '🔒 Export Dataset' : 'Export Dataset';
+        exportBtn.textContent = lockedRsi ? '🔒 Export Traces' : 'Export Traces';
       }
 
       const compNotice = $('#scope-lock-banner');
@@ -239,6 +239,7 @@
       auditPopoverOpen = false;
       $('#scope-popover')?.classList.add('hidden');
       $('#audit-seal-popover')?.classList.add('hidden');
+      $('#audit-seal-wrap')?.classList.remove('force-visible');
       $('#scope-pill')?.setAttribute('aria-expanded', 'false');
       $('#audit-seal-pill')?.setAttribute('aria-expanded', 'false');
     }
@@ -503,6 +504,9 @@
     }
 
     async function verifyAudit(openPopover) {
+      if (openPopover) {
+        $('#audit-seal-wrap')?.classList.add('force-visible');
+      }
       renderAuditSeal(null, 'checking');
       try {
         const res = await host.apiFetch('/api/audit/verify', {
@@ -523,6 +527,7 @@
       if (openPopover) {
         closeAllPopovers();
         auditPopoverOpen = true;
+        $('#audit-seal-wrap')?.classList.add('force-visible');
         const pop = $('#audit-seal-popover');
         if (pop) pop.classList.remove('hidden');
         $('#audit-seal-pill')?.setAttribute('aria-expanded', 'true');
@@ -568,7 +573,10 @@
 
       const auditVerifyPageBtn = $('#verify-audit-chain-btn');
       if (auditVerifyPageBtn) {
-        auditVerifyPageBtn.addEventListener('click', () => verifyAudit(true));
+        auditVerifyPageBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          verifyAudit(true);
+        });
       }
 
       document.addEventListener('click', (e) => {

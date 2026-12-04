@@ -820,6 +820,8 @@
       open,
       toggle: () => open(!isOpen),
       isOpen: () => isOpen,
+      isPopoverOpen: () => Boolean(activePopover),
+      closePopover,
       scrubTo,
       loadRecording,
       getStepsForOmnibox,

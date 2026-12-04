@@ -53,14 +53,14 @@
       return ({ off: 'Off', low: 'Low', medium: 'Med', high: 'High', max: 'Max' })[lvl] || String(lvl || 'High');
     }
 
-    function syncSecondaryComposerMeta() {
+    function syncSecondaryComposerMeta(meta) {
       const mEl = document.getElementById('split-model-label');
       const eEl = document.getElementById('split-effort-label');
       const empM = document.getElementById('split-empty-model');
-      const m = shortModel(host.getModel?.());
+      const m = shortModel(meta?.active_model || host.getModel?.());
       if (mEl) mEl.textContent = m;
       if (empM) empM.textContent = m;
-      if (eEl) eEl.textContent = effortLabel(host.getThinkingLevel?.());
+      if (eEl) eEl.textContent = effortLabel(meta?.thinking_level || host.getThinkingLevel?.());
     }
 
     function syncSplitEmptyLayout() {
@@ -375,9 +375,8 @@
           document.getElementById('nocturne-model-trigger')?.click();
         });
         paneEl.querySelector('#split-effort-chip')?.addEventListener('click', () => {
-          const ev = new KeyboardEvent('keydown', { key: 't', ctrlKey: true, bubbles: true });
-          document.dispatchEvent(ev);
-          setTimeout(syncSecondaryComposerMeta, 80);
+          host.cycleThinkingEffort?.();
+          syncSecondaryComposerMeta();
         });
 
         const ta = paneEl.querySelector('#split-msg');
@@ -663,22 +662,72 @@
       refreshPaneBadges();
     }
 
-    async function send() {
-      if (state.busy) {
-        state.abort?.abort();
-        return;
-      }
-      const ta = document.getElementById('split-msg');
-      const text = (ta?.value || '').trim();
-      if (!text) return;
-      ta.value = '';
-      ta.style.height = 'auto';
-      state.lastUserPrompt = text;
+    function renderSplitApprovalCard(ap) {
+      const col = document.getElementById('split-chat-messages');
+      if (!col || !ap) return;
+      const card = document.createElement('div');
+      card.className = 'approval-card';
+      const h = document.createElement('h4');
+      h.textContent = `Approval required · ${(ap.risk || 'medium').toUpperCase()} · ${ap.request?.kind || 'effect'}`;
+      const pre = document.createElement('pre');
+      pre.textContent = ap.summary || JSON.stringify(ap.request, null, 2);
+      const actions = document.createElement('div');
+      actions.className = 'approval-actions';
 
-      if (!state.sessionId) {
-        await createSplitSession();
-      }
-      appendSplitMessage('user', text, '');
+      const ok = document.createElement('button');
+      ok.type = 'button';
+      ok.className = 'btn-approve';
+      ok.textContent = 'Approve';
+      const no = document.createElement('button');
+      no.type = 'button';
+      no.className = 'btn-deny';
+      no.textContent = 'Deny';
+
+      const decide = async (approve) => {
+        ok.disabled = true;
+        no.disabled = true;
+        actions.textContent = approve ? 'Executing & continuing…' : 'Denied — notifying model…';
+        state.abort = new AbortController();
+        setSplitStreamingUi(true);
+        try {
+          const r = await host.apiFetch(`/api/approvals/${encodeURIComponent(ap.id)}/decide-stream`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ approve }),
+            signal: state.abort.signal,
+          });
+          await consumeSplitSse(r, (tool, outcome) => {
+            const preview = (outcome.output || outcome.status || '').trim();
+            const clipped = preview.length > 220 ? preview.slice(0, 220) + '…' : preview;
+            actions.textContent = (approve ? `✓ Approved (${tool}: ${outcome.status})` : `✗ Denied (${tool})`)
+              + (clipped ? ` — ${clipped}` : '');
+          });
+        } catch (err) {
+          if (err.name !== 'AbortError') {
+            actions.textContent = `⚠ Error continuing turn: ${err.message}`;
+          }
+        } finally {
+          state.abort = null;
+          setSplitStreamingUi(false);
+          host.pollStatus?.();
+          host.refreshSessions?.();
+          refreshPaneBadges();
+        }
+      };
+
+      ok.onclick = () => decide(true);
+      no.onclick = () => decide(false);
+      actions.appendChild(ok);
+      actions.appendChild(no);
+      card.appendChild(h);
+      card.appendChild(pre);
+      card.appendChild(actions);
+      col.appendChild(card);
+      scrollSplitBottom(true);
+    }
+
+    async function consumeSplitSse(res, onToolExecuted) {
+      if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
 
       const row = appendSplitMessage('assistant', '', '');
       const bub = row?.querySelector('.bubble');
@@ -690,9 +739,6 @@
       const rpBody = rp.querySelector('.reasoning-body');
       rpHead.onclick = () => rp.classList.toggle('open');
       row?.insertBefore(rp, bub);
-
-      state.abort = new AbortController();
-      setSplitStreamingUi(true);
 
       const startedAt = performance.now();
       let rawMd = '';
@@ -722,19 +768,6 @@
       };
 
       try {
-        const res = await host.apiFetch('/api/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            session_id: state.sessionId,
-            message: text,
-            model: host.getModel?.(),
-            thinking_level: host.getThinkingLevel?.(),
-          }),
-          signal: state.abort.signal,
-        });
-        if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-
         const reader = res.body.getReader();
         const dec = new TextDecoder();
         let buf = '';
@@ -762,19 +795,53 @@
             } else if (kind === 'tir_hop') {
               hopCount += 1;
               rpLabel.textContent = `Working · ${hopCount} step${hopCount === 1 ? '' : 's'}…`;
-            } else if (kind === 'file_attached' && /\.(html?|svg)$/i.test(String(ev.path || ''))) {
+            } else if (kind === 'tool_executed' && ev.outcome) {
+              if (onToolExecuted) {
+                onToolExecuted(ev.tool, ev.outcome);
+              }
+            } else if (kind === 'tool_call_pending' && ev.approval) {
+              rp.classList.remove('thinking');
+              rpLabel.textContent = `Waiting for approval (${ev.approval.request?.kind || 'effect'})`;
+              renderSplitApprovalCard(ev.approval);
+              host.pollStatus?.();
+            } else if (kind === 'ask_user') {
+              rp.classList.remove('thinking');
+              rpLabel.textContent = 'Waiting for your clarification…';
+              const splitCol = document.getElementById('split-chat-messages');
+              window.StudioModules?.HarnessErgonomics?.handleAskUser?.(ev, splitCol);
+              scrollSplitBottom(true);
+            } else if (kind === 'file_attached') {
               const fp = String(ev.path || '');
-              const ext = /\.svg$/i.test(fp) ? 'svg' : 'html';
-              host.apiFetch(`/api/file?path=${encodeURIComponent(fp)}`)
-                .then((r) => (r.ok ? r.text() : ''))
-                .then((h) => {
-                  if (!h || !h.trim()) return;
-                  const slot = document.createElement('div');
-                  slot.className = 'inline-attached-artifact';
-                  slot.innerHTML = host.renderMarkdown('```' + ext + '\n' + h + '\n```', false);
-                  row?.appendChild(slot);
-                  scrollSplitBottom(false);
-                }).catch(() => {});
+              if (fp && row) {
+                let bar = row.querySelector('.file-attach-bar');
+                if (!bar) {
+                  bar = document.createElement('div');
+                  bar.className = 'file-attach-bar';
+                  row.insertBefore(bar, bub);
+                }
+                const chip = document.createElement('a');
+                chip.className = 'tir-chip ok';
+                chip.href = `${host.getApi?.() || ''}/api/file?path=${encodeURIComponent(fp)}`;
+                chip.target = '_blank';
+                chip.rel = 'noopener';
+                chip.textContent = '📎 ' + (ev.label || ev.name || fp.split('/').pop() || 'file');
+                chip.title = fp;
+                bar.appendChild(chip);
+                scrollSplitBottom(false);
+              }
+              if (/\.(html?|svg)$/i.test(fp)) {
+                const ext = /\.svg$/i.test(fp) ? 'svg' : 'html';
+                host.apiFetch(`/api/file?path=${encodeURIComponent(fp)}`)
+                  .then((r) => (r.ok ? r.text() : ''))
+                  .then((h) => {
+                    if (!h || !h.trim()) return;
+                    const slot = document.createElement('div');
+                    slot.className = 'inline-attached-artifact';
+                    slot.innerHTML = host.renderMarkdown('```' + ext + '\n' + h + '\n```', false);
+                    row?.appendChild(slot);
+                    scrollSplitBottom(false);
+                  }).catch(() => {});
+              }
             } else if (kind === 'error') {
               rawMd += `\n\n> **Error:** ${ev.message || 'unknown'}`;
               paint(false);
@@ -824,6 +891,50 @@
         }
       } finally {
         if (raf) { cancelAnimationFrame(raf); raf = null; }
+        if (!rawReason.trim() && hopCount === 0 && rp.parentNode && !rp.classList.contains('thinking') && rpLabel.textContent === 'Thinking…') {
+          rp.remove();
+        }
+      }
+    }
+
+    async function send() {
+      if (state.busy) {
+        state.abort?.abort();
+        return;
+      }
+      const ta = document.getElementById('split-msg');
+      const text = (ta?.value || '').trim();
+      if (!text) return;
+      ta.value = '';
+      ta.style.height = 'auto';
+      state.lastUserPrompt = text;
+
+      if (!state.sessionId) {
+        await createSplitSession();
+      }
+      appendSplitMessage('user', text, '');
+
+      state.abort = new AbortController();
+      setSplitStreamingUi(true);
+
+      try {
+        const res = await host.apiFetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            session_id: state.sessionId,
+            message: text,
+            model: host.getModel?.(),
+            thinking_level: host.getThinkingLevel?.(),
+          }),
+          signal: state.abort.signal,
+        });
+        await consumeSplitSse(res);
+      } catch (err) {
+        if (err.name !== 'AbortError') {
+          appendSplitMessage('assistant', `> **Error:** ${err.message}`, '');
+        }
+      } finally {
         state.abort = null;
         setSplitStreamingUi(false);
         host.refreshSessions?.();
@@ -914,6 +1025,12 @@
       refreshPaneBadges();
       syncSecondaryComposerMeta();
     });
+    host.on?.('model:changed', (meta) => {
+      syncSecondaryComposerMeta(meta);
+    });
+    host.on?.('models:updated', (meta) => {
+      syncSecondaryComposerMeta(meta);
+    });
     document.getElementById('composer-model-select')?.addEventListener('change', () => {
       setTimeout(syncSecondaryComposerMeta, 30);
     });
@@ -933,6 +1050,8 @@
       toggle,
       onSessionDeleted,
       isOpen: () => state.open,
+      isStreaming: () => Boolean(state.busy && state.abort),
+      abort: () => { if (state.busy && state.abort) state.abort.abort(); },
       attachDragToSessionItem,
       refreshSessions: () => {
         refreshPaneBadges();
@@ -953,6 +1072,8 @@
     toggle() { this._api?.toggle?.(); },
     onSessionDeleted(id) { this._api?.onSessionDeleted?.(id); },
     isOpen() { return Boolean(this._api?.isOpen?.()); },
+    isStreaming() { return Boolean(this._api?.isStreaming?.()); },
+    abort() { this._api?.abort?.(); },
     attachDragToSessionItem(el, id, label) { this._api?.attachDragToSessionItem?.(el, id, label); },
     refreshSessions() { this._api?.refreshSessions?.(); },
   };
