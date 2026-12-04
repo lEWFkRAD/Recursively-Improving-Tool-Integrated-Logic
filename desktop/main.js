@@ -196,6 +196,7 @@ function createWindow() {
   });
 
   mainWindow.loadFile(INDEX_HTML_PATH);
+  mainWindow.webContents.setZoomLevel(Math.log2(normalizeUiScale(loadDesktopPrefs().uiScale)));
 
   // Lock top-level navigation strictly to renderer/index.html
   mainWindow.webContents.on('will-navigate', (event, url) => {
@@ -251,6 +252,7 @@ ipcMain.handle('modesty:get-config', () => ({
   homeDir: os.homedir(),
   glassWindow: ACTIVE_GLASS_WINDOW,
   glassWindowSaved: Boolean(loadDesktopPrefs().glassWindow),
+  uiScale: normalizeUiScale(loadDesktopPrefs().uiScale),
 }));
 
 ipcMain.handle('modesty:set-glass-window', (_event, enabled) => {
@@ -260,6 +262,18 @@ ipcMain.handle('modesty:set-glass-window', (_event, enabled) => {
     glassWindowSaved: Boolean(saved.glassWindow),
     needsRelaunch: Boolean(saved.glassWindow) !== ACTIVE_GLASS_WINDOW,
   };
+});
+
+function normalizeUiScale(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 1;
+  return Math.min(2, Math.max(0.75, n));
+}
+
+ipcMain.handle('modesty:set-ui-scale', (_event, raw) => {
+  const scale = normalizeUiScale(raw);
+  const saved = saveDesktopPrefs({ uiScale: scale });
+  return { ok: true, uiScale: saved.uiScale };
 });
 
 ipcMain.handle('modesty:relaunch', () => {

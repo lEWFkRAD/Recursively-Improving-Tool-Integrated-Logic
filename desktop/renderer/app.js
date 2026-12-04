@@ -3585,9 +3585,13 @@ async function init() {
   const glassCheckbox = $('#set-glass-window');
   const glassRelaunchBtn = $('#relaunch-glass-btn');
   const glassRow = $('#glass-window-row');
+  let cfgUiScale = 1;
   if (window.modestyDesktop?.getConfig) {
     window.modestyDesktop.getConfig().then((cfg) => {
       if (cfg?.glassWindow) document.body.classList.add('glass-window');
+      cfgUiScale = Number(cfg?.uiScale) || 1;
+      const uiScaleSelect = $('#set-ui-scale');
+      if (uiScaleSelect) uiScaleSelect.value = String(cfgUiScale);
       if (glassCheckbox) glassCheckbox.checked = Boolean(cfg?.glassWindowSaved ?? cfg?.glassWindow);
       if (glassRelaunchBtn) {
         glassRelaunchBtn.classList.toggle('hidden', Boolean(cfg?.glassWindowSaved) === Boolean(cfg?.glassWindow));
@@ -3641,6 +3645,21 @@ async function init() {
     localStorage.setItem('modesty_col_width', $('#set-col-width').value);
     applyReadingPrefs($('#set-font-size').value, $('#set-col-width').value, $('#set-live-tir').checked, $('#set-default-trace').checked);
   };
+
+  // Interface scale (Electron zoom level)
+  const uiScaleSelect = $('#set-ui-scale');
+  if (uiScaleSelect) {
+    uiScaleSelect.value = String(cfgUiScale || 1);
+    uiScaleSelect.onchange = async () => {
+      const scale = Number(uiScaleSelect.value) || 1;
+      try {
+        await window.modestyDesktop.setUiScale(scale);
+        showToast('Interface scale updated.', 'info');
+      } catch (err) {
+        showToast(`Could not save interface scale: ${err.message}`, 'warn');
+      }
+    };
+  }
 
   // Workspace Chrome preferences (minimal resting canvas by default; toggleable in Settings)
   const CHROME_PREF_KEYS = [
