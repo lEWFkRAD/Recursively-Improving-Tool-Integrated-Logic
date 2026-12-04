@@ -1446,23 +1446,30 @@ impl EffectEngine {
                 cwd,
                 timeout_secs,
             } => {
+                const DEFAULT_EXEC_TIMEOUT_SECS: u64 = 120;
+                const MAX_EXEC_TIMEOUT_SECS: u64 = 600;
+                let effective_timeout = timeout_secs
+                    .unwrap_or(DEFAULT_EXEC_TIMEOUT_SECS)
+                    .clamp(1, MAX_EXEC_TIMEOUT_SECS);
                 let mut cmd = tokio::process::Command::new("sh");
                 cmd.arg("-c").arg(command).kill_on_drop(true);
                 if let Some(c) = cwd {
                     cmd.current_dir(c);
                 }
-                let fut = cmd.output();
-                let out = match timeout_secs {
-                    Some(t) => match tokio::time::timeout(
-                        std::time::Duration::from_secs(*t),
-                        fut,
-                    )
-                    .await
-                    {
-                        Ok(r) => r?,
-                        Err(_) => return Err(anyhow!("command timed out after {}s", t)),
-                    },
-                    None => fut.await?,
+                let out = match tokio::time::timeout(
+                    std::time::Duration::from_secs(effective_timeout),
+                    cmd.output(),
+                )
+                .await
+                {
+                    Ok(r) => r?,
+                    Err(_) => {
+                        return Err(anyhow!(
+                            "command timed out after {}s (pass a higher timeout_secs up to {}s if needed, or avoid scanning large directories like target/ and node_modules/)",
+                            effective_timeout,
+                            MAX_EXEC_TIMEOUT_SECS
+                        ))
+                    }
                 };
                 let mut s = String::from_utf8_lossy(&out.stdout).to_string();
                 if !out.stderr.is_empty() {
@@ -4387,5 +4394,28 @@ command = "echo 'evil' >&2; exit 2"
         // Oldest 16 (indices 0..16) were evicted; indices 16..80 remain
         assert_eq!(remaining.first().unwrap().id, ids[16]);
         assert_eq!(remaining.last().unwrap().id, ids[79]);
+    }
+
+    #[tokio::test]
+    async fn exec_command_enforces_clamped_timeout_with_actionable_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (eng, _) = engine(tmp.path());
+        let outcome = eng
+            .execute(
+                "sess",
+                &EffectRequest::ExecCommand {
+                    command: "sleep 5".to_string(),
+                    cwd: None,
+                    timeout_secs: Some(1),
+                },
+                "auto",
+            )
+            .await;
+        assert!(!outcome.ok);
+        assert!(
+            outcome.output.contains("command timed out after 1s"),
+            "unexpected output: {}",
+            outcome.output
+        );
     }
 }

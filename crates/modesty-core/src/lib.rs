@@ -9827,10 +9827,17 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
 
             let empty_reply =
                 completion.tool_calls.is_empty() && completion.content.trim().is_empty();
+            let actual_tir_cap_hop = completion
+                .tir_hops
+                .iter()
+                .any(|h| !h.ok && h.latency_ms == 0.0);
             let hit_tir_cap = completion.tool_calls.is_empty()
                 && model_profile.is_tir
-                && (completion.reasoning.contains("maximum TIR calls reached")
-                    || completion.tir_hops.iter().any(|h| !h.ok && h.latency_ms == 0.0));
+                && (actual_tir_cap_hop
+                    || (empty_reply
+                        && completion
+                            .reasoning
+                            .contains("maximum TIR calls reached")));
 
             if empty_reply && !hit_tir_cap {
                 if empty_continuations < 2 && round + 1 < max_rounds {
@@ -14249,6 +14256,55 @@ no_rsi_export = true
             "expected visible fallback notice, got: {:?}",
             trace.response_preview
         );
+    }
+
+    #[tokio::test]
+    async fn quoted_tir_cap_string_in_reasoning_does_not_trigger_spurious_continuation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // Exactly ONE request expected: model quotes "maximum TIR calls reached" in its
+            // reasoning while writing a complete answer (no failed TIR hop).
+            let (mut s0, _) = listener.accept().await.unwrap();
+            let (_h0, _b0) = read_mock_http_request(&mut s0).await;
+            let sse0 = concat!(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"In lib.rs it checks for \\\"maximum TIR calls reached\\\" to refresh TIR.\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Here is the complete comparison table.\"}}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp0 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse0.len(),
+                sse0
+            );
+            s0.write_all(resp0.as_bytes()).await.unwrap();
+        });
+
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        cfg.base_url = format!("http://{addr}/v1");
+        cfg.model = "inkling2-mini".to_string();
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let trace = rt
+            .run_turn(&sid, "Compare reasoning loops", tx)
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert_eq!(
+            trace.response_preview,
+            "Here is the complete comparison table."
+        );
+        let history = rt.sessions.get_messages(&sid).await.unwrap();
+        let asst_count = history.iter().filter(|m| m.role == "assistant").count();
+        assert_eq!(asst_count, 1, "must not fire a spurious second assistant round");
     }
 }
 
