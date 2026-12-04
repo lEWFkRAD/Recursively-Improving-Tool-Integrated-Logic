@@ -76,7 +76,7 @@
       const primary = getPrimaryPane();
       if (!primary || !paneEl) return;
       if (state.open) {
-        primary.style.flex = `0 0 calc(${state.ratio}% - 7px)`;
+        primary.style.flex = `0 0 calc(${state.ratio}% - 5px)`;
         paneEl.style.flex = '1 1 0';
         const pill = dividerEl?.querySelector('.split-ratio-pill');
         if (pill) {
@@ -255,11 +255,6 @@
         dividerEl.setAttribute('aria-orientation', 'vertical');
         dividerEl.innerHTML = `
           <div class="split-seam-line"></div>
-          <div class="split-seam-glow"></div>
-          <div class="split-seam-vernier" aria-hidden="true"></div>
-          <div class="split-seam-jewel" aria-hidden="true">
-            <span></span><span></span><span></span>
-          </div>
           <div class="split-ratio-pill" aria-hidden="true">50 · 50</div>
         `;
 
@@ -394,6 +389,11 @@
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             send();
+          } else if (e.key === 'ArrowUp' && !ta.value.trim() && state.lastUserPrompt) {
+            e.preventDefault();
+            ta.value = state.lastUserPrompt;
+            ta.dispatchEvent(new Event('input', { bubbles: true }));
+            ta.setSelectionRange(ta.value.length, ta.value.length);
           }
         });
         paneEl.querySelector('#split-send')?.addEventListener('click', send);
@@ -900,10 +900,30 @@
       }
     });
 
+    function onSessionDeleted(id) {
+      if (!id || state.sessionId !== id) return;
+      state.abort?.abort();
+      state.sessionId = null;
+      state.title = 'New chat';
+      resetSplitView();
+      refreshPaneBadges();
+    }
+
     ensureElements();
     host.on?.('session:changed', () => {
       refreshPaneBadges();
       syncSecondaryComposerMeta();
+    });
+    document.getElementById('composer-model-select')?.addEventListener('change', () => {
+      setTimeout(syncSecondaryComposerMeta, 30);
+    });
+    document.getElementById('composer-effort-popover')?.addEventListener('click', () => {
+      setTimeout(syncSecondaryComposerMeta, 30);
+    });
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 't') {
+        setTimeout(syncSecondaryComposerMeta, 60);
+      }
     });
 
     return {
@@ -911,6 +931,7 @@
       close,
       closePane,
       toggle,
+      onSessionDeleted,
       isOpen: () => state.open,
       attachDragToSessionItem,
       refreshSessions: () => {
@@ -930,6 +951,7 @@
     close() { this._api?.close?.(); },
     closePane(side) { return this._api?.closePane?.(side); },
     toggle() { this._api?.toggle?.(); },
+    onSessionDeleted(id) { this._api?.onSessionDeleted?.(id); },
     isOpen() { return Boolean(this._api?.isOpen?.()); },
     attachDragToSessionItem(el, id, label) { this._api?.attachDragToSessionItem?.(el, id, label); },
     refreshSessions() { this._api?.refreshSessions?.(); },

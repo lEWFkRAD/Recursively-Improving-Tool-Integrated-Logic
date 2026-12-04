@@ -6734,10 +6734,10 @@ body.optics-hide-minimap #kv-tape-rail { display: none !important; }
   border: 1px solid var(--border);
 }
 
-/* Studio Vernier + Capacitive Fiber-Optic Split Seam */
+/* Zero-line quiet drag gap between split chats (faint hairline appears only on hover / drag) */
 .split-chat-divider {
-  width: 14px;
-  flex: 0 0 14px;
+  width: 10px;
+  flex: 0 0 10px;
   cursor: col-resize;
   position: relative;
   display: flex;
@@ -6750,115 +6750,32 @@ body.optics-hide-minimap #kv-tape-rail { display: none !important; }
 }
 .split-chat-divider.hidden { display: none; }
 
-/* Suspended tapered hairline — fades gracefully at top and bottom */
 .split-seam-line {
   position: absolute;
-  top: 10px;
-  bottom: 10px;
+  top: 12px;
+  bottom: 12px;
   left: 50%;
   width: 1px;
   transform: translateX(-50%);
-  background: linear-gradient(
-    to bottom,
-    transparent 0%,
-    var(--border-strong) 12%,
-    var(--border-strong) 88%,
-    transparent 100%
-  );
-  transition: opacity 0.2s ease;
-}
-
-/* Capacitive fiber-optic glow tracking cursor Y along the seam */
-.split-seam-glow {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 50%;
-  width: 2px;
-  transform: translateX(-50%);
-  background: radial-gradient(
-    ellipse 100% 110px at 50% var(--seam-y),
-    var(--accent) 0%,
-    transparent 100%
-  );
+  background: var(--border-strong);
   opacity: 0;
-  transition: opacity 0.18s ease, width 0.16s ease;
+  transition: opacity 0.16s ease, background 0.16s ease;
   pointer-events: none;
 }
-.split-chat-divider:hover .split-seam-glow,
-.split-chat-divider.dragging .split-seam-glow {
-  opacity: 0.95;
+.split-chat-divider:hover .split-seam-line {
+  opacity: 0.7;
 }
-.split-chat-divider.dragging .split-seam-glow {
-  width: 3px;
-}
-
-/* Precision vernier micro-ticks along the central band (subtle instrument texture) */
-.split-seam-vernier {
-  position: absolute;
-  top: 18%;
-  bottom: 18%;
-  left: 50%;
-  width: 5px;
-  transform: translateX(-50%);
-  background-image: repeating-linear-gradient(
-    to bottom,
-    var(--border-strong) 0px,
-    var(--border-strong) 1px,
-    transparent 1px,
-    transparent 14px
-  );
-  opacity: 0.34;
-  mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 82%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 82%, transparent 100%);
-  transition: opacity 0.18s ease;
-  pointer-events: none;
-}
-.split-chat-divider:hover .split-seam-vernier,
-.split-chat-divider.dragging .split-seam-vernier {
-  opacity: 0.72;
-}
-
-/* Center tactile 3-dot capsule jewel */
-.split-seam-jewel {
-  position: relative;
-  z-index: 2;
-  width: 8px;
-  height: 30px;
-  border-radius: 99px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-elevated);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
-  transition: border-color 0.16s ease, transform 0.16s ease, background 0.16s ease;
-}
-.split-seam-jewel span {
-  width: 2.5px;
-  height: 2.5px;
-  border-radius: 99px;
-  background: var(--text-dim);
-  transition: background 0.16s ease;
-}
-.split-chat-divider:hover .split-seam-jewel,
-.split-chat-divider.dragging .split-seam-jewel {
-  border-color: var(--accent-border);
-  transform: scaleX(1.15);
-}
-.split-chat-divider:hover .split-seam-jewel span,
-.split-chat-divider.dragging .split-seam-jewel span {
+.split-chat-divider.dragging .split-seam-line {
+  opacity: 1;
   background: var(--accent);
 }
 
-/* Floating ratio micro-pill — appears only on hover / drag near cursor */
+/* Floating ratio micro-pill — appears only while actively dragging */
 .split-ratio-pill {
   position: absolute;
   top: var(--seam-y);
   left: 50%;
-  transform: translate(-50%, -50%) translateX(38px);
+  transform: translate(-50%, -50%) translateX(34px);
   padding: 2px 7px;
   border-radius: 99px;
   border: 1px solid var(--accent-border);
@@ -6872,9 +6789,8 @@ body.optics-hide-minimap #kv-tape-rail { display: none !important; }
   box-shadow: var(--shadow);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.14s ease;
+  transition: opacity 0.12s ease;
 }
-.split-chat-divider:hover .split-ratio-pill,
 .split-chat-divider.dragging .split-ratio-pill {
   opacity: 1;
 }

@@ -321,6 +321,9 @@ function renderSplitCanvas() {
 }
 
 function openSplitCanvas(opts) {
+  if (window.StudioModules?.SplitChat?.isOpen?.()) {
+    window.StudioModules.SplitChat.close();
+  }
   splitState.open = true;
   if (opts && typeof opts === 'object') {
     if (opts.tab) splitState.tab = opts.tab;
@@ -1528,6 +1531,7 @@ async function refreshSessions() {
       delBtn.onclick = async (ev) => {
         ev.stopPropagation();
         await apiFetch(`/api/sessions/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+        window.StudioModules?.SplitChat?.onSessionDeleted?.(s.id);
         if (s.id === currentSession) {
           currentSession = null;
           resetChatView();

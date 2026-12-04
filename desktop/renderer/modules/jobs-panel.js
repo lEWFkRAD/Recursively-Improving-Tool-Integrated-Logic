@@ -326,7 +326,7 @@
           <div class="nocturne-modal-head">
             <div>
               <h3>Durable Long-Running Jobs</h3>
-              <div class="nocturne-modal-sub">Crash-resumable multi-hour tasks backed by <code>jobs.db</code> with independent verifier &amp; human approval isolation.</div>
+              <div class="nocturne-modal-sub">Background tasks that pause for your approval before sensitive steps and resume where they left off.</div>
             </div>
             <div style="display:flex;gap:8px;align-items:center;">
               <button type="button" class="nocturne-mini-btn" id="jobs-refresh-btn">↻ Refresh</button>
