@@ -347,6 +347,81 @@ impl RsiStore {
         self.load_traces(limit)
     }
 
+    /// Return up to `limit` turns for a session (exact `session_id`, or prefix match if no
+    /// exact rows exist and `session_id` has >= 6 chars), ordered chronologically (oldest first).
+    pub fn session_turns(&self, session_id: &str, limit: usize) -> Result<Vec<TurnTrace>> {
+        let sid = session_id.trim();
+        if sid.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<TurnTrace> {
+            let hops_raw: String = r.get(11)?;
+            let hops: Vec<TirHopRecord> = serde_json::from_str(&hops_raw).unwrap_or_default();
+            let verified: i64 = r.get(17)?;
+            let tags_raw: String = r
+                .get::<_, Option<String>>(19)?
+                .unwrap_or_else(|| "[]".to_string());
+            let mut anomaly_tags: Vec<String> =
+                serde_json::from_str(&tags_raw).unwrap_or_default();
+            let mut trace = TurnTrace {
+                id: r.get(0)?,
+                ts: r.get(1)?,
+                session_id: r.get(2)?,
+                model: r.get(3)?,
+                prompt_preview: r.get(4)?,
+                response_preview: r.get(5)?,
+                prompt_tokens: r.get::<_, i64>(6)? as u64,
+                completion_tokens: r.get::<_, i64>(7)? as u64,
+                cached_prompt_tokens: r.get::<_, i64>(8)? as u64,
+                reasoning_tokens: r.get::<_, i64>(9)? as u64,
+                decode_tok_s: r.get(10)?,
+                tir_hops: hops,
+                kv_rollbacks: r.get::<_, i64>(12)? as u32,
+                kv_tokens_reclaimed: r.get::<_, i64>(13)? as u64,
+                kv_folds: r.get::<_, i64>(14)? as u32,
+                kv_tokens_saved: r.get::<_, i64>(15)? as u64,
+                client_tool_calls: r.get::<_, i64>(16)? as u32,
+                verified_diff_applied: verified != 0,
+                user_feedback: r.get(18)?,
+                anomaly_tags: Vec::new(),
+            };
+            if anomaly_tags.is_empty() {
+                anomaly_tags = classify_anomalies(&trace);
+            }
+            trace.anomaly_tags = anomaly_tags;
+            Ok(trace)
+        };
+
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, ts, session_id, model, prompt_preview, response_preview, prompt_tokens,
+                    completion_tokens, cached_prompt_tokens, reasoning_tokens, decode_tok_s,
+                    tir_hops, kv_rollbacks, kv_tokens_reclaimed, kv_folds, kv_tokens_saved,
+                    client_tool_calls, verified_diff_applied, feedback, anomaly_tags
+             FROM turns WHERE session_id = ?1 ORDER BY ts DESC, rowid DESC LIMIT ?2",
+        )?;
+        let mut out: Vec<TurnTrace> = stmt
+            .query_map(params![sid, limit as i64], map_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        if out.is_empty() && sid.len() >= 6 {
+            let like_pat = format!("{sid}%");
+            let mut p_stmt = conn.prepare_cached(
+                "SELECT id, ts, session_id, model, prompt_preview, response_preview, prompt_tokens,
+                        completion_tokens, cached_prompt_tokens, reasoning_tokens, decode_tok_s,
+                        tir_hops, kv_rollbacks, kv_tokens_reclaimed, kv_folds, kv_tokens_saved,
+                        client_tool_calls, verified_diff_applied, feedback, anomaly_tags
+                 FROM turns WHERE session_id LIKE ?1 ORDER BY ts DESC, rowid DESC LIMIT ?2",
+            )?;
+            out = p_stmt
+                .query_map(params![like_pat, limit as i64], map_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+        }
+
+        out.reverse();
+        Ok(out)
+    }
+
     pub fn scorecard(&self, last_n: usize) -> Result<RsiScorecard> {
         let traces = self.load_traces_with_cache_flag(last_n)?;
         let mut sc = RsiScorecard {
@@ -752,5 +827,61 @@ mod tests {
         assert!(res.dry_run);
         assert!(res.command.contains("/tmp/script.py"));
         assert!(res.command.contains("--foo"));
+    }
+
+    #[test]
+    fn session_turns_returns_chronological_traces_with_prefix_fallback() {
+        let store = RsiStore::in_memory().unwrap();
+        let red = modesty_secrets::SecretRedactor::default_patterns();
+        let mk = |id: &str, ts: &str, sid: &str, hops: usize, outer: u32| TurnTrace {
+            id: id.into(),
+            ts: ts.into(),
+            session_id: sid.into(),
+            model: "inkling2-mini".into(),
+            prompt_preview: format!("prompt {id}"),
+            response_preview: "ok".into(),
+            prompt_tokens: 1000,
+            completion_tokens: 100,
+            cached_prompt_tokens: 800,
+            reasoning_tokens: 50,
+            decode_tok_s: 250.0,
+            tir_hops: (0..hops)
+                .map(|i| TirHopRecord {
+                    tool: "fs_inspect".into(),
+                    summary: format!("hop {i}"),
+                    ok: true,
+                    latency_ms: 2.0,
+                })
+                .collect(),
+            kv_rollbacks: 0,
+            kv_tokens_reclaimed: 0,
+            kv_folds: 0,
+            kv_tokens_saved: 0,
+            client_tool_calls: outer,
+            verified_diff_applied: false,
+            user_feedback: None,
+            anomaly_tags: Vec::new(),
+        };
+
+        store
+            .record_turn(&mk("t1", "2026-12-04T12:00:00Z", "f0a044e9-1111", 3, 2), &red)
+            .unwrap();
+        store
+            .record_turn(&mk("t2", "2026-12-04T12:01:00Z", "other-sess", 9, 9), &red)
+            .unwrap();
+        store
+            .record_turn(&mk("t3", "2026-12-04T12:02:00Z", "f0a044e9-1111", 1, 5), &red)
+            .unwrap();
+
+        let exact = store.session_turns("f0a044e9-1111", 10).unwrap();
+        assert_eq!(exact.len(), 2);
+        assert_eq!(exact[0].id, "t1");
+        assert_eq!(exact[0].tir_hops.len(), 3);
+        assert_eq!(exact[1].id, "t3");
+        assert_eq!(exact[1].client_tool_calls, 5);
+
+        let by_prefix = store.session_turns("f0a044e9", 10).unwrap();
+        assert_eq!(by_prefix.len(), 2);
+        assert_eq!(by_prefix[1].id, "t3");
     }
 }

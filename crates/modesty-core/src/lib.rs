@@ -8436,6 +8436,35 @@ impl ModestyRuntime {
                 json!({
                     "type": "function",
                     "function": {
+                        "name": "session_stats",
+                        "description": "Inspect verified kernel-recorded telemetry from rsi.db for this session (default) or recent sessions: exact native TIR hop counts/tools/latencies, outer harness tool call counts, KV cache hit rates, KV rollbacks/folds, and decode tok/s. Always call this when asked about TIR hops, tool usage counts, or KV/speed telemetry instead of guessing from memory.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "scope": {
+                                    "type": "string",
+                                    "enum": ["current", "recent"],
+                                    "description": "current (default): turns in the current session; recent: recent turns across all sessions"
+                                },
+                                "session_id": {
+                                    "type": "string",
+                                    "description": "Optional session UUID or >=6-char prefix to inspect instead of the current session"
+                                },
+                                "limit": {
+                                    "type": "integer",
+                                    "description": "Max turns to return (1-30, default 10)"
+                                },
+                                "include_hops": {
+                                    "type": "boolean",
+                                    "description": "Include individual TIR hop tool/summary/latency entries (default true for current session, false for recent)"
+                                }
+                            }
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
                         "name": "memory_update",
                         "description": "Update Modesty's durable local memory files (~/.modesty/MEMORY.md, USER.md, or SOUL.md). Use append for adding a new fact or replace to rewrite cleanly. Never write raw secrets or API keys.",
                         "parameters": {
@@ -9030,6 +9059,9 @@ impl ModestyRuntime {
                 ));
             }
         }
+        if let Some(telemetry) = self.format_session_telemetry_tail(session_id) {
+            sections.push(telemetry);
+        }
         if let Some(delta) = memory_delta {
             if !delta.trim().is_empty() {
                 sections.push(delta.trim().to_string());
@@ -9043,6 +9075,78 @@ impl ModestyRuntime {
                 sections.join("\n\n")
             ))
         }
+    }
+
+    /// Format a compact, verified summary of completed prior turns' native TIR hops vs outer
+    /// harness tool calls from `rsi.db`. Injected at the prompt tail so earlier turns stay
+    /// KV-cache-immutable even though prior `reasoning_content` is folded away.
+    fn format_session_telemetry_tail(&self, session_id: &str) -> Option<String> {
+        let turns = self.rsi.session_turns(session_id, 20).ok()?;
+        if turns.is_empty() {
+            return None;
+        }
+        let mut total_tir: usize = 0;
+        let mut total_outer: u64 = 0;
+        let mut total_rollbacks: u32 = 0;
+        let mut total_folds: u32 = 0;
+        let mut by_tool: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for t in &turns {
+            total_tir += t.tir_hops.len();
+            total_outer += t.client_tool_calls as u64;
+            total_rollbacks += t.kv_rollbacks;
+            total_folds += t.kv_folds;
+            for h in &t.tir_hops {
+                *by_tool.entry(h.tool.clone()).or_insert(0) += 1;
+            }
+        }
+        if total_tir == 0 && total_outer == 0 {
+            return None;
+        }
+        let tool_breakdown = if by_tool.is_empty() {
+            String::new()
+        } else {
+            let parts: Vec<String> = by_tool.iter().map(|(k, v)| format!("{k}:{v}")).collect();
+            format!(" ({})", parts.join(", "))
+        };
+        let mut kv_extra = String::new();
+        if total_rollbacks > 0 || total_folds > 0 {
+            kv_extra = format!(
+                " | KV rollbacks:{total_rollbacks}, folds:{total_folds}"
+            );
+        }
+        let mut out = format!(
+            "## Session Tool Telemetry (verified from rsi.db, prior completed turns)\nTotals across {} prior turn(s): {} native TIR hop(s){} | {} outer harness tool call(s){}",
+            turns.len(),
+            total_tir,
+            tool_breakdown,
+            total_outer,
+            kv_extra
+        );
+        let skip = turns.len().saturating_sub(8);
+        for (idx, t) in turns.iter().enumerate().skip(skip) {
+            let mut per_tool: std::collections::BTreeMap<&str, usize> =
+                std::collections::BTreeMap::new();
+            for h in &t.tir_hops {
+                *per_tool.entry(h.tool.as_str()).or_insert(0) += 1;
+            }
+            let detail = if per_tool.is_empty() {
+                String::new()
+            } else {
+                let parts: Vec<String> =
+                    per_tool.iter().map(|(k, v)| format!("{k}:{v}")).collect();
+                format!(" ({})", parts.join(", "))
+            };
+            out.push_str(&format!(
+                "\n- Turn {}: {} TIR{}, {} outer",
+                idx + 1,
+                t.tir_hops.len(),
+                detail,
+                t.client_tool_calls
+            ));
+        }
+        out.push_str("\n(Prior turns' raw reasoning_content is folded for KV efficiency; use the `session_stats` tool for per-hop latencies, KV cache hit rates, or other sessions.)");
+        Some(out)
     }
 
 
@@ -11441,6 +11545,7 @@ impl ModestyRuntime {
                 | "plan_set"
                 | "plan_step"
                 | "goal_update"
+                | "session_stats"
                 | "load_skill"
                 | "ask_user"
                 | "mcp_plugin"
@@ -11617,6 +11722,118 @@ impl ModestyRuntime {
                         ok: false,
                         status: "error".to_string(),
                         output: format!("search_files error: {}", e),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                }
+            }
+            "session_stats" => {
+                let req_scope = args
+                    .get("scope")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("current");
+                let explicit_sid = args
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(10)
+                    .clamp(1, 30) as usize;
+                let include_hops = args
+                    .get("include_hops")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(req_scope != "recent" || explicit_sid.is_some());
+
+                let traces_res = if let Some(sid) = explicit_sid {
+                    self.rsi.session_turns(sid, limit)
+                } else if req_scope == "recent" {
+                    self.rsi.recent(limit)
+                } else {
+                    self.rsi.session_turns(session_id, limit)
+                };
+
+                match traces_res {
+                    Ok(traces) => {
+                        let mut total_tir: usize = 0;
+                        let mut total_outer: u64 = 0;
+                        let mut total_prompt: u64 = 0;
+                        let mut total_cached: u64 = 0;
+                        let mut by_tool: std::collections::BTreeMap<String, usize> =
+                            std::collections::BTreeMap::new();
+                        let mut turn_rows = Vec::with_capacity(traces.len());
+                        for (idx, t) in traces.iter().enumerate() {
+                            total_tir += t.tir_hops.len();
+                            total_outer += t.client_tool_calls as u64;
+                            total_prompt += t.prompt_tokens;
+                            total_cached += t.cached_prompt_tokens;
+                            let mut per_tool: std::collections::BTreeMap<String, usize> =
+                                std::collections::BTreeMap::new();
+                            for h in &t.tir_hops {
+                                *by_tool.entry(h.tool.clone()).or_insert(0) += 1;
+                                *per_tool.entry(h.tool.clone()).or_insert(0) += 1;
+                            }
+                            let cache_pct = if t.prompt_tokens > 0 {
+                                (t.cached_prompt_tokens as f64 / t.prompt_tokens as f64) * 100.0
+                            } else {
+                                0.0
+                            };
+                            let mut row = json!({
+                                "turn": idx + 1,
+                                "ts": t.ts,
+                                "session_id": t.session_id,
+                                "model": t.model,
+                                "prompt_preview": t.prompt_preview.chars().take(100).collect::<String>(),
+                                "tir_hop_count": t.tir_hops.len(),
+                                "tir_tools": per_tool,
+                                "outer_tool_calls": t.client_tool_calls,
+                                "prompt_tokens": t.prompt_tokens,
+                                "cached_prompt_tokens": t.cached_prompt_tokens,
+                                "cache_hit_pct": (cache_pct * 10.0).round() / 10.0,
+                                "reasoning_tokens": t.reasoning_tokens,
+                                "completion_tokens": t.completion_tokens,
+                                "decode_tok_s": (t.decode_tok_s * 10.0).round() / 10.0,
+                                "kv_rollbacks": t.kv_rollbacks,
+                                "kv_folds": t.kv_folds,
+                            });
+                            if include_hops && !t.tir_hops.is_empty() {
+                                row["tir_hops"] = json!(t.tir_hops);
+                            }
+                            turn_rows.push(row);
+                        }
+                        let overall_cache_pct = if total_prompt > 0 {
+                            ((total_cached as f64 / total_prompt as f64) * 1000.0).round() / 10.0
+                        } else {
+                            0.0
+                        };
+                        let payload = json!({
+                            "source": "rsi.db",
+                            "scope": if explicit_sid.is_some() { "session_id" } else { req_scope },
+                            "session_id": explicit_sid.unwrap_or(session_id),
+                            "turn_count": traces.len(),
+                            "totals": {
+                                "native_tir_hops": total_tir,
+                                "native_tir_by_tool": by_tool,
+                                "outer_harness_tool_calls": total_outer,
+                                "prompt_tokens": total_prompt,
+                                "cached_prompt_tokens": total_cached,
+                                "cache_hit_pct": overall_cache_pct,
+                            },
+                            "turns": turn_rows,
+                        });
+                        Some(EffectOutcome {
+                            ok: true,
+                            status: "ok".to_string(),
+                            output: serde_json::to_string_pretty(&payload)
+                                .unwrap_or_else(|_| payload.to_string()),
+                            audit_id: Uuid::new_v4().to_string(),
+                        })
+                    }
+                    Err(e) => Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: format!("session_stats failed: {e}"),
                         audit_id: Uuid::new_v4().to_string(),
                     }),
                 }
@@ -12545,7 +12762,8 @@ mod tests {
     #[test]
     fn builtin_tools_minimal() {
         let tools = ModestyRuntime::builtin_tool_specs();
-        assert_eq!(tools.len(), 23);
+        assert_eq!(tools.len(), 24);
+        assert!(tools.iter().any(|t| t["function"]["name"] == "session_stats"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "mcp_plugin"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "job"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "terminal"));
@@ -14305,6 +14523,85 @@ no_rsi_export = true
         let history = rt.sessions.get_messages(&sid).await.unwrap();
         let asst_count = history.iter().filter(|m| m.role == "assistant").count();
         assert_eq!(asst_count, 1, "must not fire a spurious second assistant round");
+    }
+
+    #[tokio::test]
+    async fn session_telemetry_tail_and_session_stats_tool_report_exact_tir_and_outer_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = tmp.path().join("data").to_string_lossy().to_string();
+        cfg.cwd = tmp.path().to_string_lossy().to_string();
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+
+        // Before any completed turns, tail telemetry is absent.
+        assert!(rt.build_dynamic_tail_context(&sid, None).is_none());
+
+        let red = SecretRedactor::default_patterns();
+        rt.rsi
+            .record_turn(
+                &TurnTrace {
+                    id: "turn-1".into(),
+                    ts: "2026-12-04T12:00:00Z".into(),
+                    session_id: sid.clone(),
+                    model: "inkling2-mini".into(),
+                    prompt_preview: "Compare loops".into(),
+                    response_preview: "Done".into(),
+                    prompt_tokens: 10_000,
+                    completion_tokens: 400,
+                    cached_prompt_tokens: 9_000,
+                    reasoning_tokens: 200,
+                    decode_tok_s: 300.0,
+                    tir_hops: vec![
+                        TirHopRecord {
+                            tool: "fs_inspect".into(),
+                            summary: "stat lib.rs".into(),
+                            ok: true,
+                            latency_ms: 1.5,
+                        },
+                        TirHopRecord {
+                            tool: "fork_think".into(),
+                            summary: "3 lanes".into(),
+                            ok: true,
+                            latency_ms: 1200.0,
+                        },
+                    ],
+                    kv_rollbacks: 0,
+                    kv_tokens_reclaimed: 0,
+                    kv_folds: 1,
+                    kv_tokens_saved: 500,
+                    client_tool_calls: 4,
+                    verified_diff_applied: false,
+                    user_feedback: None,
+                    anomaly_tags: Vec::new(),
+                },
+                &red,
+            )
+            .unwrap();
+
+        let tail = rt.build_dynamic_tail_context(&sid, None).unwrap();
+        assert!(tail.contains("2 native TIR hop(s) (fork_think:1, fs_inspect:1)"));
+        assert!(tail.contains("4 outer harness tool call(s)"));
+        assert!(tail.contains("folds:1"));
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let tc = ToolCall {
+            id: "stats1".into(),
+            name: "session_stats".into(),
+            arguments: json!({"scope": "current"}).to_string(),
+            extra_content: None,
+        };
+        let out = rt
+            .try_execute_memory_tool(&sid, &tc, None, &tx)
+            .await
+            .unwrap();
+        assert!(out.ok);
+        let parsed: Value = serde_json::from_str(&out.output).unwrap();
+        assert_eq!(parsed["totals"]["native_tir_hops"], 2);
+        assert_eq!(parsed["totals"]["outer_harness_tool_calls"], 4);
+        assert_eq!(parsed["totals"]["native_tir_by_tool"]["fs_inspect"], 1);
+        assert_eq!(parsed["totals"]["native_tir_by_tool"]["fork_think"], 1);
+        assert_eq!(parsed["turns"][0]["tir_hops"].as_array().unwrap().len(), 2);
     }
 }
 
