@@ -87,13 +87,14 @@
     }
 
     function ensureOpticsBar() {
-      const chatPane = document.getElementById('chat-pane');
-      if (!chatPane) return null;
+      const topbarRight = document.querySelector('.topbar-right');
+      const hostEl = topbarRight || document.getElementById('chat-pane');
+      if (!hostEl) return null;
       let bar = document.getElementById('workbench-optics-bar');
       if (!bar) {
         bar = document.createElement('div');
         bar.id = 'workbench-optics-bar';
-        bar.className = 'workbench-optics-bar hidden';
+        bar.className = 'workbench-optics-bar';
         bar.innerHTML = `
           <button type="button" class="optics-active-filter hidden" id="changes-only-banner" title="Click to show all messages again">
             <span id="changes-only-banner-txt">Showing changes only</span>
@@ -143,7 +144,7 @@
             </div>
           </div>
         `;
-        chatPane.insertBefore(bar, chatPane.firstChild);
+        hostEl.insertBefore(bar, hostEl.firstChild);
 
         const menuBtn = bar.querySelector('#view-menu-btn');
         const menuPop = bar.querySelector('#view-menu-popover');
@@ -471,7 +472,8 @@
       const hasMessages = rows.length > 0;
 
       if (bar) {
-        bar.classList.toggle('hidden', !hasMessages);
+        const inChat = Boolean(document.getElementById('view-chat')?.classList.contains('active'));
+        bar.classList.toggle('hidden', !inChat);
         const effCount = chat.querySelectorAll('.msg-row.has-effect, .approval-card').length;
         const badge = document.getElementById('effects-lens-count');
         if (badge) {

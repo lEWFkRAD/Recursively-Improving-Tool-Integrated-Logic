@@ -1306,6 +1306,7 @@ function switchView(name) {
   const subnav = $('#settings-subnav');
   if (subnav) subnav.classList.toggle('hidden', !inSettingsHub);
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
+  $('#workbench-optics-bar')?.classList.toggle('hidden', name !== 'chat');
   if (name === 'chat') {
     $('#header-title').textContent = currentSession ? (currentSessionTitle || 'Chat') : 'Chat';
   } else {
