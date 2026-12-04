@@ -22,12 +22,15 @@
 //!   (amendment 5.7), never tokens alone.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::io::{Read as _, Write as _};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -126,6 +129,14 @@ fn kind_allowed_roles(kind: &str) -> Option<&'static [ActorRole]> {
 // Plan model (strict JSON artifacts; amendment 5.7)
 // ---------------------------------------------------------------------------
 
+/// Generate a process-unique lease owner id so two concurrent invocations of
+/// the same CLI/scheduler binary can never share an owner string and collide
+/// on the same lease epoch.
+pub fn unique_owner(prefix: &str) -> String {
+    let short = Uuid::new_v4().simple().to_string();
+    format!("{prefix}:{}:{}", std::process::id(), &short[..8])
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionPin {
     pub weights_id: String,
@@ -133,6 +144,23 @@ pub struct VersionPin {
     pub loop_config: String,
     pub engine_build: String,
     pub plan_schema: u32,
+    /// Inference engine identifier (e.g. `"kiln"`, `"basalt"`, `"remote"`).
+    /// Empty for legacy v1 plans that did not record engine identity.
+    #[serde(default)]
+    pub engine: String,
+    /// Content hash of the base model pack (e.g. Kiln `BASALTMF` meta/weights digest).
+    #[serde(default)]
+    pub model_sha256: String,
+    /// Active Kiln surgical RSI overlay pin (e.g. `"0:base"` or `"3:rsi-20261203"`).
+    /// Pinning this allows `X-Kiln-Overlay` routing across zero-restart promotions.
+    #[serde(default)]
+    pub overlay_id: String,
+    /// Active loop schedule mode (e.g. `"exact"`, `"contrastive"`, `"pass2"`).
+    #[serde(default)]
+    pub loop_mode: String,
+    /// Active KV compaction policy (e.g. `"res2"`, `"fp8"`, `"shared"`).
+    #[serde(default)]
+    pub kv_compaction: String,
 }
 
 impl VersionPin {
@@ -146,7 +174,112 @@ impl VersionPin {
             loop_config: loop_config.to_string(),
             engine_build: engine_build.to_string(),
             plan_schema: PLAN_SCHEMA_VERSION,
+            engine: String::new(),
+            model_sha256: String::new(),
+            overlay_id: String::new(),
+            loop_mode: String::new(),
+            kv_compaction: String::new(),
         }
+    }
+
+    /// Construct a full Kiln-native version pin including overlay, loop mode,
+    /// KV compaction mode, and base pack digest.
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_kiln(
+        engine_build: &str,
+        weights_id: &str,
+        model_sha256: &str,
+        overlay_id: &str,
+        loop_config: &str,
+        loop_mode: &str,
+        quantization: &str,
+        kv_compaction: &str,
+    ) -> Self {
+        Self {
+            weights_id: weights_id.to_string(),
+            quantization: quantization.to_string(),
+            loop_config: loop_config.to_string(),
+            engine_build: engine_build.to_string(),
+            plan_schema: PLAN_SCHEMA_VERSION,
+            engine: "kiln".to_string(),
+            model_sha256: model_sha256.to_string(),
+            overlay_id: overlay_id.to_string(),
+            loop_mode: loop_mode.to_string(),
+            kv_compaction: kv_compaction.to_string(),
+        }
+    }
+
+    /// Build a `VersionPin` from a live `/v1/status` JSON response emitted by
+    /// Kiln, Basalt, or another compatible local inference server.
+    pub fn from_status_json(engine_build: &str, status: &Value) -> Result<Self> {
+        let engine = status
+            .get("engine")
+            .and_then(|v| v.as_str())
+            .unwrap_or("basalt")
+            .to_string();
+        let weights_id = status
+            .get("model")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("/v1/status payload missing non-empty 'model' field"))?
+            .to_string();
+        let kiln = status.get("kiln");
+        let model_sha256 = kiln
+            .and_then(|k| k.get("model_sha256"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let loop_config = kiln
+            .and_then(|k| k.get("loop_config"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("core6-18/passes3")
+            .to_string();
+        let quantization = kiln
+            .and_then(|k| k.get("quantization"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("nvfp4")
+            .to_string();
+        let loop_mode = kiln
+            .and_then(|k| k.get("default_loop_mode"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(if engine == "kiln" { "exact" } else { "" })
+            .to_string();
+        let kv_compaction = kiln
+            .and_then(|k| k.get("kv_compaction"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(if engine == "kiln" { "res2" } else { "" })
+            .to_string();
+        let overlay_id = kiln
+            .and_then(|k| k.get("overlays"))
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|o| o.get("active_default").and_then(|b| b.as_bool()) == Some(true))
+                    .or_else(|| arr.first())
+            })
+            .map(|o| {
+                let id = o
+                    .get("id")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "0".to_string());
+                let tag = o.get("tag").and_then(|v| v.as_str()).unwrap_or("base");
+                format!("{id}:{tag}")
+            })
+            .unwrap_or_default();
+
+        Ok(Self {
+            weights_id,
+            quantization,
+            loop_config,
+            engine_build: engine_build.to_string(),
+            plan_schema: PLAN_SCHEMA_VERSION,
+            engine,
+            model_sha256,
+            overlay_id,
+            loop_mode,
+            kv_compaction,
+        })
     }
 
     /// Names of fields that differ from `other` (empty = identical pin).
@@ -167,8 +300,94 @@ impl VersionPin {
         if self.plan_schema != other.plan_schema {
             out.push("plan_schema");
         }
+        if self.engine != other.engine {
+            out.push("engine");
+        }
+        if self.model_sha256 != other.model_sha256 {
+            out.push("model_sha256");
+        }
+        if self.overlay_id != other.overlay_id {
+            out.push("overlay_id");
+        }
+        if self.loop_mode != other.loop_mode {
+            out.push("loop_mode");
+        }
+        if self.kv_compaction != other.kv_compaction {
+            out.push("kv_compaction");
+        }
         out
     }
+}
+
+/// Synchronously probe a local Kiln/Basalt `/v1/status` endpoint (pure std
+/// socket, short timeout — safe on the synchronous `modesty jobs` path without
+/// spinning up a Tokio runtime).
+pub fn probe_status_pin(base_or_status_url: &str, engine_build: &str) -> Result<VersionPin> {
+    let trimmed = base_or_status_url.trim().trim_end_matches('/');
+    let rest = trimmed
+        .strip_prefix("http://")
+        .ok_or_else(|| anyhow!("probe_status_pin only supports http:// endpoints (got '{trimmed}')"))?;
+    let (host_port, base_path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let req_path = if base_path.ends_with("/status") {
+        base_path.to_string()
+    } else if base_path.ends_with("/v1") {
+        format!("{base_path}/status")
+    } else {
+        format!("{base_path}/v1/status")
+    };
+    let addr = host_port
+        .to_socket_addrs()
+        .with_context(|| format!("failed to resolve status host '{host_port}'"))?
+        .next()
+        .ok_or_else(|| anyhow!("no socket address resolved for '{host_port}'"))?;
+    let timeout = Duration::from_millis(500);
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .with_context(|| format!("failed to connect to status endpoint {addr}"))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    write!(
+        stream,
+        "GET {req_path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\nAccept: application/json\r\n\r\n"
+    )?;
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf)?;
+    let text = String::from_utf8_lossy(&buf);
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| anyhow!("malformed HTTP response from {req_path}"))?;
+    let status_line = head.lines().next().unwrap_or("");
+    if !status_line.contains(" 200 ") {
+        anyhow::bail!("status endpoint returned non-200: {status_line}");
+    }
+    let body_trimmed = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        decode_chunked_body(body)
+    } else {
+        body.trim().to_string()
+    };
+    let parsed: Value = serde_json::from_str(&body_trimmed)
+        .with_context(|| format!("invalid JSON from {req_path}"))?;
+    VersionPin::from_status_json(engine_build, &parsed)
+}
+
+fn decode_chunked_body(body: &str) -> String {
+    let mut out = String::new();
+    let mut rest = body;
+    while let Some((size_hex, after_size)) = rest.split_once("\r\n") {
+        let size = usize::from_str_radix(size_hex.trim(), 16).unwrap_or(0);
+        if size == 0 {
+            break;
+        }
+        if after_size.len() < size {
+            out.push_str(after_size);
+            break;
+        }
+        out.push_str(&after_size[..size]);
+        rest = after_size[size..].strip_prefix("\r\n").unwrap_or(&after_size[size..]);
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -516,6 +735,11 @@ pub struct JobState {
     pub loop_passes_used: u64,
     pub steps_done: u32,
     pub created_ms: i64,
+    /// Cumulative active step-execution wall time in milliseconds (excludes
+    /// parked wait time such as overnight human approvals or pauses).
+    pub active_wall_ms: i64,
+    /// Timestamp when the currently in-flight step started, if any.
+    pub in_flight_since_ms: Option<i64>,
     pub last_seq: i64,
     pub approvals: Vec<String>,
     pub denied: Vec<String>,
@@ -557,20 +781,33 @@ pub fn fold_state(job_id: &str, plan: &JobPlan, events: &[JournalEvent]) -> JobS
     let mut block_reason: Option<String> = None;
     let mut needs_attention = false;
     let mut created_ms = events.first().map(|e| e.ts_ms).unwrap_or(0);
+    let mut active_wall_ms: i64 = 0;
+    let mut active_span_start: Option<i64> = None;
     let mut last_seq = 0;
 
     for ev in events {
         last_seq = ev.seq;
         let p = &ev.payload;
         let sid = p.get("step").and_then(|v| v.as_str());
+        let close_active_span = |start: &mut Option<i64>, total: &mut i64, ts: i64| {
+            if let Some(s) = start.take() {
+                *total += (ts - s).max(0);
+            }
+        };
         match ev.kind.as_str() {
             "job_created" => created_ms = ev.ts_ms,
             "control_set" => {
                 if let Some(c) = p.get("control").and_then(|v| v.as_str()).and_then(Control::parse) {
                     control = c;
+                    if control != Control::Run {
+                        close_active_span(&mut active_span_start, &mut active_wall_ms, ev.ts_ms);
+                    }
                 }
             }
             "step_started" => {
+                if active_span_start.is_none() {
+                    active_span_start = Some(ev.ts_ms);
+                }
                 if let Some(&i) = sid.and_then(|s| step_idx.get(s)) {
                     steps[i].status = StepStatus::Started;
                     steps[i].attempts += 1;
@@ -584,6 +821,7 @@ pub fn fold_state(job_id: &str, plan: &JobPlan, events: &[JournalEvent]) -> JobS
                 }
             }
             "step_completed" => {
+                close_active_span(&mut active_span_start, &mut active_wall_ms, ev.ts_ms);
                 if let Some(&i) = sid.and_then(|s| step_idx.get(s)) {
                     steps[i].status = StepStatus::Done;
                     steps[i].recovered = p
@@ -594,9 +832,13 @@ pub fn fold_state(job_id: &str, plan: &JobPlan, events: &[JournalEvent]) -> JobS
                 loop_passes_used += p.get("loop_passes").and_then(|v| v.as_u64()).unwrap_or(0);
             }
             "step_failed" => {
+                close_active_span(&mut active_span_start, &mut active_wall_ms, ev.ts_ms);
                 if let Some(&i) = sid.and_then(|s| step_idx.get(s)) {
                     steps[i].status = StepStatus::Failed;
                 }
+            }
+            "approval_requested" | "handoff_started" => {
+                close_active_span(&mut active_span_start, &mut active_wall_ms, ev.ts_ms);
             }
             "step_skipped" => {
                 if let Some(&i) = sid.and_then(|s| step_idx.get(s)) {
@@ -648,13 +890,29 @@ pub fn fold_state(job_id: &str, plan: &JobPlan, events: &[JournalEvent]) -> JobS
                     }
                 }
             }
-            "job_completed" => has_completed = true,
+            "job_completed" => {
+                close_active_span(&mut active_span_start, &mut active_wall_ms, ev.ts_ms);
+                has_completed = true;
+            }
             "completion_report" => has_report = true,
-            "job_failed" => has_failed = true,
-            "job_killed" => has_killed = true,
-            "job_stopped" => has_stopped = true,
-            "budget_exceeded" => has_budget = true,
+            "job_failed" => {
+                close_active_span(&mut active_span_start, &mut active_wall_ms, ev.ts_ms);
+                has_failed = true;
+            }
+            "job_killed" => {
+                close_active_span(&mut active_span_start, &mut active_wall_ms, ev.ts_ms);
+                has_killed = true;
+            }
+            "job_stopped" => {
+                close_active_span(&mut active_span_start, &mut active_wall_ms, ev.ts_ms);
+                has_stopped = true;
+            }
+            "budget_exceeded" => {
+                close_active_span(&mut active_span_start, &mut active_wall_ms, ev.ts_ms);
+                has_budget = true;
+            }
             "unsafe_resume_blocked" => {
+                close_active_span(&mut active_span_start, &mut active_wall_ms, ev.ts_ms);
                 needs_attention = true;
                 block_reason = p
                     .get("reason")
@@ -731,6 +989,8 @@ pub fn fold_state(job_id: &str, plan: &JobPlan, events: &[JournalEvent]) -> JobS
         loop_passes_used,
         steps_done,
         created_ms,
+        active_wall_ms,
+        in_flight_since_ms: active_span_start,
         last_seq,
         approvals,
         denied,
@@ -1058,7 +1318,7 @@ impl JobStore {
             }
         }
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(f) = fence {
             let row: Option<(String, i64)> = tx
                 .query_row(
@@ -1110,7 +1370,7 @@ impl JobStore {
         supersedes: Option<i64>,
     ) -> Result<i64> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let count: i64 = tx.query_row(
             "SELECT COUNT(*) FROM narrative WHERE job_id = ?1",
             params![job_id],
@@ -1221,11 +1481,43 @@ impl JobStore {
         Ok(all[all.len() - max..].to_vec())
     }
 
+    /// Prefix-cache-friendly hot tier (for Kiln's RadixPrefixTree + CoW):
+    /// places all active `pinned_kinds` (e.g. `["constraint", "decision"]`)
+    /// in a stable prefix, then appends a block-aligned window of the remaining
+    /// active entries. Advancing the start offset only on `block_size`
+    /// boundaries avoids shifting token 0 on every append (which would
+    /// invalidate 100% of KV prefix cache every turn).
+    pub fn narrative_context_stable(
+        &self,
+        job_id: &str,
+        pinned_kinds: &[&str],
+        block_size: usize,
+    ) -> Result<Vec<NarrativeEntry>> {
+        let all = self.narrative_active(job_id)?;
+        let mut pinned = Vec::new();
+        let mut rest = Vec::new();
+        for entry in all {
+            if pinned_kinds.iter().any(|k| *k == entry.kind) {
+                pinned.push(entry);
+            } else {
+                rest.push(entry);
+            }
+        }
+        let bs = block_size.max(1);
+        let tail_start = if rest.len() <= bs * 2 {
+            0
+        } else {
+            ((rest.len() - bs - 1) / bs) * bs
+        };
+        pinned.extend(rest.into_iter().skip(tail_start));
+        Ok(pinned)
+    }
+
     // -- leases ---------------------------------------------------------------
 
     pub fn acquire_lease(&self, job_id: &str, owner: &str, ttl_ms: i64) -> Result<Lease> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_ms();
         let existing: Option<(String, i64, i64)> = tx
             .query_row(
@@ -1243,14 +1535,11 @@ impl JobStore {
                 )?;
                 (1, false)
             }
-            Some((cur_owner, cur_epoch, _expires)) if cur_owner == owner => {
-                tx.execute(
-                    "UPDATE leases SET heartbeat_ms = ?1, expires_ms = ?2 WHERE job_id = ?3",
-                    params![now, now + ttl_ms, job_id],
-                )?;
-                (cur_epoch, false)
-            }
             Some((cur_owner, cur_epoch, expires)) => {
+                // Reject ANY live lease — even if cur_owner == owner — so two
+                // concurrent processes sharing a prefix/name can never hijack
+                // the same epoch. Live renewal must go through heartbeat_lease
+                // with a verified Fence(owner, epoch).
                 if expires > now {
                     anyhow::bail!(
                         "lease for job {job_id} held by {cur_owner} until {expires} (now {now})"
@@ -1541,12 +1830,87 @@ pub struct EffectCtx {
     pub step_id: String,
     pub idem_key: String,
     pub workdir: PathBuf,
+    /// Set to true by the heartbeat/watchdog thread if `Control::Kill` arrives
+    /// or the executor loses its fenced lease mid-step.
+    pub cancel: Arc<AtomicBool>,
+    /// Active child process-group ID (Unix) so the watchdog can terminate an
+    /// in-flight shell command immediately on Kill or lease loss.
+    pub active_pgid: Arc<AtomicI32>,
 }
 
 pub trait Effector: Send + Sync {
     fn execute(&self, step: &StepSpec, ctx: &EffectCtx) -> Result<()>;
     /// Recovery probe: is this step's effect already present in the world?
     fn effect_present(&self, step: &StepSpec, ctx: &EffectCtx) -> bool;
+}
+
+/// Lexically normalize `.` and `..` components without requiring the path to
+/// exist on disk.
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Canonicalize the deepest existing ancestor of `path` and re-attach the
+/// normalized non-existent suffix, preventing symlink and `..` bypasses.
+fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    let norm = normalize_lexical(&abs);
+    if let Ok(c) = std::fs::canonicalize(&norm) {
+        return c;
+    }
+    let mut cur = norm.as_path();
+    let mut suffix = Vec::new();
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            suffix.push(name.to_os_string());
+        }
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            let mut full = canon_parent;
+            for part in suffix.into_iter().rev() {
+                full.push(part);
+            }
+            return full;
+        }
+        cur = parent;
+    }
+    norm
+}
+
+/// Resolve `rel` strictly inside `workdir`, rejecting absolute paths outside
+/// `workdir` and `..` / symlink escapes.
+fn resolve_confined(workdir: &Path, rel: &str) -> Result<PathBuf> {
+    let base = canonicalize_best_effort(workdir);
+    let p = Path::new(rel);
+    let candidate = if p.is_absolute() {
+        canonicalize_best_effort(p)
+    } else {
+        canonicalize_best_effort(&base.join(p))
+    };
+    if !candidate.starts_with(&base) {
+        anyhow::bail!(
+            "path '{}' resolves to {} which escapes job workdir {}",
+            rel,
+            candidate.display(),
+            base.display()
+        );
+    }
+    Ok(candidate)
 }
 
 fn resolve(workdir: &Path, rel: &str) -> PathBuf {
@@ -1558,13 +1922,34 @@ fn resolve(workdir: &Path, rel: &str) -> PathBuf {
     }
 }
 
-fn marker_path(workdir: &Path, rel: &str, key: &str) -> PathBuf {
-    let file = resolve(workdir, rel);
+fn marker_path(workdir: &Path, rel: &str, key: &str) -> Result<PathBuf> {
+    let file = resolve_confined(workdir, rel)?;
     let safe: String = key
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    file.with_extension("markers").join(format!("{safe}.done"))
+    Ok(file.with_extension("markers").join(format!("{safe}.done")))
+}
+
+fn kill_pgid(pgid: i32) {
+    if pgid <= 0 {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let target = format!("-{pgid}");
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", "--", &target])
+            .status();
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", "--", &target])
+            .status();
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pgid;
+    }
 }
 
 /// Filesystem effector: executes the built-in step actions. Sinks fsync
@@ -1578,19 +1963,25 @@ impl Effector for FsEffector {
         match &step.action {
             StepAction::Noop => Ok(()),
             StepAction::SleepMs { ms } => {
-                std::thread::sleep(std::time::Duration::from_millis(*ms));
+                let deadline = std::time::Instant::now() + Duration::from_millis(*ms);
+                while std::time::Instant::now() < deadline {
+                    if ctx.cancel.load(Ordering::SeqCst) {
+                        anyhow::bail!("cancelled mid-step");
+                    }
+                    let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                    std::thread::sleep(rem.min(Duration::from_millis(25)));
+                }
                 Ok(())
             }
             StepAction::Fail { message } => anyhow::bail!("step failed: {message}"),
             StepAction::AppendRecord { path, record } => {
-                let file = resolve(&ctx.workdir, path);
+                let file = resolve_confined(&ctx.workdir, path)?;
                 if let Some(parent) = file.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
                 if self.effect_present(step, ctx) {
                     return Ok(()); // keyed sink dedupes
                 }
-                use std::io::Write;
                 let mut f = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -1600,48 +1991,96 @@ impl Effector for FsEffector {
                 Ok(())
             }
             StepAction::AppendRaw { path, record } => {
-                let file = resolve(&ctx.workdir, path);
+                let file = resolve_confined(&ctx.workdir, path)?;
                 if let Some(parent) = file.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                use std::io::Write;
                 let mut f = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
                     .open(&file)?;
                 writeln!(f, "{}", record)?;
                 f.sync_all()?;
-                // Done-marker: the effect leaves its trace atomically-ish
-                // after the append, so recovery can prove it happened.
-                let marker = marker_path(&ctx.workdir, path, &ctx.idem_key);
+                // Done-marker: fsynced sibling marker so recovery can prove
+                // the append landed.
+                let marker = marker_path(&ctx.workdir, path, &ctx.idem_key)?;
                 if let Some(parent) = marker.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                std::fs::write(&marker, &ctx.idem_key)?;
+                let mut mf = std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(&marker)?;
+                mf.write_all(ctx.idem_key.as_bytes())?;
+                mf.sync_all()?;
                 Ok(())
             }
             StepAction::WriteFile { path, content } => {
-                let file = resolve(&ctx.workdir, path);
+                let file = resolve_confined(&ctx.workdir, path)?;
                 if let Some(parent) = file.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                std::fs::write(&file, content)?;
+                // Atomic write: sibling temp file + fsync + rename so a crash
+                // mid-write never leaves a torn/empty target file.
+                let tmp = file.with_extension(format!(
+                    "tmp.{}.{}",
+                    std::process::id(),
+                    &Uuid::new_v4().simple().to_string()[..8]
+                ));
+                let mut f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(&tmp)?;
+                f.write_all(content.as_bytes())?;
+                f.sync_all()?;
+                drop(f);
+                std::fs::rename(&tmp, &file)?;
                 Ok(())
             }
             StepAction::Shell { command } => {
-                let out = std::process::Command::new("sh")
-                    .arg("-c")
+                let mut cmd = std::process::Command::new("sh");
+                cmd.arg("-c")
                     .arg(command)
                     .current_dir(&ctx.workdir)
-                    .output()
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped());
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::CommandExt;
+                    cmd.process_group(0);
+                }
+                let mut child = cmd
+                    .spawn()
                     .with_context(|| format!("failed to spawn shell step: {command}"))?;
-                if out.status.success() {
+                let pgid = child.id() as i32;
+                ctx.active_pgid.store(pgid, Ordering::SeqCst);
+                let status = loop {
+                    if ctx.cancel.load(Ordering::SeqCst) {
+                        kill_pgid(pgid);
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        ctx.active_pgid.store(0, Ordering::SeqCst);
+                        anyhow::bail!("shell step cancelled mid-execution");
+                    }
+                    match child.try_wait()? {
+                        Some(st) => break st,
+                        None => std::thread::sleep(Duration::from_millis(25)),
+                    }
+                };
+                ctx.active_pgid.store(0, Ordering::SeqCst);
+                let mut stderr_buf = Vec::new();
+                if let Some(mut se) = child.stderr.take() {
+                    let _ = se.read_to_end(&mut stderr_buf);
+                }
+                if status.success() {
                     Ok(())
                 } else {
                     anyhow::bail!(
                         "shell step exited {}: {}",
-                        out.status,
-                        String::from_utf8_lossy(&out.stderr).trim()
+                        status,
+                        String::from_utf8_lossy(&stderr_buf).trim()
                     )
                 }
             }
@@ -1651,7 +2090,9 @@ impl Effector for FsEffector {
     fn effect_present(&self, step: &StepSpec, ctx: &EffectCtx) -> bool {
         match &step.action {
             StepAction::AppendRecord { path, .. } => {
-                let file = resolve(&ctx.workdir, path);
+                let Ok(file) = resolve_confined(&ctx.workdir, path) else {
+                    return false;
+                };
                 match std::fs::read_to_string(&file) {
                     Ok(text) => text
                         .lines()
@@ -1659,11 +2100,13 @@ impl Effector for FsEffector {
                     Err(_) => false,
                 }
             }
-            StepAction::AppendRaw { path, .. } => {
-                marker_path(&ctx.workdir, path, &ctx.idem_key).exists()
-            }
+            StepAction::AppendRaw { path, .. } => marker_path(&ctx.workdir, path, &ctx.idem_key)
+                .map(|m| m.exists())
+                .unwrap_or(false),
             StepAction::WriteFile { path, content } => {
-                let file = resolve(&ctx.workdir, path);
+                let Ok(file) = resolve_confined(&ctx.workdir, path) else {
+                    return false;
+                };
                 std::fs::read_to_string(&file).map(|t| t == *content).unwrap_or(false)
             }
             _ => false,
@@ -1792,22 +2235,47 @@ pub fn run_job(
         }
     }
 
-    // Heartbeat thread (path-backed stores only): keeps the lease alive
-    // across long steps. If it loses the lease, the next fenced write in
-    // the main loop fails and the run stops.
-    let stop_hb = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Heartbeat + mid-step kill/fencing watchdog thread (path-backed stores):
+    // keeps the lease alive across long steps, and immediately cancels any
+    // in-flight child process group if `Control::Kill` arrives or the lease is
+    // lost to a takeover (zombie self-fencing).
+    let stop_hb = Arc::new(AtomicBool::new(false));
+    let cancel_step = Arc::new(AtomicBool::new(false));
+    let lease_lost = Arc::new(AtomicBool::new(false));
+    let active_pgid = Arc::new(AtomicI32::new(0));
     let hb_handle = match store.reopen()? {
         Some(hb_store) => {
             let stop = stop_hb.clone();
+            let cancel = cancel_step.clone();
+            let lost = lease_lost.clone();
+            let pgid_ref = active_pgid.clone();
             let fence2 = fence.clone();
             let job = job_id.to_string();
             let ttl = opts.lease_ttl_ms;
             Some(std::thread::spawn(move || {
-                let interval = std::time::Duration::from_millis((ttl / 3).max(25) as u64);
-                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                    std::thread::sleep(interval);
-                    if hb_store.heartbeat_lease(&job, &fence2, ttl).is_err() {
+                let hb_every = Duration::from_millis((ttl / 3).max(25) as u64);
+                let poll_every = hb_every.min(Duration::from_millis(100));
+                let mut last_hb = std::time::Instant::now();
+                while !stop.load(Ordering::SeqCst) {
+                    std::thread::sleep(poll_every);
+                    if stop.load(Ordering::SeqCst) {
                         break;
+                    }
+                    if last_hb.elapsed() >= hb_every {
+                        if hb_store.heartbeat_lease(&job, &fence2, ttl).is_err() {
+                            lost.store(true, Ordering::SeqCst);
+                            cancel.store(true, Ordering::SeqCst);
+                            kill_pgid(pgid_ref.load(Ordering::SeqCst));
+                            break;
+                        }
+                        last_hb = std::time::Instant::now();
+                    }
+                    if let Ok(st) = hb_store.get_state(&job) {
+                        if st.control == Control::Kill {
+                            cancel.store(true, Ordering::SeqCst);
+                            kill_pgid(pgid_ref.load(Ordering::SeqCst));
+                            break;
+                        }
                     }
                 }
             }))
@@ -1815,24 +2283,27 @@ pub fn run_job(
         None => None,
     };
 
-    let outcome = run_loop(store, job_id, &plan, effector, opts, &fence, &worker);
-    stop_hb.store(true, std::sync::atomic::Ordering::SeqCst);
+    let outcome = run_loop(
+        store,
+        job_id,
+        &plan,
+        effector,
+        opts,
+        &fence,
+        &worker,
+        &cancel_step,
+        &lease_lost,
+        &active_pgid,
+    );
+    stop_hb.store(true, Ordering::SeqCst);
     if let Some(h) = hb_handle {
         let _ = h.join();
     }
-    let outcome = outcome?;
-    if matches!(
-        outcome,
-        RunOutcome::Completed
-            | RunOutcome::Failed { .. }
-            | RunOutcome::Killed
-            | RunOutcome::Stopped
-            | RunOutcome::BudgetParked { .. }
-            | RunOutcome::NeedsAttention { .. }
-    ) {
-        let _ = store.release_lease(job_id, &fence);
-    }
-    Ok(outcome)
+    // Always release the lease on exit (terminal OR parked), so immediate
+    // resume after approval/unpause from another client doesn't stall on a
+    // leftover TTL. (A fenced-out worker's release is a harmless no-op.)
+    let _ = store.release_lease(job_id, &fence);
+    outcome
 }
 
 fn fenced_append(
@@ -1852,6 +2323,7 @@ fn fenced_append(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_loop(
     store: &JobStore,
     job_id: &str,
@@ -1860,6 +2332,9 @@ fn run_loop(
     opts: &RunOptions,
     fence: &Fence,
     worker: &Actor,
+    cancel_step: &Arc<AtomicBool>,
+    lease_lost: &Arc<AtomicBool>,
+    active_pgid: &Arc<AtomicI32>,
 ) -> Result<RunOutcome> {
     let workdir = job_workdir(plan, &opts.workdir_root);
     std::fs::create_dir_all(&workdir)?;
@@ -1924,13 +2399,20 @@ fn run_loop(
                 reason: "max_loop_passes".to_string(),
             });
         }
-        if now_ms() - state.created_ms > (plan.budget.max_wall_secs as i64) * 1000 {
+        // Active wall-clock budget excludes parked/human-wait time (overnight
+        // approvals or pauses do not burn execution budget).
+        let active_ms = state.active_wall_ms
+            + state
+                .in_flight_since_ms
+                .map(|s| (now_ms() - s).max(0))
+                .unwrap_or(0);
+        if active_ms > (plan.budget.max_wall_secs as i64) * 1000 {
             fenced_append(
                 store,
                 job_id,
                 worker,
                 "budget_exceeded",
-                json!({ "which": "max_wall_secs" }),
+                json!({ "which": "max_wall_secs", "active_wall_ms": active_ms }),
                 fence,
             )?;
             return Ok(RunOutcome::BudgetParked {
@@ -1975,6 +2457,8 @@ fn run_loop(
             step_id: step.id.clone(),
             idem_key: idem_key(job_id, &step.id),
             workdir: workdir.clone(),
+            cancel: cancel_step.clone(),
+            active_pgid: active_pgid.clone(),
         };
         let durable_effect = step.action.is_side_effecting()
             && matches!(step.class, StepClass::SideEffecting | StepClass::ConfirmFirst);
@@ -2104,6 +2588,17 @@ fn run_loop(
         match effector.execute(step, &ctx) {
             Ok(()) => {}
             Err(e) => {
+                if lease_lost.load(Ordering::SeqCst) {
+                    anyhow::bail!("FENCED: lease lost mid-step '{}'", step.id);
+                }
+                if cancel_step.load(Ordering::SeqCst) {
+                    if let Ok(latest) = store.get_state(job_id) {
+                        if latest.control == Control::Kill {
+                            fenced_append(store, job_id, worker, "job_killed", json!({ "step": step.id }), fence)?;
+                            return Ok(RunOutcome::Killed);
+                        }
+                    }
+                }
                 let msg = format!("{e:#}");
                 fenced_append(
                     store,
@@ -2374,7 +2869,7 @@ pub fn verify_job(
         .as_ref()
         .ok_or_else(|| anyhow!("verify step has no expect spec"))?;
     let workdir = job_workdir(&state.plan, workdir_root);
-    let file = resolve(&workdir, &expect.file);
+    let file = resolve_confined(&workdir, &expect.file)?;
     let mut passes = true;
     let mut detail = String::new();
     if expect.exists && !file.exists() {
@@ -2462,9 +2957,9 @@ pub fn revalidate_scope(plan: &JobPlan, data_dir: &Path, workdir_root: &Path) ->
         .get(&plan.scope)
         .ok_or_else(|| anyhow!("scope '{}' no longer exists in scopes.toml", plan.scope))?;
     if !def.allowed_roots.is_empty() {
-        let wd = job_workdir(plan, workdir_root);
+        let wd = canonicalize_best_effort(&job_workdir(plan, workdir_root));
         let ok = def.allowed_roots.iter().any(|r| {
-            let root = expand_home(r);
+            let root = canonicalize_best_effort(&expand_home(r));
             wd.starts_with(&root)
         });
         if !ok {
@@ -2677,15 +3172,14 @@ pub struct TickReport {
     pub skipped: Vec<(String, String)>,
 }
 
-/// One scheduler tick (driven by the systemd user timer): heartbeat first
-/// (so a crash mid-tick still proves the timer fired), then resume every
-/// resumable job whose lease is not live.
-pub fn scheduler_tick(
+/// Write the scheduler heartbeat first, then partition all resumable jobs into
+/// `(eligible_job_ids, skipped_reasons)`. Expired `AwaitingHandoff` jobs are
+/// included in `eligible_job_ids` so their `on_expire` policy fires promptly
+/// instead of hanging forever.
+pub fn collect_tick_candidates(
     store: &JobStore,
     scheduler_id: &str,
-    effector: &dyn Effector,
-    resume_opts: &ResumeOptions,
-) -> Result<TickReport> {
+) -> Result<(i64, Vec<String>, Vec<(String, String)>)> {
     let scheduler = Actor::new(scheduler_id, ActorRole::Scheduler);
     let hb = store.scheduler_heartbeat(scheduler_id, "tick")?;
     let _ = store.append_event(
@@ -2697,34 +3191,64 @@ pub fn scheduler_tick(
         json!({ "scheduler": scheduler_id }),
         None,
     );
-    let mut resumed = Vec::new();
+    let mut eligible = Vec::new();
     let mut skipped = Vec::new();
+    let now = now_ms();
     for state in detect_resumable(store)? {
         if state.control == Control::Pause {
             skipped.push((state.job_id.clone(), "paused".to_string()));
             continue;
         }
         if let Some(lease) = store.lease(&state.job_id)? {
-            if lease.expires_ms > now_ms() && lease.owner != resume_opts.run.owner {
+            if lease.expires_ms > now {
                 skipped.push((state.job_id.clone(), format!("lease live: {}", lease.owner)));
                 continue;
             }
         }
         match state.status {
-            JobStatus::AwaitingApproval
-            | JobStatus::AwaitingVerification
-            | JobStatus::AwaitingHandoff
-            | JobStatus::Blocked => {
+            JobStatus::AwaitingApproval | JobStatus::AwaitingVerification | JobStatus::Blocked => {
                 skipped.push((
                     state.job_id.clone(),
                     format!("awaiting external action: {:?}", state.status),
                 ));
                 continue;
             }
+            JobStatus::AwaitingHandoff => {
+                let expired = state
+                    .current_step
+                    .and_then(|idx| state.plan.steps.get(idx))
+                    .and_then(|step| store.open_handoff_for(&state.job_id, &step.id).ok().flatten())
+                    .map(|(_hid, _w, deadline)| now > deadline)
+                    .unwrap_or(false);
+                if !expired {
+                    skipped.push((
+                        state.job_id.clone(),
+                        "awaiting external action: AwaitingHandoff".to_string(),
+                    ));
+                    continue;
+                }
+            }
             _ => {}
         }
-        let outcome = resume_job(store, &state.job_id, effector, resume_opts)?;
-        resumed.push((state.job_id.clone(), outcome));
+        eligible.push(state.job_id);
+    }
+    Ok((hb, eligible, skipped))
+}
+
+/// One scheduler tick (driven by the systemd user timer): heartbeat first
+/// (so a crash mid-tick still proves the timer fired), then resume every
+/// resumable job whose lease is not live (including expired handoffs).
+pub fn scheduler_tick(
+    store: &JobStore,
+    scheduler_id: &str,
+    effector: &dyn Effector,
+    resume_opts: &ResumeOptions,
+) -> Result<TickReport> {
+    let (hb, eligible, skipped) = collect_tick_candidates(store, scheduler_id)?;
+    let mut resumed = Vec::new();
+    for job_id in eligible {
+        let outcome = resume_job(store, &job_id, effector, resume_opts)?;
+        resumed.push((job_id, outcome));
     }
     Ok(TickReport {
         heartbeat_id: hb,
@@ -3110,7 +3634,7 @@ mod tests {
         // Effect happened: line appended + marker dropped, then crash.
         std::fs::write(dir.path().join("raw.txt"), "raw-1\n").unwrap();
         let key = idem_key(&job, "raw");
-        let marker = marker_path(dir.path(), "raw.txt", &key);
+        let marker = marker_path(dir.path(), "raw.txt", &key).unwrap();
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
         std::fs::write(&marker, &key).unwrap();
         journal_crashed_step(&store, &job, "raw");
@@ -3521,5 +4045,246 @@ mod tests {
     #[test]
     fn idem_key_is_stable() {
         assert_eq!(idem_key("job-1", "step-2"), "job-1:step-2");
+    }
+
+    #[test]
+    fn live_lease_rejects_same_owner_name_hijack() {
+        let store = JobStore::in_memory().unwrap();
+        let job = store
+            .create_job(&plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]), &sys())
+            .unwrap();
+        let l1 = store.acquire_lease(&job, "scheduler", 60_000).unwrap();
+        assert_eq!(l1.epoch, 1);
+        // A second process passing the same static name must NOT silently renew/hijack.
+        assert!(store.acquire_lease(&job, "scheduler", 60_000).is_err());
+        // Legitimate renewal uses heartbeat_lease with the verified Fence.
+        let fence = Fence { owner: "scheduler".into(), epoch: l1.epoch };
+        assert!(store.heartbeat_lease(&job, &fence, 60_000).is_ok());
+        // unique_owner produces distinct values per call.
+        assert_ne!(unique_owner("scheduler"), unique_owner("scheduler"));
+    }
+
+    #[test]
+    fn parked_job_releases_lease_for_immediate_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::in_memory().unwrap();
+        let p = plan(vec![step(
+            "gate",
+            StepClass::ConfirmFirst,
+            Idempotency::Keyed,
+            StepAction::AppendRecord { path: "out.txt".into(), record: "approved".into() },
+        )]);
+        let job = store.create_job(&p, &sys()).unwrap();
+        let eff = CountingEffector::default();
+        let outcome = run_job(&store, &job, &eff, &RunOptions::new("owner-a", dir.path().to_path_buf())).unwrap();
+        assert!(matches!(outcome, RunOutcome::AwaitingApproval { .. }), "{outcome:?}");
+        // Lease must be released on park so owner-b can resume immediately after approval.
+        assert!(store.lease(&job).unwrap().is_none());
+        approve_step(&store, &job, "gate", &Actor::new("jeff", ActorRole::Human)).unwrap();
+        let outcome2 = run_job(&store, &job, &eff, &RunOptions::new("owner-b", dir.path().to_path_buf())).unwrap();
+        assert!(matches!(outcome2, RunOutcome::Completed), "{outcome2:?}");
+    }
+
+    #[test]
+    fn scheduler_tick_resumes_expired_handoff_and_skips_live_handoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let store = JobStore::in_memory().unwrap();
+        let mut h_exp = step("h1", StepClass::Handoff, Idempotency::Unsafe, StepAction::Noop);
+        h_exp.handoff_ttl_ms = Some(1);
+        h_exp.on_expire = ExpirePolicy::Continue;
+        let job_exp = store
+            .create_job(
+                &plan(vec![
+                    h_exp,
+                    step("after", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
+                ]),
+                &sys(),
+            )
+            .unwrap();
+        let mut h_live = step("h2", StepClass::Handoff, Idempotency::Unsafe, StepAction::Noop);
+        h_live.handoff_ttl_ms = Some(60_000);
+        let job_live = store.create_job(&plan(vec![h_live]), &sys()).unwrap();
+
+        let eff = CountingEffector::default();
+        assert!(matches!(
+            run_job(&store, &job_exp, &eff, &run_opts(dir.path())).unwrap(),
+            RunOutcome::AwaitingHandoff { .. }
+        ));
+        assert!(matches!(
+            run_job(&store, &job_live, &eff, &run_opts(dir.path())).unwrap(),
+            RunOutcome::AwaitingHandoff { .. }
+        ));
+        std::thread::sleep(Duration::from_millis(10));
+
+        let ropts = ResumeOptions {
+            run: RunOptions::new(unique_owner("sched"), dir.path().to_path_buf()),
+            data_dir,
+            current_pin: pin(),
+            accept_new_version: false,
+        };
+        let tick = scheduler_tick(&store, "systemd-timer", &eff, &ropts).unwrap();
+        assert!(
+            tick.resumed.iter().any(|(id, out)| id == &job_exp && matches!(out, RunOutcome::Completed)),
+            "expired handoff must be resumed by scheduler_tick: {tick:?}"
+        );
+        assert!(
+            tick.skipped.iter().any(|(id, _)| id == &job_live),
+            "non-expired handoff must still be skipped: {tick:?}"
+        );
+    }
+
+    #[test]
+    fn active_wall_budget_excludes_parked_wait_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::in_memory().unwrap();
+        let mut p = plan(vec![
+            step("gate", StepClass::ConfirmFirst, Idempotency::Keyed, StepAction::AppendRecord { path: "a.txt".into(), record: "ok".into() }),
+            step("done", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
+        ]);
+        p.budget.max_wall_secs = 60;
+        let job = store.create_job(&p, &sys()).unwrap();
+        let eff = CountingEffector::default();
+        assert!(matches!(
+            run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap(),
+            RunOutcome::AwaitingApproval { .. }
+        ));
+        // Simulate the job sitting parked overnight (10 hours ago creation timestamp).
+        {
+            let conn = store.conn.lock().unwrap();
+            let ten_hours_ago = now_ms() - 10 * 3_600 * 1_000;
+            conn.execute(
+                "UPDATE events SET ts_ms = ?1 WHERE job_id = ?2",
+                params![ten_hours_ago, job],
+            )
+            .unwrap();
+        }
+        approve_step(&store, &job, "gate", &Actor::new("jeff", ActorRole::Human)).unwrap();
+        let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
+        assert!(
+            matches!(outcome, RunOutcome::Completed),
+            "overnight park must not trip active wall-clock budget: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn resolve_confined_blocks_traversal_and_absolute_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        assert!(resolve_confined(&work, "sub/file.txt").is_ok());
+        assert!(resolve_confined(&work, "../escape.txt").is_err());
+        assert!(resolve_confined(&work, "/etc/passwd").is_err());
+        // Scope revalidation also defeats lexical `..` escape.
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let allowed = dir.path().join("allowed");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::write(
+            data_dir.join("scopes.toml"),
+            format!("[scopes.s]\nname = \"s\"\nallowed_roots = [\"{}\"]\n", allowed.display()),
+        )
+        .unwrap();
+        let mut p = plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        p.scope = "s".into();
+        p.workdir = format!("{}/../escape", allowed.display());
+        assert!(revalidate_scope(&p, &data_dir, &work).is_err());
+    }
+
+    #[test]
+    fn narrative_context_stable_preserves_prefix_within_phase() {
+        let store = JobStore::in_memory().unwrap();
+        let job = store
+            .create_job(&plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]), &sys())
+            .unwrap();
+        let a = sys();
+        store.append_narrative(&job, &a, "constraint", "never touch prod", &[], None).unwrap();
+        for i in 0..7 {
+            store.append_narrative(&job, &a, "note", &format!("n{i}"), &[], None).unwrap();
+        }
+        let c1 = store.narrative_context_stable(&job, &["constraint"], 4).unwrap();
+        // Append one more note within the same block (total rest=8 <= 2*4): prefix stays identical!
+        store.append_narrative(&job, &a, "note", "n7", &[], None).unwrap();
+        let c2 = store.narrative_context_stable(&job, &["constraint"], 4).unwrap();
+        assert_eq!(c1[0].text, "never touch prod");
+        assert_eq!(c2[0].text, "never touch prod");
+        assert_eq!(c1[1].text, c2[1].text, "prefix must not shift within phase block");
+        assert_eq!(c2.len(), c1.len() + 1);
+    }
+
+    #[test]
+    fn probe_status_pin_parses_kiln_status_and_detects_overlay_change() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = json!({
+            "loaded": true,
+            "engine": "kiln",
+            "model": "Inkling-2-Mini",
+            "kiln": {
+                "model_sha256": "abc123def",
+                "loop_config": "core6-18/passes3",
+                "quantization": "nvfp4",
+                "default_loop_mode": "exact",
+                "kv_compaction": "res2",
+                "overlays": [
+                    { "id": 0, "tag": "base", "active_default": false },
+                    { "id": 2, "tag": "rsi-v8", "active_default": true }
+                ]
+            }
+        })
+        .to_string();
+        let handle = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut req = [0u8; 512];
+            let _ = sock.read(&mut req);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes());
+        });
+        let p1 = probe_status_pin(&format!("http://{addr}"), "0.1.0").unwrap();
+        handle.join().unwrap();
+        assert_eq!(p1.engine, "kiln");
+        assert_eq!(p1.weights_id, "Inkling-2-Mini");
+        assert_eq!(p1.model_sha256, "abc123def");
+        assert_eq!(p1.overlay_id, "2:rsi-v8");
+        assert_eq!(p1.kv_compaction, "res2");
+        let mut p2 = p1.clone();
+        p2.overlay_id = "3:rsi-v9".into();
+        assert_eq!(p1.diff_fields(&p2), vec!["overlay_id"]);
+    }
+
+    #[test]
+    fn mid_step_kill_terminates_running_shell_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("jobs.db");
+        let store = JobStore::open(&db).unwrap();
+        let p = plan(vec![step(
+            "slow",
+            StepClass::Plain,
+            Idempotency::Unsafe,
+            StepAction::Shell { command: "sleep 15".into() },
+        )]);
+        let job = store.create_job(&p, &sys()).unwrap();
+        let db_killer = db.clone();
+        let job_killer = job.clone();
+        let killer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let s2 = JobStore::open(&db_killer).unwrap();
+            set_control(&s2, &job_killer, &Actor::new("jeff", ActorRole::Human), Control::Kill).unwrap();
+        });
+        let t0 = std::time::Instant::now();
+        let outcome = run_job(&store, &job, &FsEffector, &run_opts(dir.path())).unwrap();
+        killer.join().unwrap();
+        assert!(matches!(outcome, RunOutcome::Killed), "{outcome:?}");
+        assert!(
+            t0.elapsed() < Duration::from_secs(4),
+            "mid-step kill took too long: {:?}",
+            t0.elapsed()
+        );
     }
 }

@@ -1186,12 +1186,19 @@ fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&v)?);
         Ok(())
     };
-    let current_pin = VersionPin::current(
-        env!("CARGO_PKG_VERSION"),
-        "inkling2-mini-rsi-v7",
-        "core6-18/passes3",
-        "nvfp4",
-    );
+    let current_pin = probe_status_pin(&cfg.base_url, env!("CARGO_PKG_VERSION")).unwrap_or_else(|_| {
+        let model = if cfg.model.trim().is_empty() {
+            "inkling2-mini-rsi-v7"
+        } else {
+            cfg.model.as_str()
+        };
+        VersionPin::current(
+            env!("CARGO_PKG_VERSION"),
+            model,
+            "core6-18/passes3",
+            "nvfp4",
+        )
+    });
     match action {
         JobsAction::Create { plan } => {
             let text = std::fs::read_to_string(&plan)
@@ -1201,7 +1208,7 @@ fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
             print(serde_json::json!({ "job_id": job_id }))
         }
         JobsAction::Run { job_id } => {
-            let opts = RunOptions::new("modesty-cli", workdir);
+            let opts = RunOptions::new(unique_owner("modesty-cli"), workdir);
             let outcome = run_job(&store, &job_id, &effector, &opts)?;
             print(serde_json::to_value(&outcome)?)
         }
@@ -1210,7 +1217,7 @@ fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
             accept_new_version,
         } => {
             let opts = ResumeOptions {
-                run: RunOptions::new("modesty-cli", workdir),
+                run: RunOptions::new(unique_owner("modesty-cli"), workdir),
                 data_dir: data_dir.clone(),
                 current_pin,
                 accept_new_version,
@@ -1243,7 +1250,7 @@ fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
         }
         JobsAction::Tick => {
             let opts = ResumeOptions {
-                run: RunOptions::new("scheduler", workdir),
+                run: RunOptions::new(unique_owner("scheduler"), workdir),
                 data_dir: data_dir.clone(),
                 current_pin,
                 accept_new_version: false,

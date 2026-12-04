@@ -14,32 +14,57 @@ engine; the binary is what the systemd timer and the chaos tests drive).
   `job_records` table is a rebuildable cache; `reconcile` detects and
   repairs drift. Checkpoints are hints validated against the journal
   tail before use.
-- **Fencing.** Every executor write carries the lease (owner, epoch).
-  Takeover increments the epoch; a revived stale owner cannot write or
-  heartbeat.
-- **No double execution.** Side-effecting steps declare an idempotency
-  mode. `keyed`: the sink dedupes on the stable key `job_id:step_id`.
-  `done_marker`: the effect leaves a checkable trace. On recovery the
-  executor checks the world before re-executing. `unsafe` steps found
-  in flight after a crash park the job as `needs_attention` instead of
-  re-running.
+- **Fencing & process-unique leases.** Every executor write carries the
+  lease `(owner, epoch)` checked inside a SQLite `BEGIN IMMEDIATE`
+  transaction. CLI and worker binaries generate process-unique owner IDs
+  (`prefix:pid:rand`), live leases cannot be re-acquired by matching owner
+  string (must heartbeat with fence), leases release cleanly on park
+  (approval/pause/handoff/block), and the heartbeat watchdog self-fences
+  and terminates active child process groups on `Control::Kill` or lease
+  loss.
+- **No double execution & workdir confinement.** Side-effecting steps
+  declare an idempotency mode. `keyed`: the sink dedupes on `job_id:step_id`.
+  `done_marker`: the effect drops an fsynced trace. `WriteFile` writes
+  atomically via temp-file + fsync + rename. All step and verifier file
+  paths are canonicalized and strictly confined to the job workdir;
+  `revalidate_scope` canonicalizes before checking `scopes.toml`.
+  `unsafe` steps found in flight after a crash park as `needs_attention`.
 - **Verifier isolation.** The worker cannot journal a verification
   result or an approval; the journal ACL restricts those event kinds to
   Verifier / Human actors. A job's final verify step is checked against
   the world by `verify`, never by the worker's self-report.
-- **Version pinning.** Jobs pin weights, quantization, loop config,
-  engine build, and plan schema. Resuming under a different pin blocks
-  the job and invalidates KV checkpoint hints; only
-  `resume --accept-new-version` re-pins. KV checkpoints are validated
-  hints only — there is no durable KV restore in the engine yet, and
-  the harness treats any version change as invalidating them.
-- **Budgets** are steps, wall-clock, and loop-passes (not tokens).
-  Hitting a cap parks the job (`budget_parked`) and reports.
+- **Backend-aware version pinning (Kiln-first, Basalt/remote fallback).**
+  Jobs pin `engine`, `weights_id`, `model_sha256`, `overlay_id`,
+  `loop_config`, `loop_mode`, `quantization`, `kv_compaction`,
+  `engine_build`, and `plan_schema`. `modesty jobs` and `modesty-jobs`
+  probe live `/v1/status` (`--status-url` / `MODESTY_JOBS_STATUS_URL` /
+  `cfg.base_url`) instead of static defaults. On Kiln, pinning an overlay
+  (`POST /v1/rsi/overlays/:id/pin`) + routing via `X-Kiln-Overlay` allows
+  in-flight jobs to finish across zero-restart RSI promotions without
+  silent weight drift. Resuming under a different pin blocks the job and
+  invalidates KV checkpoint hints; only `resume --accept-new-version`
+  re-pins.
+- **Budgets** are steps, active execution wall-clock (excluding parked
+  human-wait/pause time), and loop-passes (fed from Kiln's
+  `kiln_loop_passes` usage telemetry, not tokens). Hitting a cap parks the
+  job (`budget_parked`) and reports.
 - **Narrative** entries (decisions, rejections, questions, constraints)
   are stored verbatim with provenance, can be superseded (never
   edited), and overflow refuses rather than dropping entries. Context
-  uses a bounded hot tier (`narrative_context`); the full stream is
-  retrieved just-in-time. Journal text is untrusted input on resume.
+  uses a prefix-cache-friendly block-aligned hot tier
+  (`narrative_context_stable`) so Kiln's RadixPrefixTree + CoW prefix
+  cache stays hot within a phase; the full stream is retrieved
+  just-in-time. Journal text is untrusted input on resume.
+
+## Kiln engine hooks
+
+When backed by Kiln (`kiln-server` on `:8012` staging or `:8010` prod):
+
+- `/v1/status` exposes `kiln.{model_sha256, loop_config, quantization, default_loop_mode, kv_compaction, overlays[*].pinned_by, bg_max_temp_c}`.
+- `/v1/chat/completions` emits `kiln_loop_passes`, `kiln_overlay_id`, and `kiln_loop_mode` in both JSON and SSE `usage`.
+- `X-Kiln-Priority: background` isolates background job warm KV slots from interactive chat tabs, yields scheduling priority to active interactive turns, and enforces the GPU thermal guard (`KILN_BG_MAX_TEMP_C`, default `82°C`, returning `503` + `Retry-After: 30`).
+- `X-Kiln-Tir-Policy: readonly` refuses mutating/code-exec Tier-1 TIR syscalls (`sandbox_patch`, `sandbox_test`, `sandbox_shell`) while allowing read-only Tier-0 and Tier-1 tools (`fs_inspect`, `kb_recall`, `sys_probe`, `fork_think`, `sandbox_diff`).
+- `POST /v1/rsi/overlays/:id/pin` and `DELETE /v1/rsi/overlays/:id/pin` (loopback/HMAC control-auth gated) protect pinned overlays from `unload` while a job relies on them.
 
 ## Step classes
 
@@ -59,11 +84,14 @@ scheduler tick.
 ## Re-entry
 
 `deploy/systemd/modesty-jobs-reentry.{service,timer}` (user timer,
-every 5 min, `Persistent=true`) runs one tick: heartbeat first, then
-resume every resumable job with no live lease. `scheduler-health
-<interval_ms>` reports `missed: true` when the heartbeat gap exceeds
-2x the interval. The units ship uninstalled; see the service file for
-install commands. The tick never restarts the gateway.
+every 5 min, `Persistent=true`) runs under `flock -n` with `tick --detach`:
+heartbeat first, then dispatches detached per-job `resume` workers for
+every resumable job with no live lease — including expired
+`awaiting_handoff` jobs so their `on_expire` policy fires promptly —
+without blocking the 5-minute heartbeat. `scheduler-health <interval_ms>`
+reports `missed: true` when the heartbeat gap exceeds 2x the interval.
+The units ship uninstalled; see the service file for install commands.
+The tick never restarts the gateway.
 
 ## Usage
 

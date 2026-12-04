@@ -87,18 +87,53 @@ fn positional(rest: &[String], skip_flags: &[&str]) -> Vec<String> {
 }
 
 fn current_pin(rest: &[String]) -> VersionPin {
-    VersionPin::current(
-        &flag(rest, "--engine").unwrap_or_else(|| format!("{}+jobs", env!("CARGO_PKG_VERSION"))),
-        &flag(rest, "--weights").unwrap_or_else(|| "inkling2-mini-rsi-v7".to_string()),
-        &flag(rest, "--loop-config").unwrap_or_else(|| "core6-18/passes3".to_string()),
-        &flag(rest, "--quant").unwrap_or_else(|| "nvfp4".to_string()),
-    )
+    let engine_build = flag(rest, "--engine")
+        .unwrap_or_else(|| format!("{}+jobs", env!("CARGO_PKG_VERSION")));
+    let status_url = flag(rest, "--status-url")
+        .or_else(|| std::env::var("MODESTY_JOBS_STATUS_URL").ok())
+        .filter(|s| !s.trim().is_empty());
+    let mut pin = status_url
+        .as_deref()
+        .and_then(|url| probe_status_pin(url, &engine_build).ok())
+        .unwrap_or_else(|| {
+            VersionPin::current(
+                &engine_build,
+                "inkling2-mini-rsi-v7",
+                "core6-18/passes3",
+                "nvfp4",
+            )
+        });
+    if let Some(w) = flag(rest, "--weights") {
+        pin.weights_id = w;
+    }
+    if let Some(lc) = flag(rest, "--loop-config") {
+        pin.loop_config = lc;
+    }
+    if let Some(q) = flag(rest, "--quant") {
+        pin.quantization = q;
+    }
+    if let Some(b) = flag(rest, "--backend") {
+        pin.engine = b;
+    }
+    if let Some(ov) = flag(rest, "--overlay") {
+        pin.overlay_id = ov;
+    }
+    if let Some(lm) = flag(rest, "--loop-mode") {
+        pin.loop_mode = lm;
+    }
+    if let Some(kv) = flag(rest, "--kv-compaction") {
+        pin.kv_compaction = kv;
+    }
+    if let Some(sha) = flag(rest, "--model-sha256") {
+        pin.model_sha256 = sha;
+    }
+    pin
 }
 
 fn run_options(rest: &[String], workdir: &PathBuf, default_owner: &str) -> RunOptions {
     let owner = flag(rest, "--owner")
         .or_else(|| std::env::var("MODESTY_JOBS_OWNER").ok())
-        .unwrap_or_else(|| default_owner.to_string());
+        .unwrap_or_else(|| unique_owner(default_owner));
     let mut opts = RunOptions::new(owner, workdir.clone());
     if let Some(ttl) = flag(rest, "--lease-ttl-ms").and_then(|v| v.parse().ok()) {
         opts.lease_ttl_ms = ttl;
@@ -157,11 +192,24 @@ fn real_main() -> Result<()> {
         "resume" => {
             let pos = positional(
                 rest,
-                &["--owner", "--lease-ttl-ms", "--weights", "--loop-config", "--quant", "--engine"],
+                &[
+                    "--owner",
+                    "--lease-ttl-ms",
+                    "--weights",
+                    "--loop-config",
+                    "--quant",
+                    "--engine",
+                    "--status-url",
+                    "--backend",
+                    "--overlay",
+                    "--loop-mode",
+                    "--kv-compaction",
+                    "--model-sha256",
+                ],
             );
             let job_id = pos.get(1).context("resume needs <job_id>")?;
             let opts = ResumeOptions {
-                run: run_options(rest, &args.workdir, "worker-1"),
+                run: run_options(rest, &args.workdir, "worker"),
                 data_dir: data_dir.clone(),
                 current_pin: current_pin(rest),
                 accept_new_version: has_flag(rest, "--accept-new-version"),
@@ -170,14 +218,61 @@ fn real_main() -> Result<()> {
             print_json(&serde_json::to_value(&outcome)?);
         }
         "tick" => {
-            let opts = ResumeOptions {
-                run: run_options(rest, &args.workdir, "scheduler"),
-                data_dir: data_dir.clone(),
-                current_pin: current_pin(rest),
-                accept_new_version: has_flag(rest, "--accept-new-version"),
-            };
-            let report = scheduler_tick(&store, "systemd-timer", &effector, &opts)?;
-            print_json(&serde_json::to_value(&report)?);
+            if has_flag(rest, "--detach") {
+                let (hb, eligible, skipped) = collect_tick_candidates(&store, "systemd-timer")?;
+                let exe = std::env::current_exe().context("resolve current modesty-jobs exe")?;
+                let mut dispatched = Vec::new();
+                for job_id in eligible {
+                    let mut cmd = std::process::Command::new(&exe);
+                    cmd.arg("--db")
+                        .arg(&args.db)
+                        .arg("--workdir")
+                        .arg(&args.workdir)
+                        .arg("--data-dir")
+                        .arg(&data_dir)
+                        .arg("resume")
+                        .arg(&job_id)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null());
+                    for k in [
+                        "--status-url",
+                        "--engine",
+                        "--weights",
+                        "--loop-config",
+                        "--quant",
+                        "--backend",
+                        "--overlay",
+                        "--loop-mode",
+                        "--kv-compaction",
+                        "--model-sha256",
+                        "--lease-ttl-ms",
+                    ] {
+                        if let Some(v) = flag(rest, k) {
+                            cmd.arg(k).arg(v);
+                        }
+                    }
+                    if has_flag(rest, "--accept-new-version") {
+                        cmd.arg("--accept-new-version");
+                    }
+                    let child = cmd.spawn().with_context(|| format!("failed to dispatch worker for {job_id}"))?;
+                    dispatched.push(json!({ "job_id": job_id, "pid": child.id() }));
+                }
+                print_json(&json!({
+                    "heartbeat_id": hb,
+                    "dispatched": dispatched,
+                    "skipped": skipped,
+                }));
+            } else {
+                let opts = ResumeOptions {
+                    run: run_options(rest, &args.workdir, "scheduler"),
+                    data_dir: data_dir.clone(),
+                    current_pin: current_pin(rest),
+                    accept_new_version: has_flag(rest, "--accept-new-version"),
+                };
+                let report = scheduler_tick(&store, "systemd-timer", &effector, &opts)?;
+                print_json(&serde_json::to_value(&report)?);
+            }
         }
         "scheduler-health" => {
             let pos = positional(rest, &[]);
