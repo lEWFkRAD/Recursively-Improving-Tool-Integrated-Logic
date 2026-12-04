@@ -3038,7 +3038,6 @@ impl BasaltClient {
                 "deepseek/deepseek-v4-pro-0813",
                 "deepseek/deepseek-v4-flash",
                 "qwen/qwen4-max",
-                "qwen/qwen3.8-flash",
                 "z-ai/glm-5.4",
                 "moonshotai/kimi-pro-latest",
                 "thinkingmachines/inkling-2-mini",

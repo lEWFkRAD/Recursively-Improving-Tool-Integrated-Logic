@@ -140,7 +140,7 @@ struct Cli {
     /// Built-in persona to use (e.g. coder, researcher, security-reviewer, accountant)
     #[arg(long, global = true)]
     persona: Option<String>,
-    /// Override active model ID (e.g. inkling2-mini, qwen3.8-flash-next)
+    /// Override active model ID (e.g. inkling2-mini)
     #[arg(long, global = true)]
     model: Option<String>,
     /// Thinking / reasoning effort level (off, low, medium, high, max)
