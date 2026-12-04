@@ -3447,6 +3447,348 @@ async fn api_nous_usage() -> Json<Value> {
     Json(nous_usage_response(text.as_deref(), chrono::Utc::now().timestamp()))
 }
 
+/// One artifact in the server-side Artifact Library (`GET /api/artifacts`).
+/// Field names mirror the iOS `ArtifactItem` model (ArtifactLibrary.swift)
+/// plus the session/message provenance the client model derives locally.
+#[derive(Serialize)]
+struct ArtifactRecord {
+    id: String,
+    kind: String,
+    title: String,
+    subtitle: String,
+    content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
+    session_id: String,
+    session_title: String,
+    session_updated_at: String,
+    message_index: usize,
+}
+
+/// The iOS library's dedupe identity: first 12 bytes (24 hex chars) of
+/// SHA256("{kind}|{content}"). Kept byte-identical so on-device saved
+/// bookmarks (`savedArtifactsV1`) match server-discovered items.
+fn artifact_stable_id(kind: &str, content: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(kind.as_bytes());
+    hasher.update(b"|");
+    hasher.update(content.as_bytes());
+    let digest = hasher.finalize();
+    digest[..12]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
+}
+
+/// Equivalent of the iOS extractor's `<title>` scrape (regex
+/// `<title[^>]*>([^<]+)</title>`, case-insensitive, trimmed, empty -> None).
+fn extract_title_tag(text: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    let mut search_from = 0usize;
+    loop {
+        let start = lower[search_from..].find("<title").map(|o| search_from + o)?;
+        let after_open = start + "<title".len();
+        let gt = lower[after_open..].find('>').map(|o| after_open + o)?;
+        let cap_start = gt + 1;
+        let cap_end = lower[cap_start..]
+            .find("</title>")
+            .map(|o| cap_start + o)?;
+        let captured = &text[cap_start..cap_end];
+        if !captured.is_empty() && !captured.contains('<') {
+            let trimmed = captured.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        search_from = after_open;
+    }
+}
+
+/// Last path component the way NSString computes it for the paths the
+/// extractor sees (trailing slashes ignored).
+fn artifact_last_path_component(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    trimmed
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+/// Port of the iOS `ArtifactExtractor.extract` (ArtifactLibrary.swift):
+/// file_attach tool calls -> .file; raw HTML at line start or fenced
+/// html -> .html; fenced svg -> .svg; other fenced blocks with >= 4
+/// lines -> .code. Per-session dedupe by stable id (first occurrence
+/// wins), result reversed, exactly like the Swift original.
+fn extract_session_artifacts(
+    session: &SessionSummary,
+    messages: &[ChatMessage],
+) -> Vec<ArtifactRecord> {
+    let mut found: Vec<ArtifactRecord> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let push = |found: &mut Vec<ArtifactRecord>,
+                    seen: &mut std::collections::HashSet<String>,
+                    kind: &str,
+                    title: String,
+                    subtitle: String,
+                    content: String,
+                    language: Option<String>,
+                    message_index: usize| {
+        let id = artifact_stable_id(kind, &content);
+        if seen.insert(id.clone()) {
+            found.push(ArtifactRecord {
+                id,
+                kind: kind.to_string(),
+                title,
+                subtitle,
+                content,
+                language,
+                session_id: session.id.clone(),
+                session_title: session.title.clone(),
+                session_updated_at: session.updated_at.clone(),
+                message_index,
+            });
+        }
+    };
+
+    for (msg_idx, msg) in messages.iter().enumerate() {
+        // 1. Attached files from file_attach tool calls.
+        if let Some(calls) = msg.tool_calls.as_ref().and_then(Value::as_array) {
+            for call in calls {
+                let fn_obj = call.get("function").unwrap_or(call);
+                let name = fn_obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .or_else(|| call.get("name").and_then(Value::as_str));
+                if name != Some("file_attach") {
+                    continue;
+                }
+                let raw_args = fn_obj
+                    .get("arguments")
+                    .or_else(|| fn_obj.get("input"))
+                    .or_else(|| call.get("arguments"))
+                    .or_else(|| call.get("input"));
+                let args: Option<Value> = match raw_args {
+                    Some(Value::String(s)) => serde_json::from_str(s).ok(),
+                    Some(v @ Value::Object(_)) => Some(v.clone()),
+                    _ => None,
+                };
+                let path = args
+                    .as_ref()
+                    .and_then(|a| a.get("path"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if path.is_empty() {
+                    continue;
+                }
+                let file_name = artifact_last_path_component(path);
+                let label = args
+                    .as_ref()
+                    .and_then(|a| a.get("label"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let title = if label.is_empty() {
+                    file_name.clone()
+                } else {
+                    label.to_string()
+                };
+                push(
+                    &mut found,
+                    &mut seen,
+                    "file",
+                    title,
+                    file_name,
+                    path.to_string(),
+                    None,
+                    msg_idx,
+                );
+            }
+        }
+
+        // 2. Content artifacts (assistant messages only).
+        if msg.role != "assistant" || msg.content.is_empty() {
+            continue;
+        }
+        let lines: Vec<&str> = msg.content.split('\n').collect();
+        let mut i = 0usize;
+        while i < lines.len() {
+            let line = lines[i];
+            let trimmed = line.trim();
+            let lower = trimmed.to_lowercase();
+
+            if lower.starts_with("<!doctype html") || lower.starts_with("<html") {
+                let mut html_lines: Vec<&str> = vec![line];
+                let mut closed = lower.contains("</html>");
+                while !closed && i + 1 < lines.len() {
+                    i += 1;
+                    html_lines.push(lines[i]);
+                    if lines[i].to_lowercase().contains("</html>") {
+                        closed = true;
+                    }
+                }
+                let code = html_lines.join("\n");
+                let title =
+                    extract_title_tag(&code).unwrap_or_else(|| "Interactive HTML".to_string());
+                let subtitle = format!("{} lines · HTML app", html_lines.len());
+                push(
+                    &mut found,
+                    &mut seen,
+                    "html",
+                    title,
+                    subtitle,
+                    code,
+                    Some("html".to_string()),
+                    msg_idx,
+                );
+                i += 1;
+                continue;
+            }
+
+            if trimmed.starts_with("```") {
+                let lang = trimmed[3..].trim().to_string();
+                let lower_lang = lang.to_lowercase();
+                let mut block: Vec<&str> = Vec::new();
+                i += 1;
+                while i < lines.len() {
+                    if lines[i].trim().starts_with("```") {
+                        break;
+                    }
+                    block.push(lines[i]);
+                    i += 1;
+                }
+                let code = block.join("\n");
+                let lower_code = code.to_lowercase();
+                if lower_lang == "html"
+                    || lower_lang == "htm"
+                    || (lower_lang.is_empty()
+                        && (lower_code.contains("<html") || lower_code.contains("<!doctype html")))
+                {
+                    let title = extract_title_tag(&code)
+                        .unwrap_or_else(|| "Interactive HTML".to_string());
+                    let subtitle = format!("{} lines · HTML", block.len());
+                    push(
+                        &mut found,
+                        &mut seen,
+                        "html",
+                        title,
+                        subtitle,
+                        code,
+                        Some("html".to_string()),
+                        msg_idx,
+                    );
+                } else if lower_lang == "svg"
+                    || (lower_lang.is_empty() && lower_code.contains("<svg"))
+                {
+                    let title =
+                        extract_title_tag(&code).unwrap_or_else(|| "SVG Graphic".to_string());
+                    let subtitle = format!("{} lines · SVG", block.len());
+                    push(
+                        &mut found,
+                        &mut seen,
+                        "svg",
+                        title,
+                        subtitle,
+                        code,
+                        Some("svg".to_string()),
+                        msg_idx,
+                    );
+                } else if block.len() >= 4 {
+                    let first_meaningful = block
+                        .iter()
+                        .find(|l| !l.trim().is_empty())
+                        .map(|l| l.trim())
+                        .unwrap_or("Code snippet");
+                    let title: String = first_meaningful.chars().take(48).collect();
+                    let lang_label = if lang.is_empty() {
+                        "code".to_string()
+                    } else {
+                        lower_lang.clone()
+                    };
+                    let subtitle = format!("{} · {} lines", lang_label, block.len());
+                    let language = if lang.is_empty() {
+                        None
+                    } else {
+                        Some(lower_lang)
+                    };
+                    push(
+                        &mut found,
+                        &mut seen,
+                        "code",
+                        title,
+                        subtitle,
+                        code,
+                        language,
+                        msg_idx,
+                    );
+                }
+            }
+            i += 1;
+        }
+    }
+    found.reverse();
+    found
+}
+
+/// Merge per-session extractions into the library-wide list, deduped by
+/// stable id (first occurrence wins, sessions in the order given).
+fn collect_artifacts(
+    sessions: &[(SessionSummary, Vec<ChatMessage>)],
+) -> Vec<ArtifactRecord> {
+    let mut all: Vec<ArtifactRecord> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (session, messages) in sessions {
+        for rec in extract_session_artifacts(session, messages) {
+            if seen.insert(rec.id.clone()) {
+                all.push(rec);
+            }
+        }
+    }
+    all
+}
+
+#[derive(Deserialize)]
+struct ArtifactsQuery {
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+/// Server-side Artifact Library: extracts artifacts across ALL sessions
+/// from the gateway's own session store (the iOS app previously scanned
+/// only the 12 most recent sessions on-device, surfacing ~1 of 62).
+/// Extraction rules and dedupe identity match the iOS extractor exactly,
+/// so on-device saved bookmarks still match discovered items.
+async fn api_artifacts(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Query(params): Query<ArtifactsQuery>,
+) -> Json<Value> {
+    let sessions = rt.sessions.list_sessions().await.unwrap_or_default();
+    let mut pairs: Vec<(SessionSummary, Vec<ChatMessage>)> = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        let messages = rt
+            .sessions
+            .get_messages(&session.id)
+            .await
+            .unwrap_or_default();
+        pairs.push((session, messages));
+    }
+    let all = collect_artifacts(&pairs);
+    let total = all.len();
+    let offset = params.offset.unwrap_or(0);
+    let page: Vec<&ArtifactRecord> = all
+        .iter()
+        .skip(offset)
+        .take(params.limit.unwrap_or(usize::MAX))
+        .collect();
+    Json(json!({
+        "total": total,
+        "count": page.len(),
+        "offset": offset,
+        "artifacts": page,
+    }))
+}
+
 fn read_git_short_rev(repo_dir: &str) -> String {
     let git_dir = std::path::Path::new(repo_dir).join(".git");
     let Ok(head) = std::fs::read_to_string(git_dir.join("HEAD")) else {
@@ -7661,6 +8003,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/model", post(api_set_model))
         .route("/api/status", get(api_status))
         .route("/api/nous/usage", get(api_nous_usage))
+        .route("/api/artifacts", get(api_artifacts))
         .route("/api/scopes", get(api_scopes))
         .route("/api/scopes/active", post(api_set_scope_active))
         .route("/api/sessions", get(api_sessions).post(api_create_session))
@@ -8567,6 +8910,95 @@ mod tests {
         assert_eq!(ok["stale"], json!(false));
         let stale = nous_usage_response(Some(r#"{"fetched_at": 1699990000}"#), 1_700_000_000);
         assert_eq!(stale["stale"], json!(true));
+    }
+
+    #[test]
+    fn artifact_stable_id_matches_ios() {
+        // Vectors computed with SHA256("{kind}|{content}"), first 12 bytes hex —
+        // the same construction as ArtifactItem.stableId in ArtifactLibrary.swift.
+        assert_eq!(artifact_stable_id("code", "hello"), "f1e699e924c89f98cd690027");
+        assert_eq!(
+            artifact_stable_id("file", "/tmp/x/report.html"),
+            "43767fc77b7555ce42e1461b"
+        );
+        assert_eq!(
+            artifact_stable_id("html", "<html><head><title>T</title></head></html>"),
+            "179e6b1267de74920d7a6bcc"
+        );
+    }
+
+    #[test]
+    fn artifact_extraction_parity() {
+        let session = SessionSummary {
+            id: "s1".to_string(),
+            title: "Test session".to_string(),
+            updated_at: "2026-12-04T10:00:00Z".to_string(),
+            message_count: 3,
+            scope: None,
+        };
+        let code_msg = ChatMessage {
+            role: "assistant".to_string(),
+            content: "Here:\n```rust\nfn main() {\n    let a = 1;\n    let b = 2;\n    println!\"{}\", a + b);\n}\n```\n".to_string(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+        };
+        let html_msg = ChatMessage {
+            role: "assistant".to_string(),
+            content: "<!doctype html>\n<html><head><title>Demo Page</title></head>\n<body>hi</body></html>".to_string(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+        };
+        let file_msg = ChatMessage {
+            role: "assistant".to_string(),
+            content: String::new(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: Some(json!([{
+                "function": {
+                    "name": "file_attach",
+                    "arguments": "{\"path\": \"/tmp/x/report.html\", \"label\": \"Report\"}"
+                }
+            }])),
+            images: None,
+        };
+        let short_msg = ChatMessage {
+            role: "assistant".to_string(),
+            content: "```python\nprint(1)\nprint(2)\n```".to_string(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+        };
+        let all = collect_artifacts(&[(
+            session,
+            vec![code_msg, html_msg, file_msg, short_msg],
+        )]);
+        // 2-line python fence is below the >= 4 line rule and must not appear.
+        assert_eq!(all.len(), 3);
+        let by_kind: std::collections::HashMap<&str, &ArtifactRecord> =
+            all.iter().map(|a| (a.kind.as_str(), a)).collect();
+        let code = by_kind["code"];
+        assert_eq!(code.title, "fn main() {");
+        assert_eq!(code.subtitle, "rust · 5 lines");
+        assert_eq!(code.language.as_deref(), Some("rust"));
+        assert_eq!(code.id, artifact_stable_id("code", &code.content));
+        let html = by_kind["html"];
+        assert_eq!(html.title, "Demo Page");
+        assert_eq!(html.subtitle, "3 lines · HTML app");
+        let file = by_kind["file"];
+        assert_eq!(file.title, "Report");
+        assert_eq!(file.subtitle, "report.html");
+        assert_eq!(file.content, "/tmp/x/report.html");
+        assert_eq!(file.session_id, "s1");
+        assert_eq!(file.message_index, 2);
     }
 
     #[test]
