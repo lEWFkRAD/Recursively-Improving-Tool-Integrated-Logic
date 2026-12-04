@@ -419,6 +419,9 @@ pub enum StepClass {
     Speculable,
     Verify,
     Handoff,
+    /// Agentic milestone: drives Modesty's turn loop (with Kiln priority /
+    /// overlay / loop-mode headers and optional git worktree commit/rollback).
+    AgentMilestone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -446,9 +449,10 @@ pub enum ExpirePolicy {
 }
 
 /// World-state expectation checked by the verifier (never by the worker).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExpectSpec {
-    /// File path relative to the job workdir.
+    /// File path relative to the job workdir (optional when verifying via command/git).
+    #[serde(default)]
     pub file: String,
     #[serde(default)]
     pub exists: bool,
@@ -456,6 +460,17 @@ pub struct ExpectSpec {
     pub contains: Option<String>,
     #[serde(default)]
     pub equals: Option<String>,
+    /// Forward-execution verification command run by the Verifier in workdir
+    /// (must exit 0 to pass).
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Protected repo-relative paths/prefixes (e.g. `["tests/"]`) that the
+    /// worker must NOT have modified since `base_git_sha`.
+    #[serde(default)]
+    pub immutable_paths: Vec<String>,
+    /// Git commit SHA recorded at job start for `immutable_paths` diff checks.
+    #[serde(default)]
+    pub base_git_sha: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -472,6 +487,24 @@ pub enum StepAction {
     WriteFile { path: String, content: String },
     Shell { command: String },
     Fail { message: String },
+    /// Agentic milestone executed by `ModestyRuntime`'s turn loop with Kiln
+    /// background priority, pinned overlay, and optional post-milestone verify
+    /// command + git worktree commit/rollback.
+    AgentMilestone {
+        prompt: String,
+        #[serde(default = "default_milestone_turns")]
+        max_turns: u32,
+        #[serde(default)]
+        loop_mode: Option<String>,
+        #[serde(default)]
+        readonly_tir: bool,
+        #[serde(default)]
+        verify_cmd: Option<String>,
+    },
+}
+
+fn default_milestone_turns() -> u32 {
+    8
 }
 
 impl StepAction {
@@ -483,6 +516,7 @@ impl StepAction {
                 | StepAction::AppendRaw { .. }
                 | StepAction::WriteFile { .. }
                 | StepAction::Shell { .. }
+                | StepAction::AgentMilestone { readonly_tir: false, .. }
         )
     }
 }
@@ -525,6 +559,13 @@ pub struct JobPlan {
     /// store's workdir root at run time).
     #[serde(default)]
     pub workdir: String,
+    /// Optional git repository root for isolated per-job `git worktree`
+    /// checkpoints & saga rollback.
+    #[serde(default)]
+    pub git_repo: Option<String>,
+    /// Optional git base ref/SHA from which the job worktree was branched.
+    #[serde(default)]
+    pub git_base_ref: Option<String>,
     pub steps: Vec<StepSpec>,
     #[serde(default)]
     pub budget: Budget,
@@ -565,8 +606,17 @@ impl JobPlan {
                     if i != self.steps.len() - 1 {
                         anyhow::bail!("verify step '{}' must be the final step", step.id);
                     }
-                    if step.expect.is_none() {
+                    let Some(exp) = &step.expect else {
                         anyhow::bail!("verify step '{}' has no expect spec", step.id);
+                    };
+                    if exp.file.trim().is_empty()
+                        && exp.command.as_deref().map(str::trim).unwrap_or("").is_empty()
+                        && exp.immutable_paths.is_empty()
+                    {
+                        anyhow::bail!(
+                            "verify step '{}' expect spec must specify file, command, or immutable_paths",
+                            step.id
+                        );
                     }
                 }
                 StepClass::Speculable => {
@@ -751,7 +801,34 @@ pub struct JobState {
 /// Fold the journal into job state. This is the ONLY way state is derived;
 /// the stored job record is a cache of this function's output.
 pub fn fold_state(job_id: &str, plan: &JobPlan, events: &[JournalEvent]) -> JobState {
-    let mut steps: Vec<StepState> = plan
+    // Apply any append-only `plan_amended` events in journal order to derive
+    // the effective step list (original outer steps & final verifier remain
+    // immutable).
+    let mut effective_plan = plan.clone();
+    for ev in events {
+        if ev.kind == "plan_amended" {
+            if let (Some(after_id), Some(new_val)) = (
+                ev.payload.get("insert_after").and_then(|v| v.as_str()),
+                ev.payload.get("steps"),
+            ) {
+                if let Ok(new_steps) = serde_json::from_value::<Vec<StepSpec>>(new_val.clone()) {
+                    if let Some(pos) = effective_plan.steps.iter().position(|s| s.id == after_id) {
+                        let insert_at = pos + 1;
+                        let mut existing: HashSet<String> =
+                            effective_plan.steps.iter().map(|s| s.id.clone()).collect();
+                        let mut offset = 0usize;
+                        for ns in new_steps {
+                            if ns.class != StepClass::Verify && existing.insert(ns.id.clone()) {
+                                effective_plan.steps.insert(insert_at + offset, ns);
+                                offset += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut steps: Vec<StepState> = effective_plan
         .steps
         .iter()
         .map(|s| StepState {
@@ -761,11 +838,11 @@ pub fn fold_state(job_id: &str, plan: &JobPlan, events: &[JournalEvent]) -> JobS
             recovered: false,
         })
         .collect();
-    let step_idx: HashMap<&str, usize> = plan
+    let step_idx: HashMap<String, usize> = effective_plan
         .steps
         .iter()
         .enumerate()
-        .map(|(i, s)| (s.id.as_str(), i))
+        .map(|(i, s)| (s.id.clone(), i))
         .collect();
     let mut control = Control::Run;
     let mut loop_passes_used: u64 = 0;
@@ -951,7 +1028,7 @@ pub fn fold_state(job_id: &str, plan: &JobPlan, events: &[JournalEvent]) -> JobS
     } else if block_reason.is_some() {
         JobStatus::Blocked
     } else if let Some(i) = current_step {
-        let step = &plan.steps[i];
+        let step = &effective_plan.steps[i];
         match step.class {
             StepClass::ConfirmFirst if !approvals.iter().any(|a| a == &step.id) => {
                 JobStatus::AwaitingApproval
@@ -981,7 +1058,7 @@ pub fn fold_state(job_id: &str, plan: &JobPlan, events: &[JournalEvent]) -> JobS
 
     JobState {
         job_id: job_id.to_string(),
-        plan: plan.clone(),
+        plan: effective_plan,
         status,
         control,
         steps,
@@ -1838,8 +1915,29 @@ pub struct EffectCtx {
     pub active_pgid: Arc<AtomicI32>,
 }
 
+/// Execution telemetry returned by `Effector::execute_with_meta` so real
+/// Kiln `kiln_loop_passes`, milestone summaries, and git checkpoint SHAs are
+/// billed and journaled accurately.
+#[derive(Debug, Clone, Default)]
+pub struct StepExecMeta {
+    pub loop_passes: u64,
+    pub summary: Option<String>,
+    pub git_sha: Option<String>,
+}
+
 pub trait Effector: Send + Sync {
     fn execute(&self, step: &StepSpec, ctx: &EffectCtx) -> Result<()>;
+    /// Execute a step and return observed execution telemetry (real loop-passes,
+    /// concise milestone summary, git commit SHA). Default delegates to
+    /// [`Self::execute`] and bills `step.loop_passes`.
+    fn execute_with_meta(&self, step: &StepSpec, ctx: &EffectCtx) -> Result<StepExecMeta> {
+        self.execute(step, ctx)?;
+        Ok(StepExecMeta {
+            loop_passes: step.loop_passes,
+            summary: None,
+            git_sha: None,
+        })
+    }
     /// Recovery probe: is this step's effect already present in the world?
     fn effect_present(&self, step: &StepSpec, ctx: &EffectCtx) -> bool;
 }
@@ -1974,6 +2072,11 @@ impl Effector for FsEffector {
                 Ok(())
             }
             StepAction::Fail { message } => anyhow::bail!("step failed: {message}"),
+            StepAction::AgentMilestone { .. } => {
+                anyhow::bail!(
+                    "AgentMilestone steps require a runtime milestone effector (run via ModestyRuntime / `job` tool)"
+                )
+            }
             StepAction::AppendRecord { path, record } => {
                 let file = resolve_confined(&ctx.workdir, path)?;
                 if let Some(parent) = file.parent() {
@@ -2450,7 +2553,7 @@ fn run_loop(
                 return Ok(RunOutcome::Completed);
             }
         };
-        let step = &plan.steps[idx];
+        let step = &state.plan.steps[idx];
         let sstate = &state.steps[idx];
         let ctx = EffectCtx {
             job_id: job_id.to_string(),
@@ -2585,8 +2688,8 @@ fn run_loop(
                 std::process::abort();
             }
         }
-        match effector.execute(step, &ctx) {
-            Ok(()) => {}
+        let exec_meta = match effector.execute_with_meta(step, &ctx) {
+            Ok(meta) => meta,
             Err(e) => {
                 if lease_lost.load(Ordering::SeqCst) {
                     anyhow::bail!("FENCED: lease lost mid-step '{}'", step.id);
@@ -2621,18 +2724,23 @@ fn run_loop(
                     error: msg,
                 });
             }
-        }
+        };
         if hook_matches(&opts.crash_after_effect_step, &step.id) {
             // Chaos hook: die after the effect, before journaling completion.
             // This is the exact gap the idempotency protocol exists for.
             std::process::abort();
         }
+        let charged_passes = exec_meta.loop_passes;
         fenced_append(
             store,
             job_id,
             worker,
             "step_completed",
-            json!({ "step": step.id, "loop_passes": step.loop_passes }),
+            json!({
+                "step": step.id,
+                "loop_passes": charged_passes,
+                "git_sha": exec_meta.git_sha,
+            }),
             fence,
         )?;
         fenced_append(
@@ -2643,8 +2751,10 @@ fn run_loop(
             json!({
                 "step": step.id,
                 "title": step.title,
-                "loop_passes": step.loop_passes,
+                "loop_passes": charged_passes,
                 "speculative": step.class == StepClass::Speculable,
+                "summary": exec_meta.summary,
+                "git_sha": exec_meta.git_sha,
             }),
             fence,
         )?;
@@ -2869,31 +2979,96 @@ pub fn verify_job(
         .as_ref()
         .ok_or_else(|| anyhow!("verify step has no expect spec"))?;
     let workdir = job_workdir(&state.plan, workdir_root);
-    let file = resolve_confined(&workdir, &expect.file)?;
     let mut passes = true;
     let mut detail = String::new();
-    if expect.exists && !file.exists() {
-        passes = false;
-        detail = format!("missing file {}", expect.file);
-    }
-    if passes {
-        if let Some(want) = &expect.contains {
-            let text = std::fs::read_to_string(&file).unwrap_or_default();
-            if !text.contains(want.as_str()) {
-                passes = false;
-                detail = format!("{} does not contain expected content", expect.file);
+
+    if !expect.file.trim().is_empty() {
+        let file = resolve_confined(&workdir, &expect.file)?;
+        if expect.exists && !file.exists() {
+            passes = false;
+            detail = format!("missing file {}", expect.file);
+        }
+        if passes {
+            if let Some(want) = &expect.contains {
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                if !text.contains(want.as_str()) {
+                    passes = false;
+                    detail = format!("{} does not contain expected content", expect.file);
+                }
+            }
+        }
+        if passes {
+            if let Some(want) = &expect.equals {
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                if text != *want {
+                    passes = false;
+                    detail = format!("{} content mismatch", expect.file);
+                }
             }
         }
     }
-    if passes {
-        if let Some(want) = &expect.equals {
-            let text = std::fs::read_to_string(&file).unwrap_or_default();
-            if text != *want {
+
+    // Immutable-path anti-tampering check: fail immediately if the worker
+    // modified any protected test or verifier path since `base_git_sha`.
+    if passes && !expect.immutable_paths.is_empty() {
+        let base_ref = expect
+            .base_git_sha
+            .as_deref()
+            .or(state.plan.git_base_ref.as_deref())
+            .unwrap_or("HEAD");
+        match git_changed_paths(&workdir, base_ref) {
+            Ok(changed) => {
+                let violated: Vec<String> = changed
+                    .into_iter()
+                    .filter(|p| {
+                        expect.immutable_paths.iter().any(|prot| {
+                            let prot = prot.trim_end_matches('/');
+                            p == prot || p.starts_with(&format!("{prot}/"))
+                        })
+                    })
+                    .collect();
+                if !violated.is_empty() {
+                    passes = false;
+                    detail = format!(
+                        "immutable verifier/test paths modified by worker: {}",
+                        violated.join(", ")
+                    );
+                }
+            }
+            Err(e) => {
                 passes = false;
-                detail = format!("{} content mismatch", expect.file);
+                detail = format!("immutable path check failed: {e:#}");
             }
         }
     }
+
+    // Forward-execution verification command run directly against the world.
+    if passes {
+        if let Some(cmd_str) = expect.command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(cmd_str)
+                .current_dir(&workdir)
+                .output()
+                .with_context(|| format!("failed to run verify command: {cmd_str}"))?;
+            if !out.status.success() {
+                passes = false;
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let snippet = if !stderr.trim().is_empty() {
+                    stderr.trim()
+                } else {
+                    stdout.trim()
+                };
+                detail = format!(
+                    "verify command exited {}: {}",
+                    out.status,
+                    snippet.chars().take(240).collect::<String>()
+                );
+            }
+        }
+    }
+
     store.append_event(
         job_id,
         verifier,
@@ -2902,6 +3077,293 @@ pub fn verify_job(
         None,
     )?;
     Ok(passes)
+}
+
+// ---------------------------------------------------------------------------
+// Append-only plan amendments, git worktree checkpoints, Kiln overlay pinning
+// ---------------------------------------------------------------------------
+
+/// Append-only plan amendment: inserts bounded repair/sub-steps immediately
+/// after `insert_after_step`. Never deletes or alters existing steps, never
+/// inserts after a `Verify` step, and never adds a `Verify` step.
+pub fn amend_plan(
+    store: &JobStore,
+    job_id: &str,
+    actor: &Actor,
+    insert_after_step: &str,
+    new_steps: Vec<StepSpec>,
+    fence: Option<&Fence>,
+) -> Result<i64> {
+    if new_steps.is_empty() {
+        anyhow::bail!("amend_plan requires at least one new step");
+    }
+    let state = store.get_state(job_id)?;
+    let Some(pos) = state.plan.steps.iter().position(|s| s.id == insert_after_step) else {
+        anyhow::bail!("amend_plan: unknown anchor step '{insert_after_step}'");
+    };
+    if state.plan.steps[pos].class == StepClass::Verify {
+        anyhow::bail!("amend_plan: cannot insert steps after verify step '{insert_after_step}'");
+    }
+    let existing: HashSet<&str> = state.plan.steps.iter().map(|s| s.id.as_str()).collect();
+    let mut added = HashSet::new();
+    for s in &new_steps {
+        if s.id.trim().is_empty() {
+            anyhow::bail!("amend_plan: new step has empty id");
+        }
+        if s.class == StepClass::Verify {
+            anyhow::bail!("amend_plan: cannot insert a Verify step ('{}')", s.id);
+        }
+        if existing.contains(s.id.as_str()) || !added.insert(s.id.as_str()) {
+            anyhow::bail!("amend_plan: duplicate step id '{}'", s.id);
+        }
+    }
+    store.append_event(
+        job_id,
+        actor,
+        "plan_amended",
+        json!({ "insert_after": insert_after_step, "steps": new_steps }),
+        fence,
+    )
+}
+
+/// Create (or reuse) an isolated `git worktree` for a durable job on branch
+/// `modesty-job/<short-id>` and return the starting commit SHA.
+pub fn prepare_job_worktree(
+    repo: &Path,
+    worktree_dir: &Path,
+    job_id: &str,
+    base_ref: Option<&str>,
+) -> Result<String> {
+    let base = base_ref.unwrap_or("HEAD");
+    let sha_out = std::process::Command::new("git")
+        .args(["rev-parse", base])
+        .current_dir(repo)
+        .output()
+        .context("git rev-parse failed")?;
+    if !sha_out.status.success() {
+        anyhow::bail!(
+            "git rev-parse {base} failed: {}",
+            String::from_utf8_lossy(&sha_out.stderr).trim()
+        );
+    }
+    let base_sha = String::from_utf8_lossy(&sha_out.stdout).trim().to_string();
+    if worktree_dir.join(".git").exists() {
+        return Ok(base_sha);
+    }
+    if let Some(parent) = worktree_dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let short: String = job_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(12)
+        .collect();
+    let branch = format!("modesty-job/{short}");
+    let out = std::process::Command::new("git")
+        .args(["worktree", "add", "-B", &branch])
+        .arg(worktree_dir)
+        .arg(&base_sha)
+        .current_dir(repo)
+        .output()
+        .context("git worktree add failed")?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "git worktree add failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(base_sha)
+}
+
+/// Stage and commit clean milestone progress inside a job worktree; returns
+/// `Ok(Some(sha))` if a commit was created or `Ok(None)` if tree was clean.
+pub fn commit_milestone_checkpoint(
+    worktree_dir: &Path,
+    step_id: &str,
+    title: &str,
+) -> Result<Option<String>> {
+    let status = std::process::Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(worktree_dir)
+        .output()
+        .context("git status failed")?;
+    if !status.status.success() {
+        anyhow::bail!(
+            "git status failed: {}",
+            String::from_utf8_lossy(&status.stderr).trim()
+        );
+    }
+    if String::from_utf8_lossy(&status.stdout).trim().is_empty() {
+        return Ok(None);
+    }
+    let add = std::process::Command::new("git")
+        .args(["add", "-A"])
+        .current_dir(worktree_dir)
+        .output()
+        .context("git add failed")?;
+    if !add.status.success() {
+        anyhow::bail!("git add failed: {}", String::from_utf8_lossy(&add.stderr).trim());
+    }
+    let msg = if title.trim().is_empty() {
+        format!("modesty-job checkpoint: {step_id}")
+    } else {
+        format!("modesty-job checkpoint({step_id}): {title}")
+    };
+    let commit = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=Modesty Job",
+            "-c",
+            "user.email=modesty-job@local",
+            "commit",
+            "-m",
+            &msg,
+        ])
+        .current_dir(worktree_dir)
+        .output()
+        .context("git commit failed")?;
+    if !commit.status.success() {
+        anyhow::bail!(
+            "git commit failed: {}",
+            String::from_utf8_lossy(&commit.stderr).trim()
+        );
+    }
+    let rev = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(worktree_dir)
+        .output()
+        .context("git rev-parse HEAD failed")?;
+    Ok(Some(String::from_utf8_lossy(&rev.stdout).trim().to_string()))
+}
+
+/// Saga/compensation rollback: reset a job worktree back to the last verified
+/// commit SHA and remove untracked debris.
+pub fn rollback_worktree_to(worktree_dir: &Path, sha: &str) -> Result<()> {
+    let reset = std::process::Command::new("git")
+        .args(["reset", "--hard", sha])
+        .current_dir(worktree_dir)
+        .output()
+        .context("git reset failed")?;
+    if !reset.status.success() {
+        anyhow::bail!(
+            "git reset --hard {sha} failed: {}",
+            String::from_utf8_lossy(&reset.stderr).trim()
+        );
+    }
+    let clean = std::process::Command::new("git")
+        .args(["clean", "-fd"])
+        .current_dir(worktree_dir)
+        .output()
+        .context("git clean failed")?;
+    if !clean.status.success() {
+        anyhow::bail!("git clean failed: {}", String::from_utf8_lossy(&clean.stderr).trim());
+    }
+    Ok(())
+}
+
+/// List all files modified or untracked in `worktree_dir` relative to `since_ref`.
+pub fn git_changed_paths(worktree_dir: &Path, since_ref: &str) -> Result<Vec<String>> {
+    let mut changed = HashSet::new();
+    let diff = std::process::Command::new("git")
+        .args(["diff", "--name-only", since_ref])
+        .current_dir(worktree_dir)
+        .output()
+        .context("git diff failed")?;
+    if !diff.status.success() {
+        anyhow::bail!(
+            "git diff --name-only {since_ref} failed: {}",
+            String::from_utf8_lossy(&diff.stderr).trim()
+        );
+    }
+    for line in String::from_utf8_lossy(&diff.stdout).lines() {
+        let t = line.trim();
+        if !t.is_empty() {
+            changed.insert(t.to_string());
+        }
+    }
+    let untracked = std::process::Command::new("git")
+        .args(["ls-files", "--others", "--exclude-standard"])
+        .current_dir(worktree_dir)
+        .output()
+        .context("git ls-files failed")?;
+    if untracked.status.success() {
+        for line in String::from_utf8_lossy(&untracked.stdout).lines() {
+            let t = line.trim();
+            if !t.is_empty() {
+                changed.insert(t.to_string());
+            }
+        }
+    }
+    let mut out: Vec<String> = changed.into_iter().collect();
+    out.sort();
+    Ok(out)
+}
+
+/// Parse the numeric overlay ID and tag from a `VersionPin.overlay_id` string
+/// (format `"<id>:<tag>"`, e.g. `"2:rsi-v8"`).
+pub fn parse_overlay_pin(overlay_pin: &str) -> Option<(u32, &str)> {
+    let (id_s, tag) = overlay_pin.split_once(':')?;
+    let id = id_s.trim().parse::<u32>().ok()?;
+    let tag = tag.trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some((id, tag))
+    }
+}
+
+/// Pin or unpin an overlay on a local Kiln server (`POST` or `DELETE`
+/// `/v1/rsi/overlays/:id/pin`) so zero-restart promotions never unload an
+/// overlay while a durable job depends on it.
+pub fn kiln_overlay_pin_op(
+    base_url: &str,
+    overlay_id: u32,
+    holder: &str,
+    pin: bool,
+    kernel_token: Option<&str>,
+) -> Result<()> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let rest = trimmed
+        .strip_prefix("http://")
+        .ok_or_else(|| anyhow!("kiln_overlay_pin_op only supports http:// endpoints"))?;
+    let (host_port, base_path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let prefix = if base_path.ends_with("/v1") {
+        base_path.to_string()
+    } else {
+        format!("{base_path}/v1")
+    };
+    let path = format!("{prefix}/rsi/overlays/{overlay_id}/pin");
+    let method = if pin { "POST" } else { "DELETE" };
+    let body = json!({ "holder": holder }).to_string();
+    let addr = host_port
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| anyhow!("no socket addr for '{host_port}'"))?;
+    let timeout = Duration::from_millis(500);
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    if let Some(tok) = kernel_token.map(str::trim).filter(|s| !s.is_empty()) {
+        req.push_str(&format!("X-Basalt-Kernel-Token: {tok}\r\n"));
+    }
+    req.push_str("\r\n");
+    req.push_str(&body);
+    stream.write_all(req.as_bytes())?;
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp)?;
+    let text = String::from_utf8_lossy(&resp);
+    let status_line = text.lines().next().unwrap_or("");
+    if !status_line.contains(" 200 ") {
+        anyhow::bail!("kiln overlay pin op failed: {status_line}");
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -3292,6 +3754,8 @@ mod tests {
             goal: "test goal".to_string(),
             scope: "default".to_string(),
             workdir: String::new(),
+            git_repo: None,
+            git_base_ref: None,
             steps,
             budget: Budget::default(),
             pin: pin(),
@@ -3348,7 +3812,7 @@ mod tests {
         assert!(p.validate().is_err());
         // verify not last
         let mut v = step("v", StepClass::Verify, Idempotency::Unsafe, StepAction::Noop);
-        v.expect = Some(ExpectSpec { file: "x".into(), exists: true, contains: None, equals: None });
+        v.expect = Some(ExpectSpec { file: "x".into(), exists: true, ..Default::default() });
         let p = plan(vec![v, step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
         assert!(p.validate().is_err());
         // speculable with a durable action
@@ -3675,7 +4139,7 @@ mod tests {
             file: "out.txt".into(),
             exists: true,
             contains: Some("done".into()),
-            equals: None,
+            ..Default::default()
         });
         let p = plan(vec![
             step(
@@ -3712,8 +4176,7 @@ mod tests {
         v2.expect = Some(ExpectSpec {
             file: "never.txt".into(),
             exists: true,
-            contains: None,
-            equals: None,
+            ..Default::default()
         });
         let p2 = plan(vec![v2]);
         let job3 = store.create_job(&p2, &sys()).unwrap();
@@ -4245,6 +4708,8 @@ mod tests {
                 body
             );
             let _ = sock.write_all(resp.as_bytes());
+            let _ = sock.flush();
+            let _ = sock.shutdown(std::net::Shutdown::Write);
         });
         let p1 = probe_status_pin(&format!("http://{addr}"), "0.1.0").unwrap();
         handle.join().unwrap();
@@ -4286,5 +4751,164 @@ mod tests {
             "mid-step kill took too long: {:?}",
             t0.elapsed()
         );
+    }
+
+    #[test]
+    fn amend_plan_inserts_repair_step_and_protects_verifier() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::in_memory().unwrap();
+        let mut v = step("final_verify", StepClass::Verify, Idempotency::Unsafe, StepAction::Noop);
+        v.expect = Some(ExpectSpec {
+            file: "repaired.txt".into(),
+            exists: true,
+            contains: Some("fixed".into()),
+            ..Default::default()
+        });
+        let p = plan(vec![
+            step("s1", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
+            v,
+        ]);
+        let job = store.create_job(&p, &sys()).unwrap();
+        // Cannot insert after Verify or add a Verify step.
+        assert!(amend_plan(
+            &store,
+            &job,
+            &worker(),
+            "final_verify",
+            vec![step("bad", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)],
+            None,
+        )
+        .is_err());
+        // Insert a repair step right after s1 (before final_verify).
+        amend_plan(
+            &store,
+            &job,
+            &worker(),
+            "s1",
+            vec![step(
+                "repair_1",
+                StepClass::SideEffecting,
+                Idempotency::DoneMarker,
+                StepAction::WriteFile {
+                    path: "repaired.txt".into(),
+                    content: "fixed\n".into(),
+                },
+            )],
+            None,
+        )
+        .unwrap();
+        let eff = CountingEffector::default();
+        let out = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
+        assert!(matches!(out, RunOutcome::AwaitingVerification { .. }), "{out:?}");
+        let verifier = Actor::new("verifier", ActorRole::Verifier);
+        assert!(verify_job(&store, &job, &verifier, dir.path()).unwrap());
+        let out2 = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
+        assert!(matches!(out2, RunOutcome::Completed), "{out2:?}");
+        assert_eq!(store.get_state(&job).unwrap().steps_done, 3);
+    }
+
+    #[test]
+    fn git_worktree_checkpoint_rollback_and_immutable_path_verifier() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::create_dir_all(repo.join("tests")).unwrap();
+        std::fs::write(repo.join("src/app.txt"), "v1\n").unwrap();
+        std::fs::write(repo.join("tests/spec.txt"), "protected-test\n").unwrap();
+        let git = |cwd: &Path, args: &[&str]| {
+            let st = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {args:?} failed");
+        };
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "-A"]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@local",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        );
+
+        let wt = dir.path().join("wt-job1");
+        let base_sha = prepare_job_worktree(&repo, &wt, "job-123456", None).unwrap();
+        std::fs::write(wt.join("src/app.txt"), "v2\n").unwrap();
+        let cp_sha = commit_milestone_checkpoint(&wt, "m1", "update app")
+            .unwrap()
+            .expect("should commit");
+        assert_ne!(cp_sha, base_sha);
+
+        // Verify passes when command succeeds and protected tests/ was not modified.
+        let store = JobStore::in_memory().unwrap();
+        let mut v_ok = step("check", StepClass::Verify, Idempotency::Unsafe, StepAction::Noop);
+        v_ok.expect = Some(ExpectSpec {
+            command: Some("grep -q v2 src/app.txt".into()),
+            immutable_paths: vec!["tests/".into()],
+            base_git_sha: Some(base_sha.clone()),
+            ..Default::default()
+        });
+        let mut p = plan(vec![v_ok]);
+        p.workdir = wt.to_string_lossy().to_string();
+        let job = store.create_job(&p, &sys()).unwrap();
+        let verifier = Actor::new("verifier", ActorRole::Verifier);
+        assert!(verify_job(&store, &job, &verifier, dir.path()).unwrap());
+
+        // Worker tampers with protected test file -> verifier catches and fails!
+        std::fs::write(wt.join("tests/spec.txt"), "tampered\n").unwrap();
+        let job2 = store.create_job(&p, &sys()).unwrap();
+        assert!(!verify_job(&store, &job2, &verifier, dir.path()).unwrap());
+        let evs = store.events(&job2).unwrap();
+        let v_ev = evs.iter().find(|e| e.kind == "verification_result").unwrap();
+        assert!(
+            v_ev.payload["detail"]
+                .as_str()
+                .unwrap_or("")
+                .contains("tests/spec.txt"),
+            "expected tamper detail: {:?}",
+            v_ev.payload
+        );
+
+        // Rollback restores the clean checkpoint.
+        rollback_worktree_to(&wt, &cp_sha).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(wt.join("tests/spec.txt")).unwrap(),
+            "protected-test\n"
+        );
+    }
+
+    #[test]
+    fn kiln_overlay_pin_op_roundtrip_over_http() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let n = sock.read(&mut buf).unwrap();
+                seen.push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let resp = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
+                let _ = sock.write_all(resp.as_bytes());
+                let _ = sock.flush();
+                let _ = sock.shutdown(std::net::Shutdown::Write);
+            }
+            seen
+        });
+        kiln_overlay_pin_op(&format!("http://{addr}"), 2, "job:abc", true, Some("tok123")).unwrap();
+        kiln_overlay_pin_op(&format!("http://{addr}"), 2, "job:abc", false, Some("tok123")).unwrap();
+        let reqs = srv.join().unwrap();
+        assert!(reqs[0].starts_with("POST /v1/rsi/overlays/2/pin HTTP/1.1"));
+        assert!(reqs[0].contains("X-Basalt-Kernel-Token: tok123"));
+        assert!(reqs[1].starts_with("DELETE /v1/rsi/overlays/2/pin HTTP/1.1"));
     }
 }

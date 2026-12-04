@@ -70,10 +70,26 @@ When backed by Kiln (`kiln-server` on `:8012` staging or `:8010` prod):
 
 `plain` (no durable effect), `side_effecting`, `confirm_first` (parks
 for a human `approve`), `speculable` (read-only/revocable actions only,
-enforced at plan validation), `verify` (final step; expectation checked
-by the verifier), `handoff` (delegated to a subagent lane with a
-deadline; expiry policy `continue` / `fail_job` / `retry_once`; late
-returns are journaled as late and change nothing).
+enforced at plan validation and clamped via `X-Kiln-Tir-Policy: readonly`),
+`agent_milestone` (drives Modesty's turn loop with Kiln background
+priority, pinned overlay, prefix-stable narrative, optional `verify_cmd`,
+and `git worktree` commit/rollback), `verify` (final step; checks file
+expectations, forward-execution `command`, and `immutable_paths` git-diff
+anti-tampering by the independent verifier), `handoff` (delegated to a
+subagent lane with a deadline; expiry policy `continue` / `fail_job` /
+`retry_once`; late returns are journaled as late and change nothing).
+
+Plans also support append-only `amend_plan` (`plan_amended` events) to
+insert bounded repair steps before the final `verify` step without
+altering the immutable outer contract or verifier.
+
+## Chat tool (`job`)
+
+Wired alongside `bg_task` in `ModestyRuntime` (`crates/modesty-core/src/lib.rs`)
+with actions `create`, `start`, `resume`, `list`, `status`, `reports`,
+`narrative`, `narrate`, `amend`, and `control`. `approve`, `deny`, and
+`verify` are explicitly refused on the LLM tool path to preserve human and
+verifier isolation.
 
 ## Control plane
 
