@@ -171,6 +171,11 @@ enum Command {
         #[command(subcommand)]
         action: CheckpointAction,
     },
+    /// Durable long-running jobs: journal-backed, resumable multi-hour tasks
+    Jobs {
+        #[command(subcommand)]
+        action: JobsAction,
+    },
     /// Launch the Sovereign Studio Electron desktop UI
     #[command(alias = "gui", alias = "desktop")]
     Ui {
@@ -255,6 +260,40 @@ enum ScopeAction {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Clone, Subcommand)]
+enum JobsAction {
+    /// Create a job from a plan JSON file (does not run it)
+    Create {
+        /// Path to the plan JSON
+        plan: PathBuf,
+    },
+    /// Run or continue a job in the foreground
+    Run { job_id: String },
+    /// Resume a job with scope revalidation and version pin checks
+    Resume {
+        job_id: String,
+        /// Accept a changed version pin and re-pin the job
+        #[arg(long)]
+        accept_new_version: bool,
+    },
+    /// Show the journal-derived state of a job
+    Status { job_id: String },
+    /// List all jobs and their states
+    List,
+    /// Approve a confirm-first step (human action)
+    Approve { job_id: String, step: String },
+    /// Deny a confirm-first step (human action)
+    Deny { job_id: String, step: String },
+    /// Set the control flag: run | pause | stop | kill
+    Control { job_id: String, value: String },
+    /// Run the independent verifier for a job parked at its verify step
+    Verify { job_id: String },
+    /// One scheduler tick: heartbeat, then resume resumable jobs
+    Tick,
+    /// Step summaries and the completion report for a job
+    Reports { job_id: String },
 }
 
 #[derive(Clone, Subcommand)]
@@ -1130,6 +1169,94 @@ fn cmd_checkpoint(cli: &Cli, action: CheckpointAction) -> Result<()> {
     Ok(())
 }
 
+/// Durable long-running jobs (modesty_core::jobs). Pure synchronous path:
+/// opens only <data-dir>/jobs.db and never builds the runtime, so it is
+/// safe to run while the gateway is up. Job workdir: <data-dir>/job-work.
+fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
+    use modesty_core::jobs::*;
+    let cfg = load_config(cli);
+    let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
+    std::fs::create_dir_all(&data_dir).context("failed to create modesty data dir")?;
+    let store = JobStore::open(&data_dir.join("jobs.db"))?;
+    let workdir = data_dir.join("job-work");
+    let system = Actor::new("modesty-cli", ActorRole::System);
+    let human = Actor::new("operator", ActorRole::Human);
+    let effector = FsEffector;
+    let print = |v: serde_json::Value| -> Result<()> {
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        Ok(())
+    };
+    let current_pin = VersionPin::current(
+        env!("CARGO_PKG_VERSION"),
+        "inkling2-mini-rsi-v7",
+        "core6-18/passes3",
+        "nvfp4",
+    );
+    match action {
+        JobsAction::Create { plan } => {
+            let text = std::fs::read_to_string(&plan)
+                .with_context(|| format!("failed to read plan {}", plan.display()))?;
+            let plan: JobPlan = serde_json::from_str(&text).context("plan is not valid JSON")?;
+            let job_id = store.create_job(&plan, &system)?;
+            print(serde_json::json!({ "job_id": job_id }))
+        }
+        JobsAction::Run { job_id } => {
+            let opts = RunOptions::new("modesty-cli", workdir);
+            let outcome = run_job(&store, &job_id, &effector, &opts)?;
+            print(serde_json::to_value(&outcome)?)
+        }
+        JobsAction::Resume {
+            job_id,
+            accept_new_version,
+        } => {
+            let opts = ResumeOptions {
+                run: RunOptions::new("modesty-cli", workdir),
+                data_dir: data_dir.clone(),
+                current_pin,
+                accept_new_version,
+            };
+            let outcome = resume_job(&store, &job_id, &effector, &opts)?;
+            print(serde_json::to_value(&outcome)?)
+        }
+        JobsAction::Status { job_id } => {
+            print(serde_json::to_value(store.get_state(&job_id)?)?)
+        }
+        JobsAction::List => print(serde_json::to_value(list_jobs(&store)?)?),
+        JobsAction::Approve { job_id, step } => {
+            approve_step(&store, &job_id, &step, &human)?;
+            print(serde_json::json!({ "ok": true }))
+        }
+        JobsAction::Deny { job_id, step } => {
+            deny_step(&store, &job_id, &step, &human)?;
+            print(serde_json::json!({ "ok": true }))
+        }
+        JobsAction::Control { job_id, value } => {
+            let control = Control::parse(&value)
+                .ok_or_else(|| anyhow::anyhow!("unknown control '{value}' (run|pause|stop|kill)"))?;
+            set_control(&store, &job_id, &human, control)?;
+            print(serde_json::json!({ "ok": true }))
+        }
+        JobsAction::Verify { job_id } => {
+            let verifier = Actor::new("verifier", ActorRole::Verifier);
+            let passes = verify_job(&store, &job_id, &verifier, &workdir)?;
+            print(serde_json::json!({ "passes": passes }))
+        }
+        JobsAction::Tick => {
+            let opts = ResumeOptions {
+                run: RunOptions::new("scheduler", workdir),
+                data_dir: data_dir.clone(),
+                current_pin,
+                accept_new_version: false,
+            };
+            let report = scheduler_tick(&store, "modesty-cli", &effector, &opts)?;
+            print(serde_json::to_value(&report)?)
+        }
+        JobsAction::Reports { job_id } => {
+            print(serde_json::to_value(collect_reports(&store, &job_id)?)?)
+        }
+    }
+}
+
 fn cmd_ui(args: &[String]) -> Result<()> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(repo) = std::env::var("MODESTY_REPO_DIR") {
@@ -1203,6 +1330,7 @@ fn main() -> Result<()> {
         Some(Command::Audit { limit, action }) => return cmd_audit(&cli, limit, action),
         Some(Command::Scope { action }) => return cmd_scope(&cli, action),
         Some(Command::Checkpoint { action }) => return cmd_checkpoint(&cli, action),
+        Some(Command::Jobs { action }) => return cmd_jobs(&cli, action),
         Some(Command::Ui { args }) => return cmd_ui(&args),
         Some(Command::Portable { dir, base_url, desktop, binary }) => {
             return cmd_portable(dir, base_url.as_deref(), desktop, binary.as_deref());
@@ -1272,6 +1400,7 @@ fn main() -> Result<()> {
             | Command::Audit { .. }
             | Command::Scope { .. }
             | Command::Checkpoint { .. }
+            | Command::Jobs { .. }
             | Command::Ui { .. }
             | Command::Portable { .. },
         ) => {
