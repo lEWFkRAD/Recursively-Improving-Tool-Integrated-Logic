@@ -888,6 +888,12 @@ function openLightbox(src, caption) {
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    const effPop = document.getElementById('composer-effort-popover');
+    if (effPop && !effPop.classList.contains('hidden')) {
+      effPop.classList.add('hidden');
+      document.getElementById('composer-effort-pill')?.setAttribute('aria-expanded', 'false');
+      return;
+    }
     if (window.StudioModules?.JobsPanel?.isOpen?.()) {
       window.StudioModules.JobsPanel.close();
       return;
@@ -941,6 +947,9 @@ document.addEventListener('keydown', (e) => {
     } else if (k === 'b') {
       e.preventDefault();
       toggleSidebar();
+    } else if (k === 't') {
+      e.preventDefault();
+      cycleThinkingEffort();
     } else if (k === 'g') {
       e.preventDefault();
       window.StudioModules?.ScopeFrame?.toggleScopeMenu?.();
@@ -1045,6 +1054,72 @@ let defaultSystemPrompt = '';
 let activeModel = 'inkling2-mini';
 let activeThinkingLevel = 'high';
 let availableModels = [];
+let lastUserPrompt = '';
+const EFFORT_ORDER = ['off', 'low', 'medium', 'high', 'max'];
+const EFFORT_LABELS = { off: 'Off', low: 'Low', medium: 'Med', high: 'High', max: 'Max' };
+let promptHistory = [];
+let promptHistoryIdx = -1;
+try {
+  const savedHist = JSON.parse(sessionStorage.getItem('modesty_prompt_history') || '[]');
+  if (Array.isArray(savedHist)) promptHistory = savedHist.slice(-40);
+} catch {}
+
+function recordPromptHistory(text) {
+  const clean = String(text || '').trim();
+  if (!clean) return;
+  lastUserPrompt = clean;
+  if (promptHistory[promptHistory.length - 1] !== clean) {
+    promptHistory.push(clean);
+    if (promptHistory.length > 40) promptHistory = promptHistory.slice(-40);
+    try { sessionStorage.setItem('modesty_prompt_history', JSON.stringify(promptHistory)); } catch {}
+  }
+  promptHistoryIdx = -1;
+}
+
+function syncEffortPillUi() {
+  const lbl = $('#composer-effort-label');
+  if (lbl) lbl.textContent = EFFORT_LABELS[activeThinkingLevel] || activeThinkingLevel;
+  $$('#composer-effort-popover [data-effort-pick]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.effortPick === activeThinkingLevel);
+  });
+}
+
+function cycleThinkingEffort() {
+  const idx = EFFORT_ORDER.indexOf(activeThinkingLevel);
+  const next = EFFORT_ORDER[(idx + 1) % EFFORT_ORDER.length];
+  selectModelOrThinking(null, next);
+}
+
+function syncComposerScopeChip(scope) {
+  const chip = $('#composer-scope-chip');
+  const ta = $('#msg');
+  const sc = scope || window.StudioModules?.ScopeFrame?.getActive?.();
+  if (!sc) return;
+  const isVaulted = Boolean(sc.no_rsi_export);
+  const isNonDefault = sc.name && sc.name !== 'code' && sc.name !== 'default';
+  if (chip) {
+    if (isVaulted || isNonDefault) {
+      chip.classList.remove('hidden');
+      chip.classList.toggle('vaulted', isVaulted);
+      chip.textContent = isVaulted ? `🔒 ${sc.label || sc.name} · Private` : `${sc.label || sc.name}`;
+    } else {
+      chip.classList.add('hidden');
+    }
+  }
+  if (ta) {
+    ta.placeholder = isVaulted
+      ? `Ask Modesty in ${sc.label || sc.name} (Private · No RSI export)…`
+      : 'Ask Modesty anything… (drop or paste files & images)';
+  }
+}
+
+function syncEmptyChatLayout() {
+  const pane = $('#chat-pane');
+  const chat = $('#chat');
+  if (!pane || !chat) return;
+  const hasMessages = Boolean(chat.querySelector('.msg-row'));
+  pane.classList.toggle('is-empty', !hasMessages);
+}
 
 function toggleSidebar() {
   const sidebar = $('#sidebar');
@@ -1136,11 +1211,13 @@ function resetChatView() {
   const empty = $('#empty-state');
   const chat = $('#chat');
   chat.innerHTML = '';
+  lastUserPrompt = '';
   if (banner) chat.appendChild(banner);
   if (empty) {
     empty.classList.remove('hidden');
     chat.appendChild(empty);
   }
+  syncEmptyChatLayout();
 }
 
 const SETTINGS_SUBVIEWS = new Set(['settings', 'memory', 'rsi', 'gateways', 'plugins', 'audit', 'approvals']);
@@ -1212,6 +1289,7 @@ function renderModelAndThinking() {
   $$('#composer-think-seg .think-opt').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.think === activeThinkingLevel);
   });
+  syncEffortPillUi();
   if ($('#model-label')) $('#model-label').textContent = activeModel;
   if ($('#empty-model-name')) $('#empty-model-name').textContent = activeModel;
   if ($('#set-model') && document.activeElement !== $('#set-model')) {
@@ -1476,6 +1554,9 @@ async function selectSession(id, label) {
       dataUrl: resolveAssetSrc(url),
     }));
     const row = addMessage(m.role === 'user' ? 'user' : 'assistant', rawText, false, atts);
+    if (m.role === 'user' && body) {
+      lastUserPrompt = body;
+    }
     if (m.role === 'assistant') {
       if (reasoning) {
         const panel = createReasoningPanel(false);
@@ -1486,7 +1567,21 @@ async function selectSession(id, label) {
     }
     rendered++;
   }
-  if (rendered === 0) resetChatView();
+  if (rendered === 0) {
+    resetChatView();
+  } else {
+    syncEmptyChatLayout();
+    const lastAssist = assistantRows[assistantRows.length - 1];
+    if (lastAssist && lastUserPrompt) {
+      let foot = lastAssist.querySelector('.msg-footer');
+      if (!foot) {
+        foot = document.createElement('div');
+        foot.className = 'msg-footer';
+        lastAssist.appendChild(foot);
+      }
+      attachRetryButton(foot, lastUserPrompt);
+    }
+  }
   studioEmit('session:changed', id);
 
   // Restore Undo Turn checkpoint buttons across session reloads
@@ -1714,6 +1809,24 @@ async function ingestDroppedOrPickedFiles(fileList) {
   renderAttachTray();
 }
 
+function attachRetryButton(foot, promptText) {
+  if (!foot || !promptText || foot.querySelector('.retry-btn')) return;
+  const retryBtn = document.createElement('button');
+  retryBtn.type = 'button';
+  retryBtn.className = 'fb-btn retry-btn';
+  retryBtn.title = 'Regenerate response';
+  retryBtn.textContent = '↻ Retry';
+  retryBtn.onclick = () => {
+    if (busy) return;
+    const ta = $('#msg');
+    if (!ta) return;
+    ta.value = promptText;
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    send();
+  };
+  foot.appendChild(retryBtn);
+}
+
 function addMessage(role, content, animate = false, attachments = []) {
   const empty = $('#empty-state');
   if (empty) empty.classList.add('hidden');
@@ -1754,7 +1867,40 @@ function addMessage(role, content, animate = false, attachments = []) {
     bubble.appendChild(txt);
   }
   row.appendChild(bubble);
+
+  if (role === 'user' && content && content.trim()) {
+    const actions = document.createElement('div');
+    actions.className = 'user-actions';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'fb-btn';
+    copyBtn.textContent = 'Copy';
+    copyBtn.title = 'Copy prompt';
+    copyBtn.onclick = () => {
+      navigator.clipboard?.writeText(content);
+      copyBtn.textContent = 'Copied';
+      setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+    };
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'fb-btn';
+    editBtn.textContent = 'Edit';
+    editBtn.title = 'Load into composer to edit & re-run';
+    editBtn.onclick = () => {
+      const ta = $('#msg');
+      if (!ta) return;
+      ta.value = content;
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    };
+    actions.appendChild(copyBtn);
+    actions.appendChild(editBtn);
+    row.appendChild(actions);
+  }
+
   chat.appendChild(row);
+  syncEmptyChatLayout();
   scrollChat(animate || role === 'user');
   if (animate) {
     setTimeout(() => row.classList.remove('entering'), 620);
@@ -1807,10 +1953,61 @@ function createReasoningPanel(autoOpen) {
 }
 
 function ensureTirBar(row) {
-  let bar = row.querySelector('.tir-pills-bar');
+  let wrap = row.querySelector('.tir-activity');
+  if (!wrap) {
+    wrap = document.createElement('div');
+    wrap.className = 'tir-activity';
+    wrap._stats = { hops: 0, hopMs: 0, tools: 0, rollbacks: 0, folds: 0 };
+
+    const headRow = document.createElement('div');
+    headRow.className = 'tir-activity-head';
+
+    const summaryBtn = document.createElement('button');
+    summaryBtn.type = 'button';
+    summaryBtn.className = 'tir-summary-pill';
+    summaryBtn.setAttribute('aria-expanded', 'false');
+    summaryBtn.innerHTML = '<span class="tir-sum-text">⚡ Activity</span><span class="tir-sum-chev">▸</span>';
+    summaryBtn.onclick = () => {
+      const open = wrap.classList.toggle('expanded');
+      summaryBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+
+    const splitBtn = document.createElement('button');
+    splitBtn.type = 'button';
+    splitBtn.className = 'tir-split-link';
+    splitBtn.textContent = 'Inspector';
+    splitBtn.title = 'Inspect hop tree in Split-Canvas';
+    splitBtn.onclick = () => openSplitCanvas({ tab: 'inside', title: 'TIR & Tool Trace', subtitle: 'Inner-loop hops and outer effects' });
+
+    headRow.appendChild(summaryBtn);
+    headRow.appendChild(splitBtn);
+
+    const tray = document.createElement('div');
+    tray.className = 'tir-chips-tray';
+
+    wrap.appendChild(headRow);
+    wrap.appendChild(tray);
+    row.insertBefore(wrap, row.querySelector('.bubble'));
+
+    wrap._refreshSummary = () => {
+      const s = wrap._stats;
+      const parts = [];
+      if (s.hops > 0) parts.push(`⚡ ${s.hops} TIR hop${s.hops === 1 ? '' : 's'} · ${s.hopMs.toFixed(0)}ms`);
+      if (s.tools > 0) parts.push(`${s.tools} tool${s.tools === 1 ? '' : 's'}`);
+      if (s.rollbacks > 0) parts.push(`${s.rollbacks} rollback${s.rollbacks === 1 ? '' : 's'}`);
+      if (s.folds > 0) parts.push(`${s.folds} fold${s.folds === 1 ? '' : 's'}`);
+      const label = summaryBtn.querySelector('.tir-sum-text');
+      if (label) label.textContent = parts.join(' · ') || '⚡ Activity';
+    };
+  }
+  return wrap;
+}
+
+function ensureFileAttachBar(row) {
+  let bar = row.querySelector('.file-attach-bar');
   if (!bar) {
     bar = document.createElement('div');
-    bar.className = 'tir-pills-bar';
+    bar.className = 'file-attach-bar';
     row.insertBefore(bar, row.querySelector('.bubble'));
   }
   return bar;
@@ -2017,51 +2214,58 @@ async function consumeSseStream(res, onToolExecuted) {
             summary: ev.summary || '',
           });
           if (liveTirEnabled) {
-            const bar = ensureTirBar(row);
+            const act = ensureTirBar(row);
+            act._stats.hops += 1;
+            act._stats.hopMs += ms;
             const chip = document.createElement('span');
             chip.className = 'tir-chip ' + (ev.ok === false ? 'err' : 'ok');
             chip.title = `${ev.tool}: ${ev.summary || ''}`;
             chip.innerHTML = `<span>⚡ ${escHtml(ev.tool || 'tir')}</span><span class="tir-chip-ms">${ms.toFixed(1)}ms</span>${ev.summary ? `<span class="tir-chip-sum">${escHtml(ev.summary)}</span>` : ''}`;
-            bar.appendChild(chip);
+            act.querySelector('.tir-chips-tray').appendChild(chip);
+            act._refreshSummary();
           }
         } else if (kind === 'kv_rollback') {
           if (liveTirEnabled) {
-            const bar = ensureTirBar(row);
+            const act = ensureTirBar(row);
+            act._stats.rollbacks += 1;
             const chip = document.createElement('span');
             chip.className = 'tir-chip warn';
             chip.textContent = `↩ KV rollback -${ev.tokens_reclaimed || 0} tok`;
-            bar.appendChild(chip);
+            act.querySelector('.tir-chips-tray').appendChild(chip);
+            act._refreshSummary();
           }
         } else if (kind === 'kv_fold') {
           if (liveTirEnabled) {
-            const bar = ensureTirBar(row);
+            const act = ensureTirBar(row);
+            act._stats.folds += 1;
             const chip = document.createElement('span');
             chip.className = 'tir-chip ok';
             chip.textContent = `⤓ KV fold -${ev.tokens_saved || 0} tok`;
-            bar.appendChild(chip);
+            act.querySelector('.tir-chips-tray').appendChild(chip);
+            act._refreshSummary();
           }
         } else if (kind === 'file_attached') {
-          if (liveTirEnabled) {
-            const bar = ensureTirBar(row);
-            const chip = document.createElement('a');
-            chip.className = 'tir-chip ok';
-            chip.href = `${API}/api/file?path=${encodeURIComponent(ev.path || '')}`;
-            chip.target = '_blank';
-            chip.rel = 'noopener';
-            chip.textContent = '📎 ' + (ev.label || ev.name || 'file');
-            chip.title = ev.path || '';
-            bar.appendChild(chip);
-          }
+          const bar = ensureFileAttachBar(row);
+          const chip = document.createElement('a');
+          chip.className = 'tir-chip ok';
+          chip.href = `${API}/api/file?path=${encodeURIComponent(ev.path || '')}`;
+          chip.target = '_blank';
+          chip.rel = 'noopener';
+          chip.textContent = '📎 ' + (ev.label || ev.name || 'file');
+          chip.title = ev.path || '';
+          bar.appendChild(chip);
         } else if (kind === 'tool_executed' && ev.outcome) {
           if (onToolExecuted) {
             onToolExecuted(ev.tool, ev.outcome);
           } else if (liveTirEnabled) {
-            const bar = ensureTirBar(row);
+            const act = ensureTirBar(row);
+            act._stats.tools += 1;
             const chip = document.createElement('span');
             chip.className = 'tir-chip ' + (ev.outcome.ok ? 'ok' : 'err');
             chip.title = (ev.outcome.output || '').slice(0, 400);
             chip.textContent = `${ev.outcome.ok ? '✓' : '✗'} ${ev.tool}`;
-            bar.appendChild(chip);
+            act.querySelector('.tir-chips-tray').appendChild(chip);
+            act._refreshSummary();
           }
         } else if (kind === 'tool_call_pending' && ev.approval) {
           reasoning.setLabel(`Waiting for approval (${ev.approval.request?.kind || 'effect'})`);
@@ -2126,6 +2330,10 @@ async function consumeSseStream(res, onToolExecuted) {
               setTimeout(() => { copyAns.textContent = 'Copy'; }, 1200);
             };
             foot.appendChild(copyAns);
+          }
+
+          if (lastUserPrompt) {
+            attachRetryButton(foot, lastUserPrompt);
           }
 
           const rsiLocked = Boolean(window.StudioModules?.ScopeFrame?.isRsiExportLocked?.());
@@ -2259,6 +2467,7 @@ async function send() {
   const text = input.value.trim();
   const atts = pendingAttachments.slice();
   if (!text && atts.length === 0) return;
+  if (text) recordPromptHistory(text);
   input.value = '';
   input.style.height = 'auto';
   pendingAttachments = [];
@@ -2908,6 +3117,28 @@ async function init() {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       send();
+      return;
+    }
+    const slashOpen = !$('#slash-autocomplete-tray')?.classList.contains('hidden');
+    if (!slashOpen && e.key === 'ArrowUp' && (ta.value === '' || (promptHistoryIdx !== -1 && ta.selectionStart === 0))) {
+      if (promptHistory.length > 0) {
+        e.preventDefault();
+        promptHistoryIdx = promptHistoryIdx === -1 ? promptHistory.length - 1 : Math.max(0, promptHistoryIdx - 1);
+        ta.value = promptHistory[promptHistoryIdx];
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
+    } else if (!slashOpen && e.key === 'ArrowDown' && promptHistoryIdx !== -1) {
+      e.preventDefault();
+      if (promptHistoryIdx < promptHistory.length - 1) {
+        promptHistoryIdx += 1;
+        ta.value = promptHistory[promptHistoryIdx];
+      } else {
+        promptHistoryIdx = -1;
+        ta.value = '';
+      }
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      ta.setSelectionRange(ta.value.length, ta.value.length);
     }
   });
   $('#send').onclick = send;
@@ -2959,6 +3190,40 @@ async function init() {
   $$('#composer-think-seg .think-opt').forEach((btn) => {
     btn.onclick = () => selectModelOrThinking(null, btn.dataset.think);
   });
+
+  // Compact single-click Effort popover / Shift+click cycler
+  const effPill = $('#composer-effort-pill');
+  const effPop = $('#composer-effort-popover');
+  effPill?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (e.shiftKey) {
+      cycleThinkingEffort();
+      return;
+    }
+    const opening = effPop?.classList.toggle('hidden') === false;
+    effPill.setAttribute('aria-expanded', opening ? 'true' : 'false');
+  });
+  $$('#composer-effort-popover [data-effort-pick]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      selectModelOrThinking(null, btn.dataset.effortPick);
+      effPop?.classList.add('hidden');
+      effPill?.setAttribute('aria-expanded', 'false');
+    };
+  });
+  document.addEventListener('click', (e) => {
+    if (effPop && !effPop.classList.contains('hidden') && !e.target.closest('#composer-effort-wrap')) {
+      effPop.classList.add('hidden');
+      effPill?.setAttribute('aria-expanded', 'false');
+    }
+  });
+  $('#composer-scope-chip')?.addEventListener('click', () => {
+    window.StudioModules?.ScopeFrame?.toggleScopeMenu?.();
+  });
+  studioOn('scope:changed', (sc) => syncComposerScopeChip(sc));
+  syncComposerScopeChip();
+  syncEffortPillUi();
+  syncEmptyChatLayout();
 
   // Theme selection (dots + settings cards — Fireside default, GlassOS & all themes supported)
   const savedTheme = localStorage.getItem('modesty_theme') || 'fireside';

@@ -122,8 +122,8 @@
   }
 
   function mountStarterCards() {
-    const empty = document.getElementById('empty-state');
-    if (!empty || document.getElementById('nocturne-starters')) return;
+    const slot = document.getElementById('empty-starters-slot') || document.getElementById('empty-state');
+    if (!slot || document.getElementById('nocturne-starters')) return;
 
     const wrap = document.createElement('div');
     wrap.id = 'nocturne-starters';
@@ -164,7 +164,7 @@
       });
     }
 
-    empty.appendChild(wrap);
+    slot.appendChild(wrap);
     render();
   }
 
@@ -1108,10 +1108,18 @@
           const res = await switchModelLive(modelState.active, lvl);
           feedbackErr = !res.ok;
           feedbackMsg = res.ok ? `Thinking effort set to ${lvl}` : (res.error || 'Failed to set effort');
-          // Sync composer thinking segmented buttons
+          // Sync composer thinking controls (compact effort pill + segmented buttons)
           document.querySelectorAll('#composer-think-seg .think-opt').forEach((opt) => {
             opt.classList.toggle('active', opt.dataset.think === lvl);
           });
+          document.querySelectorAll('#composer-effort-popover [data-effort-pick]').forEach((opt) => {
+            opt.classList.toggle('active', opt.dataset.effortPick === lvl);
+          });
+          const effLbl = document.getElementById('composer-effort-label');
+          if (effLbl) {
+            const map = { off: 'Off', low: 'Low', medium: 'Med', high: 'High', max: 'Max' };
+            effLbl.textContent = map[lvl] || lvl;
+          }
           renderModal(false);
         });
       });

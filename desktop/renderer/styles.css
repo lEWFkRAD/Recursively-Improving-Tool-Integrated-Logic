@@ -662,7 +662,40 @@ body[data-sys-state="alert"] .condition-pill {
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 10px;
+}
+
+/* Asymmetric turn rhythm: tighter within a turn, generous between separate turns */
+.msg-row.assistant + .msg-row.user {
+  margin-top: 22px;
+}
+
+/* ── Centered Hero Layout on Empty Thread ─────────────────────────────────── */
+
+.chat-pane.is-empty {
+  justify-content: center;
+}
+.chat-pane.is-empty .chat-scroll {
+  flex: 0 1 auto;
+  padding-bottom: 12px;
+}
+.chat-pane.is-empty .empty-state {
+  margin: 0 auto 6px;
+}
+.chat-pane.is-empty .composer-dock {
+  background: transparent;
+  padding-top: 4px;
+}
+.chat-pane:not(.is-empty) .empty-starters-slot,
+.chat-pane:not(.is-empty) .composer-foot {
+  display: none;
+}
+.empty-starters-slot {
+  max-width: var(--chat-max-width);
+  margin: 14px auto 0;
+}
+.empty-starters-slot .nocturne-starters {
+  margin-top: 0;
 }
 
 /* ── Grok-Bot Centered Empty State ────────────────────────────────────────── */
@@ -808,7 +841,73 @@ body[data-sys-state="alert"] .condition-pill {
 }
 .reasoning-panel.open .reasoning-body { display: block; }
 
-/* Inline TIR / Tool Pills */
+/* Collapsible Inline TIR / Tool Activity Summary */
+.tir-activity {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tir-activity-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tir-summary-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--tool-bg);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.tir-summary-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.tir-sum-chev {
+  display: inline-block;
+  font-size: 10px;
+  color: var(--text-dim);
+  transition: transform 0.15s ease;
+}
+.tir-activity.expanded .tir-sum-chev {
+  transform: rotate(90deg);
+}
+.tir-split-link {
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+  opacity: 0;
+  transition: opacity 0.14s ease, color 0.14s ease;
+}
+.tir-activity:hover .tir-split-link,
+.tir-activity.expanded .tir-split-link {
+  opacity: 1;
+}
+.tir-split-link:hover {
+  color: var(--accent);
+}
+.tir-chips-tray {
+  display: none;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+.tir-activity.expanded .tir-chips-tray {
+  display: flex;
+}
+.file-attach-bar,
 .tir-pills-bar {
   display: flex;
   flex-wrap: wrap;
@@ -834,7 +933,7 @@ body[data-sys-state="alert"] .condition-pill {
 .tir-chip-ms { color: var(--accent); }
 .tir-chip-sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 280px; color: var(--text-dim); }
 
-/* Message Footer */
+/* Message Footer & Hover-Reveal Actions */
 .msg-footer {
   display: flex;
   align-items: center;
@@ -842,6 +941,25 @@ body[data-sys-state="alert"] .condition-pill {
   font-size: 11.5px;
   color: var(--text-dim);
   padding-top: 2px;
+  transition: opacity 0.15s ease;
+}
+.msg-row.assistant:not(:last-child) .msg-footer {
+  opacity: 0.28;
+}
+.msg-row.assistant:not(:last-child):hover .msg-footer,
+.msg-row.assistant:not(:last-child):focus-within .msg-footer {
+  opacity: 1;
+}
+.user-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.msg-row.user:hover .user-actions,
+.msg-row.user:focus-within .user-actions {
+  opacity: 1;
 }
 .msg-footer .meta-txt { font-family: var(--font-mono); font-size: 11px; }
 .fb-btn {
@@ -897,14 +1015,19 @@ body[data-sys-state="alert"] .condition-pill {
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--code-bg);
-  overflow: hidden;
+  overflow: visible;
 }
 .code-head {
+  position: sticky;
+  top: 0;
+  z-index: 4;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 6px 12px;
   border-bottom: 1px solid var(--border);
+  border-radius: 11px 11px 0 0;
+  background: var(--code-bg);
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-dim);
@@ -913,6 +1036,7 @@ body[data-sys-state="alert"] .condition-pill {
   margin: 0;
   padding: 12px 14px;
   overflow-x: auto;
+  border-radius: 0 0 11px 11px;
   font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.55;
@@ -5459,7 +5583,7 @@ html[data-theme="instrument"] {
   --shadow: 0 2px 0 rgba(28, 28, 26, 0.08);
   --scroll-thumb: rgba(28, 28, 26, 0.28);
 }
-body[data-theme="instrument"] .msg.user .bubble {
+body[data-theme="instrument"] .msg-row.user .bubble {
   color: #f8f6f1;
 }
 body[data-theme="instrument"] .composer-card,
@@ -5503,7 +5627,7 @@ html[data-theme="oled"] {
   --shadow: 0 14px 36px rgba(0, 0, 0, 0.8);
   --scroll-thumb: #3a3a3c;
 }
-body[data-theme="oled"] .msg.user .bubble {
+body[data-theme="oled"] .msg-row.user .bubble {
   color: #ffffff;
 }
 
@@ -5744,4 +5868,108 @@ body[data-theme="oled"] .msg.user .bubble {
 @media (max-width: 720px) {
   .jobs-layout { grid-template-columns: 1fr; }
   .jobs-list-col { border-right: none; border-bottom: 1px solid var(--border); max-height: 180px; }
+}
+
+/* ── Compact Effort Pill, Popover & Vaulted Scope Chip in Composer ──────── */
+
+#composer-think-seg { display: none; }
+body[data-chrome-composer-extra="1"] #composer-think-seg { display: inline-flex; }
+body[data-chrome-composer-extra="1"] #composer-effort-wrap { display: none; }
+
+.composer-effort-wrap { position: relative; }
+.composer-effort-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.composer-effort-pill:hover {
+  border-color: var(--accent-border);
+  color: var(--text);
+  background: var(--bg-elevated);
+}
+.effort-ico { color: var(--accent); font-size: 11px; }
+.effort-caret { font-size: 10px; opacity: 0.7; }
+
+.composer-effort-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  min-width: 178px;
+  padding: 5px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.composer-effort-popover.hidden { display: none; }
+.effort-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+.effort-menu-item:hover { background: var(--bg-hover); }
+.effort-menu-item.active {
+  background: var(--accent-dim);
+  color: var(--accent);
+  font-weight: 600;
+}
+.effort-hint {
+  font-size: 11px;
+  color: var(--text-dim);
+  font-weight: 400;
+}
+
+.composer-scope-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.composer-scope-chip.vaulted {
+  border-color: rgba(234, 179, 103, 0.45);
+  background: var(--amber-dim);
+  color: var(--amber);
+}
+.composer-scope-chip.hidden { display: none; }
+
+/* Ensure centered hero composer + starters align cleanly across all themes */
+body .chat-pane.is-empty .composer-dock {
+  background: transparent;
+}
+.empty-starters-slot .nocturne-starters {
+  margin: 0 auto;
+  max-width: 100%;
 }

@@ -176,7 +176,7 @@
       <!-- CHAT VIEW -->
       <section class="view active" id="view-chat">
         <div class="chat-stage" id="chat-stage">
-          <div class="chat-pane">
+          <div class="chat-pane is-empty" id="chat-pane">
             <div class="chat-scroll" id="chat-scroll">
               <div class="chat-column" id="chat">
                 <!-- Dismissible Morning Dream Brief Banner (only shown when latest_brief is present) -->
@@ -228,6 +228,21 @@
                         <option value="inkling2-mini">inkling2-mini</option>
                       </select>
                     </div>
+                    <div class="popover-anchor composer-effort-wrap" id="composer-effort-wrap">
+                      <button type="button" class="composer-effort-pill" id="composer-effort-pill" aria-haspopup="true" aria-expanded="false" title="Thinking effort (click to pick, Shift+click or Ctrl+T to cycle)">
+                        <span class="effort-ico" aria-hidden="true">◈</span>
+                        <span id="composer-effort-label">High</span>
+                        <span class="effort-caret" aria-hidden="true">▾</span>
+                      </button>
+                      <div class="composer-effort-popover hidden" id="composer-effort-popover" role="menu" aria-label="Thinking effort">
+                        <button type="button" class="effort-menu-item" data-effort-pick="off" role="menuitem"><span>Off</span><span class="effort-hint">No reasoning</span></button>
+                        <button type="button" class="effort-menu-item" data-effort-pick="low" role="menuitem"><span>Low</span><span class="effort-hint">Fast · 2K</span></button>
+                        <button type="button" class="effort-menu-item" data-effort-pick="medium" role="menuitem"><span>Med</span><span class="effort-hint">Balanced · 6K</span></button>
+                        <button type="button" class="effort-menu-item active" data-effort-pick="high" role="menuitem"><span>High</span><span class="effort-hint">Deep · 12K</span></button>
+                        <button type="button" class="effort-menu-item" data-effort-pick="max" role="menuitem"><span>Max</span><span class="effort-hint">Unbounded</span></button>
+                      </div>
+                    </div>
+                    <button type="button" class="composer-scope-chip hidden" id="composer-scope-chip" title="Active workspace scope (click to switch)"></button>
                     <div class="think-seg" id="composer-think-seg" role="group" aria-label="Thinking level" title="Thinking / reasoning effort level">
                       <button type="button" class="think-opt" data-think="off">Off</button>
                       <button type="button" class="think-opt" data-think="low">Low</button>
@@ -253,7 +268,8 @@
                   </div>
                 </div>
               </div>
-              <div class="composer-foot">Enter to send · <code>Ctrl+K</code> for commands</div>
+              <div class="empty-starters-slot" id="empty-starters-slot"></div>
+              <div class="composer-foot">Enter to send · <code>Ctrl+K</code> for commands · <code>↑</code> recalls last prompt</div>
             </div>
           </div>
 
