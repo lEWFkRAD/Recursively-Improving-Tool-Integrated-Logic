@@ -36,8 +36,13 @@
       const primary = getPrimaryPane();
       if (!primary || !paneEl) return;
       if (state.open) {
-        primary.style.flex = `0 0 calc(${state.ratio}% - 4px)`;
+        primary.style.flex = `0 0 calc(${state.ratio}% - 7px)`;
         paneEl.style.flex = '1 1 0';
+        const pill = dividerEl?.querySelector('.split-ratio-pill');
+        if (pill) {
+          const left = Math.round(state.ratio);
+          pill.textContent = `${left} · ${100 - left}`;
+        }
       } else {
         primary.style.flex = '';
         paneEl.style.flex = '';
@@ -56,7 +61,25 @@
         dividerEl.title = 'Drag to resize panes · Double-click for 50/50';
         dividerEl.setAttribute('role', 'separator');
         dividerEl.setAttribute('aria-orientation', 'vertical');
-        dividerEl.innerHTML = '<div class="split-divider-grip"></div>';
+        dividerEl.innerHTML = `
+          <div class="split-seam-line"></div>
+          <div class="split-seam-glow"></div>
+          <div class="split-seam-vernier" aria-hidden="true"></div>
+          <div class="split-seam-jewel" aria-hidden="true">
+            <span></span><span></span><span></span>
+          </div>
+          <div class="split-ratio-pill" aria-hidden="true">50 · 50</div>
+        `;
+
+        const updateSeamY = (clientY) => {
+          const r = dividerEl.getBoundingClientRect();
+          if (r.height > 0) {
+            const pct = Math.max(4, Math.min(96, ((clientY - r.top) / r.height) * 100));
+            dividerEl.style.setProperty('--seam-y', `${pct.toFixed(1)}%`);
+          }
+        };
+
+        dividerEl.addEventListener('mousemove', (e) => updateSeamY(e.clientY));
 
         dividerEl.addEventListener('dblclick', () => {
           state.ratio = 50;
@@ -69,10 +92,14 @@
           const stageRect = stage.getBoundingClientRect();
           document.body.classList.add('is-resizing-split');
           dividerEl.classList.add('dragging');
+          updateSeamY(e.clientY);
 
           const onMove = (mv) => {
             if (!stageRect.width) return;
-            const pct = ((mv.clientX - stageRect.left) / stageRect.width) * 100;
+            updateSeamY(mv.clientY);
+            let pct = ((mv.clientX - stageRect.left) / stageRect.width) * 100;
+            // Subtle magnetic detent at exact 50/50
+            if (Math.abs(pct - 50) < 1.6) pct = 50;
             state.ratio = Math.max(26, Math.min(74, Math.round(pct * 10) / 10));
             applySplitRatio();
           };

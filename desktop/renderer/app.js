@@ -492,6 +492,16 @@ function splitStableMarkdownBlocks(raw) {
 
 /* ── Sandboxed HTML/SVG Preview & Markdown Renderer ─────────────────────── */
 
+function normalizeInlineViewportUnits(html, vhPx = 6.8) {
+  // Prevent runaway iframe height loops when generated HTML uses `100vh`/`60vh`
+  // inside an auto-sized inline frame (e.g. `60vh` -> `408px`).
+  const replaceVh = (css) =>
+    css.replace(/(\d+(?:\.\d+)?)\s*[dsl]?vh\b/gi, (_m, n) => `${Math.round(parseFloat(n) * vhPx)}px`);
+  return String(html || '')
+    .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_m, open, body, close) => open + replaceVh(body) + close)
+    .replace(/(\bstyle\s*=\s*["'])([^"']*)(["'])/gi, (_m, open, body, close) => open + replaceVh(body) + close);
+}
+
 function buildSandboxedSrcdoc(htmlCode, frameId, isSvg) {
   const cs = typeof getComputedStyle === 'function' ? getComputedStyle(document.documentElement) : null;
   const fg = (cs?.getPropertyValue('--text') || '#efe6dd').trim() || '#efe6dd';
@@ -501,44 +511,50 @@ function buildSandboxedSrcdoc(htmlCode, frameId, isSvg) {
 (function(){
   var id = ${JSON.stringify(frameId)};
   var last = 0;
-  function send(){
+  var posts = 0;
+  function measure(){
     var b = document.body;
-    var de = document.documentElement;
-    var h = Math.max(de ? de.scrollHeight : 0, b ? b.scrollHeight : 0, b ? b.offsetHeight : 0);
-    if (h > 0 && Math.abs(h - last) > 1) {
+    if (!b) return 0;
+    var h = Math.ceil(b.getBoundingClientRect().height);
+    var sh = b.scrollHeight || 0;
+    return Math.max(h, sh);
+  }
+  function send(){
+    if (posts > 40) return;
+    var h = measure();
+    if (h > 0 && Math.abs(h - last) > 2) {
       last = h;
+      posts++;
       parent.postMessage({ __modestyFrameId: id, height: h }, '*');
     }
   }
   window.addEventListener('load', send);
-  window.addEventListener('resize', send);
-  if (typeof ResizeObserver !== 'undefined') {
-    var ro = new ResizeObserver(send);
-    ro.observe(document.documentElement);
-    if (document.body) ro.observe(document.body);
+  window.addEventListener('resize', function(){ posts = Math.min(posts, 30); send(); });
+  if (typeof ResizeObserver !== 'undefined' && document.body) {
+    new ResizeObserver(send).observe(document.body);
   }
   if (typeof MutationObserver !== 'undefined' && document.body) {
-    new MutationObserver(send).observe(document.body, { childList: true, subtree: true, attributes: true });
+    new MutationObserver(send).observe(document.body, { childList: true, subtree: true });
   }
   setTimeout(send, 40);
   setTimeout(send, 180);
-  setTimeout(send, 520);
+  setTimeout(send, 480);
 })();
 <` + `/script>`;
 
-  const trimmed = String(htmlCode || '').trim();
+  const trimmed = normalizeInlineViewportUnits(String(htmlCode || '').trim(), 6.8);
   if (isSvg && !/^<!doctype|<html/i.test(trimmed)) {
     return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:4px 0;background:transparent;color:${fg};display:flex;justify-content:center;align-items:center;font-family:Inter,system-ui,sans-serif;overflow:hidden;}svg{max-width:100%;height:auto;display:block;}</style></head><body>${trimmed}${resizeScript}</body></html>`;
   }
   if (/^<!doctype|<html/i.test(trimmed)) {
-    const flowCss = `<style>html,body{overflow-x:hidden;}</style>`;
+    const flowCss = `<style>html,body{overflow-x:hidden;height:auto!important;min-height:0!important;}</style>`;
     let doc = /<\/head>/i.test(trimmed) ? trimmed.replace(/<\/head>/i, flowCss + '</head>') : flowCss + trimmed;
     if (/<\/body>/i.test(doc)) {
       return doc.replace(/<\/body>/i, resizeScript + '</body>');
     }
     return doc + resizeScript;
   }
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:2px 0;background:transparent;color:${fg};font-family:Inter,-apple-system,Segoe UI,sans-serif;line-height:1.55;overflow:hidden;}a{color:${accent};}table{border-collapse:collapse;width:100%;}th,td{border:1px solid ${border};padding:6px 10px;text-align:left;}img,svg,canvas{max-width:100%;height:auto;}</style></head><body>${trimmed}${resizeScript}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:2px 0;background:transparent;color:${fg};font-family:Inter,-apple-system,Segoe UI,sans-serif;line-height:1.55;overflow:hidden;height:auto!important;}a{color:${accent};}table{border-collapse:collapse;width:100%;}th,td{border:1px solid ${border};padding:6px 10px;text-align:left;}img,svg,canvas{max-width:100%;height:auto;}</style></head><body>${trimmed}${resizeScript}</body></html>`;
 }
 
 function renderHtmlCard(lang, code, streaming) {
@@ -876,7 +892,10 @@ window.addEventListener('message', (ev) => {
   if (!d || !d.__modestyFrameId || !d.height) return;
   const iframe = document.getElementById('frame_' + d.__modestyFrameId);
   if (!iframe || ev.source !== iframe.contentWindow || iframe.dataset.expanded === '1') return;
-  iframe.style.height = Math.max(64, Math.min(4000, Number(d.height) + 8)) + 'px';
+  const targetH = Math.max(64, Math.min(4000, Math.ceil(Number(d.height))));
+  if (Math.abs(iframe.offsetHeight - targetH) > 2) {
+    iframe.style.height = targetH + 'px';
+  }
 });
 
 function openLightbox(src, caption) {
