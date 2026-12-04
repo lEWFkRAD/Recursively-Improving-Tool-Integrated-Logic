@@ -1,8 +1,9 @@
-/* Modesty Desktop — Multi-Chat Split Panel View (Click & Drag + Live Dual Streaming)
- * - Drag any thread from the sidebar onto the chat stage to open side-by-side
- * - Drag the center divider handle to resize panes smoothly (26%–74%, dblclick = 50/50)
- * - Drag a thread onto either pane while split is open to load it into that pane
- * - Full independent SSE streaming, Markdown + inline HTML/SVG artifacts, swap, and new chat
+/* Modesty Desktop — Identical Twin Split Chat (Click & Drag + Right-Click Pane Menu)
+ * - Both left & right chats share the exact same canvas, .chat-column, .empty-state,
+ *   floating .composer-dock/.composer-card, and message actions
+ * - Drag any sidebar thread onto left or right half; drag the vernier seam to resize
+ * - Right-click either pane (when split is open) to Close that pane (promoting the other),
+ *   Swap panes, Start a new chat in that pane, or Reset 50/50
  */
 (function () {
   'use strict';
@@ -12,13 +13,22 @@
   const RATIO_KEY = 'modesty_split_chat_ratio_v1';
   const DRAG_MIME = 'application/x-modesty-session';
 
+  const MOUSE_SVG = `<svg class="mouse-mascot" viewBox="0 0 256 256" width="44" height="44" fill="none" aria-hidden="true">
+    <path class="mouse-crown" d="M 106 85 L 101 55 L 117 69 L 128 45 L 139 69 L 155 55 L 150 85 Q 128 90 106 85 Z" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+    <path class="mouse-head" d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle class="mouse-eye" cx="104" cy="152" r="10.5"/>
+    <circle class="mouse-eye" cx="152" cy="152" r="10.5"/>
+    <path class="mouse-nose" d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z"/>
+  </svg>`;
+
   function init(host) {
     const esc = (s) => host.escHtml(String(s ?? ''));
 
     const state = {
       open: false,
       sessionId: null,
-      title: 'Split Chat',
+      title: 'New chat',
+      lastUserPrompt: '',
       busy: false,
       abort: null,
       ratio: Math.max(26, Math.min(74, Number(localStorage.getItem(RATIO_KEY) || 50) || 50)),
@@ -26,11 +36,41 @@
 
     let dividerEl = null;
     let paneEl = null;
+    let primaryBadgeEl = null;
     let dropOverlayEl = null;
+    let ctxMenuEl = null;
     let draggingSession = false;
 
     function getStage() { return document.getElementById('chat-stage'); }
     function getPrimaryPane() { return document.getElementById('chat-pane'); }
+
+    function shortModel(m) {
+      const s = String(m || 'inkling2-mini');
+      return s.includes('/') ? s.split('/').pop() : s;
+    }
+
+    function effortLabel(lvl) {
+      return ({ off: 'Off', low: 'Low', medium: 'Med', high: 'High', max: 'Max' })[lvl] || String(lvl || 'High');
+    }
+
+    function syncSecondaryComposerMeta() {
+      const mEl = document.getElementById('split-model-label');
+      const eEl = document.getElementById('split-effort-label');
+      const empM = document.getElementById('split-empty-model');
+      const m = shortModel(host.getModel?.());
+      if (mEl) mEl.textContent = m;
+      if (empM) empM.textContent = m;
+      if (eEl) eEl.textContent = effortLabel(host.getThinkingLevel?.());
+    }
+
+    function syncSplitEmptyLayout() {
+      if (!paneEl) return;
+      const col = document.getElementById('split-chat-messages');
+      const empty = document.getElementById('split-empty-state');
+      const hasMsgs = Boolean(col?.querySelector('.msg-row'));
+      paneEl.classList.toggle('is-empty', !hasMsgs);
+      if (empty) empty.classList.toggle('hidden', hasMsgs);
+    }
 
     function applySplitRatio() {
       const primary = getPrimaryPane();
@@ -49,10 +89,162 @@
       }
     }
 
+    function populateSessionSelect(sel, activeId, fallbackTitle) {
+      if (!sel) return;
+      const list = host.getSessions?.() || [];
+      sel.innerHTML = '';
+      if (!list.length) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = fallbackTitle || 'New chat';
+        sel.appendChild(opt);
+        return;
+      }
+      for (const s of list) {
+        const opt = document.createElement('option');
+        opt.value = s.id;
+        const t = (s.title || '').trim();
+        opt.textContent = (!t || t === 'New session') ? 'New chat' : t;
+        if (s.id === activeId) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      if (activeId && sel.value !== activeId) {
+        const opt = document.createElement('option');
+        opt.value = activeId;
+        opt.textContent = fallbackTitle || 'New chat';
+        opt.selected = true;
+        sel.prepend(opt);
+      }
+    }
+
+    function refreshPaneBadges() {
+      const leftTitle = document.getElementById('header-title')?.textContent?.trim() || 'New chat';
+      populateSessionSelect(document.getElementById('primary-session-select'), host.getSessionId?.(), leftTitle);
+      populateSessionSelect(document.getElementById('split-session-select'), state.sessionId, state.title);
+    }
+
+    function hideCtxMenu() {
+      ctxMenuEl?.classList.add('hidden');
+    }
+
+    function openCtxMenu(side, x, y) {
+      if (!state.open) return;
+      if (!ctxMenuEl) {
+        ctxMenuEl = document.createElement('div');
+        ctxMenuEl.id = 'split-pane-ctx-menu';
+        ctxMenuEl.className = 'split-ctx-menu hidden';
+        ctxMenuEl.setAttribute('role', 'menu');
+        document.body.appendChild(ctxMenuEl);
+        document.addEventListener('click', () => hideCtxMenu());
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideCtxMenu(); });
+      }
+
+      const sideLabel = side === 'left' ? 'left chat' : 'right chat';
+      ctxMenuEl.innerHTML = `
+        <button type="button" class="split-ctx-item danger" data-ctx="close" role="menuitem">
+          <span>Close ${esc(sideLabel)}</span>
+          <span class="split-ctx-hint">Keep other</span>
+        </button>
+        <div class="split-ctx-sep"></div>
+        <button type="button" class="split-ctx-item" data-ctx="new" role="menuitem">
+          <span>New chat here</span>
+        </button>
+        <button type="button" class="split-ctx-item" data-ctx="swap" role="menuitem">
+          <span>Swap left &amp; right</span>
+        </button>
+        <button type="button" class="split-ctx-item" data-ctx="reset" role="menuitem">
+          <span>Reset split 50 / 50</span>
+        </button>
+      `;
+
+      ctxMenuEl.querySelector('[data-ctx="close"]').onclick = () => {
+        hideCtxMenu();
+        closePane(side);
+      };
+      ctxMenuEl.querySelector('[data-ctx="new"]').onclick = () => {
+        hideCtxMenu();
+        if (side === 'left') host.createNewChat?.();
+        else createSplitSession();
+      };
+      ctxMenuEl.querySelector('[data-ctx="swap"]').onclick = () => {
+        hideCtxMenu();
+        swapPanes();
+      };
+      ctxMenuEl.querySelector('[data-ctx="reset"]').onclick = () => {
+        hideCtxMenu();
+        state.ratio = 50;
+        try { localStorage.setItem(RATIO_KEY, '50'); } catch {}
+        applySplitRatio();
+      };
+
+      ctxMenuEl.classList.remove('hidden');
+      const mw = ctxMenuEl.offsetWidth || 210;
+      const mh = ctxMenuEl.offsetHeight || 160;
+      const left = Math.min(window.innerWidth - mw - 12, Math.max(8, x));
+      const top = Math.min(window.innerHeight - mh - 12, Math.max(8, y));
+      ctxMenuEl.style.left = `${left}px`;
+      ctxMenuEl.style.top = `${top}px`;
+    }
+
+    async function closePane(side) {
+      if (!state.open) return;
+      if (side === 'left') {
+        // Promote right pane cleanly into primary left view, then close split
+        const keepId = state.sessionId;
+        const keepTitle = state.title || 'Chat';
+        close();
+        if (keepId) {
+          await host.selectSession(keepId, keepTitle);
+        } else {
+          await host.createNewChat?.();
+        }
+      } else {
+        close();
+      }
+    }
+
+    function wirePaneContextMenu(el, side) {
+      el.addEventListener('contextmenu', (e) => {
+        if (!state.open) return;
+        // Preserve native copy/paste menu inside text inputs or when text is actively selected
+        if (e.target.closest('textarea, input, select')) return;
+        const selText = window.getSelection?.()?.toString?.() || '';
+        if (selText.trim().length > 0) return;
+        e.preventDefault();
+        openCtxMenu(side, e.clientX, e.clientY);
+      });
+    }
+
     function ensureElements() {
       const stage = getStage();
       const primary = getPrimaryPane();
       if (!stage || !primary) return false;
+
+      if (!primaryBadgeEl) {
+        primaryBadgeEl = document.createElement('div');
+        primaryBadgeEl.id = 'primary-pane-pill';
+        primaryBadgeEl.className = 'split-pane-float-pill';
+        primaryBadgeEl.innerHTML = `
+          <select class="pane-pill-select" id="primary-session-select" aria-label="Switch thread in left pane"></select>
+          <button type="button" class="pane-pill-act" id="primary-new-btn" title="New chat in left pane">+</button>
+          <button type="button" class="pane-pill-close" id="primary-pane-close" title="Close left chat (or right-click anywhere in pane)">×</button>
+        `;
+        primary.insertBefore(primaryBadgeEl, primary.firstChild);
+        const primarySel = primaryBadgeEl.querySelector('#primary-session-select');
+        primarySel?.addEventListener('change', () => {
+          const opt = primarySel.selectedOptions[0];
+          if (primarySel.value) host.selectSession?.(primarySel.value, opt?.textContent || 'New chat');
+        });
+        primaryBadgeEl.querySelector('#primary-new-btn')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          host.createNewChat?.();
+        });
+        primaryBadgeEl.querySelector('#primary-pane-close')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          closePane('left');
+        });
+        wirePaneContextMenu(primary, 'left');
+      }
 
       if (!dividerEl) {
         dividerEl = document.createElement('div');
@@ -80,7 +272,6 @@
         };
 
         dividerEl.addEventListener('mousemove', (e) => updateSeamY(e.clientY));
-
         dividerEl.addEventListener('dblclick', () => {
           state.ratio = 50;
           try { localStorage.setItem(RATIO_KEY, '50'); } catch {}
@@ -98,7 +289,6 @@
             if (!stageRect.width) return;
             updateSeamY(mv.clientY);
             let pct = ((mv.clientX - stageRect.left) / stageRect.width) * 100;
-            // Subtle magnetic detent at exact 50/50
             if (Math.abs(pct - 50) < 1.6) pct = 50;
             state.ratio = Math.max(26, Math.min(74, Math.round(pct * 10) / 10));
             applySplitRatio();
@@ -116,38 +306,54 @@
       }
 
       if (!paneEl) {
-        paneEl = document.createElement('section');
+        // Exact visual twin of #chat-pane (same .chat-pane, .chat-scroll, .chat-column, .empty-state, .composer-dock, .composer-card!)
+        paneEl = document.createElement('div');
         paneEl.id = 'split-chat-pane';
-        paneEl.className = 'split-chat-pane hidden';
+        paneEl.className = 'chat-pane split-chat-pane is-empty hidden';
         paneEl.setAttribute('aria-label', 'Secondary chat pane');
         paneEl.innerHTML = `
-          <div class="split-chat-head">
-            <div class="split-chat-head-left">
-              <span class="split-pane-dot" aria-hidden="true"></span>
-              <select class="split-session-select" id="split-session-select" aria-label="Choose thread for split pane"></select>
-            </div>
-            <div class="split-chat-head-right">
-              <button type="button" class="icon-btn-xs" id="split-new-btn" title="New chat in this pane">+</button>
-              <button type="button" class="icon-btn-xs" id="split-swap-btn" title="Swap left and right chats">⇄</button>
-              <button type="button" class="icon-btn-xs" id="split-chat-close" title="Close split chat (Ctrl+Shift+D)">×</button>
-            </div>
+          <div class="split-pane-float-pill">
+            <select class="pane-pill-select" id="split-session-select" aria-label="Switch thread in right pane"></select>
+            <button type="button" class="pane-pill-act" id="split-new-btn" title="New chat in right pane">+</button>
+            <button type="button" class="pane-pill-close" id="split-chat-close" title="Close right chat (or right-click anywhere in pane)">×</button>
           </div>
-          <div class="split-chat-scroll" id="split-chat-scroll">
-            <div class="split-chat-column" id="split-chat-messages">
-              <div class="split-chat-empty">
-                <div class="split-empty-title">Split Chat</div>
-                <p>Pick a thread above, start a new one, or drag any thread from the sidebar here.</p>
+          <div class="chat-scroll" id="split-chat-scroll">
+            <div class="chat-column" id="split-chat-messages">
+              <div class="empty-state" id="split-empty-state">
+                <div class="empty-emblem">${MOUSE_SVG}</div>
+                <h1 class="empty-heading">What shall we build?</h1>
+                <div class="synth-horizon" aria-hidden="true"><span class="horizon-core">◈</span></div>
+                <p class="empty-sub">
+                  Running <strong id="split-empty-model">inkling2-mini</strong> · drag any thread here or start typing.
+                </p>
               </div>
             </div>
           </div>
-          <div class="split-composer-dock">
-            <div class="split-composer-card">
-              <textarea id="split-msg" rows="1" placeholder="Message split chat… (Enter to send)"></textarea>
-              <button type="button" class="send-btn split-send-btn" id="split-send" title="Send (Enter)" aria-label="Send message">
-                <svg id="split-send-ico" viewBox="0 0 16 16" width="14" height="14"><path d="M8 13V3.5M4 7.2L8 3.2l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                <svg id="split-stop-ico" class="hidden" viewBox="0 0 16 16" width="12" height="12"><rect x="3.5" y="3.5" width="9" height="9" rx="1.8" fill="currentColor"/></svg>
-              </button>
+          <div class="composer-dock">
+            <div class="composer-card">
+              <div class="composer-hairline" aria-hidden="true"></div>
+              <textarea id="split-msg" rows="1" placeholder="Ask Modesty anything…"></textarea>
+              <div class="composer-bar">
+                <div class="composer-left">
+                  <button type="button" class="composer-effort-pill split-meta-chip" id="split-model-chip" title="Uses active model (click to switch)">
+                    <span class="pill-spark">✦</span>
+                    <span id="split-model-label">inkling2-mini</span>
+                  </button>
+                  <button type="button" class="composer-effort-pill split-meta-chip" id="split-effort-chip" title="Click to cycle thinking effort">
+                    <span class="effort-prefix">Thinking:</span>
+                    <span id="split-effort-label">High</span>
+                    <span class="effort-caret" aria-hidden="true">▾</span>
+                  </button>
+                </div>
+                <div class="composer-right">
+                  <button type="button" class="send-btn" id="split-send" title="Send (Enter)" aria-label="Send message">
+                    <svg id="split-send-ico" viewBox="0 0 16 16" width="15" height="15"><path d="M8 13V3.5M4 7.2L8 3.2l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <svg id="split-stop-ico" class="hidden" viewBox="0 0 16 16" width="13" height="13"><rect x="3.5" y="3.5" width="9" height="9" rx="1.8" fill="currentColor"/></svg>
+                  </button>
+                </div>
+              </div>
             </div>
+            <div class="composer-foot">Enter to send · Right-click pane to close or swap</div>
           </div>
         `;
 
@@ -160,19 +366,29 @@
           stage.appendChild(paneEl);
         }
 
+        wirePaneContextMenu(paneEl, 'right');
+
         const sel = paneEl.querySelector('#split-session-select');
         sel?.addEventListener('change', () => {
           const opt = sel.selectedOptions[0];
-          if (sel.value) loadSession(sel.value, opt?.textContent || 'Split Chat');
+          if (sel.value) loadSession(sel.value, opt?.textContent || 'New chat');
         });
         paneEl.querySelector('#split-new-btn')?.addEventListener('click', createSplitSession);
-        paneEl.querySelector('#split-swap-btn')?.addEventListener('click', swapPanes);
-        paneEl.querySelector('#split-chat-close')?.addEventListener('click', close);
+        paneEl.querySelector('#split-chat-close')?.addEventListener('click', () => closePane('right'));
+
+        paneEl.querySelector('#split-model-chip')?.addEventListener('click', () => {
+          document.getElementById('nocturne-model-trigger')?.click();
+        });
+        paneEl.querySelector('#split-effort-chip')?.addEventListener('click', () => {
+          const ev = new KeyboardEvent('keydown', { key: 't', ctrlKey: true, bubbles: true });
+          document.dispatchEvent(ev);
+          setTimeout(syncSecondaryComposerMeta, 80);
+        });
 
         const ta = paneEl.querySelector('#split-msg');
         ta?.addEventListener('input', () => {
           ta.style.height = 'auto';
-          ta.style.height = Math.min(ta.scrollHeight, 140) + 'px';
+          ta.style.height = Math.min(ta.scrollHeight, 180) + 'px';
         });
         ta?.addEventListener('keydown', (e) => {
           if (e.key === 'Enter' && !e.shiftKey) {
@@ -201,6 +417,7 @@
         wireDropOverlay(stage);
       }
 
+      syncSecondaryComposerMeta();
       return true;
     }
 
@@ -216,10 +433,8 @@
       const setActiveSide = (clientX) => {
         const rect = stage.getBoundingClientRect();
         const isLeft = (clientX - rect.left) < rect.width * 0.48;
-        const leftZone = dropOverlayEl.querySelector('[data-drop-side="left"]');
-        const rightZone = dropOverlayEl.querySelector('[data-drop-side="right"]');
-        leftZone?.classList.toggle('active', isLeft);
-        rightZone?.classList.toggle('active', !isLeft);
+        dropOverlayEl.querySelector('[data-drop-side="left"]')?.classList.toggle('active', isLeft);
+        dropOverlayEl.querySelector('[data-drop-side="right"]')?.classList.toggle('active', !isLeft);
         return isLeft ? 'left' : 'right';
       };
 
@@ -260,7 +475,7 @@
         if (side === 'left') {
           host.selectSession(payload.id, payload.title || 'Chat');
         } else {
-          open(payload.id, payload.title || 'Split Chat');
+          open(payload.id, payload.title || 'New chat');
         }
       });
 
@@ -269,35 +484,6 @@
         draggingSession = false;
         dropOverlayEl?.classList.add('hidden');
       });
-    }
-
-    function refreshSessionDropdown() {
-      const sel = document.getElementById('split-session-select');
-      if (!sel) return;
-      const list = host.getSessions?.() || [];
-      sel.innerHTML = '';
-      if (!list.length) {
-        const opt = document.createElement('option');
-        opt.value = '';
-        opt.textContent = 'New split chat';
-        sel.appendChild(opt);
-        return;
-      }
-      for (const s of list) {
-        const opt = document.createElement('option');
-        opt.value = s.id;
-        const t = (s.title || '').trim();
-        opt.textContent = (!t || t === 'New session') ? 'New chat' : t;
-        if (s.id === state.sessionId) opt.selected = true;
-        sel.appendChild(opt);
-      }
-      if (state.sessionId && sel.value !== state.sessionId) {
-        const opt = document.createElement('option');
-        opt.value = state.sessionId;
-        opt.textContent = state.title || 'Split Chat';
-        opt.selected = true;
-        sel.prepend(opt);
-      }
     }
 
     function scrollSplitBottom(force = false) {
@@ -321,7 +507,6 @@
     function appendSplitMessage(role, content, reasoningText) {
       const col = document.getElementById('split-chat-messages');
       if (!col) return null;
-      col.querySelector('.split-chat-empty')?.remove();
 
       const row = document.createElement('div');
       row.className = `msg-row ${role}`;
@@ -348,22 +533,73 @@
         if (!content) bubble.classList.add('hidden');
         else bubble.innerHTML = host.renderMarkdown(content, false);
       } else {
-        bubble.textContent = content || '';
+        const txt = document.createElement('div');
+        txt.textContent = content || '';
+        bubble.appendChild(txt);
       }
       row.appendChild(bubble);
+
+      if (role === 'user' && content && content.trim()) {
+        const actions = document.createElement('div');
+        actions.className = 'user-actions';
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'fb-btn';
+        copyBtn.textContent = 'Copy';
+        copyBtn.onclick = () => {
+          navigator.clipboard?.writeText(content);
+          copyBtn.textContent = 'Copied';
+          setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+        };
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'fb-btn';
+        editBtn.textContent = 'Edit';
+        editBtn.onclick = () => {
+          const ta = document.getElementById('split-msg');
+          if (!ta) return;
+          ta.value = content;
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+          ta.focus();
+        };
+        actions.appendChild(copyBtn);
+        actions.appendChild(editBtn);
+        row.appendChild(actions);
+      }
+
       col.appendChild(row);
+      syncSplitEmptyLayout();
       scrollSplitBottom(role === 'user');
       return row;
     }
 
+    function resetSplitView() {
+      const col = document.getElementById('split-chat-messages');
+      const empty = document.getElementById('split-empty-state');
+      if (!col) return;
+      col.innerHTML = '';
+      if (empty) {
+        empty.classList.remove('hidden');
+        col.appendChild(empty);
+      }
+      state.lastUserPrompt = '';
+      syncSplitEmptyLayout();
+    }
+
     async function loadSession(id, title) {
       state.sessionId = id;
-      state.title = title || 'Split Chat';
-      refreshSessionDropdown();
+      state.title = title || 'New chat';
+      refreshPaneBadges();
+      syncSecondaryComposerMeta();
 
       const col = document.getElementById('split-chat-messages');
+      const empty = document.getElementById('split-empty-state');
       if (!col) return;
-      col.innerHTML = '<div class="split-chat-empty"><p>Loading thread…</p></div>';
+      col.innerHTML = '';
+      if (empty) {
+        empty.classList.add('hidden');
+        col.appendChild(empty);
+      }
 
       let msgs = [];
       try {
@@ -375,8 +611,8 @@
       } catch {}
       if (state.sessionId !== id) return;
 
-      col.innerHTML = '';
       let count = 0;
+      state.lastUserPrompt = '';
       for (const m of msgs) {
         if (m.role === 'system' || m.role === 'tool') continue;
         let text = '';
@@ -386,12 +622,14 @@
         }
         const reasoning = (m.reasoning_content || '').trim();
         if (m.role === 'assistant' && !text.trim() && !reasoning) continue;
+        if (m.role === 'user' && text.trim()) state.lastUserPrompt = text.trim();
         appendSplitMessage(m.role === 'user' ? 'user' : 'assistant', text, reasoning);
         count++;
       }
       if (count === 0) {
-        col.innerHTML = '<div class="split-chat-empty"><div class="split-empty-title">Empty Thread</div><p>Start typing below to chat in this pane.</p></div>';
+        resetSplitView();
       } else {
+        syncSplitEmptyLayout();
         scrollSplitBottom(true);
       }
     }
@@ -401,8 +639,11 @@
         const r = await host.apiFetch('/api/sessions', { method: 'POST' });
         if (r.ok) {
           const d = await r.json();
+          state.sessionId = d.id;
+          state.title = 'New chat';
+          resetSplitView();
           await host.refreshSessions?.();
-          await loadSession(d.id, 'New chat');
+          refreshPaneBadges();
           document.getElementById('split-msg')?.focus();
         }
       } catch {}
@@ -415,10 +656,11 @@
       const sessions = host.getSessions?.() || [];
       const titleOf = (id) => {
         const found = sessions.find((s) => s.id === id);
-        return (found?.title || '').trim() || 'Chat';
+        return (found?.title || '').trim() || 'New chat';
       };
       if (rightId) await host.selectSession(rightId, titleOf(rightId));
       if (leftId) await loadSession(leftId, titleOf(leftId));
+      refreshPaneBadges();
     }
 
     async function send() {
@@ -431,6 +673,7 @@
       if (!text) return;
       ta.value = '';
       ta.style.height = 'auto';
+      state.lastUserPrompt = text;
 
       if (!state.sessionId) {
         await createSplitSession();
@@ -439,15 +682,22 @@
 
       const row = appendSplitMessage('assistant', '', '');
       const bub = row?.querySelector('.bubble');
-      const statusLine = document.createElement('div');
-      statusLine.className = 'split-live-status';
-      statusLine.textContent = 'Thinking…';
-      row?.insertBefore(statusLine, bub);
+      const rp = document.createElement('div');
+      rp.className = 'reasoning-panel thinking';
+      rp.innerHTML = `<button type="button" class="reasoning-head"><span class="reason-pulse"></span><span class="reason-label">Thinking…</span><span class="reason-chev">▸</span></button><div class="reasoning-body"></div>`;
+      const rpHead = rp.querySelector('.reasoning-head');
+      const rpLabel = rp.querySelector('.reason-label');
+      const rpBody = rp.querySelector('.reasoning-body');
+      rpHead.onclick = () => rp.classList.toggle('open');
+      row?.insertBefore(rp, bub);
 
       state.abort = new AbortController();
       setSplitStreamingUi(true);
 
+      const startedAt = performance.now();
       let rawMd = '';
+      let rawReason = '';
+      let hopCount = 0;
       let lastPaint = 0;
       let raf = null;
 
@@ -483,9 +733,8 @@
           }),
           signal: state.abort.signal,
         });
-        if (!res.ok || !res.body) {
-          throw new Error(`HTTP ${res.status}`);
-        }
+        if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+
         const reader = res.body.getReader();
         const dec = new TextDecoder();
         let buf = '';
@@ -503,44 +752,87 @@
             let ev;
             try { ev = JSON.parse(line.slice(5).trim()); } catch { continue; }
             const kind = ev.event || ev.type;
-            if (kind === 'content_delta' && ev.text) {
-              statusLine.remove();
+            if (kind === 'reasoning_delta' && ev.text) {
+              rawReason += ev.text;
+              rpBody.textContent += ev.text;
+            } else if (kind === 'content_delta' && ev.text) {
+              rp.classList.remove('thinking');
               rawMd += ev.text;
               schedulePaint();
             } else if (kind === 'tir_hop') {
-              statusLine.textContent = `Working · ${ev.tool || 'step'}…`;
+              hopCount += 1;
+              rpLabel.textContent = `Working · ${hopCount} step${hopCount === 1 ? '' : 's'}…`;
+            } else if (kind === 'file_attached' && /\.(html?|svg)$/i.test(String(ev.path || ''))) {
+              const fp = String(ev.path || '');
+              const ext = /\.svg$/i.test(fp) ? 'svg' : 'html';
+              host.apiFetch(`/api/file?path=${encodeURIComponent(fp)}`)
+                .then((r) => (r.ok ? r.text() : ''))
+                .then((h) => {
+                  if (!h || !h.trim()) return;
+                  const slot = document.createElement('div');
+                  slot.className = 'inline-attached-artifact';
+                  slot.innerHTML = host.renderMarkdown('```' + ext + '\n' + h + '\n```', false);
+                  row?.appendChild(slot);
+                  scrollSplitBottom(false);
+                }).catch(() => {});
             } else if (kind === 'error') {
               rawMd += `\n\n> **Error:** ${ev.message || 'unknown'}`;
               paint(false);
             } else if (kind === 'done') {
               if (ev.trace?.session_id) state.sessionId = ev.trace.session_id;
-              statusLine.remove();
+              const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+              if (!rawReason.trim() && hopCount === 0) {
+                rp.remove();
+              } else {
+                rp.classList.remove('thinking');
+                rpLabel.textContent = `Thought for ${sec}s${hopCount ? ` · ${hopCount} steps` : ''}`;
+              }
               if (raf) { cancelAnimationFrame(raf); raf = null; }
               paint(false);
+
+              const foot = document.createElement('div');
+              foot.className = 'msg-footer';
+              const meta = document.createElement('span');
+              meta.className = 'meta-txt';
+              meta.textContent = `${Number(ev.trace?.decode_tok_s || 0).toFixed(0)} tok/s · ${sec}s`;
+              foot.appendChild(meta);
+              if (rawMd.trim()) {
+                const cp = document.createElement('button');
+                cp.type = 'button';
+                cp.className = 'fb-btn';
+                cp.textContent = 'Copy';
+                cp.onclick = () => {
+                  navigator.clipboard?.writeText(rawMd);
+                  cp.textContent = 'Copied';
+                  setTimeout(() => { cp.textContent = 'Copy'; }, 1200);
+                };
+                foot.appendChild(cp);
+              }
+              row?.appendChild(foot);
             }
           }
           buf = buf.slice(start);
         }
       } catch (err) {
         if (err.name !== 'AbortError') {
-          statusLine.remove();
+          rp.remove();
           rawMd += `\n\n> **Error:** ${err.message}`;
           paint(false);
         } else {
-          statusLine.textContent = 'Stopped.';
+          rp.classList.remove('thinking');
+          rpLabel.textContent = 'Stopped';
         }
       } finally {
         if (raf) { cancelAnimationFrame(raf); raf = null; }
         state.abort = null;
         setSplitStreamingUi(false);
         host.refreshSessions?.();
-        refreshSessionDropdown();
+        refreshPaneBadges();
       }
     }
 
     async function open(sessionId, title) {
       if (!ensureElements()) return;
-      // Close the Split Inspector if open so the two chats get full stage width
       if (host.isSplitOpen?.()) host.closeSplitCanvas?.();
       host.switchView?.('chat');
 
@@ -549,7 +841,8 @@
       dividerEl.classList.remove('hidden');
       paneEl.classList.remove('hidden');
       applySplitRatio();
-      refreshSessionDropdown();
+      syncSecondaryComposerMeta();
+      refreshPaneBadges();
 
       if (sessionId) {
         await loadSession(sessionId, title);
@@ -558,7 +851,7 @@
         const activeId = host.getSessionId?.();
         const other = list.find((s) => s.id !== activeId);
         if (other) {
-          await loadSession(other.id, (other.title || '').trim() || 'Split Chat');
+          await loadSession(other.id, (other.title || '').trim() || 'New chat');
         } else {
           await createSplitSession();
         }
@@ -568,6 +861,7 @@
 
     function close() {
       if (!state.open) return;
+      hideCtxMenu();
       state.abort?.abort();
       state.open = false;
       getStage()?.classList.remove('split-chat-open');
@@ -607,15 +901,22 @@
     });
 
     ensureElements();
-    host.on?.('session:changed', () => refreshSessionDropdown());
+    host.on?.('session:changed', () => {
+      refreshPaneBadges();
+      syncSecondaryComposerMeta();
+    });
 
     return {
       open,
       close,
+      closePane,
       toggle,
       isOpen: () => state.open,
       attachDragToSessionItem,
-      refreshSessions: refreshSessionDropdown,
+      refreshSessions: () => {
+        refreshPaneBadges();
+        syncSecondaryComposerMeta();
+      },
     };
   }
 
@@ -627,6 +928,7 @@
     },
     open(id, title) { return this._api?.open?.(id, title); },
     close() { this._api?.close?.(); },
+    closePane(side) { return this._api?.closePane?.(side); },
     toggle() { this._api?.toggle?.(); },
     isOpen() { return Boolean(this._api?.isOpen?.()); },
     attachDragToSessionItem(el, id, label) { this._api?.attachDragToSessionItem?.(el, id, label); },
