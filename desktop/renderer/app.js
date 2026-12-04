@@ -1119,6 +1119,7 @@ function syncEmptyChatLayout() {
   if (!pane || !chat) return;
   const hasMessages = Boolean(chat.querySelector('.msg-row'));
   pane.classList.toggle('is-empty', !hasMessages);
+  window.StudioModules?.WorkbenchOptics?.syncChat?.();
 }
 
 function toggleSidebar() {
@@ -2223,6 +2224,13 @@ async function consumeSseStream(res, onToolExecuted) {
             chip.innerHTML = `<span>⚡ ${escHtml(ev.tool || 'tir')}</span><span class="tir-chip-ms">${ms.toFixed(1)}ms</span>${ev.summary ? `<span class="tir-chip-sum">${escHtml(ev.summary)}</span>` : ''}`;
             act.querySelector('.tir-chips-tray').appendChild(chip);
             act._refreshSummary();
+            window.StudioModules?.WorkbenchOptics?.recordHop?.(row, {
+              kind: 'tir_hop',
+              tool: ev.tool || 'tir',
+              ms,
+              ok: ev.ok !== false,
+              summary: ev.summary || '',
+            });
           }
         } else if (kind === 'kv_rollback') {
           if (liveTirEnabled) {
@@ -2233,6 +2241,13 @@ async function consumeSseStream(res, onToolExecuted) {
             chip.textContent = `↩ KV rollback -${ev.tokens_reclaimed || 0} tok`;
             act.querySelector('.tir-chips-tray').appendChild(chip);
             act._refreshSummary();
+            window.StudioModules?.WorkbenchOptics?.recordHop?.(row, {
+              kind: 'kv_rollback',
+              tool: 'kv_rollback',
+              ms: 2,
+              ok: true,
+              tokens: ev.tokens_reclaimed || 0,
+            });
           }
         } else if (kind === 'kv_fold') {
           if (liveTirEnabled) {
@@ -2243,6 +2258,13 @@ async function consumeSseStream(res, onToolExecuted) {
             chip.textContent = `⤓ KV fold -${ev.tokens_saved || 0} tok`;
             act.querySelector('.tir-chips-tray').appendChild(chip);
             act._refreshSummary();
+            window.StudioModules?.WorkbenchOptics?.recordHop?.(row, {
+              kind: 'kv_fold',
+              tool: 'kv_fold',
+              ms: 1,
+              ok: true,
+              tokens: ev.tokens_saved || 0,
+            });
           }
         } else if (kind === 'file_attached') {
           const bar = ensureFileAttachBar(row);
@@ -2267,6 +2289,12 @@ async function consumeSseStream(res, onToolExecuted) {
             act.querySelector('.tir-chips-tray').appendChild(chip);
             act._refreshSummary();
           }
+          window.StudioModules?.WorkbenchOptics?.recordEffect?.(row, {
+            tool: ev.tool,
+            ok: ev.outcome.ok !== false,
+            status: ev.outcome.status || (ev.outcome.ok ? 'applied' : 'failed'),
+            output: ev.outcome.output || '',
+          });
         } else if (kind === 'tool_call_pending' && ev.approval) {
           reasoning.setLabel(`Waiting for approval (${ev.approval.request?.kind || 'effect'})`);
           makeApprovalCard(ev.approval, $('#chat'));
@@ -2309,6 +2337,7 @@ async function consumeSseStream(res, onToolExecuted) {
             flushMarkdown(false);
           }
           triggerHairlineDone();
+          window.StudioModules?.WorkbenchOptics?.onTurnComplete?.(row, ev.trace, totalSec);
 
           const foot = document.createElement('div');
           foot.className = 'msg-footer';
@@ -3094,6 +3123,7 @@ async function init() {
   window.StudioModules?.Omnibox?.init?.(studioHost);
   window.StudioModules?.HarnessErgonomics?.init?.(studioHost);
   window.StudioModules?.JobsPanel?.init?.(studioHost);
+  window.StudioModules?.WorkbenchOptics?.init?.(studioHost);
 
   $$('.nav-item').forEach((b) => { b.onclick = () => switchView(b.dataset.view); });
   $$('.subnav-tab').forEach((b) => { b.onclick = () => switchView(b.dataset.subview); });

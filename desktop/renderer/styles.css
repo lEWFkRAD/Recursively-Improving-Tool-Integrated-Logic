@@ -5583,7 +5583,7 @@ html[data-theme="instrument"] {
   --shadow: 0 2px 0 rgba(28, 28, 26, 0.08);
   --scroll-thumb: rgba(28, 28, 26, 0.28);
 }
-body[data-theme="instrument"] .msg-row.user .bubble {
+body[data-theme="instrument"]:not(.workbench-mode) .msg-row.user .bubble {
   color: #f8f6f1;
 }
 body[data-theme="instrument"] .composer-card,
@@ -5627,7 +5627,7 @@ html[data-theme="oled"] {
   --shadow: 0 14px 36px rgba(0, 0, 0, 0.8);
   --scroll-thumb: #3a3a3c;
 }
-body[data-theme="oled"] .msg-row.user .bubble {
+body[data-theme="oled"]:not(.workbench-mode) .msg-row.user .bubble {
   color: #ffffff;
 }
 
@@ -5972,4 +5972,384 @@ body .chat-pane.is-empty .composer-dock {
 .empty-starters-slot .nocturne-starters {
   margin: 0 auto;
   max-width: 100%;
+}
+
+/* ==========================================================================
+   Workbench Optics — Ideas 1, 2, 3 & 4
+   1. Tufte Workbench (Notebook chapter prompts + wide-screen margin rail)
+   2. Cognitive Seismograph (live TIR micro-bar oscilloscope)
+   3. KV-Cache Tape Head (vertical right-edge context minimap)
+   4. Membrane Ledger + Effects Only Lens
+   ========================================================================== */
+
+.chat-pane { position: relative; }
+
+/* Quiet floating optics bar (top-right of chat canvas when messages exist) */
+.workbench-optics-bar {
+  position: absolute;
+  top: 10px;
+  right: 22px;
+  z-index: 14;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.workbench-optics-bar.hidden { display: none; }
+
+.optics-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-elevated) 84%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.optics-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.optics-pill.active {
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+.optics-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: currentColor;
+  opacity: 0.75;
+}
+.optics-count {
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--amber-dim);
+  color: var(--amber);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.optics-count.hidden { display: none; }
+
+/* ── Idea 1: Tufte Workbench (Notebook Chapter Prompts + Margin Rail) ────── */
+
+body.workbench-mode .msg-row.user {
+  align-items: stretch;
+  position: relative;
+}
+body.workbench-mode .msg-row.user .bubble {
+  max-width: 100%;
+  width: 100%;
+  padding: 10px 14px 10px 16px;
+  border-radius: 6px 10px 10px 6px;
+  border: none;
+  border-left: 2.5px solid var(--accent);
+  background: color-mix(in srgb, var(--bg-elevated) 65%, transparent);
+  color: var(--text);
+  font-weight: 520;
+  letter-spacing: -0.005em;
+}
+body.workbench-mode .msg-row.user .user-actions {
+  justify-content: flex-end;
+  margin-top: -2px;
+}
+
+body.workbench-mode .msg-row.assistant {
+  position: relative;
+}
+
+.margin-sidenote {
+  display: none;
+}
+
+/* Wide-screen Tufte right-margin rail (auto-hides when Split Inspector is open) */
+@media (min-width: 1280px) {
+  body.workbench-mode #chat-stage:not(.split-open) .chat-column {
+    transform: translateX(-72px);
+  }
+  body.workbench-mode #chat-stage:not(.split-open) .margin-sidenote {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    position: absolute;
+    top: 2px;
+    left: calc(100% + 26px);
+    width: 178px;
+    padding-left: 10px;
+    border-left: 1px solid var(--border);
+    opacity: 0.72;
+    transition: opacity 0.15s ease, border-color 0.15s ease;
+    pointer-events: auto;
+  }
+  body.workbench-mode #chat-stage:not(.split-open) .msg-row.assistant:hover > .margin-sidenote,
+  body.workbench-mode #chat-stage:not(.split-open) .msg-row.assistant:last-child > .margin-sidenote {
+    opacity: 1;
+    border-left-color: var(--border-strong);
+  }
+}
+
+.side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.side-kv {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 1px 6px;
+  border-radius: 99px;
+}
+.side-kv.hot {
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+.side-kv.folded {
+  background: var(--bg-hover);
+  color: var(--text-dim);
+}
+.side-sec,
+.side-meta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.side-seismo {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+  padding: 2px 0;
+}
+
+/* ── Idea 2: Cognitive Seismograph (Live Inline TIR Micro-Bar Strip) ─────── */
+
+.seismo-track {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 20px;
+  padding: 2px 6px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--tool-bg);
+  max-width: 280px;
+  overflow: hidden;
+}
+.seismo-bar {
+  display: inline-block;
+  border: none;
+  padding: 0;
+  border-radius: 2px;
+  min-height: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.88;
+  transition: transform 0.1s ease, opacity 0.1s ease;
+}
+.seismo-bar:hover {
+  opacity: 1;
+  transform: scaleY(1.15);
+}
+.seismo-bar.cls-read     { background: var(--fleet-color, #7cb0e0); }
+.seismo-bar.cls-tir      { background: var(--tir); }
+.seismo-bar.cls-calc     { background: #5eead4; }
+.seismo-bar.cls-sandbox  { background: var(--green); }
+.seismo-bar.cls-fold     { background: var(--text-dim); }
+.seismo-bar.cls-rollback { background: var(--amber); }
+.seismo-bar.cls-effect   { background: var(--accent); }
+.seismo-bar.cls-err      { background: var(--red); }
+
+/* ── Idea 3: KV-Cache Tape Head (Vertical Right-Edge Context Minimap) ────── */
+
+.kv-tape-rail {
+  position: absolute;
+  top: 48px;
+  bottom: 98px;
+  right: 6px;
+  width: 10px;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 3px 2px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--bg-elevated) 60%, transparent);
+  border: 1px solid var(--border);
+  transition: width 0.14s ease, right 0.14s ease;
+}
+.kv-tape-rail:hover {
+  width: 13px;
+}
+.kv-tape-rail.hidden { display: none; }
+
+.kv-tape-seg {
+  position: relative;
+  width: 100%;
+  min-height: 8px;
+  border: none;
+  padding: 0;
+  border-radius: 99px;
+  cursor: pointer;
+  transition: filter 0.12s ease, transform 0.12s ease;
+}
+.kv-tape-seg.hot {
+  background: var(--accent);
+  opacity: 0.86;
+}
+.kv-tape-seg.folded {
+  background: var(--text-dim);
+  opacity: 0.42;
+}
+.kv-tape-seg:hover {
+  opacity: 1;
+  filter: brightness(1.15);
+}
+.kv-tape-seg.has-effect::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  transform: translate(-50%, -50%);
+  border-radius: 99px;
+  background: var(--amber);
+  box-shadow: 0 0 0 1.5px var(--bg);
+}
+.kv-tape-seg.has-rollback::before {
+  content: "";
+  position: absolute;
+  bottom: 1px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--red);
+}
+
+.kv-tape-tooltip {
+  position: absolute;
+  right: 26px;
+  z-index: 30;
+  max-width: 240px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-line;
+  box-shadow: var(--shadow);
+  pointer-events: none;
+}
+.kv-tape-tooltip.hidden { display: none; }
+
+@keyframes tapeFlash {
+  0%   { box-shadow: 0 0 0 2px var(--accent); border-radius: 10px; }
+  100% { box-shadow: 0 0 0 0 transparent; border-radius: 10px; }
+}
+.tape-flash {
+  animation: tapeFlash 0.9s ease-out;
+}
+
+/* ── Idea 4: Membrane Ledger Receipts + Effects Only Lens ────────────────── */
+
+.membrane-ledger {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px 0 4px;
+}
+.membrane-receipt {
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  background: var(--bg-elevated);
+  padding: 8px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.membrane-receipt.err {
+  border-left-color: var(--red);
+}
+.membrane-receipt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.membrane-verb {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+.membrane-seal {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 1px 7px;
+  border-radius: 99px;
+}
+.membrane-seal.ok  { background: var(--green-dim); color: var(--green); }
+.membrane-seal.err { background: var(--red-dim); color: var(--red); }
+
+.membrane-out {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--code-bg);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 120px;
+  overflow-y: auto;
+}
+.membrane-out.expandable { cursor: pointer; }
+.membrane-out.expanded { max-height: 360px; }
+
+/* Effects Only Lens: fade pure cognition turns, spotlight real-world mutations */
+#chat.effects-only-lens .msg-row.assistant:not(.has-effect) .bubble,
+#chat.effects-only-lens .msg-row.assistant:not(.has-effect) .reasoning-panel,
+#chat.effects-only-lens .msg-row.assistant:not(.has-effect) .tir-activity,
+#chat.effects-only-lens .msg-row.assistant:not(.has-effect) .msg-footer {
+  display: none;
+}
+#chat.effects-only-lens .msg-row.assistant:not(.has-effect)::after {
+  content: "Cognition only · no outer-membrane mutations";
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+  opacity: 0.65;
+  padding: 2px 4px;
+}
+#chat.effects-only-lens .msg-row.user {
+  opacity: 0.72;
+}
+#chat.effects-only-lens .msg-row.assistant.has-effect .bubble {
+  opacity: 0.78;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tape-flash { animation: none; }
+  .seismo-bar { transition: none; }
 }

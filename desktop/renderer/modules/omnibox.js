@@ -104,6 +104,31 @@
         },
         {
           group: 'Actions',
+          icon: '▤',
+          title: 'Toggle Notebook Workbench Layout',
+          sub: 'Switch between Tufte Notebook + margin rail and classic chat bubbles',
+          shortcut: 'Ctrl+Shift+W',
+          search: 'toggle notebook workbench tufte margin rail bubbles layout',
+          run: () => {
+            const wo = window.StudioModules.WorkbenchOptics;
+            if (wo) wo.setWorkbenchMode(!document.body.classList.contains('workbench-mode'));
+          },
+        },
+        {
+          group: 'Actions',
+          icon: '⛨',
+          title: 'Toggle Effects Only Lens',
+          sub: 'Filter chat into a pure chronological changelog of real-world mutations',
+          shortcut: 'Ctrl+Shift+E',
+          search: 'toggle effects only lens membrane ledger changelog mutations',
+          run: () => {
+            const wo = window.StudioModules.WorkbenchOptics;
+            const chat = document.getElementById('chat');
+            if (wo) wo.setEffectsOnly(!chat?.classList.contains('effects-only-lens'));
+          },
+        },
+        {
+          group: 'Actions',
           icon: '▥',
           title: 'Toggle Split Inspector',
           sub: 'Open or close the 50/50 Split-Canvas (Diff, Preview, Steps, Provenance)',
