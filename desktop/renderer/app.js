@@ -3288,7 +3288,58 @@ async function loadSettings() {
     $('#set-pol-msg').value = pol.send_message || 'confirm';
     $('#set-workspaces').value = (pol.allowed_workspaces || []).join('\n');
     $('#set-deny-patterns').value = (pol.deny_command_patterns || []).join('\n');
+    loadNousUsage();
   } catch {}
+}
+
+
+/* ── Nous Portal usage (gateway snapshot collected on Omarchy) ─────────── */
+function nousUsd(v) {
+  return typeof v === 'number' && isFinite(v) ? `$${v.toFixed(2)}` : '—';
+}
+function nousNum(v) {
+  return typeof v === 'number' && isFinite(v) ? v.toLocaleString('en-US') : '—';
+}
+async function loadNousUsage() {
+  const body = $('#nous-body');
+  if (!body) return;
+  try {
+    const r = await apiFetch('/api/nous/usage');
+    if (!r.ok) throw new Error('http ' + r.status);
+    const d = await r.json();
+    const acct = d.account || {};
+    if (d.available === false || acct.available === false) {
+      $('#nous-fetched').textContent = 'unavailable';
+      body.innerHTML = '<p class="card-sub">Nous usage is unavailable right now — the collector snapshot has not arrived yet.</p>';
+      return;
+    }
+    const when = d.fetched_at ? new Date(d.fetched_at * 1000).toLocaleString() : '—';
+    $('#nous-fetched').textContent = (d.stale ? 'stale · ' : '') + when;
+    const rows = [];
+    rows.push(`<div class="form-grid two-col">
+      <label><span>Plan</span><div>${escHtml(acct.plan || '—')}${acct.monthly_charge_usd ? ` · ${nousUsd(acct.monthly_charge_usd)}/mo` : ''}</div></label>
+      <label><span>Usable credits</span><div>${nousUsd(acct.total_usable_credits_usd)}</div></label>
+      <label><span>Member spend (period)</span><div>${nousUsd(acct.member_spend_usd)}</div></label>
+      <label><span>Renews</span><div>${acct.renews_at ? escHtml(String(acct.renews_at).slice(0, 10)) : '—'}</div></label>
+    </div>`);
+    for (const w of acct.windows || []) {
+      const pct = Math.max(0, Math.min(100, Number(w.used_percent) || 0));
+      rows.push(`<div style="margin-top:10px">
+        <div class="row-between"><span>${escHtml(w.label || w.id || 'Window')}</span><span>${pct.toFixed(2)}% used</span></div>
+        <div style="height:6px;border-radius:3px;background:rgba(127,127,127,.25);overflow:hidden"><div style="height:100%;width:${pct}%;background:#e5b454"></div></div>
+      </div>`);
+    }
+    const models = (d.usage && d.usage.last_30d && d.usage.last_30d.length ? d.usage.last_30d : (d.usage || {}).all_time || []).slice(0, 5);
+    if (models.length) {
+      const period = d.usage.last_30d && d.usage.last_30d.length ? 'last 30 days' : 'all time';
+      rows.push(`<h4 style="margin:14px 0 6px">Hermes calls by model (${period})</h4>` +
+        models.map(m => `<div class="row-between"><span>${escHtml(m.model)}</span><span>${nousNum(m.api_calls)} calls · ${nousNum(m.input_tokens + m.cache_read_tokens)} in · ${nousNum(m.output_tokens)} out</span></div>`).join(''));
+    }
+    body.innerHTML = rows.join('');
+  } catch (e) {
+    $('#nous-fetched').textContent = 'unavailable';
+    body.innerHTML = '<p class="card-sub">Nous usage is unavailable right now.</p>';
+  }
 }
 
 async function saveModelSettings() {
