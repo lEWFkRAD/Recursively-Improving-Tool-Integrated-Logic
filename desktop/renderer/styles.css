@@ -442,6 +442,29 @@ html, body {
 .session-item.active { background: var(--bg-active); color: var(--text); font-weight: 500; }
 .session-item.empty-sess { opacity: 0.65; }
 
+.session-day-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 8px 4px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  user-select: none;
+}
+.session-day-divider:first-child {
+  padding-top: 2px;
+}
+.session-day-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+  opacity: 0.7;
+}
+
 .session-title {
   flex: 1;
   min-width: 0;
@@ -5832,15 +5855,20 @@ body[data-theme="instrument"] .send-btn.streaming {
   box-shadow: 0 1.5px 0 #8f1d17;
 }
 
-/* Active thread tile — raised ceramic keycap with orange notch */
+/* Active thread tile — clean raised ceramic keycap (no left accent bar) */
 body[data-theme="instrument"] .session-item {
   border-radius: 7px;
   border: 1px solid transparent;
 }
 body[data-theme="instrument"] .session-item.active {
   background: var(--bg-elevated);
-  border-color: rgba(24, 24, 22, 0.22);
-  box-shadow: inset 3px 0 0 var(--accent), 0 1px 0 rgba(24, 24, 22, 0.1);
+  border-color: rgba(24, 24, 22, 0.24);
+  box-shadow: 0 1px 0 rgba(24, 24, 22, 0.1);
+}
+body[data-theme="instrument"] .session-day-divider {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
 }
 
 /* Hardware telemetry deck & segmented LED VRAM meter */

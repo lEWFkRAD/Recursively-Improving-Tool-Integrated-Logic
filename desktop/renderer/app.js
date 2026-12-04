@@ -1527,6 +1527,25 @@ async function pollStatus(force = false) {
   }
 }
 
+function sessionDayBucket(isoTs) {
+  if (!isoTs) return 'Older';
+  const d = new Date(isoTs);
+  if (Number.isNaN(d.getTime())) return 'Older';
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startOfItem = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const diffDays = Math.round((startOfToday.getTime() - startOfItem.getTime()) / 86400000);
+  if (diffDays <= 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  if (diffDays <= 7) return 'Previous 7 Days';
+  if (diffDays <= 30) return 'Previous 30 Days';
+  try {
+    return d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  } catch {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  }
+}
+
 let lastSessionsSig = '';
 async function refreshSessions(force = false) {
   try {
@@ -1541,7 +1560,8 @@ async function refreshSessions(force = false) {
       window.StudioModules?.SplitChat?.refreshSessions?.();
       return;
     }
-    const sig = `${q}|${currentSession || ''}|` + cachedSessions.map((s) => `${s.id}:${s.title || ''}:${s.message_count || 0}`).join(';');
+    const todayKey = new Date().toDateString();
+    const sig = `${todayKey}|${q}|${currentSession || ''}|` + cachedSessions.map((s) => `${s.id}:${s.title || ''}:${s.message_count || 0}:${sessionDayBucket(s.updated_at)}`).join(';');
     if (!force && sig === lastSessionsSig && el.children.length > 0) {
       window.StudioModules?.SplitChat?.refreshSessions?.();
       return;
@@ -1549,11 +1569,20 @@ async function refreshSessions(force = false) {
     lastSessionsSig = sig;
     const prevScrollTop = el.scrollTop;
     const frag = document.createDocumentFragment();
+    let lastBucket = '';
     for (const s of cachedSessions) {
+      const bucket = sessionDayBucket(s.updated_at);
+      if (bucket !== lastBucket) {
+        lastBucket = bucket;
+        const div = document.createElement('div');
+        div.className = 'session-day-divider';
+        div.textContent = bucket;
+        frag.appendChild(div);
+      }
       const cnt = s.message_count || 0;
       const rawTitle = (s.title || '').trim();
       const label = (!rawTitle || rawTitle === 'New session') ? 'New chat' : rawTitle;
-      if (s.id === currentSession && label && (!currentSessionTitle || currentSessionTitle === 'New chat') && label !== 'New chat') {
+      if (s.id === currentSession && label && label !== 'New chat' && label !== currentSessionTitle) {
         currentSessionTitle = label;
         if ($('#view-chat')?.classList.contains('active')) {
           $('#header-title').textContent = currentSessionTitle;
@@ -2645,6 +2674,8 @@ async function consumeSseStream(res, onToolExecuted) {
             renderSplitCanvas();
           }
           await Promise.all([refreshSessions(), loadRsi(), pollStatus(true)]);
+          // Pick up async model-generated thread title right after turn completion
+          setTimeout(() => { refreshSessions(); }, 1500);
         }
       }
       if (start > 0) buf = buf.slice(start);

@@ -2370,6 +2370,28 @@ impl SessionStore {
         Ok(n > 0)
     }
 
+    /// Update a session's title only if it is still empty, `"New session"`, or matches
+    /// `expected_current` (the initial truncated placeholder). Does not bump `updated_at`
+    /// so background model-generated naming never reorders threads or overwrites manual renames.
+    pub async fn rename_session_if_unchanged(
+        &self,
+        session_id: &str,
+        expected_current: &str,
+        new_title: &str,
+    ) -> Result<bool> {
+        let cleaned = new_title.trim();
+        if cleaned.is_empty() {
+            return Ok(false);
+        }
+        let conn = self.conn.lock().await;
+        let n = conn.execute(
+            "UPDATE sessions SET title = ?1
+             WHERE id = ?2 AND (title = '' OR title = 'New session' OR title = ?3)",
+            params![cleaned, session_id, expected_current],
+        )?;
+        Ok(n > 0)
+    }
+
     pub async fn delete_session(&self, session_id: &str) -> Result<bool> {
         let mut conn = self.conn.lock().await;
         let tx = conn.transaction()?;
@@ -2692,6 +2714,10 @@ pub struct BasaltRequestOptions {
     pub kiln_priority: Option<String>,
     /// Optional Kiln TIR policy clamp (`X-Kiln-Tir-Policy`: `readonly`).
     pub kiln_tir_policy: Option<String>,
+    /// Optional per-request max_tokens override (e.g. short background session titling).
+    pub max_tokens_override: Option<u32>,
+    /// Explicitly disable Basalt native TIR for this request (`X-Basalt-Tir: off`).
+    pub disable_tir: bool,
 }
 
 #[derive(Serialize)]
@@ -3380,8 +3406,11 @@ impl BasaltClient {
                 if !adapted_tools.is_empty() {
                     body["tools"] = json!(adapted_tools);
                 }
-                if self.config.max_tokens > 0 {
-                    body["max_tokens"] = json!(self.config.max_tokens);
+                let eff_max_tokens = opts
+                    .max_tokens_override
+                    .or_else(|| (self.config.max_tokens > 0).then_some(self.config.max_tokens));
+                if let Some(mt) = eff_max_tokens {
+                    body["max_tokens"] = json!(mt);
                 }
                 if let Some(t) = opts.temperature {
                     body["temperature"] = json!(t);
@@ -3422,8 +3451,11 @@ impl BasaltClient {
                 if !adapted_tools.is_empty() {
                     body["tools"] = json!(adapted_tools);
                 }
-                if self.config.max_tokens > 0 {
-                    body["max_tokens"] = json!(self.config.max_tokens);
+                let eff_max_tokens = opts
+                    .max_tokens_override
+                    .or_else(|| (self.config.max_tokens > 0).then_some(self.config.max_tokens));
+                if let Some(mt) = eff_max_tokens {
+                    body["max_tokens"] = json!(mt);
                 }
                 if let Some(t) = opts.temperature {
                     body["temperature"] = json!(t);
@@ -3459,8 +3491,11 @@ impl BasaltClient {
                 if !adapted_tools.is_empty() {
                     body["tools"] = json!(adapted_tools);
                 }
-                if self.config.max_tokens > 0 {
-                    body["max_tokens"] = json!(self.config.max_tokens);
+                let eff_max_tokens = opts
+                    .max_tokens_override
+                    .or_else(|| (self.config.max_tokens > 0).then_some(self.config.max_tokens));
+                if let Some(mt) = eff_max_tokens {
+                    body["max_tokens"] = json!(mt);
                 }
                 if let Some(t) = opts.temperature {
                     body["temperature"] = json!(t);
@@ -3490,8 +3525,11 @@ impl BasaltClient {
                 if !adapted_tools.is_empty() {
                     body["tools"] = json!(adapted_tools);
                 }
-                if self.config.max_tokens > 0 {
-                    body["max_tokens"] = json!(self.config.max_tokens);
+                let eff_max_tokens = opts
+                    .max_tokens_override
+                    .or_else(|| (self.config.max_tokens > 0).then_some(self.config.max_tokens));
+                if let Some(mt) = eff_max_tokens {
+                    body["max_tokens"] = json!(mt);
                 }
                 if let Some(t) = opts.temperature {
                     body["temperature"] = json!(t);
@@ -3519,6 +3557,9 @@ impl BasaltClient {
                 ("local-openai", r)
             }
             ProviderKind::BasaltTir => {
+                let eff_max_tokens = opts
+                    .max_tokens_override
+                    .or_else(|| (self.config.max_tokens > 0).then_some(self.config.max_tokens));
                 let payload = ChatCompletionPayload {
                     model: trimmed_model,
                     messages,
@@ -3527,7 +3568,7 @@ impl BasaltClient {
                     stream_options: StreamOptionsPayload {
                         include_usage: true,
                     },
-                    max_tokens: (self.config.max_tokens > 0).then_some(self.config.max_tokens),
+                    max_tokens: eff_max_tokens,
                     temperature: opts.temperature,
                     reasoning_effort: Some(thinking_level.reasoning_effort()),
                     reasoning_budget: thinking_level.reasoning_budget_flag(),
@@ -3535,6 +3576,9 @@ impl BasaltClient {
                         .budget_tokens(self.config.reasoning_budget_tokens),
                 };
                 let mut req = self.http.post(&self.chat_url).json(&payload);
+                if opts.disable_tir {
+                    req = req.header("X-Basalt-Tir", "off");
+                }
                 if let Some(scope) = opts.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     req = req.header("X-Basalt-Scope", scope);
                 }
@@ -10526,6 +10570,97 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                     .await;
             });
         }
+        // Non-blocking async model-based session titling on the first completed turn of a session.
+        // Uses the fast local model (thinking=off, TIR=off, max_tokens=32) so it never delays the
+        // user's reply and never overwrites a manual rename.
+        let user_turn_count = messages.iter().filter(|m| m.role == "user").count();
+        if !cancelled
+            && user_turn_count == 1
+            && !final_content.trim().is_empty()
+            && prompt_label != "[continued after approval]"
+            && !prompt_label.trim().is_empty()
+        {
+            let expected_placeholder = self
+                .sessions
+                .get_session_title(session_id)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let title_model = if matches!(
+                tool_adapt::ModelProfile::from_model_and_tir_mode(
+                    &self.config.model,
+                    &self.config.tir_mode,
+                )
+                .provider,
+                tool_adapt::ProviderKind::BasaltTir | tool_adapt::ProviderKind::LocalOpenAi
+            ) {
+                self.config.model.clone()
+            } else {
+                trace.model.clone()
+            };
+            let clipped_user: String = redactor_snap.scrub(prompt_label).chars().take(420).collect();
+            let clipped_asst: String = redactor_snap.scrub(&final_content).chars().take(420).collect();
+            let basalt_cl = self.basalt.clone();
+            let sessions_cl = Arc::clone(&self.sessions);
+            let sid_cl = session_id.to_string();
+            tokio::spawn(async move {
+                let title_msgs = vec![
+                    ChatMessage {
+                        role: "system".to_string(),
+                        content: "Generate a concise, natural 3 to 6 word title for this conversation thread. Reply with ONLY the title text — no quotes, no prefixes, no markdown, and no trailing period.".to_string(),
+                        reasoning_content: None,
+                        tool_call_id: None,
+                        name: None,
+                        tool_calls: None,
+                        images: None,
+                    },
+                    ChatMessage {
+                        role: "user".to_string(),
+                        content: format!(
+                            "User message:\n{clipped_user}\n\nAssistant reply:\n{clipped_asst}"
+                        ),
+                        reasoning_content: None,
+                        tool_call_id: None,
+                        name: None,
+                        tool_calls: None,
+                        images: None,
+                    },
+                ];
+                let title_opts = BasaltRequestOptions {
+                    session_header: Some(format!("title_{}", &sid_cl[..8.min(sid_cl.len())])),
+                    temperature: Some(0.2),
+                    kiln_priority: Some("background".to_string()),
+                    max_tokens_override: Some(32),
+                    disable_tir: true,
+                    ..BasaltRequestOptions::default()
+                };
+                let (noop_tx, _noop_rx) = tokio::sync::mpsc::unbounded_channel();
+                if let Ok(Ok(comp)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(12),
+                    basalt_cl.stream_chat_with_options(
+                        &title_model,
+                        ThinkingLevel::Off,
+                        &title_msgs,
+                        &[],
+                        &title_opts,
+                        noop_tx,
+                    ),
+                )
+                .await
+                {
+                    if let Some(clean_title) = clean_generated_session_title(&comp.content) {
+                        let _ = sessions_cl
+                            .rename_session_if_unchanged(
+                                &sid_cl,
+                                &expected_placeholder,
+                                &clean_title,
+                            )
+                            .await;
+                    }
+                }
+            });
+        }
         // Module 5: Stop lifecycle hook on turn completion
         let _ = self
             .effects
@@ -11197,6 +11332,7 @@ impl jobs::Effector for RuntimeMilestoneEffector {
             kiln_loop_mode,
             kiln_priority: Some("background".to_string()),
             kiln_tir_policy,
+            ..BasaltRequestOptions::default()
         };
 
         let mk_msg = |role: &str, content: String| ChatMessage {
@@ -14602,6 +14738,109 @@ no_rsi_export = true
         assert_eq!(parsed["totals"]["native_tir_by_tool"]["fs_inspect"], 1);
         assert_eq!(parsed["totals"]["native_tir_by_tool"]["fork_think"], 1);
         assert_eq!(parsed["turns"][0]["tir_hops"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn clean_generated_session_title_strips_quotes_prefixes_and_bounds_length() {
+        assert_eq!(
+            clean_generated_session_title("Title: \"Top-3 Plan for Today.\"\nExtra line"),
+            Some("Top-3 Plan for Today".to_string())
+        );
+        assert_eq!(
+            clean_generated_session_title("<think>hmm</think> **Basalt & Kiln Recovery Paths**"),
+            Some("Basalt & Kiln Recovery Paths".to_string())
+        );
+        assert_eq!(clean_generated_session_title("   \"\"  "), None);
+    }
+
+    #[tokio::test]
+    async fn rename_session_if_unchanged_respects_manual_user_rename() {
+        let store = SessionStore::in_memory().unwrap();
+        let sid = store.create_session("New session").await.unwrap();
+        store
+            .append_message(
+                &sid,
+                &ChatMessage {
+                    role: "user".into(),
+                    content: "Draft a focused Top-3 plan for today please".into(),
+                    reasoning_content: None,
+                    tool_call_id: None,
+                    name: None,
+                    tool_calls: None,
+                    images: None,
+                },
+            )
+            .await
+            .unwrap();
+        let placeholder = store.get_session_title(&sid).await.unwrap().unwrap();
+        assert!(store
+            .rename_session_if_unchanged(&sid, &placeholder, "Focused Top-3 Daily Plan")
+            .await
+            .unwrap());
+        assert_eq!(
+            store.get_session_title(&sid).await.unwrap().as_deref(),
+            Some("Focused Top-3 Daily Plan")
+        );
+        // Once renamed, a stale placeholder update must NOT overwrite it.
+        assert!(!store
+            .rename_session_if_unchanged(&sid, &placeholder, "Stale Title")
+            .await
+            .unwrap());
+        assert_eq!(
+            store.get_session_title(&sid).await.unwrap().as_deref(),
+            Some("Focused Top-3 Daily Plan")
+        );
+    }
+}
+
+/// Sanitize a raw LLM-generated session title: strip any leaked `<think>` block, keep only the
+/// first non-empty line, drop common prefixes (`Title:`), quotes/markdown, and trailing punctuation,
+/// and bound length cleanly on a word boundary.
+pub fn clean_generated_session_title(raw: &str) -> Option<String> {
+    let mut text = raw.trim();
+    if let Some(end_think) = text.rfind("</think>") {
+        text = text[end_think + "</think>".len()..].trim();
+    }
+    let first_line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?;
+    let mut s = first_line.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '_' | '#'));
+    s = s.trim();
+    for prefix in ["Title:", "title:", "Session:", "Thread:", "Subject:", "- ", "• "] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim();
+        }
+    }
+    s = s.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '_'));
+    s = s.trim_end_matches(|c: char| matches!(c, '.' | ':' | ';' | '!' | ','));
+    let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() < 2 {
+        return None;
+    }
+    const MAX_CHARS: usize = 56;
+    if collapsed.chars().count() <= MAX_CHARS {
+        return Some(collapsed);
+    }
+    let mut clipped = String::with_capacity(MAX_CHARS);
+    for word in collapsed.split_whitespace() {
+        let add = if clipped.is_empty() {
+            word.chars().count()
+        } else {
+            word.chars().count() + 1
+        };
+        if clipped.chars().count() + add > MAX_CHARS {
+            break;
+        }
+        if !clipped.is_empty() {
+            clipped.push(' ');
+        }
+        clipped.push_str(word);
+    }
+    if clipped.chars().count() < 2 {
+        Some(collapsed.chars().take(MAX_CHARS).collect())
+    } else {
+        Some(clipped)
     }
 }
 
