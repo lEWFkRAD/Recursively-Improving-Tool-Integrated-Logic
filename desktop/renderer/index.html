@@ -82,6 +82,7 @@
           <div class="gpu-sub">
             <span id="vram-label">Connecting…</span>
             <span class="gpu-sub-chips">
+              <button type="button" class="bg-tasks-chip hidden" id="jobs-pill-btn" title="Durable long-running jobs (Ctrl+Shift+J)">0 jobs</button>
               <button type="button" class="bg-tasks-chip hidden" id="bg-tasks-btn" aria-haspopup="true" aria-expanded="false" title="Background tasks">0 bg</button>
               <span id="plugins-chip">0 MCP</span>
             </span>
@@ -204,6 +205,9 @@
 
             <!-- GROK-BOT FLOATING COMPOSER + GHOST RACE STRIP -->
             <div class="composer-dock">
+              <button type="button" class="scroll-latest-btn hidden" id="scroll-latest-btn" title="Jump to latest message" aria-label="Jump to latest message">
+                <span>↓ Latest</span>
+              </button>
               <!-- 4-Lane Speculative Ghost Tournament Strip (unfolds during Spec x4 runs) -->
               <div class="ghost-race-strip hidden" id="ghost-race-strip" aria-live="polite"></div>
 
@@ -636,6 +640,16 @@
                   <div class="theme-card-name">Nocturne Paper</div>
                   <div class="theme-card-sub">Warm archival daylight paper</div>
                 </button>
+                <button class="theme-card" data-pick-theme="instrument">
+                  <div class="theme-swatch"><span style="background:#f2efe9"></span><span style="background:#e85d2a"></span><span style="background:#1d1d1b"></span></div>
+                  <div class="theme-card-name">Instrument</div>
+                  <div class="theme-card-sub">Warm stone, 1px ink rules &amp; signal orange</div>
+                </button>
+                <button class="theme-card" data-pick-theme="oled">
+                  <div class="theme-swatch"><span style="background:#000000"></span><span style="background:#0a84ff"></span><span style="background:#1c1c1e"></span></div>
+                  <div class="theme-card-name">Native OLED</div>
+                  <div class="theme-card-sub">True black high-contrast studio</div>
+                </button>
                 <button class="theme-card" data-pick-theme="glassos">
                   <div class="theme-swatch"><span style="background:#101726"></span><span style="background:#8ec5ff"></span><span style="background:rgba(255,255,255,0.65)"></span></div>
                   <div class="theme-card-name">GlassOS</div>
@@ -943,6 +957,7 @@
   <script src="modules/morning-desk.js"></script>
   <script src="modules/omnibox.js"></script>
   <script src="modules/harness-ergonomics.js"></script>
+  <script src="modules/jobs-panel.js"></script>
   <script src="app.js"></script>
   <script src="modules/nocturne-upgrades.js"></script>
 </body>

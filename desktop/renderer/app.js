@@ -12,7 +12,7 @@ let busy = false;
 let activeAbort = null;
 let frameSeq = 0;
 
-const VALID_THEMES = ['nocturne', 'nocturne-paper', 'glassos', 'glassos-light', 'fireside', 'obsidian', 'matcha', 'twilight', 'daylight', 'synthwave'];
+const VALID_THEMES = ['nocturne', 'nocturne-paper', 'instrument', 'oled', 'glassos', 'glassos-light', 'fireside', 'obsidian', 'matcha', 'twilight', 'daylight', 'synthwave'];
 
 const VIEW_TITLES = {
   chat: 'Chat',
@@ -415,11 +415,79 @@ function escAttr(s) {
 function resolveAssetSrc(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
-  if (/^(https?:|data:image\/|file:\/\/)/i.test(s)) return s;
+  if (/^(?:javascript|vbscript|data):/i.test(s)) {
+    if (/^data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,[a-zA-Z0-9+/=\s]+$/i.test(s)) {
+      return s;
+    }
+    return '';
+  }
+  if (/^(https?:|file:\/\/)/i.test(s)) return s;
   if (/^\/api\//i.test(s)) return `${API}${s}`;
   if (s.startsWith('~/') && HOME_DIR) return 'file://' + encodeURI(HOME_DIR + s.slice(1));
   if (s.startsWith('/')) return 'file://' + encodeURI(s);
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) return '';
   return s;
+}
+
+/**
+ * Split streaming markdown into completed, immutable top-level blocks and a live tail.
+ * Never splits inside an open fenced code block, table, list, or blockquote continuation.
+ */
+function splitStableMarkdownBlocks(raw) {
+  const text = String(raw || '').replace(/\r\n/g, '\n');
+  const lines = text.split('\n');
+  const blocks = [];
+  let inFence = false;
+  let buf = [];
+
+  const isContinuationLine = (ln) => {
+    const t = ln.trim();
+    if (!t) return false;
+    return /^(?:[-*•]|\d+[.)])\s+/.test(t) || t.startsWith('|') || /^>\s?/.test(t) || /^\s{2,}/.test(ln);
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (/^```/.test(trimmed)) {
+      if (!inFence) {
+        if (buf.length && buf.some((l) => l.trim())) {
+          blocks.push(buf.join('\n'));
+          buf = [];
+        }
+        inFence = true;
+        buf.push(line);
+      } else {
+        buf.push(line);
+        inFence = false;
+        blocks.push(buf.join('\n'));
+        buf = [];
+      }
+      continue;
+    }
+
+    if (inFence) {
+      buf.push(line);
+      continue;
+    }
+
+    if (trimmed === '') {
+      // Look ahead to see if a non-blank line follows to confirm this block is complete
+      let nextIdx = i + 1;
+      while (nextIdx < lines.length && lines[nextIdx].trim() === '') nextIdx++;
+      if (nextIdx < lines.length && buf.some((l) => l.trim()) && !isContinuationLine(lines[nextIdx])) {
+        blocks.push(buf.join('\n'));
+        buf = [];
+        continue;
+      }
+    }
+    buf.push(line);
+  }
+
+  return {
+    stable: blocks,
+    tail: buf.join('\n').replace(/^\n+/, ''),
+  };
 }
 
 /* ── Sandboxed HTML/SVG Preview & Markdown Renderer ─────────────────────── */
@@ -744,11 +812,12 @@ function allowInlineHtml(s) {
 }
 
 function safeStyleAttr(style) {
-  // Only allow color/background/font-weight/text-decoration/opacity.
+  // Only allow safe typography/color properties; block url(), expression(), @import, javascript:.
   return String(style)
     .split(';')
     .map((decl) => decl.trim())
     .filter((decl) => /^(color|background|background-color|font-weight|font-style|text-decoration|opacity|border-radius|padding|margin)\s*:/i.test(decl))
+    .filter((decl) => !/(?:url\s*\(|expression\s*\(|@import|javascript:|behavior\s*:)/i.test(decl))
     .map((decl) => decl.replace(/[^a-zA-Z0-9\s:;#%.,()_-]/g, ''))
     .filter(Boolean)
     .join('; ')
@@ -798,6 +867,8 @@ window.addEventListener('message', (ev) => {
 });
 
 function openLightbox(src, caption) {
+  const safeSrc = resolveAssetSrc(src);
+  if (!safeSrc) return;
   let lb = document.getElementById('modesty-lightbox');
   if (!lb) {
     lb = document.createElement('div');
@@ -809,14 +880,25 @@ function openLightbox(src, caption) {
     });
     document.body.appendChild(lb);
   }
-  lb.querySelector('#lb-img').src = src;
-  lb.querySelector('#lb-cap').textContent = caption || src;
-  lb.querySelector('#lb-open').onclick = () => window.modestyDesktop?.openPath?.(src);
+  lb.querySelector('#lb-img').src = safeSrc;
+  lb.querySelector('#lb-cap').textContent = caption || safeSrc;
+  lb.querySelector('#lb-open').onclick = () => window.modestyDesktop?.openPath?.(safeSrc);
   lb.classList.add('open');
 }
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (window.StudioModules?.JobsPanel?.isOpen?.()) {
+      window.StudioModules.JobsPanel.close();
+      return;
+    }
+    for (const mid of ['nocturne-model-modal', 'nocturne-slash-modal', 'nocturne-artifact-modal']) {
+      const m = document.getElementById(mid);
+      if (m && !m.classList.contains('hidden')) {
+        m.classList.add('hidden');
+        return;
+      }
+    }
     if (window.StudioModules?.Omnibox?.isOpen?.()) {
       window.StudioModules.Omnibox.close();
       return;
@@ -1436,12 +1518,27 @@ async function selectSession(id, label) {
 
 /* ── Chat UI Components (ReasoningPanel, TIR Pills, Approvals) ──────────── */
 
+let userScrolledUp = false;
+function updateScrollLatestPill() {
+  const sc = $('#chat-scroll');
+  const pill = $('#scroll-latest-btn');
+  if (!sc || !pill) return;
+  const distFromBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+  const away = distFromBottom > 120;
+  userScrolledUp = away;
+  pill.classList.toggle('hidden', !away);
+}
+
 function scrollChat(force = false) {
   const sc = $('#chat-scroll');
   if (!sc) return;
   const distFromBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
-  if (force || distFromBottom < 140) {
+  if (force || (!userScrolledUp && distFromBottom < 140)) {
     sc.scrollTop = sc.scrollHeight;
+    userScrolledUp = false;
+    $('#scroll-latest-btn')?.classList.add('hidden');
+  } else {
+    updateScrollLatestPill();
   }
 }
 
@@ -1774,67 +1871,95 @@ async function consumeSseStream(res, onToolExecuted) {
     }
   }, 150);
 
-  let revealedPos = 0;
-  let revealVel = 60;
-  let lastFrameTs = performance.now();
+  let lastPaintTs = 0;
   let lastRenderedLen = 0;
+  let committedBlocks = 0;
   let inkRaf = null;
-  let streamFinished = false;
-  let onRevealComplete = null;
+  let inkTimer = null;
+  const STREAM_FRAME_MS = 33; // ~30Hz calm incremental paint cadence
+
+  const ensureStreamContainers = (bub) => {
+    let stableWrap = bub.querySelector(':scope > .md-stable');
+    let tailWrap = bub.querySelector(':scope > .md-tail');
+    if (!stableWrap) {
+      bub.innerHTML = '';
+      stableWrap = document.createElement('div');
+      stableWrap.className = 'md-stable';
+      tailWrap = document.createElement('div');
+      tailWrap.className = 'md-tail';
+      bub.appendChild(stableWrap);
+      bub.appendChild(tailWrap);
+    }
+    return { stableWrap, tailWrap };
+  };
 
   const paintMarkdownFrame = (isStreaming, cooling = false) => {
     if (!rawMarkdown) return;
     const bub = row.querySelector('.bubble');
     bub.classList.remove('hidden');
-    const slice = isStreaming ? rawMarkdown.slice(0, Math.min(rawMarkdown.length, Math.floor(revealedPos))) : rawMarkdown;
-    if (!slice) return;
-    bub.innerHTML = renderMarkdown(slice, isStreaming);
-    decorateInkTip(bub, cooling);
+
+    // Standalone raw HTML / raw inline SVG documents need full-doc handling on final paint
+    if (!isStreaming && !rawMarkdown.includes('```') &&
+        (/^\s*(?:<!doctype\s+html|<html[\s>])/i.test(rawMarkdown) || /<svg[\s\S]*?<\/svg>/i.test(rawMarkdown))) {
+      bub.innerHTML = renderMarkdown(rawMarkdown, false);
+      decorateInkTip(bub, cooling);
+      scrollChat();
+      return;
+    }
+
+    const { stableWrap, tailWrap } = ensureStreamContainers(bub);
+    const { stable, tail } = splitStableMarkdownBlocks(rawMarkdown);
+
+    // Append newly completed top-level blocks once; never overwrite existing blocks
+    while (committedBlocks < stable.length) {
+      const blockEl = document.createElement('div');
+      blockEl.className = 'md-block';
+      blockEl.dataset.mdIdx = String(committedBlocks);
+      blockEl.innerHTML = renderMarkdown(stable[committedBlocks], false);
+      stableWrap.appendChild(blockEl);
+      committedBlocks++;
+    }
+
+    if (tail.trim()) {
+      tailWrap.innerHTML = renderMarkdown(tail, isStreaming);
+      decorateInkTip(tailWrap, cooling);
+    } else {
+      tailWrap.innerHTML = '';
+      if (cooling && stableWrap.lastElementChild) {
+        decorateInkTip(stableWrap.lastElementChild, true);
+      }
+    }
     scrollChat();
   };
 
-  const stepInkLoop = (ts) => {
+  const runPaintTick = (ts) => {
     inkRaf = null;
-    const dt = Math.min(0.05, Math.max(0.008, (ts - lastFrameTs) / 1000));
-    lastFrameTs = ts;
-    const total = rawMarkdown.length;
-
-    if (revealedPos < total) {
-      const backlog = total - revealedPos;
-      const targetVel = Math.max(58, backlog * (streamFinished ? 18.0 : 11.5));
-      const blend = 1 - Math.exp(-dt * 14.0);
-      revealVel += (targetVel - revealVel) * blend;
-      revealedPos = Math.min(total, revealedPos + Math.max(1, revealVel * dt));
-
-      const curLen = Math.floor(revealedPos);
-      if (curLen !== lastRenderedLen) {
-        lastRenderedLen = curLen;
-        paintMarkdownFrame(true, false);
+    if (rawMarkdown.length === lastRenderedLen) return;
+    const elapsed = ts - lastPaintTs;
+    if (elapsed < STREAM_FRAME_MS) {
+      if (!inkTimer) {
+        inkTimer = setTimeout(() => {
+          inkTimer = null;
+          scheduleMarkdownRender();
+        }, Math.max(8, STREAM_FRAME_MS - elapsed));
       }
-      if (revealedPos < total) {
-        inkRaf = requestAnimationFrame(stepInkLoop);
-        return;
-      }
+      return;
     }
-
-    if (streamFinished && onRevealComplete) {
-      const cb = onRevealComplete;
-      onRevealComplete = null;
-      cb();
-    }
+    lastPaintTs = ts;
+    lastRenderedLen = rawMarkdown.length;
+    paintMarkdownFrame(true, false);
   };
 
   const scheduleMarkdownRender = () => {
-    if (!inkRaf) {
-      lastFrameTs = performance.now();
-      inkRaf = requestAnimationFrame(stepInkLoop);
+    if (!inkRaf && !inkTimer) {
+      inkRaf = requestAnimationFrame(runPaintTick);
     }
   };
 
   const flushMarkdown = (streaming) => {
     if (inkRaf) { cancelAnimationFrame(inkRaf); inkRaf = null; }
+    if (inkTimer) { clearTimeout(inkTimer); inkTimer = null; }
     if (!rawMarkdown) return;
-    revealedPos = rawMarkdown.length;
     lastRenderedLen = rawMarkdown.length;
     paintMarkdownFrame(streaming, !streaming);
   };
@@ -1977,22 +2102,6 @@ async function consumeSseStream(res, onToolExecuted) {
             reasoning.setComplete(null, hopCount, totalSec);
           }
           if (rawMarkdown) {
-            streamFinished = true;
-            if (!document.hidden && revealedPos < rawMarkdown.length && rawMarkdown.length - revealedPos <= 160) {
-              await new Promise((resolve) => {
-                let settled = false;
-                const finish = () => {
-                  if (settled) return;
-                  settled = true;
-                  clearTimeout(guard);
-                  onRevealComplete = null;
-                  resolve();
-                };
-                const guard = setTimeout(finish, 500);
-                onRevealComplete = finish;
-                scheduleMarkdownRender();
-              });
-            }
             flushMarkdown(false);
           }
           triggerHairlineDone();
@@ -2775,6 +2884,7 @@ async function init() {
   window.StudioModules?.MorningDesk?.init?.(studioHost);
   window.StudioModules?.Omnibox?.init?.(studioHost);
   window.StudioModules?.HarnessErgonomics?.init?.(studioHost);
+  window.StudioModules?.JobsPanel?.init?.(studioHost);
 
   $$('.nav-item').forEach((b) => { b.onclick = () => switchView(b.dataset.view); });
   $$('.subnav-tab').forEach((b) => { b.onclick = () => switchView(b.dataset.subview); });
@@ -2785,6 +2895,8 @@ async function init() {
   if (localStorage.getItem('modesty_sidebar_collapsed') === '1') {
     $('#sidebar')?.classList.add('collapsed');
   }
+  $('#chat-scroll')?.addEventListener('scroll', updateScrollLatestPill, { passive: true });
+  $('#scroll-latest-btn')?.addEventListener('click', () => scrollChat(true));
 
   const ta = $('#msg');
   ta.addEventListener('input', () => {

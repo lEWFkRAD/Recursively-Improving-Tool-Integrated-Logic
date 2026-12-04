@@ -95,6 +95,15 @@
         },
         {
           group: 'Actions',
+          icon: '⚙',
+          title: 'Open Durable Jobs',
+          sub: 'Inspect long-running jobs, approve parked steps, pause or kill',
+          shortcut: 'Ctrl+Shift+J',
+          search: 'open durable long running jobs pause approve journal',
+          run: () => window.StudioModules.JobsPanel?.open?.(),
+        },
+        {
+          group: 'Actions',
           icon: '▥',
           title: 'Toggle Split Inspector',
           sub: 'Open or close the 50/50 Split-Canvas (Diff, Preview, Steps, Provenance)',

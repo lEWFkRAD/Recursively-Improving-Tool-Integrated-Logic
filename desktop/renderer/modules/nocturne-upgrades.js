@@ -141,11 +141,11 @@
         </div>
         <div class="nocturne-starters-grid">
           ${picks.map((p) => `
-            <button type="button" class="nocturne-starter-card" data-prompt="${p.text.replace(/"/g, '&quot;')}">
-              <span class="nocturne-starter-ico">${p.icon}</span>
+            <button type="button" class="nocturne-starter-card" data-prompt="${escapeHtml(p.text)}">
+              <span class="nocturne-starter-ico">${escapeHtml(p.icon)}</span>
               <span class="nocturne-starter-copy">
-                <span class="nocturne-starter-cat">${p.cat}</span>
-                <span class="nocturne-starter-txt">${p.text}</span>
+                <span class="nocturne-starter-cat">${escapeHtml(p.cat)}</span>
+                <span class="nocturne-starter-txt">${escapeHtml(p.text)}</span>
               </span>
             </button>
           `).join('')}
@@ -273,9 +273,9 @@
         <div class="slash-tray-list">
           ${shown.map((c, i) => `
             <button type="button" class="slash-tray-row ${i === activeSlashIndex ? 'active' : ''}" data-idx="${i}">
-              <span class="slash-cmd-code">/${c.trigger}</span>
-              <span class="slash-cmd-title">${c.title}</span>
-              <span class="slash-cmd-sum">${c.summary}</span>
+              <span class="slash-cmd-code">/${escapeHtml(c.trigger)}</span>
+              <span class="slash-cmd-title">${escapeHtml(c.title)}</span>
+              <span class="slash-cmd-sum">${escapeHtml(c.summary)}</span>
             </button>
           `).join('')}
         </div>
@@ -350,7 +350,8 @@
     let filterQ = '';
     let filterCat = 'All';
 
-    function renderModal() {
+    function renderModal(preserveFocus = false) {
+      const selStart = preserveFocus ? document.getElementById('slash-modal-search')?.selectionStart : null;
       const cmds = allCommands();
       const cats = ['All', 'Create', 'Plan', 'Analyze', 'Write', 'Code', 'Custom'];
       const filtered = cmds.filter((c) => {
@@ -370,22 +371,22 @@
             <button type="button" class="icon-btn" id="slash-modal-close">✕</button>
           </div>
           <div class="nocturne-modal-toolbar">
-            <input type="text" id="slash-modal-search" class="nocturne-search" placeholder="Search commands (html, debug, brief…)" value="${filterQ.replace(/"/g, '&quot;')}" />
+            <input type="text" id="slash-modal-search" class="nocturne-search" placeholder="Search commands (html, debug, brief…)" value="${escapeHtml(filterQ)}" />
             <div class="nocturne-chip-row">
-              ${cats.map((c) => `<button type="button" class="nocturne-chip ${c === filterCat ? 'active' : ''}" data-cat="${c}">${c}</button>`).join('')}
+              ${cats.map((c) => `<button type="button" class="nocturne-chip ${c === filterCat ? 'active' : ''}" data-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join('')}
             </div>
           </div>
           <div class="nocturne-modal-body">
             <div class="nocturne-cmd-grid">
               ${filtered.map((c) => `
-                <div class="nocturne-cmd-card" data-trig="${c.trigger}">
+                <div class="nocturne-cmd-card" data-trig="${escapeHtml(c.trigger)}">
                   <div class="nocturne-cmd-top">
-                    <span class="slash-cmd-code">/${c.trigger}</span>
-                    <span class="nocturne-cmd-cat">${c.cat}</span>
-                    ${c.isCustom ? `<button type="button" class="nocturne-del-btn" data-del="${c.trigger}" title="Delete custom command">✕</button>` : ''}
+                    <span class="slash-cmd-code">/${escapeHtml(c.trigger)}</span>
+                    <span class="nocturne-cmd-cat">${escapeHtml(c.cat)}</span>
+                    ${c.isCustom ? `<button type="button" class="nocturne-del-btn" data-del="${escapeHtml(c.trigger)}" title="Delete custom command">✕</button>` : ''}
                   </div>
-                  <div class="nocturne-cmd-name">${c.title}</div>
-                  <div class="nocturne-cmd-desc">${c.summary}</div>
+                  <div class="nocturne-cmd-name">${escapeHtml(c.title)}</div>
+                  <div class="nocturne-cmd-desc">${escapeHtml(c.summary)}</div>
                 </div>
               `).join('')}
             </div>
@@ -403,9 +404,13 @@
       `;
 
       modal.querySelector('#slash-modal-close')?.addEventListener('click', () => modal.classList.add('hidden'));
-      modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.add('hidden'); });
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.add('hidden'); };
       const searchEl = modal.querySelector('#slash-modal-search');
-      searchEl?.addEventListener('input', (e) => { filterQ = e.target.value; renderModal(); });
+      if (searchEl && preserveFocus) {
+        searchEl.focus();
+        if (typeof selStart === 'number') searchEl.setSelectionRange(selStart, selStart);
+      }
+      searchEl?.addEventListener('input', (e) => { filterQ = e.target.value; renderModal(true); });
       modal.querySelectorAll('.nocturne-chip').forEach((b) => {
         b.addEventListener('click', () => { filterCat = b.dataset.cat; renderModal(); });
       });
@@ -529,7 +534,7 @@
             <div class="nocturne-modal-head">
               <div style="display:flex;align-items:center;gap:10px;">
                 <button type="button" class="nocturne-mini-btn" id="art-back">← Back</button>
-                <h3>${previewItem.title}</h3>
+                <h3>${escapeHtml(previewItem.title)}</h3>
               </div>
               <div style="display:flex;gap:8px;align-items:center;">
                 <button type="button" class="nocturne-mini-btn" id="art-copy">Copy</button>
@@ -555,9 +560,11 @@
         modal.querySelector('#art-copy')?.addEventListener('click', () => navigator.clipboard?.writeText(previewItem.content));
         modal.querySelector('#art-dl')?.addEventListener('click', () => downloadArtifact(previewItem));
         modal.querySelector('#art-close')?.addEventListener('click', () => modal.classList.add('hidden'));
+        modal.onclick = (e) => { if (e.target === modal) modal.classList.add('hidden'); };
         return;
       }
 
+      const selStart = document.activeElement?.id === 'art-search' ? document.activeElement.selectionStart : null;
       modal.innerHTML = `
         <div class="nocturne-modal wide">
           <div class="nocturne-modal-head">
@@ -568,10 +575,10 @@
             <button type="button" class="icon-btn" id="art-close">✕</button>
           </div>
           <div class="nocturne-modal-toolbar">
-            <input type="text" id="art-search" class="nocturne-search" placeholder="Search artifacts…" value="${q.replace(/"/g, '&quot;')}" />
+            <input type="text" id="art-search" class="nocturne-search" placeholder="Search artifacts…" value="${escapeHtml(q)}" />
             <div class="nocturne-chip-row">
               ${[['all','All'],['saved','Saved'],['html','HTML'],['svg','SVG'],['code','Code'],['reply','Replies']].map(([k,lbl]) =>
-                `<button type="button" class="nocturne-chip ${filter === k ? 'active' : ''}" data-f="${k}">${lbl}</button>`
+                `<button type="button" class="nocturne-chip ${filter === k ? 'active' : ''}" data-f="${escapeHtml(k)}">${escapeHtml(lbl)}</button>`
               ).join('')}
             </div>
           </div>
@@ -580,19 +587,20 @@
               <div class="nocturne-art-grid">
                 ${list.map((it) => {
                   const isSaved = savedIds.has(it.id);
+                  const safeId = escapeHtml(it.id);
                   return `
                     <div class="nocturne-art-card">
                       <div class="nocturne-art-top">
-                        <span class="nocturne-art-badge">${it.kind.toUpperCase()}</span>
-                        <span class="nocturne-art-sub">${it.subtitle || ''}</span>
-                        <button type="button" class="nocturne-save-btn ${isSaved ? 'saved' : ''}" data-save="${it.id}" title="${isSaved ? 'Remove bookmark' : 'Save permanently'}">${isSaved ? '★' : '☆'}</button>
+                        <span class="nocturne-art-badge">${escapeHtml(String(it.kind || '').toUpperCase())}</span>
+                        <span class="nocturne-art-sub">${escapeHtml(it.subtitle || '')}</span>
+                        <button type="button" class="nocturne-save-btn ${isSaved ? 'saved' : ''}" data-save="${safeId}" title="${isSaved ? 'Remove bookmark' : 'Save permanently'}">${isSaved ? '★' : '☆'}</button>
                       </div>
-                      <div class="nocturne-art-title">${it.title}</div>
+                      <div class="nocturne-art-title">${escapeHtml(it.title)}</div>
                       <pre class="nocturne-art-snippet"></pre>
                       <div class="nocturne-art-actions">
-                        <button type="button" class="btn-primary nocturne-sm" data-open="${it.id}">${(it.kind === 'html' || it.kind === 'svg') ? '▶ Run Preview' : 'Open'}</button>
-                        <button type="button" class="nocturne-mini-btn" data-dl="${it.id}">Export</button>
-                        <button type="button" class="nocturne-mini-btn" data-copy="${it.id}">Copy</button>
+                        <button type="button" class="btn-primary nocturne-sm" data-open="${safeId}">${(it.kind === 'html' || it.kind === 'svg') ? '▶ Run Preview' : 'Open'}</button>
+                        <button type="button" class="nocturne-mini-btn" data-dl="${safeId}">Export</button>
+                        <button type="button" class="nocturne-mini-btn" data-copy="${safeId}">Copy</button>
                       </div>
                     </div>
                   `;
@@ -610,8 +618,13 @@
       });
 
       modal.querySelector('#art-close')?.addEventListener('click', () => modal.classList.add('hidden'));
-      modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.add('hidden'); });
-      modal.querySelector('#art-search')?.addEventListener('input', (e) => { q = e.target.value; render(); });
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.add('hidden'); };
+      const artSearchEl = modal.querySelector('#art-search');
+      if (artSearchEl && typeof selStart === 'number') {
+        artSearchEl.focus();
+        artSearchEl.setSelectionRange(selStart, selStart);
+      }
+      artSearchEl?.addEventListener('input', (e) => { q = e.target.value; render(); });
       modal.querySelectorAll('.nocturne-chip').forEach((b) => b.addEventListener('click', () => { filter = b.dataset.f; render(); }));
       modal.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => {
         previewItem = list.find((x) => x.id === b.dataset.open) || null;

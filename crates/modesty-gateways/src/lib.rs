@@ -6881,6 +6881,217 @@ async fn api_task_kill(
     }
 }
 
+#[derive(Deserialize)]
+struct JobControlBody {
+    control: String,
+}
+
+#[derive(Deserialize, Default)]
+struct JobStepDecisionBody {
+    #[serde(default)]
+    step_id: Option<String>,
+}
+
+async fn api_jobs_list(State(rt): State<Arc<ModestyRuntime>>) -> impl IntoResponse {
+    let jobs_store = rt.jobs.clone();
+    match tokio::task::spawn_blocking(move || {
+        let mut jobs = modesty_core::jobs::list_jobs(&jobs_store)?;
+        jobs.sort_by(|a, b| b.created_ms.cmp(&a.created_ms));
+        let health = modesty_core::jobs::scheduler_health(&jobs_store, 60_000).ok();
+        let mut running = 0usize;
+        let mut awaiting_approval = 0usize;
+        let mut parked = 0usize;
+        let mut blocked = 0usize;
+        for j in &jobs {
+            match j.status {
+                modesty_core::jobs::JobStatus::Running
+                | modesty_core::jobs::JobStatus::Pending
+                | modesty_core::jobs::JobStatus::AwaitingHandoff
+                | modesty_core::jobs::JobStatus::AwaitingVerification => running += 1,
+                modesty_core::jobs::JobStatus::AwaitingApproval => awaiting_approval += 1,
+                modesty_core::jobs::JobStatus::Paused
+                | modesty_core::jobs::JobStatus::BudgetParked => parked += 1,
+                modesty_core::jobs::JobStatus::Blocked
+                | modesty_core::jobs::JobStatus::NeedsAttention => blocked += 1,
+                _ => {}
+            }
+        }
+        Ok::<_, anyhow::Error>(json!({
+            "ok": true,
+            "jobs": jobs,
+            "summary": {
+                "total": jobs.len(),
+                "running": running,
+                "awaiting_approval": awaiting_approval,
+                "parked": parked,
+                "blocked": blocked,
+            },
+            "scheduler": health,
+        }))
+    })
+    .await
+    {
+        Ok(Ok(val)) => (StatusCode::OK, Json(val)).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_job_detail(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let limit = q
+        .get("events_limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(100)
+        .clamp(1, 500);
+    let jobs_store = rt.jobs.clone();
+    match tokio::task::spawn_blocking(move || {
+        let state = jobs_store.get_state(&id)?;
+        let reports = modesty_core::jobs::collect_reports(&jobs_store, &id).ok();
+        let narrative = jobs_store.narrative_active(&id).unwrap_or_default();
+        let mut events = jobs_store.events(&id).unwrap_or_default();
+        if events.len() > limit {
+            events = events.split_off(events.len() - limit);
+        }
+        Ok::<_, anyhow::Error>(json!({
+            "ok": true,
+            "state": state,
+            "reports": reports,
+            "narrative": narrative,
+            "events": events,
+        }))
+    })
+    .await
+    {
+        Ok(Ok(val)) => (StatusCode::OK, Json(val)).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_job_control(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(body): Json<JobControlBody>,
+) -> impl IntoResponse {
+    let Some(ctrl) = modesty_core::jobs::Control::parse(body.control.trim()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "control must be one of: run, pause, stop, kill" })),
+        )
+            .into_response();
+    };
+    let jobs_store = rt.jobs.clone();
+    match tokio::task::spawn_blocking(move || {
+        let human = modesty_core::jobs::Actor::new(
+            "gateway-operator",
+            modesty_core::jobs::ActorRole::Human,
+        );
+        modesty_core::jobs::set_control(&jobs_store, &id, &human, ctrl)?;
+        let state = jobs_store.get_state(&id)?;
+        Ok::<_, anyhow::Error>(json!({ "ok": true, "control": ctrl.as_str(), "state": state }))
+    })
+    .await
+    {
+        Ok(Ok(val)) => (StatusCode::OK, Json(val)).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_job_step_decision(
+    rt: Arc<ModestyRuntime>,
+    id: String,
+    step_id: Option<String>,
+    approve: bool,
+) -> axum::response::Response {
+    let jobs_store = rt.jobs.clone();
+    match tokio::task::spawn_blocking(move || {
+        let current = jobs_store.get_state(&id)?;
+        let resolved_step = match step_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(s) => s,
+            None => current
+                .current_step
+                .and_then(|idx| current.plan.steps.get(idx))
+                .map(|sp| sp.id.clone())
+                .ok_or_else(|| anyhow::anyhow!("job has no pending step to decide"))?,
+        };
+        let human = modesty_core::jobs::Actor::new(
+            "gateway-operator",
+            modesty_core::jobs::ActorRole::Human,
+        );
+        if approve {
+            modesty_core::jobs::approve_step(&jobs_store, &id, &resolved_step, &human)?;
+        } else {
+            modesty_core::jobs::deny_step(&jobs_store, &id, &resolved_step, &human)?;
+        }
+        let state = jobs_store.get_state(&id)?;
+        Ok::<_, anyhow::Error>(json!({
+            "ok": true,
+            "approved": approve,
+            "step_id": resolved_step,
+            "state": state,
+        }))
+    })
+    .await
+    {
+        Ok(Ok(val)) => (StatusCode::OK, Json(val)).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_job_approve(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    body: Option<Json<JobStepDecisionBody>>,
+) -> impl IntoResponse {
+    api_job_step_decision(rt, id, body.and_then(|b| b.0.step_id), true).await
+}
+
+async fn api_job_deny(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    body: Option<Json<JobStepDecisionBody>>,
+) -> impl IntoResponse {
+    api_job_step_decision(rt, id, body.and_then(|b| b.0.step_id), false).await
+}
+
 async fn api_checkpoints_list(
     State(rt): State<Arc<ModestyRuntime>>,
     Path(session): Path<String>,
@@ -7426,6 +7637,11 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/tasks", get(api_tasks_list))
         .route("/api/tasks/:id/output", get(api_task_output))
         .route("/api/tasks/:id/kill", post(api_task_kill))
+        .route("/api/jobs", get(api_jobs_list))
+        .route("/api/jobs/:id", get(api_job_detail))
+        .route("/api/jobs/:id/control", post(api_job_control))
+        .route("/api/jobs/:id/approve", post(api_job_approve))
+        .route("/api/jobs/:id/deny", post(api_job_deny))
         .route("/api/checkpoints/:session", get(api_checkpoints_list))
         .route("/api/checkpoints/:session/:turn/restore", post(api_checkpoint_restore))
         .route("/api/ask/:id", post(api_ask_resolve))
@@ -9244,6 +9460,183 @@ mod tests {
         assert_eq!(ok_sms.status(), StatusCode::OK);
         let xml = ok_sms.text().await.unwrap();
         assert!(xml.contains("<Response><Message>Modesty RSI:"));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn jobs_api_endpoints_work_end_to_end() {
+        use modesty_core::jobs::{
+            Actor, ActorRole, Budget, ExpectSpec, Idempotency, JobPlan, StepAction, StepClass,
+            StepSpec, VersionPin, PLAN_SCHEMA_VERSION,
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "modesty-jobs-api-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let data_dir = tmp.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        cfg.cwd = tmp.to_string_lossy().to_string();
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+
+        // Seed a durable job with a confirm_first step + verify step
+        let plan = JobPlan {
+            schema: PLAN_SCHEMA_VERSION,
+            goal: "Gateway jobs UI test".to_string(),
+            scope: "code".to_string(),
+            workdir: ".".to_string(),
+            git_repo: None,
+            git_base_ref: None,
+            pin: VersionPin::current("test-build", "inkling2-mini", "default", "bf16"),
+            budget: Budget::default(),
+            est_minutes: 5,
+            steps: vec![
+                StepSpec {
+                    id: "step_confirm".to_string(),
+                    title: "Needs operator approval".to_string(),
+                    class: StepClass::ConfirmFirst,
+                    idempotency: Idempotency::Keyed,
+                    action: StepAction::WriteFile {
+                        path: "out.txt".to_string(),
+                        content: "approved".to_string(),
+                    },
+                    loop_passes: 1,
+                    est_ms: 1000,
+                    expect: None,
+                    worker: String::new(),
+                    handoff_ttl_ms: None,
+                    on_expire: Default::default(),
+                },
+                StepSpec {
+                    id: "step_verify".to_string(),
+                    title: "Verify out.txt".to_string(),
+                    class: StepClass::Verify,
+                    idempotency: Idempotency::Keyed,
+                    action: StepAction::Noop,
+                    loop_passes: 0,
+                    est_ms: 500,
+                    expect: Some(ExpectSpec {
+                        file: "out.txt".to_string(),
+                        exists: true,
+                        contains: Some("approved".to_string()),
+                        ..Default::default()
+                    }),
+                    worker: String::new(),
+                    handoff_ttl_ms: None,
+                    on_expire: Default::default(),
+                },
+            ],
+        };
+        let sys = Actor::new("test", ActorRole::System);
+        let job_id = rt.jobs.create_job(&plan, &sys).unwrap();
+
+        let app = build_router(rt.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // 1. GET /api/jobs
+        let list: Value = client
+            .get(format!("{base}/api/jobs"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(list["ok"], true);
+        assert_eq!(list["summary"]["total"], 1);
+        assert_eq!(list["jobs"][0]["job_id"], job_id);
+
+        // 2. GET /api/jobs/:id
+        let detail: Value = client
+            .get(format!("{base}/api/jobs/{job_id}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(detail["ok"], true);
+        assert_eq!(detail["state"]["plan"]["goal"], "Gateway jobs UI test");
+
+        // 3. POST /api/jobs/:id/control (pause, then invalid -> 400, then run)
+        let paused: Value = client
+            .post(format!("{base}/api/jobs/{job_id}/control"))
+            .json(&json!({ "control": "pause" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(paused["ok"], true);
+        assert_eq!(paused["state"]["control"], "pause");
+
+        let bad_ctrl = client
+            .post(format!("{base}/api/jobs/{job_id}/control"))
+            .json(&json!({ "control": "explode" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_ctrl.status(), StatusCode::BAD_REQUEST);
+
+        let resumed: Value = client
+            .post(format!("{base}/api/jobs/{job_id}/control"))
+            .json(&json!({ "control": "run" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resumed["ok"], true);
+        assert_eq!(resumed["state"]["control"], "run");
+
+        // 4. POST /api/jobs/:id/approve (resolves current step automatically when omitted)
+        let approved: Value = client
+            .post(format!("{base}/api/jobs/{job_id}/approve"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(approved["ok"], true);
+        assert_eq!(approved["step_id"], "step_confirm");
+        assert!(approved["state"]["approvals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "step_confirm"));
+
+        // 5. POST /api/jobs/:id/deny on explicit step
+        let denied: Value = client
+            .post(format!("{base}/api/jobs/{job_id}/deny"))
+            .json(&json!({ "step_id": "step_verify" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(denied["ok"], true);
+        assert!(denied["state"]["denied"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "step_verify"));
 
         server.abort();
         let _ = std::fs::remove_dir_all(&tmp);
