@@ -900,6 +900,7 @@ window.addEventListener('message', (ev) => {
   const targetH = Math.max(64, Math.min(4000, Math.ceil(Number(d.height))));
   if (Math.abs(iframe.offsetHeight - targetH) > 2) {
     iframe.style.height = targetH + 'px';
+    if (iframe.closest('#chat')) scrollChat(false);
   }
 });
 
@@ -1774,6 +1775,8 @@ async function selectSession(id, label) {
       }
       attachRetryButton(foot, lastUserPrompt);
     }
+    scrollChat(true);
+    requestAnimationFrame(() => scrollChat(true));
   }
   studioEmit('session:changed', id);
 
@@ -1806,24 +1809,35 @@ async function selectSession(id, label) {
 
 /* ── Chat UI Components (ReasoningPanel, TIR Pills, Approvals) ──────────── */
 
-let userScrolledUp = false;
+let chatPinnedToBottom = true;
+let lastChatScrollTop = 0;
+let programmaticScrollUntil = 0;
+
 function updateScrollLatestPill() {
   const sc = $('#chat-scroll');
   const pill = $('#scroll-latest-btn');
   if (!sc || !pill) return;
   const distFromBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
-  const away = distFromBottom > 120;
-  userScrolledUp = away;
-  pill.classList.toggle('hidden', !away);
+  const now = performance.now();
+  if (distFromBottom <= 36) {
+    chatPinnedToBottom = true;
+  } else if (now >= programmaticScrollUntil && sc.scrollTop < lastChatScrollTop - 4) {
+    chatPinnedToBottom = false;
+  } else if (now >= programmaticScrollUntil && distFromBottom > 120 && !chatPinnedToBottom) {
+    chatPinnedToBottom = false;
+  }
+  lastChatScrollTop = sc.scrollTop;
+  pill.classList.toggle('hidden', chatPinnedToBottom || distFromBottom <= 48);
 }
 
 function scrollChat(force = false) {
   const sc = $('#chat-scroll');
   if (!sc) return;
-  const distFromBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
-  if (force || (!userScrolledUp && distFromBottom < 140)) {
+  if (force || chatPinnedToBottom) {
+    chatPinnedToBottom = true;
+    programmaticScrollUntil = performance.now() + 120;
     sc.scrollTop = sc.scrollHeight;
-    userScrolledUp = false;
+    lastChatScrollTop = sc.scrollTop;
     $('#scroll-latest-btn')?.classList.add('hidden');
   } else {
     updateScrollLatestPill();
@@ -3385,7 +3399,23 @@ async function init() {
   if (localStorage.getItem('modesty_sidebar_collapsed') === '1') {
     $('#sidebar')?.classList.add('collapsed');
   }
-  $('#chat-scroll')?.addEventListener('scroll', updateScrollLatestPill, { passive: true });
+  const chatScrollEl = $('#chat-scroll');
+  const chatColEl = $('#chat');
+  chatScrollEl?.addEventListener('scroll', updateScrollLatestPill, { passive: true });
+  chatScrollEl?.addEventListener('wheel', (e) => {
+    if (e.deltaY < 0) {
+      const dist = chatScrollEl.scrollHeight - chatScrollEl.scrollTop - chatScrollEl.clientHeight;
+      if (dist > 24) {
+        chatPinnedToBottom = false;
+        $('#scroll-latest-btn')?.classList.remove('hidden');
+      }
+    }
+  }, { passive: true });
+  if (typeof ResizeObserver !== 'undefined' && chatColEl) {
+    new ResizeObserver(() => {
+      if (chatPinnedToBottom) scrollChat(false);
+    }).observe(chatColEl);
+  }
   $('#scroll-latest-btn')?.addEventListener('click', () => scrollChat(true));
 
   const ta = $('#msg');

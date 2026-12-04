@@ -396,6 +396,22 @@
           }
         });
         paneEl.querySelector('#split-send')?.addEventListener('click', send);
+        const splitSc = paneEl.querySelector('#split-chat-scroll');
+        const splitCol = paneEl.querySelector('#split-chat-messages');
+        splitSc?.addEventListener('scroll', () => {
+          const dist = splitSc.scrollHeight - splitSc.scrollTop - splitSc.clientHeight;
+          if (dist <= 36) splitPinnedToBottom = true;
+          else if (splitSc.scrollTop < lastSplitScrollTop - 4) splitPinnedToBottom = false;
+          lastSplitScrollTop = splitSc.scrollTop;
+        }, { passive: true });
+        splitSc?.addEventListener('wheel', (e) => {
+          if (e.deltaY < 0) splitPinnedToBottom = false;
+        }, { passive: true });
+        if (typeof ResizeObserver !== 'undefined' && splitCol) {
+          new ResizeObserver(() => {
+            if (splitPinnedToBottom) scrollSplitBottom(false);
+          }).observe(splitCol);
+        }
       }
 
       if (!dropOverlayEl) {
@@ -485,11 +501,17 @@
       });
     }
 
+    let splitPinnedToBottom = true;
+    let lastSplitScrollTop = 0;
+
     function scrollSplitBottom(force = false) {
       const sc = document.getElementById('split-chat-scroll');
       if (!sc) return;
-      const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
-      if (force || dist < 140) sc.scrollTop = sc.scrollHeight;
+      if (force || splitPinnedToBottom) {
+        splitPinnedToBottom = true;
+        sc.scrollTop = sc.scrollHeight;
+        lastSplitScrollTop = sc.scrollTop;
+      }
     }
 
     function setSplitStreamingUi(isBusy) {
