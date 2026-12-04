@@ -6335,11 +6335,11 @@ body.workbench-mode .msg-row.assistant {
   display: none;
 }
 #chat.effects-only-lens .msg-row.assistant:not(.has-effect)::after {
-  content: "Cognition only · no outer-membrane mutations";
+  content: "Discussion only — no files or commands changed";
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-dim);
-  opacity: 0.65;
+  opacity: 0.72;
   padding: 2px 4px;
 }
 #chat.effects-only-lens .msg-row.user {
@@ -6353,3 +6353,201 @@ body.workbench-mode .msg-row.assistant {
   .tape-flash { animation: none; }
   .seismo-bar { transition: none; }
 }
+
+/* ── Plain-English View Popover, Legend & Visual Clarity Overrides ───────── */
+
+.effort-prefix {
+  color: var(--text-dim);
+  font-weight: 500;
+}
+
+.optics-ico { font-size: 12px; opacity: 0.8; }
+.optics-caret { font-size: 10px; opacity: 0.7; }
+
+.optics-active-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  border: 1px solid rgba(234, 179, 103, 0.5);
+  background: var(--amber-dim);
+  color: var(--amber);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.optics-active-filter.hidden { display: none; }
+.optics-reset-x {
+  padding-left: 6px;
+  border-left: 1px solid rgba(234, 179, 103, 0.35);
+  opacity: 0.9;
+}
+
+.optics-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 288px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow);
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.optics-menu.hidden { display: none; }
+
+.optics-menu-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.optics-menu-title {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+}
+
+.optics-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.optics-seg-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.optics-seg-btn strong {
+  font-size: 12px;
+  color: var(--text);
+}
+.optics-seg-btn span {
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+.optics-seg-btn:hover { border-color: var(--border-strong); }
+.optics-seg-btn.active {
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+}
+.optics-seg-btn.active strong { color: var(--accent); }
+
+.optics-toggle-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.optics-toggle-row:hover { background: var(--bg-hover); }
+.optics-toggle-row input { margin-top: 2px; accent-color: var(--accent); cursor: pointer; }
+.optics-toggle-name {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.optics-toggle-desc {
+  font-size: 11px;
+  color: var(--text-dim);
+  line-height: 1.35;
+}
+
+.optics-legend-sec {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.optics-legend-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px 10px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.optics-legend-grid span,
+.tir-tray-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.lg-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+.lg-dot.cls-read     { background: var(--fleet-color, #7cb0e0); }
+.lg-dot.cls-sandbox  { background: var(--green); }
+.lg-dot.cls-effect   { background: var(--accent); }
+.lg-dot.cls-rollback { background: var(--amber); }
+
+.seismo-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.seismo-live-tip {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+}
+.seismo-live-tip:empty { display: none; }
+
+.tir-tray-legend {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 10.5px;
+  color: var(--text-dim);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 2px;
+}
+
+.kv-tape-cap {
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+  text-align: center;
+  padding: 2px 0;
+  user-select: none;
+}
+.kv-tape-rail {
+  width: 20px;
+  padding: 4px 3px;
+}
+.kv-tape-rail:hover { width: 22px; }
+
+body.optics-hide-margin .margin-sidenote { display: none !important; }
+body.optics-hide-margin #chat-stage .chat-column { transform: none !important; }
+body.optics-hide-minimap #kv-tape-rail { display: none !important; }

@@ -888,6 +888,10 @@ function openLightbox(src, caption) {
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (window.StudioModules?.WorkbenchOptics?.isMenuOpen?.()) {
+      window.StudioModules.WorkbenchOptics.closeMenu();
+      return;
+    }
     const effPop = document.getElementById('composer-effort-popover');
     if (effPop && !effPop.classList.contains('hidden')) {
       effPop.classList.add('hidden');
@@ -1993,10 +1997,10 @@ function ensureTirBar(row) {
     wrap._refreshSummary = () => {
       const s = wrap._stats;
       const parts = [];
-      if (s.hops > 0) parts.push(`⚡ ${s.hops} TIR hop${s.hops === 1 ? '' : 's'} · ${s.hopMs.toFixed(0)}ms`);
-      if (s.tools > 0) parts.push(`${s.tools} tool${s.tools === 1 ? '' : 's'}`);
+      if (s.hops > 0) parts.push(`⚡ ${s.hops} step${s.hops === 1 ? '' : 's'} · ${s.hopMs.toFixed(0)}ms`);
+      if (s.tools > 0) parts.push(`${s.tools} change${s.tools === 1 ? '' : 's'}`);
       if (s.rollbacks > 0) parts.push(`${s.rollbacks} rollback${s.rollbacks === 1 ? '' : 's'}`);
-      if (s.folds > 0) parts.push(`${s.folds} fold${s.folds === 1 ? '' : 's'}`);
+      if (s.folds > 0) parts.push(`${s.folds} compacted`);
       const label = summaryBtn.querySelector('.tir-sum-text');
       if (label) label.textContent = parts.join(' · ') || '⚡ Activity';
     };
