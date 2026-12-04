@@ -1427,6 +1427,53 @@ async function selectModelOrThinking(model, thinkingLevel) {
   } catch {}
 }
 
+let activeCtxTokens = 262144;
+let activeKvTokens = 0;
+let activeKvHitPct = null;
+let kvPulseTimer = null;
+
+function formatCompactTokens(n) {
+  const v = Math.max(0, Math.round(Number(n || 0)));
+  if (v === 0) return '0%';
+  if (v >= 10000) return `${Math.round(v / 1000)}K`;
+  if (v >= 1000) return `${(v / 1000).toFixed(1)}K`;
+  return `${v}`;
+}
+
+function updateKvMeter(opts = {}) {
+  if (typeof opts.ctx === 'number' && opts.ctx > 0) activeCtxTokens = opts.ctx;
+  if (typeof opts.tokens === 'number') activeKvTokens = Math.max(0, Math.round(opts.tokens));
+  if (typeof opts.delta === 'number') activeKvTokens = Math.max(0, Math.round(activeKvTokens + opts.delta));
+  if (typeof opts.hitPct === 'number' && !Number.isNaN(opts.hitPct)) activeKvHitPct = opts.hitPct;
+
+  const fill = $('#kv-fill');
+  const lbl = $('#kv-label');
+  const row = $('#kv-meter-row');
+  if (!fill) return;
+
+  const rawPct = activeCtxTokens > 0 ? (activeKvTokens / activeCtxTokens) * 100 : 0;
+  const clamped = Math.min(100, Math.max(0, rawPct));
+  const visualPct = activeKvTokens > 0 ? Math.max(4, clamped) : 0;
+  fill.style.width = `${visualPct.toFixed(1)}%`;
+  fill.classList.toggle('warn', clamped >= 75 && clamped < 90);
+  fill.classList.toggle('hot', clamped >= 90);
+
+  if (opts.pulse) {
+    fill.classList.add('pulse');
+    clearTimeout(kvPulseTimer);
+    kvPulseTimer = setTimeout(() => fill.classList.remove('pulse'), 1400);
+  }
+
+  if (lbl) {
+    lbl.textContent = activeKvTokens > 0 ? formatCompactTokens(activeKvTokens) : '0%';
+  }
+  if (row) {
+    const ctxK = Math.round(activeCtxTokens / 1024);
+    const hitStr = activeKvHitPct != null ? ` · ${Math.round(activeKvHitPct)}% cache hit` : '';
+    row.title = `KV Cache: ${activeKvTokens.toLocaleString()} / ${ctxK}K ctx (${clamped.toFixed(1)}%)${hitStr}`;
+  }
+}
+
 let pollStatusInFlight = false;
 async function pollStatus(force = false) {
   if (!force && document.hidden) return;
@@ -1444,6 +1491,7 @@ async function pollStatus(force = false) {
     renderModelAndThinking();
     $('#temp-label').textContent = b.temp_c ? `${Math.round(b.temp_c)}°C` : '—°C';
     $('#ctx-label').textContent = b.ctx ? `${Math.round(b.ctx / 1024)}K` : '—';
+    if (b.ctx) updateKvMeter({ ctx: Number(b.ctx) });
     $('#plugins-chip').textContent = `${d.plugins || 0} MCP`;
 
     const used = Number(b.vram_used_mib || 0);
@@ -1681,6 +1729,7 @@ async function selectSession(id, label) {
     chat.appendChild(empty);
   }
   let rendered = 0;
+  let estChars = 0;
   const assistantRows = [];
   for (const m of msgs) {
     if (m.role === 'system' || m.role === 'tool') continue;
@@ -1688,6 +1737,7 @@ async function selectSession(id, label) {
     const body = rawText.trim();
     const reasoning = (m.reasoning_content || '').trim();
     if (m.role === 'assistant' && !body && !reasoning && imgs.length === 0) continue;
+    estChars += body.length + reasoning.length;
     const atts = imgs.map((url, idx) => ({
       kind: 'image',
       name: `image-${idx + 1}`,
@@ -1709,8 +1759,10 @@ async function selectSession(id, label) {
   }
   if (rendered === 0) {
     resetChatView();
+    updateKvMeter({ tokens: 0 });
   } else {
     syncEmptyChatLayout();
+    updateKvMeter({ tokens: Math.round(estChars / 4) });
     const lastAssist = assistantRows[assistantRows.length - 1];
     if (lastAssist && lastUserPrompt) {
       let foot = lastAssist.querySelector('.msg-footer');
@@ -2372,6 +2424,7 @@ async function consumeSseStream(res, onToolExecuted) {
             });
           }
         } else if (kind === 'kv_rollback') {
+          updateKvMeter({ delta: -(ev.tokens || ev.tokens_saved || 0), pulse: true });
           if (liveTirEnabled) {
             const act = ensureTirBar(row);
             act._stats.rollbacks += 1;
@@ -2389,6 +2442,7 @@ async function consumeSseStream(res, onToolExecuted) {
             });
           }
         } else if (kind === 'kv_fold') {
+          updateKvMeter({ delta: -(ev.tokens_saved || ev.tokens || 0), pulse: true });
           if (liveTirEnabled) {
             const act = ensureTirBar(row);
             act._stats.folds += 1;
@@ -2494,6 +2548,15 @@ async function consumeSseStream(res, onToolExecuted) {
             flushMarkdown(false);
           }
           triggerHairlineDone();
+          const trPrompt = Number(ev.trace.prompt_tokens || 0);
+          const trComp = Number(ev.trace.completion_tokens || 0);
+          const trCached = Number(ev.trace.cached_prompt_tokens || 0);
+          if (trPrompt + trComp > 0) {
+            updateKvMeter({
+              tokens: trPrompt + trComp,
+              hitPct: trPrompt > 0 ? (trCached / trPrompt) * 100 : undefined,
+            });
+          }
           window.StudioModules?.WorkbenchOptics?.onTurnComplete?.(row, ev.trace, totalSec);
 
           const foot = document.createElement('div');

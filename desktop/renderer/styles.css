@@ -546,19 +546,51 @@ html, body {
 }
 .gpu-meta-right, .gpu-sub { color: var(--text-dim); font-family: var(--font-mono); font-size: 10.5px; }
 .gpu-meta-right { flex-shrink: 0; white-space: nowrap; }
-.vram-bar {
-  height: 3.5px;
+.hw-meter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.hw-meter-tag {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+  width: 28px;
+  flex-shrink: 0;
+  text-transform: uppercase;
+}
+.hw-meter-val {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+  min-width: 28px;
+  text-align: right;
+  flex-shrink: 0;
+}
+.vram-bar,
+.kv-bar {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
   border-radius: 99px;
   background: var(--border);
   overflow: hidden;
 }
-.vram-fill {
+.vram-fill,
+.kv-fill {
   height: 100%;
   width: 0%;
-  background: var(--accent);
   border-radius: 99px;
-  transition: width 0.35s ease;
+  transition: width 0.35s ease, background 0.2s ease;
 }
+.vram-fill { background: var(--accent); }
+.kv-fill { background: var(--tir); }
+.kv-fill.warn { background: var(--amber); }
+.kv-fill.hot { background: var(--red); }
+.kv-fill.pulse { background: var(--amber); }
 
 /* ── Main Flush Canvas ────────────────────────────────────────────────────── */
 
@@ -5742,7 +5774,8 @@ body[data-theme="instrument"] .gpu-pill {
   box-shadow: 0 1px 0 rgba(24, 24, 22, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.7);
   font-variant-numeric: tabular-nums;
 }
-body[data-theme="instrument"] .vram-bar {
+body[data-theme="instrument"] .vram-bar,
+body[data-theme="instrument"] .kv-bar {
   height: 6px;
   border-radius: 2px;
   background: #d7d3c8;
@@ -5754,6 +5787,35 @@ body[data-theme="instrument"] .vram-fill {
     90deg,
     #f05428 0px,
     #f05428 6px,
+    transparent 6px,
+    transparent 8px
+  );
+}
+body[data-theme="instrument"] .kv-fill {
+  border-radius: 1px;
+  background: repeating-linear-gradient(
+    90deg,
+    #2563eb 0px,
+    #2563eb 6px,
+    transparent 6px,
+    transparent 8px
+  );
+}
+body[data-theme="instrument"] .kv-fill.warn,
+body[data-theme="instrument"] .kv-fill.pulse {
+  background: repeating-linear-gradient(
+    90deg,
+    #d4961a 0px,
+    #d4961a 6px,
+    transparent 6px,
+    transparent 8px
+  );
+}
+body[data-theme="instrument"] .kv-fill.hot {
+  background: repeating-linear-gradient(
+    90deg,
+    #d4352c 0px,
+    #d4352c 6px,
     transparent 6px,
     transparent 8px
   );

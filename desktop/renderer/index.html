@@ -79,7 +79,15 @@
             <span class="gpu-model" id="model-label">inkling2-mini</span>
             <span class="gpu-meta-right"><span id="temp-label">—°C</span> · <span id="ctx-label">256K</span></span>
           </div>
-          <div class="vram-bar"><div class="vram-fill" id="vram-fill"></div></div>
+          <div class="hw-meter-row" title="GPU VRAM usage">
+            <span class="hw-meter-tag">VRAM</span>
+            <div class="vram-bar"><div class="vram-fill" id="vram-fill"></div></div>
+          </div>
+          <div class="hw-meter-row" id="kv-meter-row" title="KV cache usage">
+            <span class="hw-meter-tag">KV</span>
+            <div class="kv-bar"><div class="kv-fill" id="kv-fill"></div></div>
+            <span class="hw-meter-val" id="kv-label">0%</span>
+          </div>
           <div class="gpu-sub">
             <span id="vram-label">Connecting…</span>
             <span class="gpu-sub-chips">
