@@ -247,3 +247,32 @@ fn chaos_crash_after_intent_effect_absent_then_executes() {
     assert_eq!(h.read_work("raw.txt").lines().count(), 1);
 }
 
+#[test]
+fn version_change_resume_blocks_then_repins_via_binary() {
+    let h = Harness::new();
+    let plan = json!({
+        "schema": 1,
+        "goal": "version pinning",
+        "scope": "default",
+        "workdir": "",
+        "pin": pin_json(),
+        "steps": [
+            step("a", "plain", "unsafe", json!({"kind": "noop"})),
+            step("b", "plain", "unsafe", json!({"kind": "noop"})),
+        ],
+    });
+    let job = h.create(plan);
+    // Resume under different weights: blocked, nothing executes.
+    let outcome = h.run_ok(&["resume", &job, "--weights", "inkling2-mini-rsi-v8"], &[]);
+    assert_eq!(outcome["outcome"], json!("blocked"), "{outcome}");
+    assert_eq!(h.status(&job)["status"], json!("blocked"));
+    assert_eq!(h.status(&job)["steps_done"], json!(0));
+    // Explicit acceptance re-pins and completes.
+    let outcome = h.run_ok(
+        &["resume", &job, "--weights", "inkling2-mini-rsi-v8", "--accept-new-version"],
+        &[],
+    );
+    assert_eq!(outcome["outcome"], json!("completed"), "{outcome}");
+    assert_eq!(h.status(&job)["status"], json!("completed"));
+}
+

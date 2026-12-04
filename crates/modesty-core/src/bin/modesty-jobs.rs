@@ -86,6 +86,15 @@ fn positional(rest: &[String], skip_flags: &[&str]) -> Vec<String> {
     out
 }
 
+fn current_pin(rest: &[String]) -> VersionPin {
+    VersionPin::current(
+        &flag(rest, "--engine").unwrap_or_else(|| format!("{}+jobs", env!("CARGO_PKG_VERSION"))),
+        &flag(rest, "--weights").unwrap_or_else(|| "inkling2-mini-rsi-v7".to_string()),
+        &flag(rest, "--loop-config").unwrap_or_else(|| "core6-18/passes3".to_string()),
+        &flag(rest, "--quant").unwrap_or_else(|| "nvfp4".to_string()),
+    )
+}
+
 fn run_options(rest: &[String], workdir: &PathBuf, default_owner: &str) -> RunOptions {
     let owner = flag(rest, "--owner")
         .or_else(|| std::env::var("MODESTY_JOBS_OWNER").ok())
@@ -123,7 +132,6 @@ fn real_main() -> Result<()> {
         .clone()
         .or_else(|| args.db.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."));
-    let _ = &data_dir;
     let effector = FsEffector;
     let human = Actor::new("operator", ActorRole::Human);
     let system = Actor::new("cli", ActorRole::System);
@@ -146,11 +154,45 @@ fn real_main() -> Result<()> {
             let outcome = run_job(&store, job_id, &effector, &opts)?;
             print_json(&serde_json::to_value(&outcome)?);
         }
+        "resume" => {
+            let pos = positional(
+                rest,
+                &["--owner", "--lease-ttl-ms", "--weights", "--loop-config", "--quant", "--engine"],
+            );
+            let job_id = pos.get(1).context("resume needs <job_id>")?;
+            let opts = ResumeOptions {
+                run: run_options(rest, &args.workdir, "worker-1"),
+                data_dir: data_dir.clone(),
+                current_pin: current_pin(rest),
+                accept_new_version: has_flag(rest, "--accept-new-version"),
+            };
+            let outcome = resume_job(&store, job_id, &effector, &opts)?;
+            print_json(&serde_json::to_value(&outcome)?);
+        }
         "status" => {
             let pos = positional(rest, &[]);
             let job_id = pos.get(1).context("status needs <job_id>")?;
             let state = store.get_state(job_id)?;
             print_json(&serde_json::to_value(&state)?);
+        }
+        "list" => {
+            let states = list_jobs(&store)?;
+            print_json(&serde_json::to_value(&states)?);
+        }
+        "resumable" => {
+            let states = detect_resumable(&store)?;
+            print_json(&serde_json::to_value(&states)?);
+        }
+        "approve" | "deny" => {
+            let pos = positional(rest, &[]);
+            let job_id = pos.get(1).context("approve needs <job_id>")?;
+            let step = pos.get(2).context("approve needs <step_id>")?;
+            if cmd == "approve" {
+                approve_step(&store, job_id, step, &human)?;
+            } else {
+                deny_step(&store, job_id, step, &human)?;
+            }
+            print_json(&json!({ "ok": true }));
         }
         "control" => {
             let pos = positional(rest, &[]);
@@ -187,6 +229,18 @@ fn real_main() -> Result<()> {
             let job_id = pos.get(1).context("narrative needs <job_id>")?;
             let entries = store.narrative_active(job_id)?;
             print_json(&serde_json::to_value(&entries)?);
+        }
+        "reconcile" => {
+            let pos = positional(rest, &[]);
+            let job_id = pos.get(1).context("reconcile needs <job_id>")?;
+            let report = store.reconcile(job_id)?;
+            print_json(&serde_json::to_value(&report)?);
+        }
+        "events" => {
+            let pos = positional(rest, &[]);
+            let job_id = pos.get(1).context("events needs <job_id>")?;
+            let events = store.events(job_id)?;
+            print_json(&serde_json::to_value(&events)?);
         }
         other => anyhow::bail!("unknown command: {other}"),
     }

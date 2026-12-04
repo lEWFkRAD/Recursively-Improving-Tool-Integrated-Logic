@@ -961,6 +961,7 @@ impl JobStore {
                 None,
             )?;
         }
+        self.rebuild_cache(&job_id)?;
         Ok(job_id)
     }
 
@@ -1328,6 +1329,148 @@ impl JobStore {
         }))
     }
 
+    // -- checkpoints (hints) ----------------------------------------------------
+
+    pub fn write_checkpoint(
+        &self,
+        job_id: &str,
+        fence: &Fence,
+        kv_hint: Option<KvHint>,
+    ) -> Result<i64> {
+        let state = self.get_state(job_id)?;
+        // Writing a checkpoint is itself a fenced journal action.
+        let seq = self.append_event(
+            job_id,
+            &Actor::new(fence.owner.clone(), ActorRole::Worker),
+            "checkpoint_written",
+            json!({ "seq": state.last_seq }),
+            Some(fence),
+        )?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO checkpoints(job_id, seq, state_json, kv_hint, created_ms, invalidated)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+            params![
+                job_id,
+                seq,
+                serde_json::to_string(&state)?,
+                kv_hint.as_ref().map(|k| serde_json::to_string(k).unwrap_or_default()),
+                now_ms()
+            ],
+        )?;
+        Ok(seq)
+    }
+
+    pub fn latest_checkpoint(&self, job_id: &str) -> Result<Option<Checkpoint>> {
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT seq, state_json, kv_hint, created_ms, invalidated FROM checkpoints
+                 WHERE job_id = ?1 ORDER BY seq DESC LIMIT 1",
+                params![job_id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row.map(|(seq, state_json, kv_hint, created_ms, invalidated)| Checkpoint {
+            job_id: job_id.to_string(),
+            seq,
+            state_json,
+            kv_hint: kv_hint.and_then(|s| serde_json::from_str(&s).ok()),
+            created_ms,
+            invalidated: invalidated != 0,
+        }))
+    }
+
+    pub fn invalidate_checkpoints(&self, job_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE checkpoints SET invalidated = 1 WHERE job_id = ?1",
+            params![job_id],
+        )?;
+        Ok(())
+    }
+
+    // -- record cache / reconciliation -----------------------------------------
+
+    /// Rebuild the derived job-record cache from the journal. Returns the
+    /// folded state. The cache is a convenience copy only; `get_state`
+    /// always folds the journal directly.
+    pub fn rebuild_cache(&self, job_id: &str) -> Result<JobState> {
+        let state = self.get_state(job_id)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO job_records(job_id, state_json, upto_seq) VALUES (?1, ?2, ?3)
+             ON CONFLICT(job_id) DO UPDATE SET state_json = excluded.state_json,
+             upto_seq = excluded.upto_seq",
+            params![job_id, serde_json::to_string(&state)?, state.last_seq],
+        )?;
+        Ok(state)
+    }
+
+    pub fn cached_state(&self, job_id: &str) -> Result<Option<(String, i64)>> {
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT state_json, upto_seq FROM job_records WHERE job_id = ?1",
+                params![job_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Reconciliation (brief §3): the journal wins. Rebuilds the cache from
+    /// the journal and reports whether the cache had drifted.
+    pub fn reconcile(&self, job_id: &str) -> Result<ReconcileReport> {
+        let before = self.cached_state(job_id)?;
+        let state = self.rebuild_cache(job_id)?;
+        let drifted = match &before {
+            None => true,
+            Some((json_str, upto)) => {
+                *upto != state.last_seq
+                    || serde_json::from_str::<Value>(json_str).ok()
+                        != serde_json::to_value(&state).ok()
+            }
+        };
+        Ok(ReconcileReport {
+            job_id: job_id.to_string(),
+            drifted,
+            upto_seq: state.last_seq,
+        })
+    }
+
+    // -- scheduler heartbeats ----------------------------------------------------
+
+    pub fn scheduler_heartbeat(&self, scheduler_id: &str, detail: &str) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO scheduler_heartbeats(ts_ms, scheduler_id, detail) VALUES (?1, ?2, ?3)",
+            params![now_ms(), scheduler_id, detail],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn last_scheduler_heartbeat(&self) -> Result<Option<i64>> {
+        let conn = self.conn.lock().unwrap();
+        let v: Option<i64> = conn
+            .query_row(
+                "SELECT MAX(ts_ms) FROM scheduler_heartbeats",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(v)
+    }
+
     // -- handoffs -----------------------------------------------------------------
 
     pub fn open_handoff(
@@ -1379,6 +1522,13 @@ impl JobStore {
             .optional()?;
         Ok(row)
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReconcileReport {
+    pub job_id: String,
+    pub drifted: bool,
+    pub upto_seq: i64,
 }
 
 // ---------------------------------------------------------------------------
@@ -1993,6 +2143,8 @@ fn run_loop(
             }),
             fence,
         )?;
+        // Checkpoint hint at every step boundary.
+        let _ = store.write_checkpoint(job_id, fence, None);
     }
     Ok(RunOutcome::Failed {
         step: String::new(),
@@ -2094,6 +2246,214 @@ pub fn verify_job(
         None,
     )?;
     Ok(passes)
+}
+
+// ---------------------------------------------------------------------------
+// Resume: detection, reconciliation, revalidation (slice 2)
+// ---------------------------------------------------------------------------
+
+pub fn list_jobs(store: &JobStore) -> Result<Vec<JobState>> {
+    let mut out = Vec::new();
+    for id in store.job_ids()? {
+        out.push(store.get_state(&id)?);
+    }
+    Ok(out)
+}
+
+/// Resume-on-start detection: every non-terminal job is resumable work.
+pub fn detect_resumable(store: &JobStore) -> Result<Vec<JobState>> {
+    Ok(list_jobs(store)?
+        .into_iter()
+        .filter(|s| !s.status.is_terminal())
+        .collect())
+}
+
+/// The job's effective pin: the creation pin, updated by any re-pin events.
+pub fn effective_pin(store: &JobStore, job_id: &str) -> Result<VersionPin> {
+    let mut pin = store.plan(job_id)?.pin;
+    for ev in store.events(job_id)? {
+        if ev.kind == "job_repinned" {
+            if let Some(p) = ev.payload.get("new_pin") {
+                if let Ok(np) = serde_json::from_value::<VersionPin>(p.clone()) {
+                    pin = np;
+                }
+            }
+        }
+    }
+    Ok(pin)
+}
+
+fn expand_home(raw: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(raw)
+}
+
+/// Scope revalidation (brief gap 10): permissions are what scopes.toml says
+/// NOW, not what it said when the job started.
+pub fn revalidate_scope(plan: &JobPlan, data_dir: &Path, workdir_root: &Path) -> Result<()> {
+    let scopes = ScopesFile::load_or_default(data_dir);
+    let def = scopes
+        .scopes
+        .get(&plan.scope)
+        .ok_or_else(|| anyhow!("scope '{}' no longer exists in scopes.toml", plan.scope))?;
+    if !def.allowed_roots.is_empty() {
+        let wd = job_workdir(plan, workdir_root);
+        let ok = def.allowed_roots.iter().any(|r| {
+            let root = expand_home(r);
+            wd.starts_with(&root)
+        });
+        if !ok {
+            anyhow::bail!(
+                "job workdir {} is no longer inside scope '{}' allowed roots",
+                wd.display(),
+                plan.scope
+            );
+        }
+        for denied in &def.denied_subpaths {
+            let wd_str = wd.to_string_lossy();
+            if wd_str.split('/').any(|seg| seg == denied) {
+                anyhow::bail!("job workdir is inside denied subpath '{denied}'");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate a checkpoint hint against the journal: fold the journal up to
+/// the checkpoint's recorded seq and compare cursors. Returns Ok(true) when
+/// the hint is consistent, Ok(false) when it must be discarded.
+pub fn validate_checkpoint(store: &JobStore, job_id: &str, cp: &Checkpoint) -> Result<bool> {
+    if cp.invalidated {
+        return Ok(false);
+    }
+    let recorded: Value = serde_json::from_str(&cp.state_json)?;
+    let recorded_seq = recorded.get("last_seq").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let plan = store.plan(job_id)?;
+    let events: Vec<JournalEvent> = store
+        .events(job_id)?
+        .into_iter()
+        .filter(|e| e.seq <= recorded_seq)
+        .collect();
+    if events.iter().map(|e| e.seq).max() != Some(recorded_seq) && recorded_seq != 0 {
+        // The journal does not reach the checkpoint's seq: torn or foreign.
+        if !events.iter().any(|e| e.seq == recorded_seq) {
+            return Ok(false);
+        }
+    }
+    let folded = fold_state(job_id, &plan, &events);
+    let rec_steps_done = recorded.get("steps_done").and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
+    let rec_current = recorded.get("current_step").cloned().unwrap_or(Value::Null);
+    let folded_current = serde_json::to_value(folded.current_step)?;
+    Ok(folded.steps_done as u64 == rec_steps_done && folded_current == rec_current)
+}
+
+#[derive(Debug, Clone)]
+pub struct ResumeOptions {
+    pub run: RunOptions,
+    pub data_dir: PathBuf,
+    pub current_pin: VersionPin,
+    /// Explicitly accept a version change: re-pin the job and continue.
+    /// Without this, a version mismatch blocks (never silent continuation).
+    pub accept_new_version: bool,
+}
+
+/// Full resume path: detect state, revalidate scope, check the version pin,
+/// validate/invalidate checkpoint hints, then run.
+pub fn resume_job(
+    store: &JobStore,
+    job_id: &str,
+    effector: &dyn Effector,
+    opts: &ResumeOptions,
+) -> Result<RunOutcome> {
+    let system = Actor::new("resume", ActorRole::System);
+    let state = store.get_state(job_id)?;
+    if state.status.is_terminal() {
+        return Ok(RunOutcome::AlreadyTerminal {
+            status: state.status,
+        });
+    }
+    if state.status == JobStatus::Blocked && !opts.accept_new_version {
+        return Ok(RunOutcome::Blocked {
+            reason: state.block_reason.clone().unwrap_or_default(),
+        });
+    }
+    // Scope revalidation.
+    if let Err(e) = revalidate_scope(&state.plan, &opts.data_dir, &opts.run.workdir_root) {
+        let msg = format!("{e:#}");
+        store.append_event(
+            job_id,
+            &system,
+            "scope_revalidation_failed",
+            json!({ "reason": msg }),
+            None,
+        )?;
+        return Ok(RunOutcome::Blocked { reason: msg });
+    }
+    store.append_event(job_id, &system, "scope_revalidated", json!({}), None)?;
+    // Version pinning (amendment 5.4).
+    let pin = effective_pin(store, job_id)?;
+    let diff = pin.diff_fields(&opts.current_pin);
+    if !diff.is_empty() {
+        store.invalidate_checkpoints(job_id)?;
+        store.append_event(
+            job_id,
+            &system,
+            "version_mismatch",
+            json!({
+                "fields": diff,
+                "job_pin": pin,
+                "current_pin": opts.current_pin,
+            }),
+            None,
+        )?;
+        store.append_event(
+            job_id,
+            &system,
+            "kv_checkpoint_invalidated",
+            json!({ "reason": "version_mismatch" }),
+            None,
+        )?;
+        if !opts.accept_new_version {
+            return Ok(RunOutcome::Blocked {
+                reason: format!("version mismatch in fields: {}", diff.join(", ")),
+            });
+        }
+        store.append_event(
+            job_id,
+            &system,
+            "job_repinned",
+            json!({ "new_pin": opts.current_pin }),
+            None,
+        )?;
+    }
+    // Checkpoint hint validation.
+    if let Some(cp) = store.latest_checkpoint(job_id)? {
+        match validate_checkpoint(store, job_id, &cp) {
+            Ok(true) => {
+                store.append_event(
+                    job_id,
+                    &system,
+                    "checkpoint_validated",
+                    json!({ "seq": cp.seq }),
+                    None,
+                )?;
+            }
+            _ => {
+                store.append_event(
+                    job_id,
+                    &system,
+                    "checkpoint_discarded",
+                    json!({ "seq": cp.seq }),
+                    None,
+                )?;
+            }
+        }
+    }
+    run_job(store, job_id, effector, &opts.run)
 }
 
 
@@ -2291,6 +2651,25 @@ mod tests {
         assert!(store
             .append_event(&job, &worker(), "step_started", json!({ "step": "a" }), Some(&good))
             .is_ok());
+    }
+
+    #[test]
+    fn cache_drift_detected_and_reconciled_journal_wins() {
+        let store = JobStore::in_memory().unwrap();
+        let job = store
+            .create_job(&plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]), &sys())
+            .unwrap();
+        // Append behind the cache's back: cache is now stale.
+        store
+            .append_event(&job, &worker(), "step_started", json!({ "step": "a" }), None)
+            .unwrap();
+        let report = store.reconcile(&job).unwrap();
+        assert!(report.drifted);
+        let report2 = store.reconcile(&job).unwrap();
+        assert!(!report2.drifted);
+        // State always folds the journal regardless of cache contents.
+        let state = store.get_state(&job).unwrap();
+        assert_eq!(state.steps[0].status, StepStatus::Started);
     }
 
     #[test]
@@ -2585,6 +2964,152 @@ mod tests {
     }
 
     #[test]
+    fn version_mismatch_blocks_then_repin_resumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let store = JobStore::in_memory().unwrap();
+        let p = plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let job = store.create_job(&p, &sys()).unwrap();
+        let eff = CountingEffector::default();
+        let mut new_pin = pin();
+        new_pin.weights_id = "weights-2".to_string();
+        let ropts = ResumeOptions {
+            run: run_opts(dir.path()),
+            data_dir: data_dir.clone(),
+            current_pin: new_pin.clone(),
+            accept_new_version: false,
+        };
+        let outcome = resume_job(&store, &job, &eff, &ropts).unwrap();
+        assert!(matches!(outcome, RunOutcome::Blocked { .. }), "{outcome:?}");
+        assert_eq!(eff.count("a"), 0, "version mismatch must not silently continue");
+        assert_eq!(store.get_state(&job).unwrap().status, JobStatus::Blocked);
+        // Explicit acceptance re-pins and completes.
+        let ropts2 = ResumeOptions { accept_new_version: true, ..ropts };
+        let outcome = resume_job(&store, &job, &eff, &ropts2).unwrap();
+        assert!(matches!(outcome, RunOutcome::Completed), "{outcome:?}");
+        assert_eq!(effective_pin(&store, &job).unwrap().weights_id, "weights-2");
+    }
+
+    #[test]
+    fn scope_revalidation_uses_current_scopes_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let allowed = dir.path().join("allowed");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::write(
+            data_dir.join("scopes.toml"),
+            format!(
+                "[scopes.jobtest]\nname = \"jobtest\"\nallowed_roots = [\"{}\"]\n",
+                allowed.display()
+            ),
+        )
+        .unwrap();
+        let store = JobStore::in_memory().unwrap();
+        let eff = CountingEffector::default();
+        // Workdir outside the allowed root: blocked at resume.
+        let mut p = plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        p.scope = "jobtest".to_string();
+        p.workdir = "outside".to_string();
+        let job = store.create_job(&p, &sys()).unwrap();
+        let ropts = ResumeOptions {
+            run: run_opts(dir.path()),
+            data_dir: data_dir.clone(),
+            current_pin: pin(),
+            accept_new_version: false,
+        };
+        let outcome = resume_job(&store, &job, &eff, &ropts).unwrap();
+        assert!(matches!(outcome, RunOutcome::Blocked { .. }), "{outcome:?}");
+        assert_eq!(eff.count("a"), 0);
+        assert!(store
+            .events(&job)
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "scope_revalidation_failed"));
+        // Workdir inside the allowed root: resumes fine.
+        let mut p2 = plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        p2.scope = "jobtest".to_string();
+        p2.workdir = allowed.join("wd").to_string_lossy().to_string();
+        let job2 = store.create_job(&p2, &sys()).unwrap();
+        let outcome = resume_job(&store, &job2, &eff, &ropts).unwrap();
+        assert!(matches!(outcome, RunOutcome::Completed), "{outcome:?}");
+    }
+
+    #[test]
+    fn checkpoint_hint_validates_and_tampered_hint_discarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::open(&dir.path().join("jobs.db")).unwrap();
+        let p = plan(vec![
+            step("s1", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
+            step("s2", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
+        ]);
+        let job = store.create_job(&p, &sys()).unwrap();
+        let eff = CountingEffector::default();
+        run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
+        let cp = store.latest_checkpoint(&job).unwrap().expect("executor writes checkpoints");
+        assert!(validate_checkpoint(&store, &job, &cp).unwrap());
+        // Tamper: a foreign checkpoint claiming progress the journal lacks.
+        let bogus = Checkpoint {
+            job_id: job.clone(),
+            seq: 9999,
+            state_json: serde_json::to_string(&store.get_state(&job).unwrap()).unwrap(),
+            kv_hint: None,
+            created_ms: now_ms(),
+            invalidated: false,
+        };
+        // state_json's last_seq (real) won't match a fold that includes a
+        // fabricated cursor: craft one with wrong steps_done instead.
+        let mut v: Value = serde_json::from_str(&bogus.state_json).unwrap();
+        v["steps_done"] = json!(42);
+        let bogus2 = Checkpoint { state_json: v.to_string(), ..bogus };
+        assert!(!validate_checkpoint(&store, &job, &bogus2).unwrap());
+        // Invalidated checkpoints never validate.
+        store.invalidate_checkpoints(&job).unwrap();
+        let cp2 = store.latest_checkpoint(&job).unwrap().unwrap();
+        assert!(!validate_checkpoint(&store, &job, &cp2).unwrap());
+    }
+
+    #[test]
+    fn kv_hint_invalidation_on_version_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let store = JobStore::in_memory().unwrap();
+        let p = plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let job = store.create_job(&p, &sys()).unwrap();
+        // Stash a KV hint pinned to the job's current version.
+        let lease = store.acquire_lease(&job, "worker-1", 60_000).unwrap();
+        let fence = Fence { owner: "worker-1".to_string(), epoch: lease.epoch };
+        store
+            .write_checkpoint(&job, &fence, Some(KvHint { kv_ref: "kv://seg/1".into(), pin: pin() }))
+            .unwrap();
+        store.release_lease(&job, &fence).unwrap();
+        let cp = store.latest_checkpoint(&job).unwrap().unwrap();
+        assert!(!cp.invalidated);
+        assert!(cp.kv_hint.is_some());
+        // Resume under new weights: hint invalidated, job blocked.
+        let mut new_pin = pin();
+        new_pin.weights_id = "weights-2".to_string();
+        let eff = CountingEffector::default();
+        let ropts = ResumeOptions {
+            run: run_opts(dir.path()),
+            data_dir,
+            current_pin: new_pin,
+            accept_new_version: false,
+        };
+        let outcome = resume_job(&store, &job, &eff, &ropts).unwrap();
+        assert!(matches!(outcome, RunOutcome::Blocked { .. }));
+        let cp2 = store.latest_checkpoint(&job).unwrap().unwrap();
+        assert!(cp2.invalidated, "KV hint must be invalidated by a version change");
+        assert!(store
+            .events(&job)
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "kv_checkpoint_invalidated"));
+    }
+
+    #[test]
     fn failing_step_fails_job() {
         let dir = tempfile::tempdir().unwrap();
         let store = JobStore::in_memory().unwrap();
@@ -2599,6 +3124,20 @@ mod tests {
         assert!(matches!(outcome, RunOutcome::Failed { .. }), "{outcome:?}");
         assert_eq!(eff.count("never"), 0);
         assert_eq!(store.get_state(&job).unwrap().status, JobStatus::Failed);
+    }
+
+    #[test]
+    fn detect_resumable_lists_only_non_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::in_memory().unwrap();
+        let p = plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let done_job = store.create_job(&p, &sys()).unwrap();
+        let open_job = store.create_job(&p, &sys()).unwrap();
+        let eff = CountingEffector::default();
+        run_job(&store, &done_job, &eff, &run_opts(dir.path())).unwrap();
+        let resumable = detect_resumable(&store).unwrap();
+        assert_eq!(resumable.len(), 1);
+        assert_eq!(resumable[0].job_id, open_job);
     }
 
     #[test]
