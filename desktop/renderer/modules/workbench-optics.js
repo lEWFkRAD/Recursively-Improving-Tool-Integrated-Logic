@@ -109,7 +109,7 @@
             <div class="optics-menu hidden" id="view-menu-popover" role="dialog" aria-label="Chat view options">
               <div class="optics-menu-section">
                 <button type="button" class="optics-action-btn" id="opt-split-chat-btn">
-                  <span>▥ Split Chat (Two Chats)</span>
+                  <span>▥ Add Split Chat (up to 4)</span>
                   <kbd>Ctrl+Shift+D</kbd>
                 </button>
               </div>

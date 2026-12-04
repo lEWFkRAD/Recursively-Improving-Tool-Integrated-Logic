@@ -1647,7 +1647,10 @@ async function refreshSessions(force = false) {
       actions.appendChild(delBtn);
       item.appendChild(titleSpan);
       item.appendChild(actions);
-      item.onclick = () => selectSession(s.id, label);
+      item.onclick = () => {
+        if (window.StudioModules?.SplitChat?.routeSessionClick?.(s.id, label)) return;
+        selectSession(s.id, label);
+      };
       window.StudioModules?.SplitChat?.attachDragToSessionItem?.(item, s.id, label);
       frag.appendChild(item);
     }

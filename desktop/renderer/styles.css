@@ -7051,72 +7051,29 @@ body.is-resizing-split iframe {
 #chat-stage.split-chat-open .chat-column { transform: none !important; }
 #chat-stage.split-chat-open .margin-sidenote { display: none !important; }
 
-/* Identical Twin Split Chat Pane (reuses .chat-pane, .chat-scroll, .chat-column, .composer-dock) */
+/* Identical Multi-Pane Split Chat (2–4 live chats, zero dropdowns or floating pills) */
 .split-chat-pane {
-  min-width: 280px;
+  min-width: 240px;
   min-height: 0;
 }
 .split-chat-pane.hidden { display: none; }
 
-/* Matching quiet floating top-left thread pill on BOTH panes only when split is open */
-.split-pane-float-pill {
+/* Subtle 2px top focus hairline only when 2+ chats are open */
+#chat-stage.split-chat-open .chat-pane::before {
+  content: "";
   position: absolute;
-  top: 10px;
-  left: 14px;
-  z-index: 14;
-  display: none;
-  align-items: center;
-  gap: 5px;
-  max-width: min(260px, 60%);
-  padding: 3px 6px 3px 10px;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 2px;
   border-radius: 99px;
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg-elevated) 84%, transparent);
-  backdrop-filter: blur(8px);
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-#chat-stage.split-chat-open .split-pane-float-pill {
-  display: inline-flex;
-}
-.pane-pill-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 550;
-}
-.pane-pill-select {
-  border: none;
   background: transparent;
-  color: var(--text);
-  font-family: var(--font-sans);
-  font-size: 11.5px;
-  font-weight: 550;
-  outline: none;
-  cursor: pointer;
-  max-width: 170px;
-  text-overflow: ellipsis;
+  transition: background 0.16s ease;
+  pointer-events: none;
+  z-index: 10;
 }
-.pane-pill-act,
-.pane-pill-close {
-  border: none;
-  background: transparent;
-  color: var(--text-dim);
-  width: 20px;
-  height: 20px;
-  border-radius: 99px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  font-size: 13px;
-  line-height: 1;
-}
-.pane-pill-act:hover { background: var(--bg-hover); color: var(--text); }
-.pane-pill-close:hover { background: var(--red-dim); color: var(--red); }
-
-#chat-stage.split-chat-open .chat-scroll {
-  padding-top: 44px;
+#chat-stage.split-chat-open .chat-pane.split-pane-focused::before {
+  background: var(--accent);
 }
 
 .split-meta-chip {
