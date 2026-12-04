@@ -151,24 +151,24 @@
       <!-- Melange Tamper Warning Banner (hidden unless SHA-256 verification fails) -->
       <div class="audit-tamper-banner hidden" id="audit-tamper-banner" role="alert"></div>
 
-      <!-- UNIFIED SETTINGS SUB-NAVIGATION (shown whenever in Settings / Memory / Morning Desk / Gateways / Vault / Audit / Approvals) -->
+      <!-- UNIFIED SETTINGS SUB-NAVIGATION -->
       <nav class="settings-subnav hidden" id="settings-subnav" aria-label="Settings sections">
         <div class="settings-subnav-inner">
           <button type="button" class="subnav-tab active" data-subview="settings">General</button>
           <button type="button" class="subnav-tab" data-subview="memory">Memory</button>
-          <button type="button" class="subnav-tab" data-subview="rsi">
-            <span>Morning Desk</span>
-            <span class="nav-badge ok hidden" id="morning-nav-badge">0</span>
-          </button>
           <button type="button" class="subnav-tab" data-subview="gateways">
-            <span>Gateways</span>
+            <span>Channels</span>
             <span class="nav-badge ok hidden" id="gw-active-count">0</span>
           </button>
-          <button type="button" class="subnav-tab" data-subview="plugins">Vault &amp; MCP</button>
-          <button type="button" class="subnav-tab" data-subview="audit">Audit</button>
+          <button type="button" class="subnav-tab" data-subview="plugins">Keys &amp; Plugins</button>
           <button type="button" class="subnav-tab" data-subview="approvals">
             <span>Approvals</span>
             <span class="nav-badge warn hidden" id="approval-count">0</span>
+          </button>
+          <button type="button" class="subnav-tab" data-subview="audit">Activity Log</button>
+          <button type="button" class="subnav-tab" data-subview="rsi">
+            <span>Briefing</span>
+            <span class="nav-badge ok hidden" id="morning-nav-badge">0</span>
           </button>
         </div>
       </nav>
@@ -343,8 +343,8 @@
           <div class="page-column">
             <div class="page-intro row-between">
               <div>
-                <h2>Memory &amp; Identity</h2>
-                <p>Hot-loaded into the frozen per-turn prompt from <code>~/.modesty/</code> to preserve Basalt's GPU KV prefix cache.</p>
+                <h2>Memory</h2>
+                <p>Markdown files loaded from <code>~/.modesty/</code> at the start of each turn.</p>
               </div>
               <div class="btn-row">
                 <span class="state-pill" id="hindsight-state">Hindsight: …</span>
@@ -355,33 +355,33 @@
             <div class="panel-card">
               <div class="card-head">
                 <div>
-                  <h3>SOUL.md</h3>
-                  <div class="card-sub">Voice, persona boundaries, and operating style.</div>
+                  <h3>Persona &amp; Tone</h3>
+                  <div class="card-sub"><code>SOUL.md</code> — voice and style guidelines.</div>
                 </div>
               </div>
-              <textarea id="mem-soul" rows="5" class="settings-textarea" placeholder="Optional soul & voice instructions…"></textarea>
+              <textarea id="mem-soul" rows="5" class="settings-textarea" placeholder="Optional voice and behavior instructions…"></textarea>
             </div>
 
             <div class="panel-card">
               <div class="card-head">
                 <div>
-                  <h3>USER.md</h3>
-                  <div class="card-sub">Stable user preferences, environment context, and conventions.</div>
+                  <h3>About You</h3>
+                  <div class="card-sub"><code>USER.md</code> — preferences, setup, and conventions.</div>
                 </div>
               </div>
-              <textarea id="mem-user" rows="5" class="settings-textarea" placeholder="Optional user profile…"></textarea>
+              <textarea id="mem-user" rows="5" class="settings-textarea" placeholder="Optional profile and preferences…"></textarea>
             </div>
 
             <div class="panel-card">
               <div class="card-head">
                 <div>
-                  <h3>MEMORY.md</h3>
-                  <div class="card-sub">Durable facts and ongoing project notes (max 32 KB).</div>
+                  <h3>Saved Notes</h3>
+                  <div class="card-sub"><code>MEMORY.md</code> — persistent facts and project context (32 KB max).</div>
                 </div>
               </div>
-              <textarea id="mem-memory" rows="7" class="settings-textarea" placeholder="Durable notes…"></textarea>
+              <textarea id="mem-memory" rows="7" class="settings-textarea" placeholder="Persistent notes…"></textarea>
               <div class="card-actions">
-                <button class="btn-primary" id="save-memory">Save Memory Files</button>
+                <button class="btn-primary" id="save-memory">Save</button>
                 <span class="inline-msg" id="mem-msg"></span>
               </div>
             </div>
@@ -389,13 +389,13 @@
         </div>
       </section>
 
-      <!-- GATEWAYS VIEW -->
+      <!-- CHANNELS VIEW -->
       <section class="view" id="view-gateways">
         <div class="page-scroll">
           <div class="page-column">
             <div class="page-intro">
-              <h2>Messaging Gateways</h2>
-              <p>Connect Modesty to Telegram, Discord, or SMS (Twilio). Tokens are encrypted in <code>~/.modesty/vault.enc</code> (XChaCha20-Poly1305) and scrubbed from all outputs.</p>
+              <h2>Channels</h2>
+              <p>Connect Telegram, Discord, or SMS. Credentials are stored encrypted locally.</p>
             </div>
 
             <div class="stack">
@@ -403,23 +403,23 @@
                 <div class="card-head">
                   <div>
                     <h3>Telegram</h3>
-                    <div class="card-sub">Long-polling bot with inline Approve/Deny buttons. Send <code>/id</code> to discover your chat ID.</div>
+                    <div class="card-sub">Chat and Approve/Deny via bot. Send <code>/id</code> to find your chat ID.</div>
                   </div>
                   <span class="state-pill" id="tg-state">Offline</span>
                 </div>
                 <div class="form-grid">
                   <label>
                     <span>Bot Token</span>
-                    <input type="password" id="tg-token" placeholder="123456:ABC-DEF… (blank keeps saved token)" />
+                    <input type="password" id="tg-token" placeholder="Leave blank to keep saved token" />
                   </label>
                   <label>
-                    <span>Allowed Chat IDs (comma-separated, optional)</span>
+                    <span>Allowed Chat IDs (optional)</span>
                     <input type="text" id="tg-chats" placeholder="e.g. 123456789" />
                   </label>
                   <label>
-                    <span>Parse Mode (rich format)</span>
+                    <span>Message Format</span>
                     <select id="tg-parse">
-                      <option value="rich">Rich (HTML)</option>
+                      <option value="rich">HTML</option>
                       <option value="markdown">Markdown</option>
                       <option value="plain">Plain text</option>
                     </select>
@@ -436,22 +436,22 @@
                 <div class="card-head">
                   <div>
                     <h3>Discord</h3>
-                    <div class="card-sub">REST channel poller supporting <code>!approve</code>, <code>!deny</code>, <code>!rsi</code>, <code>!good</code>, <code>!bad</code>, and <code>!new</code>.</div>
+                    <div class="card-sub">Supports <code>!approve</code>, <code>!deny</code>, <code>!new</code>, <code>!good</code>, and <code>!bad</code>.</div>
                   </div>
                   <span class="state-pill" id="dc-state">Offline</span>
                 </div>
                 <div class="form-grid">
                   <label>
                     <span>Bot Token</span>
-                    <input type="password" id="dc-token" placeholder="Discord bot token (blank keeps saved token)" />
+                    <input type="password" id="dc-token" placeholder="Leave blank to keep saved token" />
                   </label>
                   <label>
-                    <span>Channel IDs (comma-separated)</span>
-                    <input type="text" id="dc-channels" placeholder="e.g. 123456789012345678" />
+                    <span>Channel IDs</span>
+                    <input type="text" id="dc-channels" placeholder="Comma-separated channel IDs" />
                   </label>
                   <label>
                     <span>Allowed User IDs (optional)</span>
-                    <input type="text" id="dc-users" placeholder="Leave blank for any non-bot in channel" />
+                    <input type="text" id="dc-users" placeholder="Blank allows anyone in the channel" />
                   </label>
                 </div>
                 <div class="card-actions">
@@ -465,9 +465,9 @@
                 <div class="card-head">
                   <div>
                     <h3>Twilio SMS</h3>
-                    <div class="card-sub">Route inbound Twilio Messaging webhooks to <code>/api/sms/twilio</code>.</div>
+                    <div class="card-sub">Inbound webhook: <code>/api/sms/twilio</code></div>
                   </div>
-                  <span class="state-pill" id="sms-state">Webhook Ready</span>
+                  <span class="state-pill" id="sms-state">Ready</span>
                 </div>
                 <div class="form-grid two-col">
                   <label>
@@ -483,12 +483,12 @@
                     <input type="text" id="sms-from" placeholder="+15551234567" />
                   </label>
                   <label>
-                    <span>Allowed Sender Numbers (E.164)</span>
+                    <span>Allowed Sender Numbers</span>
                     <input type="text" id="sms-allowed" placeholder="+15559876543" />
                   </label>
                 </div>
                 <div class="card-actions">
-                  <button class="btn-primary" id="sms-save">Save SMS Settings</button>
+                  <button class="btn-primary" id="sms-save">Save</button>
                   <span class="inline-msg" id="sms-msg"></span>
                 </div>
               </div>
@@ -503,8 +503,8 @@
           <div class="page-column">
             <div class="page-intro row-between">
               <div>
-                <h2>Pending Approvals</h2>
-                <p>Shadow-verified diffs (<code>VERIFIED PASS</code>) auto-apply with backup snapshots; raw writes, commands, and self-rebuilds pause here when Confirm mode is active.</p>
+                <h2>Approvals</h2>
+                <p>File edits and commands waiting for your confirmation before running.</p>
               </div>
               <button class="btn-ghost" id="refresh-approvals">Refresh</button>
             </div>
@@ -513,17 +513,17 @@
         </div>
       </section>
 
-      <!-- MORNING DESK + ACTIVE RSI VIEW -->
+      <!-- BRIEFING VIEW -->
       <section class="view" id="view-rsi">
         <div class="page-scroll">
           <div class="page-column page-column-wide">
             <div class="page-intro row-between">
               <div>
-                <h2>Morning Desk</h2>
-                <p>Overnight sleep consolidation brief, 4-gate promotion scorecard, Co-Evolution 3-lane triage, and live zero-PII RSI telemetry.</p>
+                <h2>Briefing</h2>
+                <p>Overnight summary, staged updates, and performance metrics.</p>
               </div>
               <div class="btn-row">
-                <button class="btn-primary" id="rsi-export-btn">Export Dataset</button>
+                <button class="btn-primary" id="rsi-export-btn">Export Traces</button>
                 <button class="btn-ghost" id="refresh-rsi">Refresh</button>
               </div>
             </div>
@@ -532,24 +532,24 @@
             <div id="morning-hero"></div>
             <div id="morning-triage"></div>
 
-            <div class="section-divider">Active RSI Telemetry</div>
+            <div class="section-divider">Performance &amp; Telemetry</div>
             <div id="rsi-export-out" class="panel-card hidden"></div>
             <div id="rsi-body" class="stack"></div>
           </div>
         </div>
       </section>
 
-      <!-- AUDIT VIEW -->
+      <!-- ACTIVITY LOG VIEW -->
       <section class="view" id="view-audit">
         <div class="page-scroll">
           <div class="page-column">
             <div class="page-intro row-between">
               <div>
-                <h2>Append-Only Audit Log</h2>
-                <p>SQLite trigger-locked against <code>UPDATE</code> and <code>DELETE</code>, SHA-256 hash-chained, with all outputs passed through <code>SecretRedactor</code>.</p>
+                <h2>Activity Log</h2>
+                <p>Append-only, hash-verified history of edits, commands, and approvals.</p>
               </div>
               <div class="btn-row">
-                <button class="btn-primary" id="verify-audit-chain-btn">Verify Chain</button>
+                <button class="btn-primary" id="verify-audit-chain-btn">Verify Integrity</button>
                 <button class="btn-ghost" id="refresh-audit">Refresh</button>
               </div>
             </div>
@@ -558,14 +558,14 @@
         </div>
       </section>
 
-      <!-- PLUGINS & VAULT VIEW -->
+      <!-- KEYS & PLUGINS VIEW -->
       <section class="view" id="view-plugins">
         <div class="page-scroll">
           <div class="page-column">
             <div class="page-intro row-between">
               <div>
-                <h2>Vault &amp; MCP Plugins</h2>
-                <p>Active MCP servers from <code>~/.modesty/plugins</code> and encrypted XChaCha20-Poly1305 secret handles.</p>
+                <h2>Keys &amp; Plugins</h2>
+                <p>External model keys, encrypted secrets, and connected MCP tools.</p>
               </div>
               <button class="btn-ghost" id="refresh-plugins">Refresh</button>
             </div>
@@ -573,53 +573,53 @@
             <div class="panel-card">
               <div class="card-head">
                 <div>
-                  <h3>Store Secret Handle</h3>
-                  <div class="card-sub">Encrypted in <code>~/.modesty/vault.enc</code> as <code>secret://scope/name</code>. Raw values are never returned to the UI or model.</div>
+                  <h3>Add Secret</h3>
+                  <div class="card-sub">Stored encrypted in <code>vault.enc</code> as <code>secret://group/name</code>. Values are never shown again.</div>
                 </div>
               </div>
               <div class="form-grid two-col">
                 <label>
-                  <span>Scope (e.g. telegram, github)</span>
-                  <input type="text" id="sec-scope" placeholder="scope" />
+                  <span>Group</span>
+                  <input type="text" id="sec-scope" placeholder="e.g. github, telegram" />
                 </label>
                 <label>
-                  <span>Name (e.g. bot_token, api_key)</span>
-                  <input type="text" id="sec-name" placeholder="name" />
+                  <span>Name</span>
+                  <input type="text" id="sec-name" placeholder="e.g. api_key" />
                 </label>
               </div>
               <div class="form-grid">
                 <label>
-                  <span>Secret Value</span>
-                  <input type="password" id="sec-value" placeholder="Paste secret value…" />
+                  <span>Value</span>
+                  <input type="password" id="sec-value" placeholder="Paste secret…" />
                 </label>
               </div>
               <div class="card-actions">
-                <button class="btn-primary" id="sec-save">Seal Secret</button>
+                <button class="btn-primary" id="sec-save">Save Secret</button>
                 <span class="inline-msg" id="sec-msg"></span>
               </div>
             </div>
 
             <div class="panel-card">
-              <div class="card-head"><h3>Stored Secret Handles</h3></div>
+              <div class="card-head"><h3>Saved Secrets</h3></div>
               <div id="secrets-list" class="stack"></div>
             </div>
 
             <div class="panel-card">
-              <div class="card-head"><h3>Active MCP Plugins &amp; Tools</h3></div>
+              <div class="card-head"><h3>MCP Plugins</h3></div>
               <div id="plugins-list" class="stack"></div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- SETTINGS VIEW -->
+      <!-- GENERAL SETTINGS VIEW -->
       <section class="view" id="view-settings">
         <div class="page-scroll">
           <div class="page-column">
             <div class="page-intro row-between">
               <div>
-                <h2>Settings</h2>
-                <p>Customize themes, reading ergonomics, Basalt engine parameters, system prompt, and safety policies.</p>
+                <h2>General</h2>
+                <p>Appearance, model connection, permissions, and phone pairing.</p>
               </div>
               <button class="btn-ghost" id="refresh-settings">Reload</button>
             </div>
@@ -627,90 +627,63 @@
             <div class="panel-card">
               <div class="card-head">
                 <div>
-                  <h3>Pair a phone</h3>
-                  <div class="card-sub">Scan with the Modesty app to pair it with this gateway. The code carries this gateway's address and token, so show it only to people you trust with access.</div>
-                </div>
-                <button class="btn-ghost" id="pairing-show">Show code</button>
-              </div>
-              <div id="pairing-area" class="hidden">
-                <img id="pairing-qr" alt="Pairing QR code" width="264" height="264" style="border-radius: 12px; background: #fff;">
-                <div class="card-sub" id="pairing-caption" style="margin-top: 10px;"></div>
-              </div>
-            </div>
-
-            <div class="panel-card">
-              <div class="card-head">
-                <div>
-                  <h3>Appearance &amp; Reading</h3>
-                  <div class="card-sub">Applied immediately and saved locally.</div>
+                  <h3>Appearance</h3>
                 </div>
               </div>
-              <div class="theme-grid">
+              <div class="theme-grid theme-grid-compact">
                 <button class="theme-card" data-pick-theme="nocturne">
                   <div class="theme-swatch"><span style="background:#0c0c0f"></span><span style="background:#e5b454"></span><span style="background:#f4f1ea"></span></div>
-                  <div class="theme-card-name">Nocturne Editorial</div>
-                  <div class="theme-card-sub">Obsidian ink &amp; luminous gold</div>
+                  <div class="theme-card-name">Nocturne</div>
                 </button>
                 <button class="theme-card" data-pick-theme="nocturne-paper">
                   <div class="theme-swatch"><span style="background:#f8f5ef"></span><span style="background:#b4741d"></span><span style="background:#1c1a17"></span></div>
-                  <div class="theme-card-name">Nocturne Paper</div>
-                  <div class="theme-card-sub">Warm archival daylight paper</div>
+                  <div class="theme-card-name">Paper</div>
                 </button>
                 <button class="theme-card" data-pick-theme="instrument">
                   <div class="theme-swatch"><span style="background:#f2efe9"></span><span style="background:#e85d2a"></span><span style="background:#1d1d1b"></span></div>
                   <div class="theme-card-name">Instrument</div>
-                  <div class="theme-card-sub">Warm stone, 1px ink rules &amp; signal orange</div>
                 </button>
                 <button class="theme-card" data-pick-theme="oled">
                   <div class="theme-swatch"><span style="background:#000000"></span><span style="background:#0a84ff"></span><span style="background:#1c1c1e"></span></div>
-                  <div class="theme-card-name">Native OLED</div>
-                  <div class="theme-card-sub">True black high-contrast studio</div>
-                </button>
-                <button class="theme-card" data-pick-theme="glassos">
-                  <div class="theme-swatch"><span style="background:#101726"></span><span style="background:#8ec5ff"></span><span style="background:rgba(255,255,255,0.65)"></span></div>
-                  <div class="theme-card-name">GlassOS</div>
-                  <div class="theme-card-sub">Dark liquid glass &amp; specular rims</div>
-                </button>
-                <button class="theme-card" data-pick-theme="glassos-light">
-                  <div class="theme-swatch"><span style="background:#edf2fa"></span><span style="background:#2563eb"></span><span style="background:#ffffff"></span></div>
-                  <div class="theme-card-name">GlassOS Frost</div>
-                  <div class="theme-card-sub">Airy frosted crystal light glass</div>
+                  <div class="theme-card-name">OLED</div>
                 </button>
                 <button class="theme-card" data-pick-theme="fireside">
                   <div class="theme-swatch"><span style="background:#1c1816"></span><span style="background:#e09b52"></span><span style="background:#8cc29b"></span></div>
                   <div class="theme-card-name">Fireside</div>
-                  <div class="theme-card-sub">Warm espresso &amp; amber</div>
                 </button>
                 <button class="theme-card" data-pick-theme="obsidian">
                   <div class="theme-swatch"><span style="background:#0f1012"></span><span style="background:#f4f4f5"></span><span style="background:#71717a"></span></div>
                   <div class="theme-card-name">Obsidian</div>
-                  <div class="theme-card-sub">Crisp monochrome dark</div>
+                </button>
+                <button class="theme-card" data-pick-theme="glassos">
+                  <div class="theme-swatch"><span style="background:#101726"></span><span style="background:#8ec5ff"></span><span style="background:rgba(255,255,255,0.65)"></span></div>
+                  <div class="theme-card-name">Glass</div>
+                </button>
+                <button class="theme-card" data-pick-theme="glassos-light">
+                  <div class="theme-swatch"><span style="background:#edf2fa"></span><span style="background:#2563eb"></span><span style="background:#ffffff"></span></div>
+                  <div class="theme-card-name">Glass Light</div>
                 </button>
                 <button class="theme-card" data-pick-theme="matcha">
                   <div class="theme-swatch"><span style="background:#171d1a"></span><span style="background:#8cc29b"></span><span style="background:#dfc074"></span></div>
                   <div class="theme-card-name">Matcha</div>
-                  <div class="theme-card-sub">Deep botanical sage</div>
                 </button>
                 <button class="theme-card" data-pick-theme="twilight">
                   <div class="theme-swatch"><span style="background:#191823"></span><span style="background:#a699ed"></span><span style="background:#89d4bc"></span></div>
                   <div class="theme-card-name">Twilight</div>
-                  <div class="theme-card-sub">Soft lavender dusk</div>
                 </button>
                 <button class="theme-card" data-pick-theme="daylight">
                   <div class="theme-swatch"><span style="background:#fdfcfa"></span><span style="background:#0f766e"></span><span style="background:#e6dfd3"></span></div>
                   <div class="theme-card-name">Daylight</div>
-                  <div class="theme-card-sub">Warm alabaster paper</div>
                 </button>
                 <button class="theme-card" data-pick-theme="synthwave">
                   <div class="theme-swatch"><span style="background:#0c0a18"></span><span style="background:#38f2ff"></span><span style="background:#ff3ea5"></span></div>
                   <div class="theme-card-name">Synthwave</div>
-                  <div class="theme-card-sub">Midnight velvet, cyan &amp; laser pink</div>
                 </button>
               </div>
 
               <div class="form-grid two-col">
                 <label>
-                  <span>Chat Font Size</span>
+                  <span>Text Size</span>
                   <select id="set-font-size">
                     <option value="14px">Compact (14px)</option>
                     <option value="15px">Default (15px)</option>
@@ -719,9 +692,9 @@
                   </select>
                 </label>
                 <label>
-                  <span>Reading Column Width</span>
+                  <span>Column Width</span>
                   <select id="set-col-width">
-                    <option value="720px">Focused (720px)</option>
+                    <option value="720px">Narrow (720px)</option>
                     <option value="820px">Balanced (820px)</option>
                     <option value="980px">Wide (980px)</option>
                     <option value="100%">Full Width</option>
@@ -732,25 +705,25 @@
               <div class="toggle-list">
                 <label class="toggle-row">
                   <div>
-                    <div class="toggle-title">Auto-Expand Reasoning While Streaming</div>
-                    <div class="toggle-sub">Open the ReasoningPanel while the model thinks, then collapse cleanly once finished.</div>
+                    <div class="toggle-title">Expand thinking while streaming</div>
+                    <div class="toggle-sub">Automatically collapses once the answer begins.</div>
                   </div>
                   <input type="checkbox" id="set-default-trace" checked />
                 </label>
                 <label class="toggle-row">
                   <div>
-                    <div class="toggle-title">Show Live TIR Activity Feed</div>
-                    <div class="toggle-sub">Display real-time TIR hop badges and timings inside the reasoning drawer.</div>
+                    <div class="toggle-title">Show live tool steps</div>
+                    <div class="toggle-sub">Display step timings and activity bar above replies.</div>
                   </div>
                   <input type="checkbox" id="set-live-tir" checked />
                 </label>
                 <div class="toggle-row" id="glass-window-row">
                   <div>
-                    <div class="toggle-title">Translucent Desktop Window (GlassOS)</div>
-                    <div class="toggle-sub">Enable true Electron transparency so GlassOS floats softly over your desktop wallpaper.</div>
+                    <div class="toggle-title">Translucent window</div>
+                    <div class="toggle-sub">Requires relaunch.</div>
                   </div>
                   <div class="glass-row-controls">
-                    <button type="button" class="btn-primary btn-xs hidden" id="relaunch-glass-btn">Relaunch Window</button>
+                    <button type="button" class="btn-primary btn-xs hidden" id="relaunch-glass-btn">Relaunch</button>
                     <input type="checkbox" id="set-glass-window" />
                   </div>
                 </div>
@@ -760,91 +733,52 @@
             <div class="panel-card">
               <div class="card-head">
                 <div>
-                  <h3>Workspace Chrome</h3>
-                  <div class="card-sub">Keep the main canvas minimal by default. Hidden tools remain instant via <code>Ctrl+K</code> or their keyboard shortcuts.</div>
-                </div>
-              </div>
-              <div class="toggle-list">
-                <label class="toggle-row">
-                  <div>
-                    <div class="toggle-title">Show Theme Switcher Dots in Sidebar</div>
-                    <div class="toggle-sub">Quick color dots next to the Modesty logo (themes are always available above).</div>
-                  </div>
-                  <input type="checkbox" id="chrome-theme-dots" />
-                </label>
-                <label class="toggle-row">
-                  <div>
-                    <div class="toggle-title">Show Topbar Studio Toolbar</div>
-                    <div class="toggle-sub">Pin Melange Recording (<code>Ctrl+R</code>) and Split Inspector (<code>Ctrl+\</code>) icons in the topbar.</div>
-                  </div>
-                  <input type="checkbox" id="chrome-topbar-tools" />
-                </label>
-                <label class="toggle-row">
-                  <div>
-                    <div class="toggle-title">Show Audit Seal &amp; Approval Pill in Topbar</div>
-                    <div class="toggle-sub">Always show SHA-256 verification seal and Auto/Confirm chip (tamper alerts still surface automatically).</div>
-                  </div>
-                  <input type="checkbox" id="chrome-topbar-status" />
-                </label>
-                <label class="toggle-row">
-                  <div>
-                    <div class="toggle-title">Show Advanced Composer Controls</div>
-                    <div class="toggle-sub">Pin Thinking level, Spec ×4 toggle (<code>Ctrl+Shift+S</code>), and Trace inside the message box.</div>
-                  </div>
-                  <input type="checkbox" id="chrome-composer-extra" />
-                </label>
-              </div>
-            </div>
-
-            <div class="panel-card">
-              <div class="card-head">
-                <div>
-                  <h3>Model &amp; Basalt Engine</h3>
-                  <div class="card-sub">System prompt applies live; endpoint/model changes take effect on service restart.</div>
+                  <h3>Model &amp; Engine</h3>
+                  <div class="card-sub">System prompt applies immediately; endpoint changes take effect on restart.</div>
                 </div>
                 <span class="state-pill" id="set-git-rev">rev —</span>
               </div>
               <div class="form-grid two-col">
                 <label>
-                  <span>Basalt Base URL</span>
+                  <span>Endpoint URL</span>
                   <input type="text" id="set-base-url" placeholder="http://127.0.0.1:8010/v1" />
                 </label>
                 <label>
-                  <span>Model ID</span>
+                  <span>Default Model</span>
                   <input type="text" id="set-model" placeholder="inkling2-mini" />
                 </label>
                 <label>
-                  <span>Thinking Level</span>
+                  <span>Default Thinking</span>
                   <select id="set-thinking-level">
-                    <option value="off">Off (no reasoning)</option>
-                    <option value="low">Low (fast · 2K budget)</option>
-                    <option value="medium">Medium (balanced · 6K budget)</option>
-                    <option value="high">High (deep · 12K budget)</option>
-                    <option value="max">Max (unbounded)</option>
+                    <option value="off">Off</option>
+                    <option value="low">Low (2K)</option>
+                    <option value="medium">Medium (6K)</option>
+                    <option value="high">High (12K)</option>
+                    <option value="max">Max</option>
                   </select>
                 </label>
                 <label>
-                  <span>TIR Mode</span>
+                  <span>Tool Execution Mode</span>
                   <select id="set-tir-mode">
-                    <option value="kernel_merge">kernel_merge (Native TIR + After-Effects)</option>
-                    <option value="intercept">intercept (Transparent Tool Intercept)</option>
-                    <option value="off">off (Standard OpenAI Completions)</option>
+                    <option value="kernel_merge">Native GPU tools (kernel_merge)</option>
+                    <option value="intercept">Intercept</option>
+                    <option value="off">Standard OpenAI tools</option>
                   </select>
                 </label>
                 <label>
-                  <span>Default Working Directory (cwd)</span>
+                  <span>Working Directory</span>
                   <input type="text" id="set-cwd" placeholder="~" />
                 </label>
               </div>
               <div class="form-grid">
                 <label>
-                  <span>System Prompt</span>
+                  <span>System Instructions</span>
                   <textarea id="set-system-prompt" rows="5" class="settings-textarea"></textarea>
                 </label>
               </div>
               <div class="card-actions">
-                <button class="btn-primary" id="set-save-model">Save Engine Settings</button>
-                <button class="btn-ghost" id="set-reset-prompt">Reset Default Prompt</button>
+                <button class="btn-primary" id="set-save-model">Save</button>
+                <button class="btn-ghost" id="set-reset-prompt">Reset Default</button>
                 <span class="inline-msg" id="set-model-msg"></span>
               </div>
             </div>
@@ -852,72 +786,72 @@
             <div class="panel-card">
               <div class="card-head">
                 <div>
-                  <h3>Safety &amp; Approval Policy</h3>
-                  <div class="card-sub">Persisted to <code>~/.modesty/config.toml</code>. Hard-deny command patterns are always enforced.</div>
+                  <h3>Permissions &amp; Safety</h3>
+                  <div class="card-sub">Saved to <code>config.toml</code>. Blocked commands are always refused.</div>
                 </div>
               </div>
               <div class="toggle-list">
                 <label class="toggle-row">
                   <div>
-                    <div class="toggle-title">Auto-Approval Mode</div>
-                    <div class="toggle-sub">Run non-denied writes and commands without pausing for confirmation.</div>
+                    <div class="toggle-title">Auto-approve actions</div>
+                    <div class="toggle-sub">Run file edits and shell commands without asking first.</div>
                   </div>
                   <input type="checkbox" id="set-auto-approve" />
                 </label>
                 <label class="toggle-row">
                   <div>
-                    <div class="toggle-title">Auto-Apply Verified Shadow Diffs</div>
-                    <div class="toggle-sub">Commit diffs tagged <code>VERIFIED PASS</code> by TIR sandbox tests (with automatic backups).</div>
+                    <div class="toggle-title">Auto-apply verified diffs</div>
+                    <div class="toggle-sub">Apply patches that pass sandbox tests, saving backups automatically.</div>
                   </div>
                   <input type="checkbox" id="set-auto-diff" checked />
                 </label>
               </div>
               <div class="form-grid two-col">
                 <label>
-                  <span>Write File Policy</span>
+                  <span>File Writes</span>
                   <select id="set-pol-write">
-                    <option value="confirm">Confirm</option>
-                    <option value="auto">Auto</option>
-                    <option value="deny">Deny</option>
+                    <option value="confirm">Ask first</option>
+                    <option value="auto">Allow</option>
+                    <option value="deny">Block</option>
                   </select>
                 </label>
                 <label>
-                  <span>Exec Command Policy</span>
+                  <span>Shell Commands</span>
                   <select id="set-pol-exec">
-                    <option value="confirm">Confirm</option>
-                    <option value="auto">Auto</option>
-                    <option value="deny">Deny</option>
+                    <option value="confirm">Ask first</option>
+                    <option value="auto">Allow</option>
+                    <option value="deny">Block</option>
                   </select>
                 </label>
                 <label>
-                  <span>Plugin Tool Policy</span>
+                  <span>Plugin Tools</span>
                   <select id="set-pol-plugin">
-                    <option value="confirm">Confirm</option>
-                    <option value="auto">Auto</option>
-                    <option value="deny">Deny</option>
+                    <option value="confirm">Ask first</option>
+                    <option value="auto">Allow</option>
+                    <option value="deny">Block</option>
                   </select>
                 </label>
                 <label>
-                  <span>Outbound Message Policy</span>
+                  <span>Outbound Messages</span>
                   <select id="set-pol-msg">
-                    <option value="confirm">Confirm</option>
-                    <option value="auto">Auto</option>
-                    <option value="deny">Deny</option>
+                    <option value="confirm">Ask first</option>
+                    <option value="auto">Allow</option>
+                    <option value="deny">Block</option>
                   </select>
                 </label>
               </div>
               <div class="form-grid two-col">
                 <label>
-                  <span>Allowed Workspaces (one per line, blank = any)</span>
+                  <span>Allowed Folders (one per line, blank = any)</span>
                   <textarea id="set-workspaces" rows="3" class="settings-textarea" placeholder="~/workspace"></textarea>
                 </label>
                 <label>
-                  <span>Hard-Deny Command Patterns (one per line)</span>
+                  <span>Blocked Command Patterns (one per line)</span>
                   <textarea id="set-deny-patterns" rows="3" class="settings-textarea"></textarea>
                 </label>
               </div>
               <div class="card-actions">
-                <button class="btn-primary" id="set-save-policy">Save Safety Policy</button>
+                <button class="btn-primary" id="set-save-policy">Save</button>
                 <span class="inline-msg" id="set-policy-msg"></span>
               </div>
             </div>
@@ -925,15 +859,70 @@
             <div class="panel-card">
               <div class="card-head">
                 <div>
-                  <h3>Directories</h3>
+                  <h3>Pair iPhone</h3>
+                  <div class="card-sub">Scan in the Modesty iOS app. Treat this QR code like a password.</div>
+                </div>
+                <button class="btn-ghost" id="pairing-show">Show QR</button>
+              </div>
+              <div id="pairing-area" class="hidden">
+                <img id="pairing-qr" alt="Pairing QR code" width="240" height="240" style="border-radius: 12px; background: #fff;">
+                <div class="card-sub" id="pairing-caption" style="margin-top: 10px;"></div>
+              </div>
+            </div>
+
+            <details class="panel-card settings-disclosure">
+              <summary class="disclosure-head">
+                <div>
+                  <h3>Toolbar &amp; Advanced Controls</h3>
+                  <div class="card-sub">Optional pins for the sidebar, topbar, and composer.</div>
+                </div>
+                <span class="disclosure-chev" aria-hidden="true">▾</span>
+              </summary>
+              <div class="toggle-list" style="margin-top: 10px;">
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Sidebar theme dots</div>
+                    <div class="toggle-sub">Quick color dots next to the logo.</div>
+                  </div>
+                  <input type="checkbox" id="chrome-theme-dots" />
+                </label>
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Topbar recording &amp; split buttons</div>
+                    <div class="toggle-sub">Always show <code>Ctrl+R</code> and <code>Ctrl+\</code> icons.</div>
+                  </div>
+                  <input type="checkbox" id="chrome-topbar-tools" />
+                </label>
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Topbar status badges</div>
+                    <div class="toggle-sub">Always show integrity check and permission chip.</div>
+                  </div>
+                  <input type="checkbox" id="chrome-topbar-status" />
+                </label>
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Expanded composer controls</div>
+                    <div class="toggle-sub">Show 5-button thinking bar, Spec ×4, and trace toggle inline.</div>
+                  </div>
+                  <input type="checkbox" id="chrome-composer-extra" />
+                </label>
+              </div>
+            </details>
+
+            <details class="panel-card settings-disclosure">
+              <summary class="disclosure-head">
+                <div>
+                  <h3>Storage Paths</h3>
                   <div class="card-sub" id="set-cfg-path">Config: ~/.modesty/config.toml</div>
                 </div>
-              </div>
-              <div class="card-actions">
+                <span class="disclosure-chev" aria-hidden="true">▾</span>
+              </summary>
+              <div class="card-actions" style="margin-top: 12px;">
                 <button class="btn-ghost" id="set-open-data">Open ~/.modesty</button>
                 <button class="btn-ghost" id="set-open-repo">Open Modesty Repo</button>
               </div>
-            </div>
+            </details>
           </div>
         </div>
       </section>

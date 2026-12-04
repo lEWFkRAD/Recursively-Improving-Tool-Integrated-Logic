@@ -692,15 +692,15 @@
     card.innerHTML = `
       <div class="card-head">
         <div>
-          <h3>Inference Routers (Nous · OpenRouter · Gemini)</h3>
-          <div class="card-sub">Route models behind your Modesty gateway while keeping tools, memory, Goals &amp; Plan, and Kokoro voice active. Keys seal into <code>~/.modesty/vault.enc</code> under scope <code>routers</code>.</div>
+          <h3>External Model Providers</h3>
+          <div class="card-sub">Add API keys for cloud models. Keys are stored encrypted locally.</div>
         </div>
       </div>
       <div class="router-grid" id="router-grid">
         ${[
-          ['nous', 'Nous Research API', 'Hermes 4 70B / 405B · inference-api.nousresearch.com'],
-          ['openrouter', 'OpenRouter', 'Claude, GPT-4.1, DeepSeek, Llama · openrouter.ai'],
-          ['gemini', 'Google Gemini', 'Gemini 2.5 Pro & Flash · generativelanguage.googleapis.com'],
+          ['nous', 'Nous Research', 'Hermes 4 · inference-api.nousresearch.com'],
+          ['openrouter', 'OpenRouter', 'Claude, GPT, DeepSeek, Llama'],
+          ['gemini', 'Google Gemini', 'Gemini Pro & Flash'],
         ].map(([key, name, desc]) => `
           <div class="router-row" data-router="${key}">
             <div class="router-meta">
@@ -708,7 +708,7 @@
               <div class="router-desc">${desc}</div>
             </div>
             <div class="router-input-row">
-              <input type="password" id="router-key-${key}" placeholder="Paste ${name} API key…" />
+              <input type="password" id="router-key-${key}" placeholder="${name} API key" />
               <button type="button" class="btn-primary nocturne-sm" data-save-router="${key}">Save</button>
             </div>
           </div>
@@ -755,7 +755,7 @@
           });
           if (r.ok) {
             if (inp) inp.value = '';
-            if (msg) msg.textContent = `Sealed routers/${key} in encrypted vault — models unlocked live!`;
+            if (msg) msg.textContent = `Saved ${key} API key.`;
             await refreshRouterBadges();
             if (typeof window.loadModels === 'function') await window.loadModels(true);
           } else if (msg) {

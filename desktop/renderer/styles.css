@@ -6551,3 +6551,99 @@ body.workbench-mode .msg-row.assistant {
 body.optics-hide-margin .margin-sidenote { display: none !important; }
 body.optics-hide-margin #chat-stage .chat-column { transform: none !important; }
 body.optics-hide-minimap #kv-tape-rail { display: none !important; }
+
+/* ── Clean Settings Polish: Pill Switches, Compact Swatches & Disclosures ── */
+
+.theme-grid.theme-grid-compact {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 8px;
+}
+.theme-grid-compact .theme-card {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 10px;
+}
+.theme-grid-compact .theme-swatch {
+  margin-bottom: 0;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.theme-grid-compact .theme-swatch span {
+  width: 11px;
+  height: 11px;
+}
+.theme-grid-compact .theme-card-name {
+  font-size: 12.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Native-feeling iOS / macOS pill switches inside Settings .toggle-row */
+.toggle-row input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: 99px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-hover);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+.toggle-row input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 99px;
+  background: var(--text-muted);
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+.toggle-row input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.toggle-row input[type="checkbox"]:checked::after {
+  transform: translateX(16px);
+  background: var(--accent-fg);
+}
+.toggle-row input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent-border);
+  outline-offset: 2px;
+}
+
+/* Collapsible advanced settings cards */
+.settings-disclosure > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.settings-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.disclosure-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.disclosure-head h3 {
+  margin: 0;
+}
+.disclosure-chev {
+  color: var(--text-dim);
+  font-size: 13px;
+  transition: transform 0.15s ease;
+}
+.settings-disclosure[open] .disclosure-chev {
+  transform: rotate(180deg);
+}

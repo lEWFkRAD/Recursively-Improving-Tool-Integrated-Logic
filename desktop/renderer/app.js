@@ -16,12 +16,12 @@ const VALID_THEMES = ['nocturne', 'nocturne-paper', 'instrument', 'oled', 'glass
 
 const VIEW_TITLES = {
   chat: 'Chat',
-  memory: 'Memory & Identity',
-  gateways: 'Gateways',
+  memory: 'Memory',
+  gateways: 'Channels',
   approvals: 'Approvals',
-  rsi: 'Morning Desk',
-  audit: 'Audit Log',
-  plugins: 'Vault & MCP',
+  rsi: 'Briefing',
+  audit: 'Activity Log',
+  plugins: 'Keys & Plugins',
   settings: 'Settings',
 };
 
