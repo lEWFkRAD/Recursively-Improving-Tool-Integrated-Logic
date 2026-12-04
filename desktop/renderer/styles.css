@@ -1074,11 +1074,46 @@ body[data-sys-state="alert"] .condition-pill {
 
 /* HTML / SVG preview cards & images */
 .html-card {
-  margin: 12px 0;
+  position: relative;
+  margin: 14px 0;
+  border: none;
+  border-radius: 10px;
+  overflow: visible;
+  background: transparent;
+}
+.html-card.is-streaming {
   border: 1px solid var(--border);
-  border-radius: 12px;
+  background: var(--code-bg);
   overflow: hidden;
-  background: var(--bg-elevated);
+}
+.artifact-streaming-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+}
+.artifact-float-tools {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-elevated) 86%, transparent);
+  backdrop-filter: blur(10px);
+  opacity: 0;
+  transition: opacity 0.16s ease;
+  box-shadow: var(--shadow);
+}
+.html-card:hover .artifact-float-tools,
+.html-card:focus-within .artifact-float-tools {
+  opacity: 1;
 }
 .html-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -1087,12 +1122,26 @@ body[data-sys-state="alert"] .condition-pill {
 .html-head-left, .html-head-right, .html-tabs { display: flex; align-items: center; gap: 6px; }
 .html-pill { font-size: 11px; font-weight: 600; color: var(--accent); }
 .html-tab {
-  border: none; background: transparent; color: var(--text-dim); font-size: 11.5px;
-  padding: 3px 8px; border-radius: 6px; cursor: pointer;
+  border: none; background: transparent; color: var(--text-dim); font-size: 11px;
+  padding: 2px 7px; border-radius: 99px; cursor: pointer;
 }
 .html-tab.active { background: var(--bg-active); color: var(--text); }
-.html-frame { width: 100%; height: 560px; border: none; display: block; background: #fff; }
-.html-source-pane pre { margin: 0; padding: 12px; overflow-x: auto; font-family: var(--font-mono); font-size: 12px; }
+.html-frame {
+  width: 100%;
+  height: 220px;
+  border: none;
+  display: block;
+  background: transparent;
+  border-radius: 10px;
+}
+.html-source-pane {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--code-bg);
+  overflow: hidden;
+}
+.html-source-pane pre { margin: 0; padding: 36px 14px 14px; overflow-x: auto; font-family: var(--font-mono); font-size: 12px; }
+.inline-attached-artifact { margin: 8px 0; }
 
 .inline-img-card { margin: 12px 0; }
 .inline-img { max-width: 100%; border-radius: 10px; border: 1px solid var(--border); cursor: zoom-in; display: block; }

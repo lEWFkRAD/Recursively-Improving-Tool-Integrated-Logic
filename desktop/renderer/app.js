@@ -493,58 +493,71 @@ function splitStableMarkdownBlocks(raw) {
 /* ── Sandboxed HTML/SVG Preview & Markdown Renderer ─────────────────────── */
 
 function buildSandboxedSrcdoc(htmlCode, frameId, isSvg) {
+  const cs = typeof getComputedStyle === 'function' ? getComputedStyle(document.documentElement) : null;
+  const fg = (cs?.getPropertyValue('--text') || '#efe6dd').trim() || '#efe6dd';
+  const accent = (cs?.getPropertyValue('--accent') || '#e09b52').trim() || '#e09b52';
+  const border = (cs?.getPropertyValue('--border') || 'rgba(255,255,255,0.12)').trim() || 'rgba(255,255,255,0.12)';
   const resizeScript = `<script>
 (function(){
   var id = ${JSON.stringify(frameId)};
+  var last = 0;
   function send(){
-    var h = Math.max(document.documentElement.scrollHeight || 0, document.body ? document.body.scrollHeight : 0);
-    parent.postMessage({ __modestyFrameId: id, height: h }, '*');
+    var b = document.body;
+    var de = document.documentElement;
+    var h = Math.max(de ? de.scrollHeight : 0, b ? b.scrollHeight : 0, b ? b.offsetHeight : 0);
+    if (h > 0 && Math.abs(h - last) > 1) {
+      last = h;
+      parent.postMessage({ __modestyFrameId: id, height: h }, '*');
+    }
   }
   window.addEventListener('load', send);
+  window.addEventListener('resize', send);
   if (typeof ResizeObserver !== 'undefined') {
-    new ResizeObserver(send).observe(document.documentElement);
+    var ro = new ResizeObserver(send);
+    ro.observe(document.documentElement);
+    if (document.body) ro.observe(document.body);
   }
-  setTimeout(send, 60);
-  setTimeout(send, 240);
+  if (typeof MutationObserver !== 'undefined' && document.body) {
+    new MutationObserver(send).observe(document.body, { childList: true, subtree: true, attributes: true });
+  }
+  setTimeout(send, 40);
+  setTimeout(send, 180);
+  setTimeout(send, 520);
 })();
 <` + `/script>`;
 
   const trimmed = String(htmlCode || '').trim();
   if (isSvg && !/^<!doctype|<html/i.test(trimmed)) {
-    return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:14px;background:#161311;color:#efe6dd;display:flex;justify-content:center;align-items:center;font-family:Inter,system-ui,sans-serif;}svg{max-width:100%;height:auto;}</style></head><body>${trimmed}${resizeScript}</body></html>`;
+    return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:4px 0;background:transparent;color:${fg};display:flex;justify-content:center;align-items:center;font-family:Inter,system-ui,sans-serif;overflow:hidden;}svg{max-width:100%;height:auto;display:block;}</style></head><body>${trimmed}${resizeScript}</body></html>`;
   }
   if (/^<!doctype|<html/i.test(trimmed)) {
-    if (/<\/body>/i.test(trimmed)) {
-      return trimmed.replace(/<\/body>/i, resizeScript + '</body>');
+    const flowCss = `<style>html,body{overflow-x:hidden;}</style>`;
+    let doc = /<\/head>/i.test(trimmed) ? trimmed.replace(/<\/head>/i, flowCss + '</head>') : flowCss + trimmed;
+    if (/<\/body>/i.test(doc)) {
+      return doc.replace(/<\/body>/i, resizeScript + '</body>');
     }
-    return trimmed + resizeScript;
+    return doc + resizeScript;
   }
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:16px;background:#161311;color:#efe6dd;font-family:Inter,-apple-system,Segoe UI,sans-serif;line-height:1.55;}a{color:#e09b52;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid rgba(255,255,255,.12);padding:6px 10px;text-align:left;}img,svg,canvas{max-width:100%;height:auto;}</style></head><body>${trimmed}${resizeScript}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:2px 0;background:transparent;color:${fg};font-family:Inter,-apple-system,Segoe UI,sans-serif;line-height:1.55;overflow:hidden;}a{color:${accent};}table{border-collapse:collapse;width:100%;}th,td{border:1px solid ${border};padding:6px 10px;text-align:left;}img,svg,canvas{max-width:100%;height:auto;}</style></head><body>${trimmed}${resizeScript}</body></html>`;
 }
 
 function renderHtmlCard(lang, code, streaming) {
   const id = 'html_' + (++frameSeq) + '_' + Math.random().toString(36).slice(2, 6);
-  const label = lang.toLowerCase() === 'svg' ? 'SVG Preview' : 'HTML Preview';
+  const isSvg = lang.toLowerCase() === 'svg';
+  const label = isSvg ? 'SVG' : 'HTML';
   if (streaming) {
-    return `<div class="html-card"><div class="html-head"><div class="html-head-left"><span class="html-pill">${label}</span><span class="muted">streaming…</span></div></div><pre class="html-source-pre"><code>${escHtml(code)}</code></pre></div>`;
+    return `<div class="html-card seamless-artifact is-streaming"><div class="artifact-streaming-bar"><span class="html-pill">${label}</span><span class="muted">Rendering live…</span></div><pre class="html-source-pre"><code>${escHtml(code)}</code></pre></div>`;
   }
-  const srcdoc = buildSandboxedSrcdoc(code, id, lang.toLowerCase() === 'svg');
-  return `<div class="html-card" data-html-card="${id}">
-    <div class="html-head">
-      <div class="html-head-left">
-        <span class="html-pill">${label}</span>
-        <div class="html-tabs">
-          <button class="html-tab active" data-mode="preview" data-target="${id}">Preview</button>
-          <button class="html-tab" data-mode="source" data-target="${id}">Source</button>
-        </div>
-      </div>
-      <div class="html-head-right">
-        <button class="html-action" data-expand="${id}">Expand</button>
-        <button class="copy-btn" data-copy="src_${id}">Copy</button>
-      </div>
+  const srcdoc = buildSandboxedSrcdoc(code, id, isSvg);
+  return `<div class="html-card seamless-artifact" data-html-card="${id}">
+    <div class="artifact-float-tools" role="toolbar" aria-label="${label} artifact actions">
+      <button type="button" class="html-tab active" data-mode="preview" data-target="${id}">View</button>
+      <button type="button" class="html-tab" data-mode="source" data-target="${id}">Source</button>
+      <button type="button" class="html-action" data-split-html="${id}" title="Open in Split Inspector">Split</button>
+      <button type="button" class="copy-btn" data-copy="src_${id}">Copy</button>
     </div>
     <div class="html-preview-pane" id="prev_${id}">
-      <iframe class="html-frame" id="frame_${id}" sandbox="allow-scripts" srcdoc="${escAttr(srcdoc)}"></iframe>
+      <iframe class="html-frame" id="frame_${id}" sandbox="allow-scripts" scrolling="no" srcdoc="${escAttr(srcdoc)}"></iframe>
     </div>
     <div class="html-source-pane hidden" id="srcwrap_${id}">
       <pre><code id="src_${id}">${escHtml(code)}</code></pre>
@@ -863,7 +876,7 @@ window.addEventListener('message', (ev) => {
   if (!d || !d.__modestyFrameId || !d.height) return;
   const iframe = document.getElementById('frame_' + d.__modestyFrameId);
   if (!iframe || ev.source !== iframe.contentWindow || iframe.dataset.expanded === '1') return;
-  iframe.style.height = Math.max(120, Math.min(720, Number(d.height) + 16)) + 'px';
+  iframe.style.height = Math.max(64, Math.min(4000, Number(d.height) + 8)) + 'px';
 });
 
 function openLightbox(src, caption) {
@@ -987,6 +1000,22 @@ document.addEventListener('click', async (ev) => {
     card.querySelectorAll('.html-tab').forEach((b) => b.classList.toggle('active', b === tabBtn));
     card.querySelector(`#prev_${id}`)?.classList.toggle('hidden', mode !== 'preview');
     card.querySelector(`#srcwrap_${id}`)?.classList.toggle('hidden', mode !== 'source');
+    return;
+  }
+
+  const splitHtmlBtn = ev.target.closest('[data-split-html]');
+  if (splitHtmlBtn) {
+    const id = splitHtmlBtn.dataset.splitHtml;
+    const codeEl = document.getElementById('src_' + id);
+    if (codeEl) {
+      openSplitCanvas({
+        tab: 'screen',
+        title: 'HTML Preview',
+        subtitle: 'Interactive artifact in Split-Canvas',
+        kind: 'html',
+        html: codeEl.textContent || '',
+      });
+    }
     return;
   }
 
@@ -2272,14 +2301,32 @@ async function consumeSseStream(res, onToolExecuted) {
           }
         } else if (kind === 'file_attached') {
           const bar = ensureFileAttachBar(row);
+          const filePath = String(ev.path || '');
           const chip = document.createElement('a');
           chip.className = 'tir-chip ok';
-          chip.href = `${API}/api/file?path=${encodeURIComponent(ev.path || '')}`;
+          chip.href = `${API}/api/file?path=${encodeURIComponent(filePath)}`;
           chip.target = '_blank';
           chip.rel = 'noopener';
           chip.textContent = '📎 ' + (ev.label || ev.name || 'file');
-          chip.title = ev.path || '';
+          chip.title = filePath;
           bar.appendChild(chip);
+          // Seamlessly flow attached HTML / SVG files directly into the chat page
+          if (/\.(html?|svg)$/i.test(filePath)) {
+            const ext = /\.svg$/i.test(filePath) ? 'svg' : 'html';
+            apiFetch(`/api/file?path=${encodeURIComponent(filePath)}`)
+              .then((r) => (r.ok ? r.text() : ''))
+              .then((htmlTxt) => {
+                if (!htmlTxt || !htmlTxt.trim()) return;
+                const slot = document.createElement('div');
+                slot.className = 'inline-attached-artifact';
+                slot.innerHTML = renderHtmlCard(ext, htmlTxt, false);
+                const foot = row.querySelector('.msg-footer');
+                if (foot) row.insertBefore(slot, foot);
+                else row.appendChild(slot);
+                scrollChat();
+              })
+              .catch(() => {});
+          }
         } else if (kind === 'tool_executed' && ev.outcome) {
           if (onToolExecuted) {
             onToolExecuted(ev.tool, ev.outcome);
