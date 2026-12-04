@@ -1,0 +1,1398 @@
+//! Tool, schema, message, and prompt adaptation for cloud and local non-TIR models.
+//!
+//! Modesty's native fast path targets Inkling-2-Mini on Basalt TIR v4 (`kernel_merge`),
+//! where read-only inspection, recall, and shadow verification execute in-GPU.
+//! Cloud providers (`nous/*`, `openrouter/*`, `gemini/*`) and local non-TIR models
+//! (e.g. `qwen4-35b-a3b` or any model with `tir_mode = "off"`) run standard OpenAI-style
+//! outer tool-calling loops and require:
+//! 1. Standard OpenAI `tool_calls` wire format (`{id, type: "function", function: {name, arguments}}`)
+//!    with backward-compatible normalization of legacy flat SQLite history rows.
+//! 2. Provider/model-family message sanitization (stripping Basalt-only `reasoning_content`,
+//!    preserving Gemini `extra_content`/`thought_signature`, merging consecutive `user`
+//!    messages for Anthropic/Gemini, normalizing null/non-empty content).
+//! 3. Provider-safe JSON Schema sanitization (ensuring `array` has `items`, stripping
+//!    Gemini-incompatible schema keywords like `additionalProperties`/`default`/`$defs`).
+//! 4. Clean non-TIR system prompts and tool descriptions (plus the read-only `list_dir`
+//!    outer helper and safe alias normalization if a model emits TIR or family-specific
+//!    tool names).
+
+use serde_json::{json, Map, Value};
+
+use crate::{ChatMessage, ThinkingLevel, ToolCall};
+
+/// Execution backend category for a selected model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderKind {
+    /// Local Basalt TIR v4 engine running a TIR-capable model (e.g. `inkling2-mini`).
+    BasaltTir,
+    /// Local OpenAI-compatible server or non-TIR model (e.g. `qwen4-35b-a3b`, `tir_mode="off"`).
+    LocalOpenAi,
+    /// OpenRouter (`openrouter/...`).
+    OpenRouter,
+    /// Nous API / Nous Portal proxy (`nous/...`).
+    Nous,
+    /// Direct Google Gemini OpenAI-compatible endpoint (`gemini/...`).
+    Gemini,
+}
+
+/// Underlying model family used to apply provider/model-specific wire & schema quirks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelFamily {
+    InklingTir,
+    Anthropic,
+    OpenAi,
+    Gemini,
+    DeepSeek,
+    Qwen,
+    Glm,
+    Llama,
+    Other,
+}
+
+/// Resolved capability & adaptation profile for a model ID + configured `tir_mode`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelProfile {
+    pub raw_model: String,
+    pub provider: ProviderKind,
+    pub family: ModelFamily,
+    pub is_tir: bool,
+    pub is_cloud: bool,
+}
+
+impl ModelProfile {
+    pub fn from_model_and_tir_mode(model: &str, tir_mode: &str) -> Self {
+        let trimmed = model.trim();
+        let lower = trimmed.to_ascii_lowercase();
+
+        if let Some(rest) = lower.strip_prefix("openrouter/") {
+            return Self {
+                raw_model: trimmed.to_string(),
+                provider: ProviderKind::OpenRouter,
+                family: detect_model_family(rest),
+                is_tir: false,
+                is_cloud: true,
+            };
+        }
+        if let Some(rest) = lower.strip_prefix("nous/") {
+            return Self {
+                raw_model: trimmed.to_string(),
+                provider: ProviderKind::Nous,
+                family: detect_model_family(rest),
+                is_tir: false,
+                is_cloud: true,
+            };
+        }
+        if lower.starts_with("gemini/") {
+            return Self {
+                raw_model: trimmed.to_string(),
+                provider: ProviderKind::Gemini,
+                family: ModelFamily::Gemini,
+                is_tir: false,
+                is_cloud: true,
+            };
+        }
+
+        let tir_disabled = matches!(
+            tir_mode.trim().to_ascii_lowercase().as_str(),
+            "off" | "none" | "disabled" | "false" | "0"
+        );
+        if !tir_disabled && is_tir_capable_local_model(&lower) {
+            Self {
+                raw_model: trimmed.to_string(),
+                provider: ProviderKind::BasaltTir,
+                family: ModelFamily::InklingTir,
+                is_tir: true,
+                is_cloud: false,
+            }
+        } else {
+            Self {
+                raw_model: trimmed.to_string(),
+                provider: ProviderKind::LocalOpenAi,
+                family: detect_model_family(&lower),
+                is_tir: false,
+                is_cloud: false,
+            }
+        }
+    }
+
+    /// Deterministic cache key component for `FrozenSessionPrompt` so switching between
+    /// TIR and non-TIR/cloud models mid-session refreshes message 0 cleanly while keeping
+    /// repeated turns on the same model 100% prefix-stable.
+    pub fn prompt_cache_key(&self) -> String {
+        if self.is_tir {
+            "tir".to_string()
+        } else {
+            format!("non_tir:{}", self.raw_model.to_ascii_lowercase())
+        }
+    }
+
+    /// Provider-safe `reasoning_effort` value for cloud/non-TIR OpenAI-compatible endpoints.
+    /// Maps `ThinkingLevel::Max` to `"high"` because Gemini, OpenAI, and several OpenRouter/Nous
+    /// backends reject `"max"` with HTTP 400.
+    pub fn cloud_reasoning_effort(&self, level: ThinkingLevel) -> Option<&'static str> {
+        match level {
+            ThinkingLevel::Off => None,
+            ThinkingLevel::Low => Some("low"),
+            ThinkingLevel::Medium => Some("medium"),
+            ThinkingLevel::High | ThinkingLevel::Max => Some("high"),
+        }
+    }
+
+    pub fn needs_gemini_schema(&self) -> bool {
+        self.family == ModelFamily::Gemini
+    }
+
+    pub fn should_merge_consecutive_users(&self) -> bool {
+        matches!(self.family, ModelFamily::Anthropic | ModelFamily::Gemini)
+    }
+
+    pub fn include_tool_message_name(&self) -> bool {
+        matches!(self.family, ModelFamily::Gemini)
+            || matches!(
+                self.provider,
+                ProviderKind::BasaltTir | ProviderKind::LocalOpenAi
+            )
+    }
+}
+
+/// Returns true only for local models known to support Basalt in-GPU TIR kernel tools.
+pub fn is_tir_capable_local_model(lower_model: &str) -> bool {
+    let m = lower_model.trim();
+    if m.is_empty() {
+        return true;
+    }
+    if m.starts_with("openrouter/") || m.starts_with("nous/") || m.starts_with("gemini/") {
+        return false;
+    }
+    m.contains("inkling")
+        || m.contains("basalt-tir")
+        || m.contains("basalt_tir")
+        || m.contains("-tir")
+        || m.contains("_tir")
+}
+
+pub fn detect_model_family(lower_slug: &str) -> ModelFamily {
+    if lower_slug.starts_with("anthropic/") || lower_slug.contains("claude") {
+        ModelFamily::Anthropic
+    } else if lower_slug.starts_with("google/") || lower_slug.contains("gemini") {
+        ModelFamily::Gemini
+    } else if lower_slug.starts_with("openai/")
+        || lower_slug.contains("gpt-")
+        || lower_slug.contains("gpt5")
+        || lower_slug.contains("codex")
+        || lower_slug.starts_with("o1")
+        || lower_slug.starts_with("o3")
+        || lower_slug.starts_with("o4")
+        || lower_slug.contains("/o1")
+        || lower_slug.contains("/o3")
+        || lower_slug.contains("/o4")
+    {
+        ModelFamily::OpenAi
+    } else if lower_slug.contains("deepseek") {
+        ModelFamily::DeepSeek
+    } else if lower_slug.contains("qwen") {
+        ModelFamily::Qwen
+    } else if lower_slug.starts_with("z-ai/") || lower_slug.contains("glm") {
+        ModelFamily::Glm
+    } else if lower_slug.contains("llama") {
+        ModelFamily::Llama
+    } else if lower_slug.contains("inkling") {
+        ModelFamily::InklingTir
+    } else {
+        ModelFamily::Other
+    }
+}
+
+/// Normalize a JSON arguments string so empty/whitespace arguments become `"{}"`.
+pub fn normalize_arguments_string(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "{}".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Convert Modesty's parsed `ToolCall` slice into standard OpenAI `tool_calls` JSON array:
+/// `[{"id": "...", "type": "function", "function": {"name": "...", "arguments": "..."}}]`.
+/// Preserves optional `extra_content` (e.g. Gemini `google.thought_signature`) when present.
+pub fn tool_calls_to_openai_value(calls: &[ToolCall]) -> Value {
+    let arr: Vec<Value> = calls
+        .iter()
+        .enumerate()
+        .map(|(idx, tc)| {
+            let id = if tc.id.trim().is_empty() {
+                format!("synthetic_call_{idx}")
+            } else {
+                tc.id.trim().to_string()
+            };
+            let mut obj = Map::new();
+            obj.insert("id".to_string(), Value::String(id));
+            obj.insert("type".to_string(), Value::String("function".to_string()));
+            obj.insert(
+                "function".to_string(),
+                json!({
+                    "name": tc.name,
+                    "arguments": normalize_arguments_string(&tc.arguments),
+                }),
+            );
+            if let Some(extra) = &tc.extra_content {
+                obj.insert("extra_content".to_string(), extra.clone());
+            }
+            Value::Object(obj)
+        })
+        .collect();
+    Value::Array(arr)
+}
+
+/// Normalize an existing `assistant.tool_calls` JSON value (supporting both Modesty's legacy
+/// flat `{id, name, arguments}` rows in SQLite and standard OpenAI `{id, type, function}` rows)
+/// into strict OpenAI wire format.
+pub fn normalize_tool_calls_array(raw: &Value, preserve_extra_content: bool) -> Option<Value> {
+    let items = raw.as_array()?;
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let id = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("synthetic_call_{idx}"));
+
+        let fn_obj = obj.get("function").and_then(|v| v.as_object());
+        let name = fn_obj
+            .and_then(|f| f.get("name"))
+            .and_then(|v| v.as_str())
+            .or_else(|| obj.get("name").and_then(|v| v.as_str()))
+            .map(str::trim)
+            .unwrap_or("");
+        if name.is_empty() {
+            continue;
+        }
+        let raw_args = fn_obj
+            .and_then(|f| f.get("arguments"))
+            .or_else(|| obj.get("arguments"));
+        let args_str = match raw_args {
+            Some(Value::String(s)) => normalize_arguments_string(s),
+            Some(Value::Null) | None => "{}".to_string(),
+            Some(other) => other.to_string(),
+        };
+
+        let mut norm = Map::new();
+        norm.insert("id".to_string(), Value::String(id));
+        norm.insert("type".to_string(), Value::String("function".to_string()));
+        norm.insert(
+            "function".to_string(),
+            json!({
+                "name": name,
+                "arguments": args_str,
+            }),
+        );
+        if preserve_extra_content {
+            if let Some(extra) = obj.get("extra_content") {
+                norm.insert("extra_content".to_string(), extra.clone());
+            } else if let Some(sig) = obj.get("thought_signature") {
+                norm.insert(
+                    "extra_content".to_string(),
+                    json!({ "google": { "thought_signature": sig } }),
+                );
+            }
+        }
+        out.push(Value::Object(norm));
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(Value::Array(out))
+    }
+}
+
+/// Convert `ChatMessage` history into provider-adapted OpenAI JSON messages for cloud and
+/// local non-TIR models.
+pub fn adapt_messages_for_profile(messages: &[ChatMessage], profile: &ModelProfile) -> Vec<Value> {
+    let preserve_extra = profile.family == ModelFamily::Gemini;
+    let include_tool_name = profile.include_tool_message_name();
+    let merge_users = profile.should_merge_consecutive_users();
+
+    let mut out: Vec<Value> = Vec::with_capacity(messages.len());
+
+    for msg in messages {
+        let role = msg.role.as_str();
+        let has_images = msg.images.as_ref().is_some_and(|v| !v.is_empty());
+
+        if role == "assistant" {
+            let norm_tc = msg
+                .tool_calls
+                .as_ref()
+                .and_then(|v| normalize_tool_calls_array(v, preserve_extra));
+            if norm_tc.is_none() && msg.content.trim().is_empty() && !has_images {
+                // Skip completely empty assistant turns (Anthropic/Gemini reject empty text blocks).
+                continue;
+            }
+            let mut obj = Map::new();
+            obj.insert("role".to_string(), Value::String("assistant".to_string()));
+            if norm_tc.is_some() && msg.content.is_empty() && !has_images {
+                obj.insert("content".to_string(), Value::Null);
+            } else {
+                obj.insert("content".to_string(), serialize_message_content(msg));
+            }
+            if let Some(tc) = norm_tc {
+                obj.insert("tool_calls".to_string(), tc);
+            }
+            // Strip Basalt-only `reasoning_content` for non-Basalt/cloud providers.
+            out.push(Value::Object(obj));
+            continue;
+        }
+
+        if role == "tool" {
+            let mut obj = Map::new();
+            obj.insert("role".to_string(), Value::String("tool".to_string()));
+            let content = if msg.content.is_empty() {
+                "(empty tool output)".to_string()
+            } else {
+                msg.content.clone()
+            };
+            obj.insert("content".to_string(), Value::String(content));
+            if let Some(cid) = msg
+                .tool_call_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert("tool_call_id".to_string(), Value::String(cid.to_string()));
+            }
+            if include_tool_name {
+                if let Some(name) = msg
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    obj.insert("name".to_string(), Value::String(name.to_string()));
+                }
+            }
+            out.push(Value::Object(obj));
+            continue;
+        }
+
+        if role == "user" && merge_users {
+            if let Some(prev) = out.last_mut() {
+                if prev.get("role").and_then(|v| v.as_str()) == Some("user") {
+                    merge_user_message_into(prev, msg);
+                    continue;
+                }
+            }
+        }
+
+        let mut obj = Map::new();
+        obj.insert("role".to_string(), Value::String(msg.role.clone()));
+        obj.insert("content".to_string(), serialize_message_content(msg));
+        out.push(Value::Object(obj));
+    }
+
+    out
+}
+
+fn serialize_message_content(msg: &ChatMessage) -> Value {
+    match &msg.images {
+        Some(imgs) if !imgs.is_empty() => {
+            let mut parts = Vec::with_capacity(imgs.len() + 1);
+            parts.push(json!({"type": "text", "text": msg.content}));
+            for url in imgs {
+                parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
+            }
+            Value::Array(parts)
+        }
+        _ => Value::String(msg.content.clone()),
+    }
+}
+
+fn merge_user_message_into(prev: &mut Value, next: &ChatMessage) {
+    let Some(prev_obj) = prev.as_object_mut() else {
+        return;
+    };
+    let next_has_images = next.images.as_ref().is_some_and(|v| !v.is_empty());
+    let prev_content = prev_obj.get_mut("content");
+
+    match (prev_content, next_has_images) {
+        (Some(Value::String(prev_text)), false) => {
+            if !prev_text.is_empty() && !next.content.is_empty() {
+                prev_text.push_str("\n\n");
+            }
+            prev_text.push_str(&next.content);
+        }
+        (Some(Value::Array(parts)), _) => {
+            if !next.content.is_empty() {
+                parts.push(json!({"type": "text", "text": next.content}));
+            }
+            if let Some(imgs) = &next.images {
+                for url in imgs {
+                    parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
+                }
+            }
+        }
+        (Some(Value::String(prev_text)), true) => {
+            let mut parts = Vec::new();
+            let combined_text = if prev_text.is_empty() {
+                next.content.clone()
+            } else if next.content.is_empty() {
+                prev_text.clone()
+            } else {
+                format!("{prev_text}\n\n{}", next.content)
+            };
+            parts.push(json!({"type": "text", "text": combined_text}));
+            if let Some(imgs) = &next.images {
+                for url in imgs {
+                    parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
+                }
+            }
+            prev_obj.insert("content".to_string(), Value::Array(parts));
+        }
+        _ => {
+            prev_obj.insert("content".to_string(), serialize_message_content(next));
+        }
+    }
+}
+
+/// Read-only `list_dir` tool schema exposed to cloud and local non-TIR models as an ergonomic
+/// outer counterpart to Basalt TIR's `fs_inspect(op="ls")`.
+pub fn list_dir_tool_spec() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": "list_dir",
+            "description": "List files and directories inside a workspace path (read-only, respects scope confinement).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Directory path (relative to workspace or absolute, default '.')"},
+                    "max_depth": {"type": "integer", "description": "Max directory recursion depth (1-4, default 2)"},
+                    "show_hidden": {"type": "boolean", "description": "Include dotfiles/hidden entries (default false)"}
+                }
+            }
+        }
+    })
+}
+
+/// Adapt OpenAI tool declarations for the active `ModelProfile`:
+/// - For `BasaltTir`: preserves tools unchanged (zero KV prefix churn).
+/// - For cloud & local non-TIR models:
+///   - Rewrites Basalt-TIR-specific descriptions to accurate outer-tool descriptions.
+///   - Adds `list_dir` if not already present (unless filtered out for subagents that disallow it).
+///   - Sanitizes every tool's `parameters` JSON Schema for strict OpenAI/Anthropic/Gemini compliance.
+pub fn adapt_tools_for_profile(
+    tools: &[Value],
+    profile: &ModelProfile,
+    include_list_dir: bool,
+) -> Vec<Value> {
+    if profile.is_tir {
+        return tools.to_vec();
+    }
+
+    let gemini_mode = profile.needs_gemini_schema();
+    let mut out = Vec::with_capacity(tools.len() + usize::from(include_list_dir));
+    let mut has_list_dir = false;
+
+    for spec in tools {
+        let mut cloned = spec.clone();
+        if let Some(name) = cloned
+            .pointer("/function/name")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+        {
+            if name == "list_dir" {
+                has_list_dir = true;
+            }
+            rewrite_non_tir_tool_description(&name, &mut cloned);
+        }
+        sanitize_tool_spec_schema(&mut cloned, gemini_mode);
+        out.push(cloned);
+    }
+
+    if include_list_dir && !has_list_dir {
+        let mut ld = list_dir_tool_spec();
+        sanitize_tool_spec_schema(&mut ld, gemini_mode);
+        out.push(ld);
+    }
+
+    out
+}
+
+fn rewrite_non_tir_tool_description(name: &str, spec: &mut Value) {
+    let Some(func) = spec.get_mut("function").and_then(|v| v.as_object_mut()) else {
+        return;
+    };
+    let replacement = match name {
+        "read_file" => Some(
+            "Read a file or line range from the workspace (returns 1-based numbered lines).",
+        ),
+        "search_files" => Some(
+            "Search workspace files by regex pattern (`target='content'`) or filename glob (`target='files'`).",
+        ),
+        "terminal" => Some(
+            "Run a shell command in the workspace (git, tests, builds, scripts, inspection). Batch related read-only checks into one command where sensible.",
+        ),
+        "apply_verified_diff" => Some(
+            "Apply a unified diff atomically to the workspace (with automatic backup and rollback on error).",
+        ),
+        "subagent" => Some(
+            "Delegate focused subtasks to concurrent specialist subagents. Actions: spawn, wait, list, kill.",
+        ),
+        "job" => Some(
+            "Create and manage durable, crash-resumable multi-hour jobs backed by jobs.db (with git worktree checkpoints and verbatim narrative stream). Actions: create, start, resume, list, status, reports, narrative, narrate, amend, control. Note: human approvals and independent verification cannot be self-granted via this tool.",
+        ),
+        _ => None,
+    };
+    if let Some(desc) = replacement {
+        func.insert("description".to_string(), Value::String(desc.to_string()));
+    }
+    if name == "apply_verified_diff" {
+        if let Some(vb) = func.get_mut("parameters")
+            .and_then(|p| p.get_mut("properties"))
+            .and_then(|p| p.get_mut("verified_badge"))
+            .and_then(|v| v.as_object_mut())
+        {
+            vb.insert(
+                "description".to_string(),
+                Value::String(
+                    "Optional boolean; Modesty verifies test status automatically at runtime."
+                        .to_string(),
+                ),
+            );
+        }
+    }
+}
+
+/// Sanitize a single OpenAI tool declaration's `function.parameters` schema.
+pub fn sanitize_tool_spec_schema(spec: &mut Value, gemini_strict: bool) {
+    let Some(func) = spec.get_mut("function").and_then(|v| v.as_object_mut()) else {
+        return;
+    };
+    let params = func
+        .entry("parameters".to_string())
+        .or_insert_with(|| json!({"type": "object", "properties": {}}));
+    *params = sanitize_schema_node(params, gemini_strict, true);
+}
+
+fn sanitize_schema_node(node: &Value, gemini_strict: bool, is_root: bool) -> Value {
+    let Some(map) = node.as_object() else {
+        return if is_root {
+            json!({"type": "object", "properties": {}})
+        } else {
+            node.clone()
+        };
+    };
+
+    // Collapse nullable anyOf / oneOf in Gemini mode (e.g. `anyOf: [{type: "string"}, {type: "null"}]`).
+    if gemini_strict {
+        for union_key in ["anyOf", "oneOf"] {
+            if let Some(Value::Array(variants)) = map.get(union_key) {
+                let non_null: Vec<&Value> = variants
+                    .iter()
+                    .filter(|v| v.get("type").and_then(|t| t.as_str()) != Some("null"))
+                    .collect();
+                if let Some(first) = non_null.first() {
+                    let mut collapsed = sanitize_schema_node(first, true, is_root);
+                    if let (Some(c_obj), Some(desc)) = (
+                        collapsed.as_object_mut(),
+                        map.get("description").and_then(|d| d.as_str()),
+                    ) {
+                        c_obj
+                            .entry("description".to_string())
+                            .or_insert_with(|| Value::String(desc.to_string()));
+                    }
+                    return collapsed;
+                }
+            }
+        }
+    }
+
+    let mut out = Map::with_capacity(map.len());
+    for (k, v) in map {
+        if matches!(k.as_str(), "$schema" | "$id" | "$comment") {
+            continue;
+        }
+        if gemini_strict
+            && matches!(
+                k.as_str(),
+                "additionalProperties"
+                    | "default"
+                    | "examples"
+                    | "title"
+                    | "$defs"
+                    | "definitions"
+                    | "const"
+                    | "exclusiveMinimum"
+                    | "exclusiveMaximum"
+                    | "propertyNames"
+                    | "patternProperties"
+                    | "minItems"
+                    | "maxItems"
+                    | "uniqueItems"
+                    | "anyOf"
+                    | "oneOf"
+                    | "allOf"
+                    | "not"
+                    | "format"
+            )
+        {
+            continue;
+        }
+
+        if k == "type" {
+            if let Value::Array(types) = v {
+                // Convert `["string", "null"]` -> `"string"` for strict providers.
+                let first_non_null = types
+                    .iter()
+                    .filter_map(|t| t.as_str())
+                    .find(|t| *t != "null")
+                    .unwrap_or("string");
+                out.insert(k.clone(), Value::String(first_non_null.to_string()));
+                continue;
+            }
+            out.insert(k.clone(), v.clone());
+            continue;
+        }
+
+        if k == "properties" {
+            if let Value::Object(props) = v {
+                let mut clean_props = Map::with_capacity(props.len());
+                for (pk, pv) in props {
+                    clean_props.insert(pk.clone(), sanitize_schema_node(pv, gemini_strict, false));
+                }
+                out.insert(k.clone(), Value::Object(clean_props));
+                continue;
+            }
+        }
+
+        if k == "items" {
+            out.insert(k.clone(), sanitize_schema_node(v, gemini_strict, false));
+            continue;
+        }
+
+        out.insert(k.clone(), v.clone());
+    }
+
+    // Ensure root parameters object always declares `type: "object"` and `properties`.
+    if is_root {
+        out.entry("type".to_string())
+            .or_insert_with(|| Value::String("object".to_string()));
+        out.entry("properties".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+    }
+
+    // Ensure every `type: "array"` declares `items` (required by OpenAI and Gemini).
+    if out.get("type").and_then(|v| v.as_str()) == Some("array") && !out.contains_key("items") {
+        out.insert("items".to_string(), json!({"type": "object"}));
+    }
+
+    // Ensure `required` only lists properties that actually exist, and drop empty `required: []`.
+    if let Some(Value::Array(req)) = out.get("required").cloned() {
+        let props_map = out.get("properties").and_then(|v| v.as_object());
+        let filtered: Vec<Value> = req
+            .into_iter()
+            .filter(|r| {
+                r.as_str().is_some_and(|name| {
+                    props_map.is_none_or(|pm| pm.contains_key(name))
+                })
+            })
+            .collect();
+        if filtered.is_empty() {
+            out.remove("required");
+        } else {
+            out.insert("required".to_string(), Value::Array(filtered));
+        }
+    }
+
+    // In Gemini mode, if an object node has neither `type` nor `properties`, default to string.
+    if gemini_strict && !out.contains_key("type") {
+        if out.contains_key("properties") {
+            out.insert("type".to_string(), Value::String("object".to_string()));
+        } else if out.contains_key("items") {
+            out.insert("type".to_string(), Value::String("array".to_string()));
+        } else if out.contains_key("enum") {
+            out.insert("type".to_string(), Value::String("string".to_string()));
+        }
+    }
+
+    Value::Object(out)
+}
+
+/// Adapt the base system prompt for cloud and local non-TIR models so they never think they
+/// are `Inkling-2-Mini` on `Basalt TIR v4` or attempt to call unavailable in-GPU TIR tools,
+/// while preserving custom harness sections (`FLEET ACCESS:`, `SELF-MODIFICATION:`,
+/// `ATTACHMENTS:`, `WEB:`, `SHARING:`, `GOALS AND PLANS:`).
+pub fn adapt_system_prompt_for_profile(base_prompt: &str, profile: &ModelProfile) -> String {
+    if profile.is_tir {
+        return base_prompt.to_string();
+    }
+
+    let model_label = if profile.raw_model.trim().is_empty() {
+        "an external model"
+    } else {
+        profile.raw_model.trim()
+    };
+
+    let non_tir_lead = format!(
+        "You are Modesty, a self-modifiable Rust + Electron agent harness currently running on `{model_label}` in standard outer tool-calling mode (NOT Basalt TIR). \
+Do NOT reference or call Basalt in-GPU TIR tools (`fs_inspect`, `fork_think`, `kb_recall`, `sys_probe`, `python_calc`, `tax_lookup`, `sandbox_shell`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`) — they are unavailable on this model. \
+Use your declared outer tools instead: `read_file`, `search_files`, `list_dir`, `edit_file`, `write_file`, `apply_verified_diff`, `terminal`, `web_search`, `web_fetch`, `hindsight_recall`/`hindsight_reflect`/`hindsight_retain`, `memory_update`, `subagent`, `bg_task`, `job`, `file_attach`, `load_skill`, `ask_user`, `mcp_plugin`, `self_rebuild`, `plan_set`/`plan_step`, and `goal_update`. \
+Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifying existing files, and batch related shell checks into one `terminal` call rather than firing many tiny sequential commands."
+    );
+
+    let lower = base_prompt.to_ascii_lowercase();
+    let mentions_tir = lower.contains("basalt tir")
+        || lower.contains("inkling-2-mini")
+        || lower.contains("kernel_merge")
+        || lower.contains("fs_inspect")
+        || lower.contains("fork_think");
+
+    if !mentions_tir {
+        // User provided a custom non-TIR prompt (e.g. a persona): prepend a short runtime note
+        // rather than overwriting their prompt.
+        return format!(
+            "[Active model: `{model_label}` — standard outer tool-calling mode; use your declared tools.]\n\n{}",
+            base_prompt.trim()
+        );
+    }
+
+    // Preserve any non-TIR sections starting from the earliest harness directive marker.
+    const SECTION_MARKERS: &[&str] = &[
+        "FLEET ACCESS:",
+        "SELF-MODIFICATION:",
+        "ATTACHMENTS:",
+        "WEB:",
+        "SHARING:",
+        "GOALS AND PLANS:",
+    ];
+    let earliest_marker = SECTION_MARKERS
+        .iter()
+        .filter_map(|marker| base_prompt.find(marker))
+        .min();
+
+    if let Some(pos) = earliest_marker {
+        let tail = base_prompt[pos..].trim();
+        if !tail.is_empty() {
+            return format!("{non_tir_lead}\n\n{tail}");
+        }
+    }
+
+    non_tir_lead
+}
+
+/// Normalize TIR or model-family tool name/argument aliases into Modesty's canonical outer
+/// tools so cloud and non-TIR models never fail on harmless habit mismatches.
+///
+/// SECURITY: Every normalized call STILL flows through Modesty's full scope enforcement,
+/// PreToolUse/PostToolUse hooks, `EffectEngine` policy evaluation, hard-deny command patterns,
+/// and append-only audit log.
+pub fn normalize_tool_call(tc: &ToolCall) -> ToolCall {
+    let raw_name = tc.name.trim();
+    let lower_name = raw_name.to_ascii_lowercase();
+    let mut args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+    if !args.is_object() {
+        args = json!({});
+    }
+
+    let (canonical_name, normalized_args) = match lower_name.as_str() {
+        // Basalt TIR `fs_inspect` fallback -> `list_dir` / `search_files` / `read_file`
+        "fs_inspect" => {
+            let op = args
+                .get("op")
+                .or_else(|| args.get("action"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("read")
+                .trim()
+                .to_ascii_lowercase();
+            if matches!(op.as_str(), "ls" | "list" | "dir" | "tree") {
+                let mut m = Map::new();
+                if let Some(p) = first_str(&args, &["path", "dir", "directory", "target"]) {
+                    m.insert("path".into(), Value::String(p));
+                }
+                if let Some(d) = first_u64(&args, &["max_depth", "depth"]) {
+                    m.insert("max_depth".into(), json!(d));
+                }
+                if let Some(h) = args.get("show_hidden").and_then(|v| v.as_bool()) {
+                    m.insert("show_hidden".into(), Value::Bool(h));
+                }
+                ("list_dir".to_string(), Value::Object(m))
+            } else if matches!(op.as_str(), "rg" | "grep" | "search" | "glob" | "find") {
+                let mut m = Map::new();
+                if let Some(pat) = first_str(&args, &["pattern", "query", "regex", "text"]) {
+                    m.insert("pattern".into(), Value::String(pat));
+                }
+                if let Some(p) = first_str(&args, &["path", "dir", "directory"]) {
+                    m.insert("path".into(), Value::String(p));
+                }
+                if let Some(g) = first_str(&args, &["glob", "file_glob"]) {
+                    m.insert("glob".into(), Value::String(g));
+                }
+                if matches!(op.as_str(), "glob" | "find") {
+                    m.insert("target".into(), Value::String("files".into()));
+                }
+                ("search_files".to_string(), Value::Object(m))
+            } else {
+                let mut m = Map::new();
+                if let Some(p) = first_str(&args, &["path", "file", "file_path"]) {
+                    m.insert("path".into(), Value::String(p));
+                }
+                if let Some(off) = first_u64(&args, &["offset", "start_line", "line", "from"]) {
+                    m.insert("offset".into(), json!(off));
+                }
+                if let Some(lim) = first_u64(&args, &["limit", "max_lines", "lines", "count"]) {
+                    m.insert("limit".into(), json!(lim));
+                } else if let (Some(start), Some(end)) = (
+                    first_u64(&args, &["offset", "start_line", "from"]),
+                    first_u64(&args, &["end_line", "to"]),
+                ) {
+                    if end >= start {
+                        m.insert("limit".into(), json!((end - start + 1).clamp(1, 500)));
+                    }
+                }
+                ("read_file".to_string(), Value::Object(m))
+            }
+        }
+        // Basalt TIR `kb_recall` fallback -> `hindsight_recall`
+        "kb_recall" => {
+            let mut m = args.as_object().cloned().unwrap_or_default();
+            if !m.contains_key("query") {
+                if let Some(q) = first_str(&args, &["q", "text", "prompt"]) {
+                    m.insert("query".into(), Value::String(q));
+                }
+            }
+            ("hindsight_recall".to_string(), Value::Object(m))
+        }
+        // Shell aliases (including TIR `sandbox_shell`/`sandbox_test`) -> `terminal`
+        "terminal"
+        | "exec"
+        | "bash"
+        | "shell"
+        | "sh"
+        | "run_command"
+        | "execute_command"
+        | "sandbox_shell"
+        | "sandbox_test" => {
+            let mut m = args.as_object().cloned().unwrap_or_default();
+            if !m.contains_key("command") {
+                if let Some(cmd) = first_str(&args, &["cmd", "script", "shell_command"]) {
+                    m.insert("command".into(), Value::String(cmd));
+                }
+            }
+            ("terminal".to_string(), Value::Object(m))
+        }
+        // Edit aliases -> `edit_file`
+        "edit_file" | "str_replace" | "str_replace_editor" | "replace_in_file" | "patch_file" => {
+            let mut m = args.as_object().cloned().unwrap_or_default();
+            if !m.contains_key("path") {
+                if let Some(p) = first_str(&args, &["file_path", "file", "filename"]) {
+                    m.insert("path".into(), Value::String(p));
+                }
+            }
+            if !m.contains_key("old_str") {
+                if let Some(old) = first_str(&args, &["old_string", "old_text", "search", "target"])
+                {
+                    m.insert("old_str".into(), Value::String(old));
+                }
+            }
+            if !m.contains_key("new_str") {
+                if let Some(new) =
+                    first_str(&args, &["new_string", "new_text", "replace", "replacement"])
+                {
+                    m.insert("new_str".into(), Value::String(new));
+                }
+            }
+            ("edit_file".to_string(), Value::Object(m))
+        }
+        // Write aliases -> `write_file`
+        "write_file" | "create_file" | "save_file" => {
+            let mut m = args.as_object().cloned().unwrap_or_default();
+            if !m.contains_key("path") {
+                if let Some(p) = first_str(&args, &["file_path", "file", "filename"]) {
+                    m.insert("path".into(), Value::String(p));
+                }
+            }
+            if !m.contains_key("content") {
+                if let Some(c) = first_str(&args, &["text", "contents", "body"]) {
+                    m.insert("content".into(), Value::String(c));
+                }
+            }
+            ("write_file".to_string(), Value::Object(m))
+        }
+        // Read aliases -> `read_file`
+        "read_file" | "view_file" | "open_file" | "cat_file" => {
+            let mut m = args.as_object().cloned().unwrap_or_default();
+            if !m.contains_key("path") {
+                if let Some(p) = first_str(&args, &["file_path", "file", "filename"]) {
+                    m.insert("path".into(), Value::String(p));
+                }
+            }
+            if !m.contains_key("offset") {
+                if let Some(off) = first_u64(&args, &["start_line", "line", "from_line"]) {
+                    m.insert("offset".into(), json!(off));
+                }
+            }
+            if !m.contains_key("limit") {
+                if let Some(lim) = first_u64(&args, &["max_lines", "num_lines", "count"]) {
+                    m.insert("limit".into(), json!(lim));
+                } else if let (Some(start), Some(end)) = (
+                    first_u64(&args, &["offset", "start_line", "from_line"]),
+                    first_u64(&args, &["end_line", "to_line"]),
+                ) {
+                    if end >= start {
+                        m.insert("limit".into(), json!((end - start + 1).clamp(1, 500)));
+                    }
+                }
+            }
+            ("read_file".to_string(), Value::Object(m))
+        }
+        // Search aliases -> `search_files`
+        "search_files" | "grep" | "ripgrep" | "rg" | "find_files" | "glob_files" => {
+            let mut m = args.as_object().cloned().unwrap_or_default();
+            if !m.contains_key("pattern") {
+                if let Some(pat) = first_str(&args, &["query", "regex", "search"]) {
+                    m.insert("pattern".into(), Value::String(pat));
+                }
+            }
+            if !m.contains_key("path") {
+                if let Some(p) = first_str(&args, &["dir", "directory", "root"]) {
+                    m.insert("path".into(), Value::String(p));
+                }
+            }
+            if matches!(lower_name.as_str(), "find_files" | "glob_files")
+                && !m.contains_key("target")
+            {
+                m.insert("target".into(), Value::String("files".into()));
+            }
+            ("search_files".to_string(), Value::Object(m))
+        }
+        // Directory listing aliases -> `list_dir`
+        "list_dir" | "ls" | "list_files" | "list_directory" => {
+            let mut m = args.as_object().cloned().unwrap_or_default();
+            if !m.contains_key("path") {
+                if let Some(p) = first_str(&args, &["dir", "directory", "root"]) {
+                    m.insert("path".into(), Value::String(p));
+                }
+            }
+            ("list_dir".to_string(), Value::Object(m))
+        }
+        _ => return tc.clone(),
+    };
+
+    ToolCall {
+        id: tc.id.clone(),
+        name: canonical_name,
+        arguments: normalized_args.to_string(),
+        extra_content: tc.extra_content.clone(),
+    }
+}
+
+fn first_str(args: &Value, keys: &[&str]) -> Option<String> {
+    for k in keys {
+        if let Some(s) = args.get(*k).and_then(|v| v.as_str()) {
+            return Some(s.to_string());
+        }
+    }
+    None
+}
+
+fn first_u64(args: &Value, keys: &[&str]) -> Option<u64> {
+    for k in keys {
+        if let Some(n) = args.get(*k).and_then(|v| v.as_u64()) {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// Safe, bounded read-only directory listing used by `list_dir` in both main runtime and subagents.
+pub fn render_list_dir(root: &std::path::Path, max_depth: usize, show_hidden: bool) -> Result<String, String> {
+    if !root.exists() {
+        return Err(format!("list_dir error: path '{}' does not exist", root.display()));
+    }
+    if !root.is_dir() {
+        return Err(format!("list_dir error: '{}' is not a directory", root.display()));
+    }
+    const MAX_ENTRIES: usize = 250;
+    let depth_cap = max_depth.clamp(1, 4);
+    let mut lines: Vec<String> = Vec::new();
+    let mut truncated = false;
+
+    fn walk(
+        base: &std::path::Path,
+        cur: &std::path::Path,
+        depth: usize,
+        depth_cap: usize,
+        show_hidden: bool,
+        lines: &mut Vec<String>,
+        truncated: &mut bool,
+    ) {
+        if *truncated {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(cur) else {
+            return;
+        };
+        let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).collect();
+        entries.sort_by_key(|e| e.file_name());
+
+        for entry in entries {
+            let name_os = entry.file_name();
+            let name = name_os.to_string_lossy();
+            if !show_hidden && name.starts_with('.') {
+                continue;
+            }
+            if matches!(name.as_ref(), "target" | "node_modules" | ".git") {
+                let rel = entry
+                    .path()
+                    .strip_prefix(base)
+                    .unwrap_or(&entry.path())
+                    .to_string_lossy()
+                    .to_string();
+                lines.push(format!("{rel}/ (skipped)"));
+                if lines.len() >= MAX_ENTRIES {
+                    *truncated = true;
+                    return;
+                }
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(base)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .to_string();
+            if ft.is_dir() {
+                lines.push(format!("{rel}/"));
+                if lines.len() >= MAX_ENTRIES {
+                    *truncated = true;
+                    return;
+                }
+                if depth < depth_cap {
+                    walk(base, &path, depth + 1, depth_cap, show_hidden, lines, truncated);
+                }
+            } else {
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                lines.push(format!("{rel} ({size} B)"));
+                if lines.len() >= MAX_ENTRIES {
+                    *truncated = true;
+                    return;
+                }
+            }
+        }
+    }
+
+    walk(root, root, 1, depth_cap, show_hidden, &mut lines, &mut truncated);
+    if lines.is_empty() {
+        return Ok("(empty directory)".to_string());
+    }
+    let mut out = lines.join("\n");
+    if truncated {
+        out.push_str("\n[... truncated at 250 entries; narrow path or lower max_depth ...]");
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ModestyRuntime;
+
+    fn sample_msg(role: &str, content: &str) -> ChatMessage {
+        ChatMessage {
+            role: role.to_string(),
+            content: content.to_string(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+        }
+    }
+
+    #[test]
+    fn model_profile_classification_and_reasoning_effort() {
+        let tir = ModelProfile::from_model_and_tir_mode("inkling2-mini", "kernel_merge");
+        assert_eq!(tir.provider, ProviderKind::BasaltTir);
+        assert!(tir.is_tir);
+        assert!(!tir.is_cloud);
+        assert_eq!(tir.prompt_cache_key(), "tir");
+
+        let tir_off = ModelProfile::from_model_and_tir_mode("inkling2-mini", "off");
+        assert_eq!(tir_off.provider, ProviderKind::LocalOpenAi);
+        assert!(!tir_off.is_tir);
+
+        let qwen = ModelProfile::from_model_and_tir_mode("qwen4-35b-a3b", "kernel_merge");
+        assert_eq!(qwen.provider, ProviderKind::LocalOpenAi);
+        assert_eq!(qwen.family, ModelFamily::Qwen);
+        assert!(!qwen.is_tir);
+        assert!(!qwen.is_cloud);
+
+        let claude =
+            ModelProfile::from_model_and_tir_mode("nous/anthropic/claude-sonnet-4.6", "kernel_merge");
+        assert_eq!(claude.provider, ProviderKind::Nous);
+        assert_eq!(claude.family, ModelFamily::Anthropic);
+        assert!(claude.is_cloud);
+        assert!(!claude.is_tir);
+        assert!(claude.should_merge_consecutive_users());
+        assert_eq!(claude.cloud_reasoning_effort(ThinkingLevel::Max), Some("high"));
+        assert_eq!(claude.cloud_reasoning_effort(ThinkingLevel::Off), None);
+
+        let gem_nous =
+            ModelProfile::from_model_and_tir_mode("nous/google/gemini-4-neon", "kernel_merge");
+        assert_eq!(gem_nous.provider, ProviderKind::Nous);
+        assert_eq!(gem_nous.family, ModelFamily::Gemini);
+        assert!(gem_nous.needs_gemini_schema());
+
+        let gem_direct = ModelProfile::from_model_and_tir_mode("gemini/gemini-2.5-pro", "kernel_merge");
+        assert_eq!(gem_direct.provider, ProviderKind::Gemini);
+        assert_eq!(gem_direct.family, ModelFamily::Gemini);
+        assert!(gem_direct.needs_gemini_schema());
+
+        let gpt = ModelProfile::from_model_and_tir_mode("openrouter/openai/gpt-4.1", "kernel_merge");
+        assert_eq!(gpt.provider, ProviderKind::OpenRouter);
+        assert_eq!(gpt.family, ModelFamily::OpenAi);
+        assert!(!gpt.include_tool_message_name());
+    }
+
+    #[test]
+    fn tool_calls_wire_normalization_and_legacy_flat_upgrade() {
+        let legacy = json!([
+            {"id": "call_flat", "name": "terminal", "arguments": "{\"command\":\"ls\"}"},
+            {"id": "", "type": "function", "function": {"name": "fleet_health", "arguments": ""}, "extra_content": {"google": {"thought_signature": "sig-abc"}}}
+        ]);
+
+        let for_gemini = normalize_tool_calls_array(&legacy, true).unwrap();
+        let arr = for_gemini.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["type"], "function");
+        assert_eq!(arr[0]["function"]["name"], "terminal");
+        assert_eq!(arr[0]["function"]["arguments"], "{\"command\":\"ls\"}");
+        assert_eq!(arr[1]["id"], "synthetic_call_1");
+        assert_eq!(arr[1]["function"]["arguments"], "{}");
+        assert_eq!(
+            arr[1]["extra_content"]["google"]["thought_signature"],
+            "sig-abc"
+        );
+
+        let for_openai = normalize_tool_calls_array(&legacy, false).unwrap();
+        assert!(for_openai[1].get("extra_content").is_none());
+
+        let fresh = tool_calls_to_openai_value(&[ToolCall {
+            id: "c1".into(),
+            name: "read_file".into(),
+            arguments: "".into(),
+            extra_content: Some(json!({"google": {"thought_signature": "s1"}})),
+        }]);
+        assert_eq!(fresh[0]["type"], "function");
+        assert_eq!(fresh[0]["function"]["name"], "read_file");
+        assert_eq!(fresh[0]["function"]["arguments"], "{}");
+        assert_eq!(fresh[0]["extra_content"]["google"]["thought_signature"], "s1");
+    }
+
+    #[test]
+    fn adapt_messages_strips_reasoning_sets_null_content_and_merges_users() {
+        let mut assistant_tc = sample_msg("assistant", "");
+        assistant_tc.reasoning_content = Some("internal basalt thinking".into());
+        assistant_tc.tool_calls = Some(json!([
+            {"id": "call_1", "name": "read_file", "arguments": "{\"path\":\"a.rs\"}"}
+        ]));
+
+        let mut tool_msg = sample_msg("tool", "");
+        tool_msg.tool_call_id = Some("call_1".into());
+        tool_msg.name = Some("read_file".into());
+
+        let mut img_user = sample_msg("user", "look at this");
+        img_user.images = Some(vec!["data:image/png;base64,AAA".into()]);
+
+        let msgs = vec![
+            sample_msg("system", "sys"),
+            sample_msg("user", "[Session Context Update]"),
+            img_user,
+            assistant_tc,
+            tool_msg,
+            sample_msg("assistant", "   "), // empty assistant turn -> skipped
+            sample_msg("assistant", "done"),
+        ];
+
+        let claude =
+            ModelProfile::from_model_and_tir_mode("nous/anthropic/claude-sonnet-4.6", "kernel_merge");
+        let adapted = adapt_messages_for_profile(&msgs, &claude);
+
+        // Consecutive user messages merged into 1 multipart user message, empty assistant skipped
+        assert_eq!(adapted.len(), 5);
+        assert_eq!(adapted[1]["role"], "user");
+        assert!(adapted[1]["content"].is_array());
+        assert!(adapted[1]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("[Session Context Update]"));
+        assert_eq!(adapted[2]["role"], "assistant");
+        assert!(adapted[2]["content"].is_null());
+        assert!(adapted[2].get("reasoning_content").is_none());
+        assert_eq!(adapted[2]["tool_calls"][0]["type"], "function");
+        assert_eq!(adapted[2]["tool_calls"][0]["function"]["name"], "read_file");
+        assert_eq!(adapted[3]["role"], "tool");
+        assert_eq!(adapted[3]["content"], "(empty tool output)");
+        assert!(adapted[3].get("name").is_none()); // stripped for Anthropic
+        assert_eq!(adapted[4]["content"], "done");
+    }
+
+    #[test]
+    fn adapt_tools_rewrites_descriptions_adds_list_dir_and_sanitizes_gemini_schemas() {
+        let mut base = ModestyRuntime::builtin_tool_specs();
+        // Add an MCP-like tool with Gemini-hostile schema fields
+        base.push(json!({
+            "type": "function",
+            "function": {
+                "name": "mcp__demo__run",
+                "description": "Demo tool",
+                "parameters": {
+                    "$schema": "http://json-schema.org/draft-07/schema#",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "tags": {"type": "array"},
+                        "opt": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "Optional value"},
+                        "mode": {"type": ["string", "null"], "default": "fast"}
+                    },
+                    "required": ["opt", "nonexistent_field"]
+                }
+            }
+        }));
+
+        let tir = ModelProfile::from_model_and_tir_mode("inkling2-mini", "kernel_merge");
+        let tir_tools = adapt_tools_for_profile(&base, &tir, true);
+        assert_eq!(tir_tools.len(), base.len());
+
+        let gem = ModelProfile::from_model_and_tir_mode("gemini/gemini-2.5-pro", "kernel_merge");
+        let gem_tools = adapt_tools_for_profile(&base, &gem, true);
+        assert_eq!(gem_tools.len(), base.len() + 1);
+        assert!(gem_tools.iter().any(|t| t["function"]["name"] == "list_dir"));
+
+        // No TIR phrasing in adapted read_file / terminal / apply_verified_diff / subagent
+        let rf = gem_tools
+            .iter()
+            .find(|t| t["function"]["name"] == "read_file")
+            .unwrap();
+        assert!(!rf["function"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Basalt TIR"));
+
+        // Every tool's array property has `items` and no forbidden Gemini keywords
+        let demo = gem_tools
+            .iter()
+            .find(|t| t["function"]["name"] == "mcp__demo__run")
+            .unwrap();
+        let params = &demo["function"]["parameters"];
+        assert!(params.get("$schema").is_none());
+        assert!(params.get("additionalProperties").is_none());
+        assert!(params["properties"]["tags"].get("items").is_some());
+        assert_eq!(params["properties"]["opt"]["type"], "string");
+        assert_eq!(params["properties"]["opt"]["description"], "Optional value");
+        assert_eq!(params["properties"]["mode"]["type"], "string");
+        assert!(params["properties"]["mode"].get("default").is_none());
+        assert_eq!(params["required"], json!(["opt"]));
+
+        // Builtin `job` tool's `steps` array also has `items`
+        let job = gem_tools
+            .iter()
+            .find(|t| t["function"]["name"] == "job")
+            .unwrap();
+        assert!(job["function"]["parameters"]["properties"]["steps"]
+            .get("items")
+            .is_some());
+    }
+
+    #[test]
+    fn adapt_system_prompt_rewrites_tir_lead_and_preserves_custom_sections() {
+        let custom_tir_prompt = "You are Modesty, a self-modifiable Rust + Electron agent harness running Inkling-2-Mini on Basalt TIR v4 with `kernel_merge`. Always use native/TIR-accelerated tools (`fork_think`, `fs_inspect`). FLEET ACCESS: Use mcp__fleet__fleet_health. SELF-MODIFICATION: Edit ~/modesty and run self_rebuild.";
+
+        let claude =
+            ModelProfile::from_model_and_tir_mode("nous/anthropic/claude-sonnet-4.6", "kernel_merge");
+        let adapted = adapt_system_prompt_for_profile(custom_tir_prompt, &claude);
+        assert!(adapted.contains("nous/anthropic/claude-sonnet-4.6"));
+        assert!(adapted.contains("NOT Basalt TIR"));
+        assert!(adapted.contains("FLEET ACCESS: Use mcp__fleet__fleet_health."));
+        assert!(adapted.contains("SELF-MODIFICATION: Edit ~/modesty"));
+        assert!(!adapted.contains("running Inkling-2-Mini on Basalt TIR v4"));
+
+        // Custom non-TIR persona prompt is preserved verbatim after a short runtime note
+        let custom_persona = "You are a concise accounting reviewer.";
+        let adapted_persona = adapt_system_prompt_for_profile(custom_persona, &claude);
+        assert!(adapted_persona.contains(custom_persona));
+        assert!(adapted_persona.contains("nous/anthropic/claude-sonnet-4.6"));
+    }
+
+    #[test]
+    fn normalize_tool_call_maps_tir_and_family_aliases() {
+        let mk = |name: &str, args: Value| ToolCall {
+            id: "id1".into(),
+            name: name.into(),
+            arguments: args.to_string(),
+            extra_content: None,
+        };
+
+        let ls = normalize_tool_call(&mk("fs_inspect", json!({"op": "ls", "path": "crates"})));
+        assert_eq!(ls.name, "list_dir");
+        assert_eq!(serde_json::from_str::<Value>(&ls.arguments).unwrap()["path"], "crates");
+
+        let rg = normalize_tool_call(&mk("fs_inspect", json!({"op": "rg", "query": "foo", "dir": "src"})));
+        assert_eq!(rg.name, "search_files");
+        let rg_a: Value = serde_json::from_str(&rg.arguments).unwrap();
+        assert_eq!(rg_a["pattern"], "foo");
+        assert_eq!(rg_a["path"], "src");
+
+        let rd = normalize_tool_call(&mk(
+            "fs_inspect",
+            json!({"op": "read_lines", "path": "a.rs", "start_line": 10, "end_line": 25}),
+        ));
+        assert_eq!(rd.name, "read_file");
+        let rd_a: Value = serde_json::from_str(&rd.arguments).unwrap();
+        assert_eq!(rd_a["offset"], 10);
+        assert_eq!(rd_a["limit"], 16);
+
+        let kb = normalize_tool_call(&mk("kb_recall", json!({"q": "proton vpn"})));
+        assert_eq!(kb.name, "hindsight_recall");
+        assert_eq!(serde_json::from_str::<Value>(&kb.arguments).unwrap()["query"], "proton vpn");
+
+        let sh = normalize_tool_call(&mk("bash", json!({"cmd": "git status"})));
+        assert_eq!(sh.name, "terminal");
+        assert_eq!(serde_json::from_str::<Value>(&sh.arguments).unwrap()["command"], "git status");
+
+        let ed = normalize_tool_call(&mk(
+            "str_replace",
+            json!({"file_path": "x.rs", "old_string": "a", "new_string": "b"}),
+        ));
+        assert_eq!(ed.name, "edit_file");
+        let ed_a: Value = serde_json::from_str(&ed.arguments).unwrap();
+        assert_eq!(ed_a["path"], "x.rs");
+        assert_eq!(ed_a["old_str"], "a");
+        assert_eq!(ed_a["new_str"], "b");
+    }
+
+    #[test]
+    fn render_list_dir_lists_sorted_entries_and_skips_target() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::create_dir_all(dir.path().join("target/debug")).unwrap();
+        std::fs::write(dir.path().join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(dir.path().join(".hidden"), "secret").unwrap();
+
+        let out = render_list_dir(dir.path(), 2, false).unwrap();
+        assert!(out.contains("src/"));
+        assert!(out.contains("src/main.rs"));
+        assert!(out.contains("target/ (skipped)"));
+        assert!(!out.contains(".hidden"));
+
+        let out_hidden = render_list_dir(dir.path(), 2, true).unwrap();
+        assert!(out_hidden.contains(".hidden"));
+    }
+}

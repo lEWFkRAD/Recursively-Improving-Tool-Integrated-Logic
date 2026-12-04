@@ -30,8 +30,10 @@ use modesty_secrets::{SecretRedactor, SecretVault};
 
 pub mod jobs;
 pub mod personas;
+pub mod tool_adapt;
 
 pub use personas::{persona_by_name, persona_names, Persona};
+pub use tool_adapt::{ModelFamily, ModelProfile, ProviderKind};
 
 // ---------------------------------------------------------------------------
 // Config
@@ -2640,6 +2642,11 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: String,
+    /// Optional provider-specific opaque metadata attached to a tool call (for example
+    /// Gemini's `extra_content.google.thought_signature`), preserved on round-trips for
+    /// Gemini-family models and stripped for providers that reject unknown keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_content: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2733,8 +2740,8 @@ struct SseUsage {
 struct SseFunctionDelta<'a> {
     #[serde(borrow, default)]
     name: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    arguments: Option<Cow<'a, str>>,
+    #[serde(default)]
+    arguments: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -2744,6 +2751,10 @@ struct SseToolCallDelta<'a> {
     id: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
     function: Option<SseFunctionDelta<'a>>,
+    #[serde(default)]
+    extra_content: Option<Value>,
+    #[serde(default)]
+    thought_signature: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -2891,6 +2902,11 @@ impl BasaltClient {
         Ok(())
     }
 
+    /// Resolve the capability & adaptation profile for `model` under this client's `tir_mode`.
+    pub fn model_profile(&self, model: &str) -> ModelProfile {
+        tool_adapt::ModelProfile::from_model_and_tir_mode(model, &self.config.tir_mode)
+    }
+
     /// Cheaply clone the HTTP client + endpoints for concurrent subagent workers.
     pub fn clone_handle(&self) -> Self {
         Self {
@@ -2940,13 +2956,22 @@ impl BasaltClient {
                                 .get("max_model_len")
                                 .or_else(|| item.pointer("/meta/n_ctx"))
                                 .and_then(|x| x.as_u64());
+                            let local_profile = tool_adapt::ModelProfile::from_model_and_tir_mode(
+                                id,
+                                &self.config.tir_mode,
+                            );
+                            let note = if local_profile.is_tir {
+                                "Local GPU · Basalt TIR v4"
+                            } else {
+                                "Local GPU · OpenAI-compatible"
+                            };
                             models.push(ModelInfo {
                                 id: id.to_string(),
                                 owned_by,
                                 max_model_len,
                                 loaded: loaded_id == Some(id),
                                 provider: Some("local".to_string()),
-                                note: Some("Local GPU · Basalt TIR v4".to_string()),
+                                note: Some(note.to_string()),
                             });
                         }
                     }
@@ -3323,182 +3348,239 @@ impl BasaltClient {
     ) -> Result<TurnCompletion> {
         let t_start = Instant::now();
         let trimmed_model = model.trim();
-        let lower_model = trimmed_model.to_ascii_lowercase();
+        let profile = tool_adapt::ModelProfile::from_model_and_tir_mode(
+            trimmed_model,
+            &self.config.tir_mode,
+        );
         let keys = self
             .router_keys
             .read()
             .map(|g| g.clone())
             .unwrap_or_default();
 
-        let (provider_label, resp) = if let Some(remote_model) = trimmed_model
-            .strip_prefix("openrouter/")
-            .or_else(|| trimmed_model.strip_prefix("OPENROUTER/"))
-        {
-            let Some(api_key) = keys.openrouter.as_deref() else {
-                let msg = "OpenRouter API key not configured. Add secret 'openrouter' under scope 'routers' in Vault (or set OPENROUTER_API_KEY).".to_string();
-                let _ = tx.send(StreamEvent::Error { message: msg.clone() });
-                return Err(anyhow::anyhow!(msg));
-            };
-            let mut body = json!({
-                "model": remote_model,
-                "messages": messages,
-                "stream": true,
-                "stream_options": { "include_usage": true },
-            });
-            if !tools.is_empty() {
-                body["tools"] = json!(tools);
+        let (provider_label, resp) = match profile.provider {
+            ProviderKind::OpenRouter => {
+                let remote_model = trimmed_model
+                    .strip_prefix("openrouter/")
+                    .or_else(|| trimmed_model.strip_prefix("OPENROUTER/"))
+                    .unwrap_or(&trimmed_model[11.min(trimmed_model.len())..]);
+                let Some(api_key) = keys.openrouter.as_deref() else {
+                    let msg = "OpenRouter API key not configured. Add secret 'openrouter' under scope 'routers' in Vault (or set OPENROUTER_API_KEY).".to_string();
+                    let _ = tx.send(StreamEvent::Error { message: msg.clone() });
+                    return Err(anyhow::anyhow!(msg));
+                };
+                let adapted_messages = tool_adapt::adapt_messages_for_profile(messages, &profile);
+                let adapted_tools = tool_adapt::adapt_tools_for_profile(tools, &profile, false);
+                let mut body = json!({
+                    "model": remote_model,
+                    "messages": adapted_messages,
+                    "stream": true,
+                    "stream_options": { "include_usage": true },
+                });
+                if !adapted_tools.is_empty() {
+                    body["tools"] = json!(adapted_tools);
+                }
+                if self.config.max_tokens > 0 {
+                    body["max_tokens"] = json!(self.config.max_tokens);
+                }
+                if let Some(t) = opts.temperature {
+                    body["temperature"] = json!(t);
+                }
+                if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
+                    body["reasoning"] = json!({ "effort": effort });
+                }
+                let r = self
+                    .external_http
+                    .post("https://openrouter.ai/api/v1/chat/completions")
+                    .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
+                    .header("HTTP-Referer", "https://modesty.onyxisystems.com")
+                    .header("X-Title", "Modesty")
+                    .json(&body)
+                    .send()
+                    .await
+                    .context("openrouter request failed")?;
+                ("openrouter", r)
             }
-            if self.config.max_tokens > 0 {
-                body["max_tokens"] = json!(self.config.max_tokens);
+            ProviderKind::Nous => {
+                let remote_model = trimmed_model
+                    .strip_prefix("nous/")
+                    .or_else(|| trimmed_model.strip_prefix("NOUS/"))
+                    .unwrap_or(&trimmed_model[5.min(trimmed_model.len())..]);
+                let Some((nous_base, nous_token)) = keys.nous_endpoint_and_token() else {
+                    let msg = "Nous Portal / API not configured. Start hermes-nous-proxy (NOUS_PROXY_URL) or add secret 'nous' under scope 'routers' in Vault.".to_string();
+                    let _ = tx.send(StreamEvent::Error { message: msg.clone() });
+                    return Err(anyhow::anyhow!(msg));
+                };
+                let adapted_messages = tool_adapt::adapt_messages_for_profile(messages, &profile);
+                let adapted_tools = tool_adapt::adapt_tools_for_profile(tools, &profile, false);
+                let mut body = json!({
+                    "model": remote_model,
+                    "messages": adapted_messages,
+                    "stream": true,
+                    "stream_options": { "include_usage": true },
+                });
+                if !adapted_tools.is_empty() {
+                    body["tools"] = json!(adapted_tools);
+                }
+                if self.config.max_tokens > 0 {
+                    body["max_tokens"] = json!(self.config.max_tokens);
+                }
+                if let Some(t) = opts.temperature {
+                    body["temperature"] = json!(t);
+                }
+                if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
+                    body["reasoning"] = json!({ "effort": effort });
+                }
+                let r = self
+                    .external_http
+                    .post(format!("{nous_base}/chat/completions"))
+                    .header(reqwest::header::AUTHORIZATION, format!("Bearer {nous_token}"))
+                    .json(&body)
+                    .send()
+                    .await
+                    .context("nous portal/api request failed")?;
+                ("nous", r)
             }
-            if let Some(t) = opts.temperature {
-                body["temperature"] = json!(t);
+            ProviderKind::Gemini => {
+                let remote_model = &trimmed_model[7.min(trimmed_model.len())..];
+                let Some(api_key) = keys.gemini.as_deref() else {
+                    let msg = "Google Gemini API key not configured. Add secret 'gemini' under scope 'routers' in Vault (or set GEMINI_API_KEY).".to_string();
+                    let _ = tx.send(StreamEvent::Error { message: msg.clone() });
+                    return Err(anyhow::anyhow!(msg));
+                };
+                let adapted_messages = tool_adapt::adapt_messages_for_profile(messages, &profile);
+                let adapted_tools = tool_adapt::adapt_tools_for_profile(tools, &profile, false);
+                let mut body = json!({
+                    "model": remote_model,
+                    "messages": adapted_messages,
+                    "stream": true,
+                    "stream_options": { "include_usage": true },
+                });
+                if !adapted_tools.is_empty() {
+                    body["tools"] = json!(adapted_tools);
+                }
+                if self.config.max_tokens > 0 {
+                    body["max_tokens"] = json!(self.config.max_tokens);
+                }
+                if let Some(t) = opts.temperature {
+                    body["temperature"] = json!(t);
+                }
+                if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
+                    body["reasoning_effort"] = json!(effort);
+                }
+                let r = self
+                    .external_http
+                    .post("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+                    .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
+                    .json(&body)
+                    .send()
+                    .await
+                    .context("gemini request failed")?;
+                ("gemini", r)
             }
-            if thinking_level != ThinkingLevel::Off {
-                body["reasoning"] = json!({ "effort": thinking_level.reasoning_effort() });
+            ProviderKind::LocalOpenAi => {
+                let adapted_messages = tool_adapt::adapt_messages_for_profile(messages, &profile);
+                let adapted_tools = tool_adapt::adapt_tools_for_profile(tools, &profile, false);
+                let mut body = json!({
+                    "model": trimmed_model,
+                    "messages": adapted_messages,
+                    "stream": true,
+                    "stream_options": { "include_usage": true },
+                });
+                if !adapted_tools.is_empty() {
+                    body["tools"] = json!(adapted_tools);
+                }
+                if self.config.max_tokens > 0 {
+                    body["max_tokens"] = json!(self.config.max_tokens);
+                }
+                if let Some(t) = opts.temperature {
+                    body["temperature"] = json!(t);
+                }
+                if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
+                    body["reasoning_effort"] = json!(effort);
+                }
+                let mut req = self
+                    .http
+                    .post(&self.chat_url)
+                    .header("X-Basalt-TIR", "off")
+                    .json(&body);
+                if let Some(scope) = opts.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    req = req.header("X-Basalt-Scope", scope);
+                }
+                if let Some(sid) = opts
+                    .session_header
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    req = req.header("X-Basalt-Session", sid);
+                }
+                let r = req.send().await.context("local openai request failed")?;
+                ("local-openai", r)
             }
-            let r = self
-                .external_http
-                .post("https://openrouter.ai/api/v1/chat/completions")
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
-                .header("HTTP-Referer", "https://modesty.onyxisystems.com")
-                .header("X-Title", "Modesty")
-                .json(&body)
-                .send()
-                .await
-                .context("openrouter request failed")?;
-            ("openrouter", r)
-        } else if let Some(remote_model) = trimmed_model
-            .strip_prefix("nous/")
-            .or_else(|| trimmed_model.strip_prefix("NOUS/"))
-        {
-            let Some((nous_base, nous_token)) = keys.nous_endpoint_and_token() else {
-                let msg = "Nous Portal / API not configured. Start hermes-nous-proxy (NOUS_PROXY_URL) or add secret 'nous' under scope 'routers' in Vault.".to_string();
-                let _ = tx.send(StreamEvent::Error { message: msg.clone() });
-                return Err(anyhow::anyhow!(msg));
-            };
-            let mut body = json!({
-                "model": remote_model,
-                "messages": messages,
-                "stream": true,
-                "stream_options": { "include_usage": true },
-            });
-            if !tools.is_empty() {
-                body["tools"] = json!(tools);
+            ProviderKind::BasaltTir => {
+                let payload = ChatCompletionPayload {
+                    model: trimmed_model,
+                    messages,
+                    tools,
+                    stream: true,
+                    stream_options: StreamOptionsPayload {
+                        include_usage: true,
+                    },
+                    max_tokens: (self.config.max_tokens > 0).then_some(self.config.max_tokens),
+                    temperature: opts.temperature,
+                    reasoning_effort: Some(thinking_level.reasoning_effort()),
+                    reasoning_budget: thinking_level.reasoning_budget_flag(),
+                    reasoning_budget_tokens: thinking_level
+                        .budget_tokens(self.config.reasoning_budget_tokens),
+                };
+                let mut req = self.http.post(&self.chat_url).json(&payload);
+                if let Some(scope) = opts.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    req = req.header("X-Basalt-Scope", scope);
+                }
+                if let Some(sid) = opts
+                    .session_header
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    req = req.header("X-Basalt-Session", sid);
+                }
+                if let Some(ov) = opts
+                    .kiln_overlay
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    req = req.header("X-Kiln-Overlay", ov);
+                }
+                if let Some(lm) = opts
+                    .kiln_loop_mode
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    req = req.header("X-Kiln-Loop-Mode", lm);
+                }
+                if let Some(pr) = opts
+                    .kiln_priority
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    req = req.header("X-Kiln-Priority", pr);
+                }
+                if let Some(tp) = opts
+                    .kiln_tir_policy
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    req = req.header("X-Kiln-Tir-Policy", tp);
+                }
+                let r = req.send().await.context("basalt/kiln request failed")?;
+                ("basalt", r)
             }
-            if self.config.max_tokens > 0 {
-                body["max_tokens"] = json!(self.config.max_tokens);
-            }
-            if let Some(t) = opts.temperature {
-                body["temperature"] = json!(t);
-            }
-            if thinking_level != ThinkingLevel::Off {
-                body["reasoning"] = json!({ "effort": thinking_level.reasoning_effort() });
-            }
-            let r = self
-                .external_http
-                .post(format!("{nous_base}/chat/completions"))
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {nous_token}"))
-                .json(&body)
-                .send()
-                .await
-                .context("nous portal/api request failed")?;
-            ("nous", r)
-        } else if lower_model.starts_with("gemini/") {
-            let remote_model = &trimmed_model[7..];
-            let Some(api_key) = keys.gemini.as_deref() else {
-                let msg = "Google Gemini API key not configured. Add secret 'gemini' under scope 'routers' in Vault (or set GEMINI_API_KEY).".to_string();
-                let _ = tx.send(StreamEvent::Error { message: msg.clone() });
-                return Err(anyhow::anyhow!(msg));
-            };
-            let mut body = json!({
-                "model": remote_model,
-                "messages": messages,
-                "stream": true,
-            });
-            if !tools.is_empty() {
-                body["tools"] = json!(tools);
-            }
-            if self.config.max_tokens > 0 {
-                body["max_tokens"] = json!(self.config.max_tokens);
-            }
-            if let Some(t) = opts.temperature {
-                body["temperature"] = json!(t);
-            }
-            if thinking_level != ThinkingLevel::Off {
-                body["reasoning_effort"] = json!(thinking_level.reasoning_effort());
-            }
-            let r = self
-                .external_http
-                .post("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
-                .json(&body)
-                .send()
-                .await
-                .context("gemini request failed")?;
-            ("gemini", r)
-        } else {
-            let payload = ChatCompletionPayload {
-                model: trimmed_model,
-                messages,
-                tools,
-                stream: true,
-                stream_options: StreamOptionsPayload {
-                    include_usage: true,
-                },
-                max_tokens: (self.config.max_tokens > 0).then_some(self.config.max_tokens),
-                temperature: opts.temperature,
-                reasoning_effort: Some(thinking_level.reasoning_effort()),
-                reasoning_budget: thinking_level.reasoning_budget_flag(),
-                reasoning_budget_tokens: thinking_level
-                    .budget_tokens(self.config.reasoning_budget_tokens),
-            };
-            let mut req = self.http.post(&self.chat_url).json(&payload);
-            if let Some(scope) = opts.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                req = req.header("X-Basalt-Scope", scope);
-            }
-            if let Some(sid) = opts
-                .session_header
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                req = req.header("X-Basalt-Session", sid);
-            }
-            if let Some(ov) = opts
-                .kiln_overlay
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                req = req.header("X-Kiln-Overlay", ov);
-            }
-            if let Some(lm) = opts
-                .kiln_loop_mode
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                req = req.header("X-Kiln-Loop-Mode", lm);
-            }
-            if let Some(pr) = opts
-                .kiln_priority
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                req = req.header("X-Kiln-Priority", pr);
-            }
-            if let Some(tp) = opts
-                .kiln_tir_policy
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                req = req.header("X-Kiln-Tir-Policy", tp);
-            }
-            let r = req.send().await.context("basalt/kiln request failed")?;
-            ("basalt", r)
         };
 
         if !resp.status().is_success() {
@@ -3612,16 +3694,54 @@ impl BasaltClient {
                     }
                     if let Some(arr) = d.tool_calls {
                         for (fallback_idx, item) in arr.into_iter().enumerate() {
-                            let idx = item.index.unwrap_or(fallback_idx);
+                            let idx = if let Some(explicit) = item.index {
+                                explicit
+                            } else if let Some(cid) = item.id.as_deref().filter(|s| !s.is_empty()) {
+                                if let Some((&existing, _)) =
+                                    tc_acc.iter().find(|(_, tc)| tc.id == cid)
+                                {
+                                    existing
+                                } else {
+                                    tc_acc
+                                        .keys()
+                                        .next_back()
+                                        .map(|k| k + 1)
+                                        .unwrap_or(fallback_idx)
+                                }
+                            } else if item
+                                .function
+                                .as_ref()
+                                .and_then(|f| f.name.as_deref())
+                                .is_some_and(|n| !n.is_empty())
+                                && tc_acc
+                                    .values()
+                                    .next_back()
+                                    .is_some_and(|tc| !tc.name.is_empty())
+                            {
+                                tc_acc
+                                    .keys()
+                                    .next_back()
+                                    .map(|k| k + 1)
+                                    .unwrap_or(fallback_idx)
+                            } else {
+                                tc_acc.keys().next_back().copied().unwrap_or(fallback_idx)
+                            };
                             let entry = tc_acc.entry(idx).or_insert_with(|| ToolCall {
                                 id: String::new(),
                                 name: String::new(),
                                 arguments: String::new(),
+                                extra_content: None,
                             });
                             if let Some(id) = item.id {
                                 if !id.is_empty() {
                                     entry.id = id.into_owned();
                                 }
+                            }
+                            if let Some(extra) = item.extra_content {
+                                entry.extra_content = Some(extra);
+                            } else if let Some(sig) = item.thought_signature {
+                                entry.extra_content =
+                                    Some(json!({ "google": { "thought_signature": sig } }));
                             }
                             if let Some(func) = item.function {
                                 if let Some(name) = func.name {
@@ -3635,8 +3755,12 @@ impl BasaltClient {
                                         });
                                     }
                                 }
-                                if let Some(args) = func.arguments {
-                                    entry.arguments.push_str(&args);
+                                if let Some(args_val) = func.arguments {
+                                    match args_val {
+                                        Value::String(s) => entry.arguments.push_str(&s),
+                                        Value::Null => {}
+                                        other => entry.arguments.push_str(&other.to_string()),
+                                    }
                                     let last = *tc_last_progress.get(&idx).unwrap_or(&0);
                                     if !entry.name.is_empty()
                                         && entry.arguments.len().saturating_sub(last) >= 256
@@ -3679,6 +3803,13 @@ impl BasaltClient {
         let tool_calls: Vec<ToolCall> = tc_acc
             .into_values()
             .filter(|tc| !tc.name.is_empty())
+            .map(|mut tc| {
+                if tc.id.trim().is_empty() {
+                    tc.id = format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]);
+                }
+                tc.arguments = tool_adapt::normalize_arguments_string(&tc.arguments);
+                tc
+            })
             .collect();
         let elapsed_s = t_start.elapsed().as_secs_f64().max(0.001);
         let decode_tok_s = if completion_tokens > 0 {
@@ -5267,6 +5398,7 @@ pub fn filter_tools_for_subagent(tools: &[Value], read_only: bool) -> Vec<Value>
                     name,
                     "read_file"
                         | "search_files"
+                        | "list_dir"
                         | "web_search"
                         | "web_fetch"
                         | "hindsight_recall"
@@ -5746,7 +5878,11 @@ async fn run_subagent_worker(
     max_steps: usize,
     ctx: SubagentWorkerCtx,
 ) -> (String, usize, String) {
-    let mut sys_sections = vec![resolve_subagent_persona_prompt(role, persona)];
+    let sub_profile = ctx.basalt.model_profile(&ctx.active_model);
+    let mut sys_sections = vec![tool_adapt::adapt_system_prompt_for_profile(
+        &resolve_subagent_persona_prompt(role, persona),
+        &sub_profile,
+    )];
     if let Some((path, rules)) = load_repo_rules(Path::new(&ctx.config.cwd)) {
         let fname = path
             .file_name()
@@ -5805,7 +5941,11 @@ async fn run_subagent_worker(
         },
     ];
 
-    let sub_tools = filter_tools_for_subagent(&ctx.tools, read_only);
+    let sub_tools = tool_adapt::adapt_tools_for_profile(
+        &filter_tools_for_subagent(&ctx.tools, read_only),
+        &sub_profile,
+        true,
+    );
     let scope_name = ctx.active_scope.as_ref().map(|s| s.name.clone());
     let opts = BasaltRequestOptions {
         scope: scope_name.clone(),
@@ -5819,8 +5959,22 @@ async fn run_subagent_worker(
     let mut total_tir_hops = 0usize;
     let mut final_content = String::new();
     let mut last_verify_passed = false;
+    let mut empty_continuations = 0u32;
+    let mut pending_nudge: Option<String> = None;
 
-    for _step in 0..steps {
+    for step in 0..steps {
+        let base_len = messages.len();
+        if let Some(nudge) = pending_nudge.take() {
+            messages.push(ChatMessage {
+                role: "user".to_string(),
+                content: nudge,
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+            });
+        }
         let (sub_tx, _sub_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
         let comp = match ctx
             .basalt
@@ -5840,8 +5994,17 @@ async fn run_subagent_worker(
                 return ("error".to_string(), total_tir_hops, err_msg);
             }
         };
+        messages.truncate(base_len);
 
         total_tir_hops += comp.tir_hops.len();
+        let empty_reply = comp.tool_calls.is_empty() && comp.content.trim().is_empty();
+        if empty_reply && empty_continuations < 2 && step + 1 < steps {
+            empty_continuations += 1;
+            pending_nudge = Some(
+                "[Harness note: your previous step ended without a visible reply or tool call (e.g. a reasoning cutoff or loop). Do not repeat stalled inline reads; either call a standard outer tool now or write your final summary directly.]".to_string(),
+            );
+            continue;
+        }
         if !comp.content.trim().is_empty() {
             final_content = comp.content.clone();
         }
@@ -5858,7 +6021,7 @@ async fn run_subagent_worker(
             tool_calls: if comp.tool_calls.is_empty() {
                 None
             } else {
-                Some(json!(comp.tool_calls))
+                Some(tool_adapt::tool_calls_to_openai_value(&comp.tool_calls))
             },
             images: None,
         });
@@ -5867,7 +6030,10 @@ async fn run_subagent_worker(
             break;
         }
 
-        for tc in comp.tool_calls {
+        for raw_tc in comp.tool_calls {
+            let orig_id = raw_tc.id.clone();
+            let orig_name = raw_tc.name.clone();
+            let tc = tool_adapt::normalize_tool_call(&raw_tc);
             let allowed = sub_tools
                 .iter()
                 .any(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some(tc.name.as_str()));
@@ -5883,8 +6049,8 @@ async fn run_subagent_worker(
                 role: "tool".to_string(),
                 content: compact,
                 reasoning_content: None,
-                tool_call_id: Some(tc.id),
-                name: Some(tc.name),
+                tool_call_id: Some(orig_id),
+                name: Some(orig_name),
                 tool_calls: None,
                 images: None,
             });
@@ -5927,229 +6093,174 @@ async fn execute_subagent_tool(
     }
 
     match tc.name.as_str() {
-        "read_file" => {
-            let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let full_path = resolve_tool_path(&ctx.config.cwd, raw_path);
-            if let Err(e) = enforce_scope_path_for_def(ctx.active_scope.as_ref(), &full_path) {
-                return format!("DENIED: {e}");
-            }
-            let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
-            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(200).clamp(1, 500) as usize;
-            match tokio::task::spawn_blocking(move || std::fs::read_to_string(&full_path))
-                .await
-                .unwrap_or_else(|e| Err(std::io::Error::other(e)))
-            {
-                Ok(content) => {
-                    let mut out_buf = String::new();
-                    for (i, l) in content.lines().enumerate().skip(offset - 1).take(limit) {
-                        if !out_buf.is_empty() {
-                            out_buf.push('\n');
-                        }
-                        use std::fmt::Write;
-                        let _ = write!(&mut out_buf, "{:>4}| {}", i + 1, l);
-                    }
-                    out_buf
-                }
-                Err(e) => format!("read_file error: {e}"),
-            }
-        }
-        "search_files" => {
-            let pattern = args.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
-            let base_raw = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-            let full_path = resolve_tool_path(&ctx.config.cwd, base_raw);
-            if let Err(e) = enforce_scope_path_for_def(ctx.active_scope.as_ref(), &full_path) {
-                return format!("DENIED: {e}");
-            }
-            let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("content");
-            let glob_arg = args.get("glob").and_then(|v| v.as_str());
-            let mut cmd = if target == "files" || (pattern.is_empty() && glob_arg.is_some()) {
-                let g = glob_arg.unwrap_or(if pattern.is_empty() { "*" } else { pattern });
-                let mut c = tokio::process::Command::new("find");
-                c.arg(&full_path).arg("-maxdepth").arg("5").arg("-name").arg(g);
-                c
-            } else {
-                // ripgrep, not grep -rn: it skips binary file contents and walks
-                // in parallel. The 25s timeout + kill_on_drop below mean a search
-                // over a huge tree can never stall a turn again.
-                let mut c = tokio::process::Command::new("rg");
-                c.arg("-n")
-                    .arg("--no-heading")
-                    .arg("--hidden")
-                    .arg("--max-columns")
-                    .arg("400")
-                    .arg("-g")
-                    .arg("!**/target/**")
-                    .arg("-g")
-                    .arg("!**/.cache/**");
-                if args.get("ignore_case").and_then(|v| v.as_bool()).unwrap_or(false) {
-                    c.arg("-i");
-                }
-                if let Some(g) = glob_arg {
-                    c.arg("-g").arg(g);
-                }
-                c.arg("-e").arg(pattern).arg(&full_path);
-                c
-            };
-            cmd.kill_on_drop(true);
-            let out = match tokio::time::timeout(std::time::Duration::from_secs(25), cmd.output()).await {
-                Ok(r) => r,
-                Err(_) => Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "search_files timed out after 25s - narrow the path or add a glob filter",
-                )),
-            };
-            match out {
-                Ok(o) => String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .take(120)
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                Err(e) => format!("search_files error: {e}"),
-            }
-        }
-        "load_skill" => {
-            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let reg = SkillRegistry::scan(&ctx.data_dir, Path::new(&ctx.config.cwd));
-            format_loaded_skill(&reg, name).1
-        }
-        "mcp_plugin" => {
-            let action = args
-                .get("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            let plugin = args
-                .get("plugin")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            let allowed_plugins = ctx
-                .active_scope
-                .as_ref()
-                .filter(|s| !s.enabled_plugins.is_empty())
-                .map(|s| s.enabled_plugins.as_slice());
-            match action.as_str() {
-                "list" => {
-                    let reg = ctx.plugins.lock().await;
-                    let catalog = reg.deferred_plugin_catalog(allowed_plugins, &[]);
-                    if catalog.is_empty() {
-                        "No MCP plugins available in the active scope.".to_string()
-                    } else {
-                        catalog
-                    }
-                }
-                "describe" => {
-                    let reg = ctx.plugins.lock().await;
-                    reg.describe_plugin(plugin, allowed_plugins)
-                        .unwrap_or_else(|e| format!("mcp_plugin describe error: {e}"))
-                }
-                "call" => {
-                    let eff = tool_call_to_effect_with_cwd(&ctx.config.cwd, tc);
-                    if let Err(e) =
-                        enforce_scope_for_effect(ctx.active_scope.as_ref(), &ctx.config.cwd, &eff)
-                    {
-                        let out = ctx
-                            .effects
-                            .record_denied(&ctx.parent_session_id, &eff, &e.to_string());
-                        return format!("DENIED: {}", out.output);
-                    }
-                    let decision = match ctx.effects.evaluate(&eff) {
-                        EffectDecision::Confirm if ctx.force_auto => EffectDecision::Auto,
-                        other => other,
-                    };
-                    if let EffectDecision::Auto = decision {
-                        if let EffectRequest::PluginTool {
-                            ref plugin,
-                            ref tool,
-                            ref args,
-                        } = eff
-                        {
-                            let qualified = format!("mcp__{plugin}__{tool}");
-                            let resolved = {
-                                let reg = ctx.plugins.lock().await;
-                                if let Ok(r) = reg.resolve_qualified_client(&qualified) {
-                                    Ok(r)
-                                } else if let Some(c) = reg.get_client(plugin) {
-                                    Ok((plugin.clone(), tool.clone(), c))
-                                } else {
-                                    Err(anyhow::anyhow!("plugin '{plugin}' not started"))
-                                }
-                            };
-                            match resolved {
-                                Ok((res_plugin, res_tool, client)) => {
-                                    if let Err(e) = enforce_scope_plugin_for_def(
-                                        ctx.active_scope.as_ref(),
-                                        &res_plugin,
-                                    ) {
-                                        return format!("DENIED: {e}");
-                                    }
-                                    match PluginRegistry::call_tool_detached(
-                                        client,
-                                        &res_tool,
-                                        args.clone(),
-                                    )
-                                    .await
-                                    {
-                                        Ok(out) => scrub_with_rwlock(&ctx.redactor, &out),
-                                        Err(e) => format!(
-                                            "plugin error: {}",
-                                            scrub_with_rwlock(&ctx.redactor, &e.to_string())
-                                        ),
-                                    }
-                                }
-                                Err(e) => format!(
-                                    "plugin error: {}",
-                                    scrub_with_rwlock(&ctx.redactor, &e.to_string())
-                                ),
-                            }
-                        } else {
-                            "mcp_plugin call requires plugin and tool.".to_string()
-                        }
-                    } else {
-                        "DENIED or requires user approval for plugin tool call.".to_string()
-                    }
-                }
-                _ => "mcp_plugin requires action: list, describe, or call.".to_string(),
-            }
-        }
-        "hindsight_recall" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-            let budget = args.get("budget").and_then(|v| v.as_str()).unwrap_or("mid");
-            let hs = match ctx.active_scope.as_ref() {
-                Some(sc) if !sc.hindsight_bank.trim().is_empty() => {
-                    ctx.hindsight.with_bank(&sc.hindsight_bank)
-                }
-                _ => ctx.hindsight.clone(),
-            };
-            hs.recall(query, budget, 1200)
-                .await
-                .unwrap_or_else(|e| format!("hindsight_recall error: {e}"))
-        }
-        "hindsight_reflect" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-            let budget = args.get("budget").and_then(|v| v.as_str()).unwrap_or("mid");
-            let hs = match ctx.active_scope.as_ref() {
-                Some(sc) if !sc.hindsight_bank.trim().is_empty() => {
-                    ctx.hindsight.with_bank(&sc.hindsight_bank)
-                }
-                _ => ctx.hindsight.clone(),
-            };
-            hs.reflect(query, budget)
-                .await
-                .unwrap_or_else(|e| format!("hindsight_reflect error: {e}"))
-        }
+        "read_file" => subagent_read_file(ctx, &args).await,
+        "search_files" => subagent_search_files(ctx, &args).await,
+        "list_dir" => subagent_list_dir(ctx, &args).await,
+        "load_skill" => subagent_load_skill(ctx, &args),
+        "mcp_plugin" => subagent_mcp_plugin(ctx, tc, &args).await,
+        "hindsight_recall" => subagent_hindsight(ctx, &args, HindsightMode::Recall).await,
+        "hindsight_reflect" => subagent_hindsight(ctx, &args, HindsightMode::Reflect).await,
         _ => {
-            let mut eff = tool_call_to_effect_with_cwd(&ctx.config.cwd, tc);
-            // Only grant verified_badge from runtime-verified turn state, never LLM args.
-            if let EffectRequest::ApplyVerifiedDiff {
-                ref mut verified_badge,
-                ..
-            } = eff
-            {
-                *verified_badge = *last_verify_passed;
+            subagent_effect_dispatch(ctx, tc, &args, target_path, scope_name, last_verify_passed).await
+        }
+    }
+}
+
+enum HindsightMode {
+    Recall,
+    Reflect,
+}
+
+async fn subagent_list_dir(ctx: &SubagentWorkerCtx, args: &Value) -> String {
+    let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+    let full_path = resolve_tool_path(&ctx.config.cwd, raw_path);
+    if let Err(e) = enforce_scope_path_for_def(ctx.active_scope.as_ref(), &full_path) {
+        return format!("DENIED: {e}");
+    }
+    let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
+    let show_hidden = args
+        .get("show_hidden")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let res = tokio::task::spawn_blocking(move || {
+        tool_adapt::render_list_dir(&full_path, max_depth, show_hidden)
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("list_dir error: {e}")));
+    match res {
+        Ok(out) => out,
+        Err(e) => e,
+    }
+}
+
+async fn subagent_read_file(ctx: &SubagentWorkerCtx, args: &Value) -> String {
+    let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    let full_path = resolve_tool_path(&ctx.config.cwd, raw_path);
+    if let Err(e) = enforce_scope_path_for_def(ctx.active_scope.as_ref(), &full_path) {
+        return format!("DENIED: {e}");
+    }
+    let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(200).clamp(1, 500) as usize;
+    match tokio::task::spawn_blocking(move || std::fs::read_to_string(&full_path))
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+    {
+        Ok(content) => {
+            let mut out_buf = String::new();
+            for (i, l) in content.lines().enumerate().skip(offset - 1).take(limit) {
+                if !out_buf.is_empty() {
+                    out_buf.push('\n');
+                }
+                use std::fmt::Write;
+                let _ = write!(&mut out_buf, "{:>4}| {}", i + 1, l);
             }
-            if let Err(e) = enforce_scope_for_effect(ctx.active_scope.as_ref(), &ctx.config.cwd, &eff)
+            out_buf
+        }
+        Err(e) => format!("read_file error: {e}"),
+    }
+}
+
+async fn subagent_search_files(ctx: &SubagentWorkerCtx, args: &Value) -> String {
+    let pattern = args.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
+    let base_raw = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+    let full_path = resolve_tool_path(&ctx.config.cwd, base_raw);
+    if let Err(e) = enforce_scope_path_for_def(ctx.active_scope.as_ref(), &full_path) {
+        return format!("DENIED: {e}");
+    }
+    let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("content");
+    let glob_arg = args.get("glob").and_then(|v| v.as_str());
+    let mut cmd = if target == "files" || (pattern.is_empty() && glob_arg.is_some()) {
+        let g = glob_arg.unwrap_or(if pattern.is_empty() { "*" } else { pattern });
+        let mut c = tokio::process::Command::new("find");
+        c.arg(&full_path).arg("-maxdepth").arg("5").arg("-name").arg(g);
+        c
+    } else {
+        // ripgrep, not grep -rn: it skips binary file contents and walks
+        // in parallel. The 25s timeout + kill_on_drop below mean a search
+        // over a huge tree can never stall a turn again.
+        let mut c = tokio::process::Command::new("rg");
+        c.arg("-n")
+            .arg("--no-heading")
+            .arg("--hidden")
+            .arg("--max-columns")
+            .arg("400")
+            .arg("-g")
+            .arg("!**/target/**")
+            .arg("-g")
+            .arg("!**/.cache/**");
+        if args.get("ignore_case").and_then(|v| v.as_bool()).unwrap_or(false) {
+            c.arg("-i");
+        }
+        if let Some(g) = glob_arg {
+            c.arg("-g").arg(g);
+        }
+        c.arg("-e").arg(pattern).arg(&full_path);
+        c
+    };
+    cmd.kill_on_drop(true);
+    let out = match tokio::time::timeout(std::time::Duration::from_secs(25), cmd.output()).await {
+        Ok(r) => r,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "search_files timed out after 25s - narrow the path or add a glob filter",
+        )),
+    };
+    match out {
+        Ok(o) => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .take(120)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Err(e) => format!("search_files error: {e}"),
+    }
+}
+
+fn subagent_load_skill(ctx: &SubagentWorkerCtx, args: &Value) -> String {
+    let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let reg = SkillRegistry::scan(&ctx.data_dir, Path::new(&ctx.config.cwd));
+    format_loaded_skill(&reg, name).1
+}
+
+async fn subagent_mcp_plugin(
+    ctx: &SubagentWorkerCtx,
+    tc: &ToolCall,
+    args: &Value,
+) -> String {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let plugin = args
+        .get("plugin")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let allowed_plugins = ctx
+        .active_scope
+        .as_ref()
+        .filter(|s| !s.enabled_plugins.is_empty())
+        .map(|s| s.enabled_plugins.as_slice());
+    match action.as_str() {
+        "list" => {
+            let reg = ctx.plugins.lock().await;
+            let catalog = reg.deferred_plugin_catalog(allowed_plugins, &[]);
+            if catalog.is_empty() {
+                "No MCP plugins available in the active scope.".to_string()
+            } else {
+                catalog
+            }
+        }
+        "describe" => {
+            let reg = ctx.plugins.lock().await;
+            reg.describe_plugin(plugin, allowed_plugins)
+                .unwrap_or_else(|e| format!("mcp_plugin describe error: {e}"))
+        }
+        "call" => {
+            let eff = tool_call_to_effect_with_cwd(&ctx.config.cwd, tc);
+            if let Err(e) =
+                enforce_scope_for_effect(ctx.active_scope.as_ref(), &ctx.config.cwd, &eff)
             {
                 let out = ctx
                     .effects
@@ -6160,179 +6271,286 @@ async fn execute_subagent_tool(
                 EffectDecision::Confirm if ctx.force_auto => EffectDecision::Auto,
                 other => other,
             };
-            match decision {
-                EffectDecision::Auto => {
-                    let mut outcome = if let EffectRequest::PluginTool {
-                        ref plugin,
-                        ref tool,
-                        ref args,
-                    } = eff
-                    {
-                        let qualified = format!("mcp__{plugin}__{tool}");
-                        let resolved = {
-                            let reg = ctx.plugins.lock().await;
-                            if let Ok(r) = reg.resolve_qualified_client(&qualified) {
-                                Ok(r)
-                            } else if let Some(c) = reg.get_client(plugin) {
-                                Ok((plugin.clone(), tool.clone(), c))
-                            } else {
-                                Err(anyhow::anyhow!("plugin '{plugin}' not started"))
+            if let EffectDecision::Auto = decision {
+                if let EffectRequest::PluginTool {
+                    ref plugin,
+                    ref tool,
+                    ref args,
+                } = eff
+                {
+                    let qualified = format!("mcp__{plugin}__{tool}");
+                    let resolved = {
+                        let reg = ctx.plugins.lock().await;
+                        if let Ok(r) = reg.resolve_qualified_client(&qualified) {
+                            Ok(r)
+                        } else if let Some(c) = reg.get_client(plugin) {
+                            Ok((plugin.clone(), tool.clone(), c))
+                        } else {
+                            Err(anyhow::anyhow!("plugin '{plugin}' not started"))
+                        }
+                    };
+                    match resolved {
+                        Ok((res_plugin, res_tool, client)) => {
+                            if let Err(e) = enforce_scope_plugin_for_def(
+                                ctx.active_scope.as_ref(),
+                                &res_plugin,
+                            ) {
+                                return format!("DENIED: {e}");
                             }
-                        };
-                        match resolved {
-                            Ok((res_plugin, res_tool, client)) => {
-                                if let Err(e) =
-                                    enforce_scope_plugin_for_def(ctx.active_scope.as_ref(), &res_plugin)
-                                {
+                            match PluginRegistry::call_tool_detached(
+                                client,
+                                &res_tool,
+                                args.clone(),
+                            )
+                            .await
+                            {
+                                Ok(out) => scrub_with_rwlock(&ctx.redactor, &out),
+                                Err(e) => format!(
+                                    "plugin error: {}",
+                                    scrub_with_rwlock(&ctx.redactor, &e.to_string())
+                                ),
+                            }
+                        }
+                        Err(e) => format!(
+                            "plugin error: {}",
+                            scrub_with_rwlock(&ctx.redactor, &e.to_string())
+                        ),
+                    }
+                } else {
+                    "mcp_plugin call requires plugin and tool.".to_string()
+                }
+            } else {
+                "DENIED or requires user approval for plugin tool call.".to_string()
+            }
+        }
+        _ => "mcp_plugin requires action: list, describe, or call.".to_string(),
+    }
+}
+
+async fn subagent_hindsight(
+    ctx: &SubagentWorkerCtx,
+    args: &Value,
+    mode: HindsightMode,
+) -> String {
+    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+    let budget = args.get("budget").and_then(|v| v.as_str()).unwrap_or("mid");
+    let hs = match ctx.active_scope.as_ref() {
+        Some(sc) if !sc.hindsight_bank.trim().is_empty() => {
+            ctx.hindsight.with_bank(&sc.hindsight_bank)
+        }
+        _ => ctx.hindsight.clone(),
+    };
+    match mode {
+        HindsightMode::Recall => hs
+            .recall(query, budget, 1200)
+            .await
+            .unwrap_or_else(|e| format!("hindsight_recall error: {e}")),
+        HindsightMode::Reflect => hs
+            .reflect(query, budget)
+            .await
+            .unwrap_or_else(|e| format!("hindsight_reflect error: {e}")),
+    }
+}
+
+async fn subagent_effect_dispatch(
+    ctx: &SubagentWorkerCtx,
+    tc: &ToolCall,
+    args: &Value,
+    target_path: Option<&str>,
+    scope_name: Option<&str>,
+    last_verify_passed: &mut bool,
+) -> String {
+    let mut eff = tool_call_to_effect_with_cwd(&ctx.config.cwd, tc);
+    // Only grant verified_badge from runtime-verified turn state, never LLM args.
+    if let EffectRequest::ApplyVerifiedDiff {
+        ref mut verified_badge,
+        ..
+    } = eff
+    {
+        *verified_badge = *last_verify_passed;
+    }
+    if let Err(e) = enforce_scope_for_effect(ctx.active_scope.as_ref(), &ctx.config.cwd, &eff)
+    {
+        let out = ctx
+            .effects
+            .record_denied(&ctx.parent_session_id, &eff, &e.to_string());
+        return format!("DENIED: {}", out.output);
+    }
+    let decision = match ctx.effects.evaluate(&eff) {
+        EffectDecision::Confirm if ctx.force_auto => EffectDecision::Auto,
+        other => other,
+    };
+    match decision {
+        EffectDecision::Auto => {
+            let mut outcome = if let EffectRequest::PluginTool {
+                ref plugin,
+                ref tool,
+                ref args,
+            } = eff
+            {
+                let qualified = format!("mcp__{plugin}__{tool}");
+                let resolved = {
+                    let reg = ctx.plugins.lock().await;
+                    if let Ok(r) = reg.resolve_qualified_client(&qualified) {
+                        Ok(r)
+                    } else if let Some(c) = reg.get_client(plugin) {
+                        Ok((plugin.clone(), tool.clone(), c))
+                    } else {
+                        Err(anyhow::anyhow!("plugin '{plugin}' not started"))
+                    }
+                };
+                match resolved {
+                    Ok((res_plugin, res_tool, client)) => {
+                        if let Err(e) =
+                            enforce_scope_plugin_for_def(ctx.active_scope.as_ref(), &res_plugin)
+                        {
+                            let audit_id = ctx.effects.record_custom_audit(
+                                &ctx.parent_session_id,
+                                "plugin_tool",
+                                &format!("plugin {res_plugin}.{res_tool}"),
+                                "scope_denied",
+                                false,
+                                &e.to_string(),
+                            );
+                            EffectOutcome {
+                                ok: false,
+                                status: "denied".to_string(),
+                                output: format!("DENIED: {e}"),
+                                audit_id,
+                            }
+                        } else {
+                            let effective_args = ModestyRuntime::inject_kindle_page_origin(
+                                &res_plugin,
+                                &res_tool,
+                                args,
+                                &ctx.parent_session_id,
+                                None,
+                            );
+                            let args_preview = scrub_with_rwlock(
+                                &ctx.redactor,
+                                &effective_args.to_string(),
+                            );
+                            let summary = format!(
+                                "plugin {res_plugin}.{res_tool} args={}",
+                                &args_preview[..args_preview.floor_char_boundary(args_preview.len().min(300))]
+                            );
+                            // `ctx.plugins` lock was dropped above BEFORE awaiting MCP RPC!
+                            match PluginRegistry::call_tool_detached(
+                                client,
+                                &res_tool,
+                                effective_args,
+                            )
+                            .await
+                            {
+                                Ok(o) => {
+                                    let scrubbed = scrub_with_rwlock(&ctx.redactor, &o);
                                     let audit_id = ctx.effects.record_custom_audit(
                                         &ctx.parent_session_id,
                                         "plugin_tool",
-                                        &format!("plugin {res_plugin}.{res_tool}"),
-                                        "scope_denied",
+                                        &summary,
+                                        "subagent_auto",
+                                        true,
+                                        &scrubbed,
+                                    );
+                                    EffectOutcome {
+                                        ok: true,
+                                        status: "ok".to_string(),
+                                        output: scrubbed,
+                                        audit_id,
+                                    }
+                                }
+                                Err(e) => {
+                                    let scrubbed =
+                                        scrub_with_rwlock(&ctx.redactor, &e.to_string());
+                                    let audit_id = ctx.effects.record_custom_audit(
+                                        &ctx.parent_session_id,
+                                        "plugin_tool",
+                                        &summary,
+                                        "subagent_auto",
                                         false,
-                                        &e.to_string(),
+                                        &scrubbed,
                                     );
                                     EffectOutcome {
                                         ok: false,
-                                        status: "denied".to_string(),
-                                        output: format!("DENIED: {e}"),
+                                        status: "error".to_string(),
+                                        output: scrubbed,
                                         audit_id,
                                     }
-                                } else {
-                                    let effective_args = ModestyRuntime::inject_kindle_page_origin(
-                                        &res_plugin,
-                                        &res_tool,
-                                        args,
-                                        &ctx.parent_session_id,
-                                        None,
-                                    );
-                                    let args_preview = scrub_with_rwlock(
-                                        &ctx.redactor,
-                                        &effective_args.to_string(),
-                                    );
-                                    let summary = format!(
-                                        "plugin {res_plugin}.{res_tool} args={}",
-                                        &args_preview[..args_preview.floor_char_boundary(args_preview.len().min(300))]
-                                    );
-                                    // `ctx.plugins` lock was dropped above BEFORE awaiting MCP RPC!
-                                    match PluginRegistry::call_tool_detached(
-                                        client,
-                                        &res_tool,
-                                        effective_args,
-                                    )
-                                    .await
-                                    {
-                                        Ok(o) => {
-                                            let scrubbed = scrub_with_rwlock(&ctx.redactor, &o);
-                                            let audit_id = ctx.effects.record_custom_audit(
-                                                &ctx.parent_session_id,
-                                                "plugin_tool",
-                                                &summary,
-                                                "subagent_auto",
-                                                true,
-                                                &scrubbed,
-                                            );
-                                            EffectOutcome {
-                                                ok: true,
-                                                status: "ok".to_string(),
-                                                output: scrubbed,
-                                                audit_id,
-                                            }
-                                        }
-                                        Err(e) => {
-                                            let scrubbed =
-                                                scrub_with_rwlock(&ctx.redactor, &e.to_string());
-                                            let audit_id = ctx.effects.record_custom_audit(
-                                                &ctx.parent_session_id,
-                                                "plugin_tool",
-                                                &summary,
-                                                "subagent_auto",
-                                                false,
-                                                &scrubbed,
-                                            );
-                                            EffectOutcome {
-                                                ok: false,
-                                                status: "error".to_string(),
-                                                output: scrubbed,
-                                                audit_id,
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                let scrubbed = scrub_with_rwlock(&ctx.redactor, &e.to_string());
-                                let audit_id = ctx.effects.record_custom_audit(
-                                    &ctx.parent_session_id,
-                                    "plugin_tool",
-                                    &format!("plugin {plugin}.{tool}"),
-                                    "subagent_auto",
-                                    false,
-                                    &scrubbed,
-                                );
-                                EffectOutcome {
-                                    ok: false,
-                                    status: "error".to_string(),
-                                    output: scrubbed,
-                                    audit_id,
                                 }
                             }
                         }
-                    } else {
-                        ctx.effects
-                            .execute(&ctx.parent_session_id, &eff, "subagent_auto")
-                            .await
-                    };
-
-                    // Update runtime verification state
-                    match &eff {
-                        EffectRequest::WriteFile { .. }
-                        | EffectRequest::EditFile { .. }
-                        | EffectRequest::ApplyVerifiedDiff { .. } => {
-                            *last_verify_passed = false;
-                        }
-                        EffectRequest::ExecCommand { command, .. } => {
-                            if is_verification_command(command) {
-                                *last_verify_passed = outcome.ok;
-                            }
-                        }
-                        _ => {}
                     }
-
-                    if matches!(
-                        tc.name.as_str(),
-                        "write_file" | "edit_file" | "apply_verified_diff" | "terminal" | "exec"
-                    ) {
-                        let post = ctx
-                            .effects
-                            .run_hooks(
-                                HookEvent::PostToolUse,
-                                &ctx.parent_session_id,
-                                &tc.name,
-                                target_path,
-                                scope_name,
-                                json!({"args": args, "ok": outcome.ok, "status": outcome.status}),
-                            )
-                            .await;
-                        if !post.feedback.trim().is_empty() {
-                            let fb = scrub_with_rwlock(&ctx.redactor, post.feedback.trim());
-                            outcome.output.push_str("\n\n[PostToolUse hook feedback]\n");
-                            outcome.output.push_str(&fb);
+                    Err(e) => {
+                        let scrubbed = scrub_with_rwlock(&ctx.redactor, &e.to_string());
+                        let audit_id = ctx.effects.record_custom_audit(
+                            &ctx.parent_session_id,
+                            "plugin_tool",
+                            &format!("plugin {plugin}.{tool}"),
+                            "subagent_auto",
+                            false,
+                            &scrubbed,
+                        );
+                        EffectOutcome {
+                            ok: false,
+                            status: "error".to_string(),
+                            output: scrubbed,
+                            audit_id,
                         }
                     }
-                    outcome.output
                 }
-                EffectDecision::Confirm => format!(
-                    "CONFIRM REQUIRED: '{}' requires user approval; return to parent agent to request confirmation.",
-                    tc.name
-                ),
-                EffectDecision::Deny => {
-                    let out = ctx
-                        .effects
-                        .record_denied(&ctx.parent_session_id, &eff, "denied in subagent");
-                    format!("DENIED: {}", out.output)
+            } else {
+                ctx.effects
+                    .execute(&ctx.parent_session_id, &eff, "subagent_auto")
+                    .await
+            };
+
+            // Update runtime verification state
+            match &eff {
+                EffectRequest::WriteFile { .. }
+                | EffectRequest::EditFile { .. }
+                | EffectRequest::ApplyVerifiedDiff { .. } => {
+                    *last_verify_passed = false;
+                }
+                EffectRequest::ExecCommand { command, .. } => {
+                    if is_verification_command(command) {
+                        *last_verify_passed = outcome.ok;
+                    }
+                }
+                _ => {}
+            }
+
+            if matches!(
+                tc.name.as_str(),
+                "write_file" | "edit_file" | "apply_verified_diff" | "terminal" | "exec"
+            ) {
+                let post = ctx
+                    .effects
+                    .run_hooks(
+                        HookEvent::PostToolUse,
+                        &ctx.parent_session_id,
+                        &tc.name,
+                        target_path,
+                        scope_name,
+                        json!({"args": args, "ok": outcome.ok, "status": outcome.status}),
+                    )
+                    .await;
+                if !post.feedback.trim().is_empty() {
+                    let fb = scrub_with_rwlock(&ctx.redactor, post.feedback.trim());
+                    outcome.output.push_str("\n\n[PostToolUse hook feedback]\n");
+                    outcome.output.push_str(&fb);
                 }
             }
+            outcome.output
+        }
+        EffectDecision::Confirm => format!(
+            "CONFIRM REQUIRED: '{}' requires user approval; return to parent agent to request confirmation.",
+            tc.name
+        ),
+        EffectDecision::Deny => {
+            let out = ctx
+                .effects
+                .record_denied(&ctx.parent_session_id, &eff, "denied in subagent");
+            format!("DENIED: {}", out.output)
         }
     }
 }
@@ -6564,6 +6782,7 @@ struct FrozenSessionPrompt {
     memory_md_snapshot: String,
     scope_name: Option<String>,
     base_prompt: String,
+    model_mode_key: String,
     last_used_seq: u64,
 }
 
@@ -7243,8 +7462,9 @@ impl ModestyRuntime {
         enforce_scope_path_for_def(active_scope.as_ref(), Path::new(&self.config.cwd))?;
 
         let scope_name = active_scope.as_ref().map(|s| s.name.clone());
+        let spec_profile = self.basalt.model_profile(&active_model);
         let frozen_sys_prompt = self
-            .compose_system_prompt_for_scope(active_scope.as_ref())
+            .compose_system_prompt_for_scope_and_profile(active_scope.as_ref(), &spec_profile)
             .await;
 
         let mut base_messages = vec![ChatMessage {
@@ -7273,7 +7493,12 @@ impl ModestyRuntime {
             images: None,
         });
         let shared_messages = Arc::new(base_messages);
-        let shared_tools = Arc::new(self.all_tool_specs_for_scope(active_scope.as_ref()).await);
+        let raw_spec_tools = self.all_tool_specs_for_scope(active_scope.as_ref()).await;
+        let shared_tools = Arc::new(if spec_profile.is_tir {
+            raw_spec_tools
+        } else {
+            tool_adapt::adapt_tools_for_profile(&raw_spec_tools, &spec_profile, true)
+        });
         let t_all = Instant::now();
 
         let mut handles = Vec::with_capacity(lane_count);
@@ -7826,7 +8051,19 @@ impl ModestyRuntime {
     }
 
     pub async fn compose_system_prompt_for_scope(&self, scope: Option<&ScopeDefinition>) -> String {
-        let base = self.live_system_prompt.read().await.clone();
+        let active_model = self.active_model().await;
+        let profile = self.basalt.model_profile(&active_model);
+        self.compose_system_prompt_for_scope_and_profile(scope, &profile)
+            .await
+    }
+
+    pub async fn compose_system_prompt_for_scope_and_profile(
+        &self,
+        scope: Option<&ScopeDefinition>,
+        profile: &ModelProfile,
+    ) -> String {
+        let raw_base = self.live_system_prompt.read().await.clone();
+        let base = tool_adapt::adapt_system_prompt_for_profile(&raw_base, profile);
         let mut sections = vec![base];
         let soul = self.read_memory_file("SOUL.md");
         if !soul.trim().is_empty() {
@@ -7894,11 +8131,16 @@ impl ModestyRuntime {
             }
             sections.push(scope_note);
         }
+        let recall_hint = if profile.is_tir {
+            "use Basalt native `kb_recall` or `hindsight_recall` / `hindsight_reflect`"
+        } else {
+            "use `hindsight_recall` / `hindsight_reflect`"
+        };
         sections.push(format!(
             "## Memory & Device Integrations\n\
-             - Hindsight long-term memory is active on `{}` (bank `{}`): use Basalt native `kb_recall` or `hindsight_recall` / `hindsight_reflect` to look up past facts, and `hindsight_retain` or `memory_update` to save durable facts.\n\
+             - Hindsight long-term memory is active on `{}` (bank `{}`): {} to look up past facts, and `hindsight_retain` or `memory_update` to save durable facts.\n\
              - Eager `mcp__*` tools are exposed directly; deferred MCP plugins in Available MCP Plugins are inspected/invoked via `mcp_plugin`.",
-            self.hindsight.base_url, hs_bank
+            self.hindsight.base_url, hs_bank, recall_hint
         ));
         sections.join("\n\n")
     }
@@ -8306,7 +8548,7 @@ impl ModestyRuntime {
                                 "action": {"type": "string", "enum": ["create", "start", "resume", "list", "status", "reports", "narrative", "narrate", "amend", "control"]},
                                 "job_id": {"type": "string", "description": "Job UUID (for start, resume, status, reports, narrative, narrate, amend, control)"},
                                 "goal": {"type": "string", "description": "High-level job goal (for action=create)"},
-                                "steps": {"type": "array", "description": "Array of JobPlan StepSpec objects (for action=create or action=amend)"},
+                                "steps": {"type": "array", "items": {"type": "object"}, "description": "Array of JobPlan StepSpec objects (for action=create or action=amend)"},
                                 "workdir": {"type": "string", "description": "Optional working directory relative to job-work or absolute within scope (for action=create)"},
                                 "git_repo": {"type": "string", "description": "Optional git repo root for isolated per-job worktree checkpoints (for action=create)"},
                                 "git_base_ref": {"type": "string", "description": "Optional git base ref/SHA (default HEAD, for action=create)"},
@@ -8653,13 +8895,27 @@ impl ModestyRuntime {
     /// Return a deterministic message-0 system prompt frozen for the lifetime of `session_id`
     /// (plus any mid-session `MEMORY.md` delta to inject at the tail so Basalt's KV prefix
     /// cache stays hot across turns).
+    #[cfg(test)]
     async fn session_system_prompt_and_memory_delta(
         &self,
         session_id: &str,
         scope: Option<&ScopeDefinition>,
     ) -> (String, Option<String>) {
+        let active_model = self.active_model().await;
+        let profile = self.basalt.model_profile(&active_model);
+        self.session_system_prompt_and_memory_delta_for_profile(session_id, scope, &profile)
+            .await
+    }
+
+    async fn session_system_prompt_and_memory_delta_for_profile(
+        &self,
+        session_id: &str,
+        scope: Option<&ScopeDefinition>,
+        profile: &ModelProfile,
+    ) -> (String, Option<String>) {
         let scope_name = scope.map(|s| s.name.clone());
         let base_prompt = self.live_system_prompt.read().await.clone();
+        let mode_key = profile.prompt_cache_key();
         let seq = self
             .session_prompt_seq
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -8670,7 +8926,10 @@ impl ModestyRuntime {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = map.get_mut(session_id) {
-                if entry.scope_name == scope_name && entry.base_prompt == base_prompt {
+                if entry.scope_name == scope_name
+                    && entry.base_prompt == base_prompt
+                    && entry.model_mode_key == mode_key
+                {
                     entry.last_used_seq = seq;
                     Some((entry.system_prompt.clone(), entry.memory_md_snapshot.clone()))
                 } else {
@@ -8700,7 +8959,9 @@ impl ModestyRuntime {
             return (sys_prompt, delta);
         }
 
-        let sys_prompt = self.compose_system_prompt_for_scope(scope).await;
+        let sys_prompt = self
+            .compose_system_prompt_for_scope_and_profile(scope, profile)
+            .await;
         let mem_snap = self.read_memory_file("MEMORY.md");
         {
             let mut map = self
@@ -8714,6 +8975,7 @@ impl ModestyRuntime {
                     memory_md_snapshot: mem_snap,
                     scope_name,
                     base_prompt,
+                    model_mode_key: mode_key,
                     last_used_seq: seq,
                 },
             );
@@ -9390,9 +9652,19 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
         }
         let active_scope = self.resolve_scope(Some(session_id)).await;
         let scope_name = active_scope.as_ref().map(|s| s.name.clone());
-        let tools = self.all_tool_specs_cow_for_scope(active_scope.as_ref()).await;
         let active_model = self.active_model().await;
         let active_thinking = self.active_thinking_level().await;
+        let model_profile = self.basalt.model_profile(&active_model);
+        let base_tools = self.all_tool_specs_cow_for_scope(active_scope.as_ref()).await;
+        let tools: Cow<'static, [Value]> = if model_profile.is_tir {
+            base_tools
+        } else {
+            Cow::Owned(tool_adapt::adapt_tools_for_profile(
+                &base_tools,
+                &model_profile,
+                true,
+            ))
+        };
         let basalt_opts = BasaltRequestOptions {
             scope: scope_name.clone(),
             session_header: Some(session_id.to_string()),
@@ -9404,7 +9676,11 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
         // as a compact tail context note right before the current user turn instead of mutating
         // message 0.
         let (frozen_sys_prompt, memory_delta) = self
-            .session_system_prompt_and_memory_delta(session_id, active_scope.as_ref())
+            .session_system_prompt_and_memory_delta_for_profile(
+                session_id,
+                active_scope.as_ref(),
+                &model_profile,
+            )
             .await;
         let dynamic_tail_note =
             self.build_dynamic_tail_context(session_id, memory_delta.as_deref());
@@ -9483,6 +9759,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
         let mut hit_round_cap = false;
         let mut cancelled = false;
         let mut tir_continuations = 0u32;
+        let mut empty_continuations = 0u32;
         let mut pending_tir_nudge: Option<String> = None;
 
         for round in 0..max_rounds {
@@ -9548,6 +9825,53 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 final_content = completion.content.clone();
             }
 
+            let empty_reply =
+                completion.tool_calls.is_empty() && completion.content.trim().is_empty();
+            let hit_tir_cap = completion.tool_calls.is_empty()
+                && model_profile.is_tir
+                && (completion.reasoning.contains("maximum TIR calls reached")
+                    || completion.tir_hops.iter().any(|h| !h.ok && h.latency_ms == 0.0));
+
+            if empty_reply && !hit_tir_cap {
+                if empty_continuations < 2 && round + 1 < max_rounds {
+                    empty_continuations += 1;
+                    let _ = tx.send(StreamEvent::ReasoningDelta {
+                        text: format!(
+                            "\n[Harness: model stopped after thinking without a reply or tool call — retrying automatically (pass {}/2)]\n",
+                            empty_continuations
+                        ),
+                    });
+                    let had_reasoning = !completion.reasoning.trim().is_empty();
+                    pending_tir_nudge = Some(if had_reasoning {
+                        "[Harness note: your previous step ended after thinking without producing a visible reply or an outer tool call (e.g. a reasoning cycle or cutoff). Do not repeat stalled inline reads; either call a standard outer tool (such as terminal, read_file, or write_file) now, or output your final answer directly.]".to_string()
+                    } else {
+                        "[Harness note: your previous step returned an empty response with no tool call. Proceed directly: call a tool if you still need data, or output your final answer now.]".to_string()
+                    });
+                    continue;
+                }
+                let fallback = "[Modesty: the model stopped without producing a reply or tool call after automatic retries. Send a follow-up to continue.]".to_string();
+                final_content = fallback.clone();
+                let _ = tx.send(StreamEvent::ContentDelta {
+                    text: fallback.clone(),
+                });
+                let assistant = ChatMessage {
+                    role: "assistant".to_string(),
+                    content: fallback,
+                    reasoning_content: if completion.reasoning.is_empty() {
+                        None
+                    } else {
+                        Some(completion.reasoning.clone())
+                    },
+                    tool_call_id: None,
+                    name: None,
+                    tool_calls: None,
+                    images: None,
+                };
+                self.sessions.append_message(session_id, &assistant).await?;
+                messages.push(assistant);
+                break;
+            }
+
             let assistant = ChatMessage {
                 role: "assistant".to_string(),
                 content: completion.content.clone(),
@@ -9561,7 +9885,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 tool_calls: if completion.tool_calls.is_empty() {
                     None
                 } else {
-                    Some(json!(completion.tool_calls))
+                    Some(tool_adapt::tool_calls_to_openai_value(&completion.tool_calls))
                 },
                 images: None,
             };
@@ -9569,8 +9893,6 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
             messages.push(assistant);
 
             if completion.tool_calls.is_empty() {
-                let hit_tir_cap = completion.reasoning.contains("maximum TIR calls reached")
-                    || completion.tir_hops.iter().any(|h| !h.ok && h.latency_ms == 0.0);
                 if hit_tir_cap && tir_continuations < 2 && round + 1 < max_rounds {
                     tir_continuations += 1;
                     let _ = tx.send(StreamEvent::ReasoningDelta {
@@ -9592,12 +9914,14 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
             enum ToolExecResult {
                 Executed {
                     tc: ToolCall,
+                    wire_name: String,
                     outcome: EffectOutcome,
                     verified_diff: bool,
                     verify_state_update: Option<bool>,
                 },
                 Denied {
                     tc: ToolCall,
+                    wire_name: String,
                     outcome: EffectOutcome,
                 },
                 Pending {
@@ -9611,7 +9935,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 .map(|tc| (tc.id.clone(), tc.name.clone()))
                 .collect();
             let round_verify_passed = last_verify_passed;
-            let futs = completion.tool_calls.into_iter().map(|tc| {
+            let futs = completion.tool_calls.into_iter().map(|raw_tc| {
                 let scope_ref = active_scope.as_ref();
                 let scope_name_ref = scope_name.as_deref();
                 let tx_ref = &tx;
@@ -9622,6 +9946,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 let turn_id_ref = turn_id.as_str();
                 let turn_label_ref = turn_label.as_str();
                 async move {
+                    let wire_name = raw_tc.name.clone();
+                    let tc = tool_adapt::normalize_tool_call(&raw_tc);
                     let args: Value =
                         serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
                     let target_path = args
@@ -9653,6 +9979,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                         };
                         return ToolExecResult::Executed {
                             tc,
+                            wire_name,
                             outcome: EffectOutcome {
                                 ok: false,
                                 status: "blocked".to_string(),
@@ -9680,6 +10007,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                             .await;
                         return ToolExecResult::Executed {
                             tc,
+                            wire_name,
                             outcome,
                             verified_diff: false,
                             verify_state_update: None,
@@ -9693,6 +10021,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                             .await;
                         return ToolExecResult::Executed {
                             tc,
+                            wire_name,
                             outcome,
                             verified_diff: false,
                             verify_state_update: None,
@@ -9706,6 +10035,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                             .await;
                         return ToolExecResult::Executed {
                             tc,
+                            wire_name,
                             outcome,
                             verified_diff: false,
                             verify_state_update: None,
@@ -9719,6 +10049,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                     {
                         return ToolExecResult::Executed {
                             tc,
+                            wire_name,
                             outcome,
                             verified_diff: false,
                             verify_state_update: None,
@@ -9742,7 +10073,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                             &eff,
                             &e.to_string(),
                         );
-                        return ToolExecResult::Denied { tc, outcome };
+                        return ToolExecResult::Denied { tc, wire_name, outcome };
                     }
                     let decision = match self.effects.evaluate(&eff) {
                         EffectDecision::Confirm if force_auto => EffectDecision::Auto,
@@ -9840,6 +10171,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                             ) && outcome.ok;
                             ToolExecResult::Executed {
                                 tc,
+                                wire_name,
                                 outcome,
                                 verified_diff,
                                 verify_state_update,
@@ -9850,7 +10182,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                                 session_id,
                                 eff,
                                 Some(tc.id.clone()),
-                                Some(tc.name.clone()),
+                                Some(wire_name),
                             );
                             ToolExecResult::Pending { approval }
                         }
@@ -9860,7 +10192,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                                 &eff,
                                 "denied by Modesty effect policy",
                             );
-                            ToolExecResult::Denied { tc, outcome }
+                            ToolExecResult::Denied { tc, wire_name, outcome }
                         }
                     }
                 }
@@ -9894,6 +10226,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 match res {
                     ToolExecResult::Executed {
                         tc,
+                        wire_name,
                         mut outcome,
                         verified_diff,
                         verify_state_update,
@@ -9936,13 +10269,13 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                             content: outcome.output,
                             reasoning_content: None,
                             tool_call_id: Some(tc.id),
-                            name: Some(tc.name),
+                            name: Some(wire_name),
                             tool_calls: None, images: None,
                         };
                         self.sessions.append_message(session_id, &tool_msg).await?;
                         messages.push(tool_msg);
                     }
-                    ToolExecResult::Denied { tc, outcome } => {
+                    ToolExecResult::Denied { tc, wire_name, outcome } => {
                         let _ = tx.send(StreamEvent::ToolExecuted {
                             tool: tc.name.clone(),
                             outcome: outcome.clone(),
@@ -9952,7 +10285,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                             content: format!("DENIED: {}", outcome.output),
                             reasoning_content: None,
                             tool_call_id: Some(tc.id),
-                            name: Some(tc.name),
+                            name: Some(wire_name),
                             tool_calls: None, images: None,
                         };
                         self.sessions.append_message(session_id, &tool_msg).await?;
@@ -10771,12 +11104,18 @@ impl jobs::Effector for RuntimeMilestoneEffector {
         let mut total_loop_passes: u64 = 0;
         let mut last_summary = String::new();
         let turns = (*max_turns).clamp(1, 24);
-        for _ in 0..turns {
+        let mut empty_continuations = 0u32;
+        let mut pending_nudge: Option<String> = None;
+        for turn in 0..turns {
             if ctx.cancel.load(std::sync::atomic::Ordering::SeqCst) {
                 if let Some(ref sha) = pre_sha {
                     let _ = jobs::rollback_worktree_to(&ctx.workdir, sha);
                 }
                 anyhow::bail!("milestone '{}' cancelled mid-execution", step.id);
+            }
+            let base_len = messages.len();
+            if let Some(nudge) = pending_nudge.take() {
+                messages.push(mk_msg("user", nudge));
             }
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
             let completion = self.handle.block_on(self.basalt.stream_chat_with_options(
@@ -10787,6 +11126,7 @@ impl jobs::Effector for RuntimeMilestoneEffector {
                 &opts,
                 tx,
             ))?;
+            messages.truncate(base_len);
             let passes = if completion.kiln_loop_passes > 0 {
                 completion.kiln_loop_passes
             } else {
@@ -10796,6 +11136,15 @@ impl jobs::Effector for RuntimeMilestoneEffector {
                 (uncached + completion.completion_tokens).saturating_mul(3)
             };
             total_loop_passes = total_loop_passes.saturating_add(passes);
+            let empty_reply =
+                completion.tool_calls.is_empty() && completion.content.trim().is_empty();
+            if empty_reply && empty_continuations < 2 && turn + 1 < turns {
+                empty_continuations += 1;
+                pending_nudge = Some(
+                    "[Harness note: your previous milestone turn ended after thinking without a visible reply or tool call. Proceed directly and finish the milestone summary.]".to_string(),
+                );
+                continue;
+            }
             last_summary = completion.content.trim().chars().take(400).collect();
             messages.push(mk_msg("assistant", completion.content));
             if completion.tool_calls.is_empty() {
@@ -11077,6 +11426,7 @@ impl ModestyRuntime {
             tc.name.as_str(),
             "read_file"
                 | "search_files"
+                | "list_dir"
                 | "memory_update"
                 | "hindsight_recall"
                 | "hindsight_retain"
@@ -11092,6 +11442,51 @@ impl ModestyRuntime {
         }
         let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
         match tc.name.as_str() {
+            "list_dir" => {
+                let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+                let full_path = resolve_tool_path(&self.config.cwd, raw_path);
+                if let Err(e) = enforce_scope_path_for_def(scope, &full_path) {
+                    let msg = e.to_string();
+                    let audit_id = self.effects.record_custom_audit(
+                        session_id,
+                        "list_dir",
+                        &format!("list_dir {}", full_path.display()),
+                        "scope_denied",
+                        false,
+                        &msg,
+                    );
+                    return Some(EffectOutcome {
+                        ok: false,
+                        status: "denied".to_string(),
+                        output: format!("DENIED: {msg}"),
+                        audit_id,
+                    });
+                }
+                let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
+                let show_hidden = args
+                    .get("show_hidden")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let res = tokio::task::spawn_blocking(move || {
+                    tool_adapt::render_list_dir(&full_path, max_depth, show_hidden)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("list_dir error: {e}")));
+                match res {
+                    Ok(out) => Some(EffectOutcome {
+                        ok: true,
+                        status: "ok".to_string(),
+                        output: self.scrub(&out),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                    Err(e) => Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: e,
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                }
+            }
             "read_file" => {
                 let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
                 let full_path = resolve_tool_path(&self.config.cwd, raw_path);
@@ -12118,6 +12513,7 @@ mod tests {
                 "arguments": {"url": "https://example.com"}
             })
             .to_string(),
+            extra_content: None,
         };
         let eff = tool_call_to_effect_with_cwd("/tmp", &tc);
         match eff {
@@ -12755,6 +13151,7 @@ encrypt_melange_timeline = false
             id: "c1".into(),
             name: "plan_set".into(),
             arguments: json!({"steps": ["Inspect crate", "Write tests"]}).to_string(),
+            extra_content: None,
         };
         let out1 = rt
             .try_execute_memory_tool(&sid, &tc_set, None, &tx)
@@ -12775,6 +13172,7 @@ encrypt_melange_timeline = false
             id: "c2".into(),
             name: "plan_step".into(),
             arguments: json!({"step": 1, "status": "done"}).to_string(),
+            extra_content: None,
         };
         let out2 = rt
             .try_execute_memory_tool(&sid, &tc_step, None, &tx)
@@ -13168,6 +13566,7 @@ no_rsi_export = true
                 "verified_badge": true
             })
             .to_string(),
+            extra_content: None,
         };
         match tool_call_to_effect_with_cwd("/tmp/repo", &tc) {
             EffectRequest::ApplyVerifiedDiff { verified_badge, .. } => {
@@ -13375,4 +13774,481 @@ no_rsi_export = true
         assert!(tail.contains("Harden core"));
         assert!(tail.contains("96.2%"));
     }
+    fn test_subagent_ctx() -> SubagentWorkerCtx {
+        let config = ModestyConfig::default();
+        let redactor = Arc::new(std::sync::RwLock::new(SecretRedactor::new(vec![])));
+        let audit = Arc::new(AuditLog::in_memory().expect("in-memory audit log"));
+        let effects = Arc::new(EffectEngine::new(
+            EffectPolicy::default(),
+            audit,
+            Arc::clone(&redactor),
+            None,
+        ));
+        SubagentWorkerCtx {
+            basalt: BasaltClient::new(&config),
+            effects,
+            plugins: Arc::new(Mutex::new(PluginRegistry::new())),
+            hindsight: HindsightClient::new(&config),
+            redactor,
+            config: config.clone(),
+            data_dir: PathBuf::from("."),
+            active_model: "test".to_string(),
+            active_thinking: ThinkingLevel::Off,
+            active_scope: None,
+            parent_session_id: "test-session".to_string(),
+            force_auto: true,
+            tools: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn subagent_read_file_returns_numbered_lines() {
+        let ctx = test_subagent_ctx();
+        let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs");
+        let args = json!({"path": manifest, "offset": 1, "limit": 5});
+        let out = subagent_read_file(&ctx, &args).await;
+        assert!(out.contains("|"), "expected numbered lines, got: {out}");
+    }
+
+    #[tokio::test]
+    async fn subagent_search_files_finds_pattern() {
+        let ctx = test_subagent_ctx();
+        let args = json!({"pattern": "execute_subagent_tool", "path": env!("CARGO_MANIFEST_DIR")});
+        let out = subagent_search_files(&ctx, &args).await;
+        assert!(out.contains("execute_subagent_tool"), "expected match, got: {out}");
+    }
+
+    #[test]
+    fn subagent_load_skill_reports_missing_skill() {
+        let ctx = test_subagent_ctx();
+        let args = json!({"name": "definitely-not-a-real-skill-xyz"});
+        let out = subagent_load_skill(&ctx, &args);
+        assert!(out.contains("not found"), "expected not-found message, got: {out}");
+    }
+
+    #[tokio::test]
+    async fn subagent_hindsight_returns_string_without_panicking() {
+        let ctx = test_subagent_ctx();
+        let args = json!({"query": "smoke test", "budget": "low"});
+        let recall = subagent_hindsight(&ctx, &args, HindsightMode::Recall).await;
+        assert!(!recall.is_empty());
+        let reflect = subagent_hindsight(&ctx, &args, HindsightMode::Reflect).await;
+        assert!(!reflect.is_empty());
+    }
+
+    #[tokio::test]
+    async fn subagent_effect_dispatch_runs_exec_command() {
+        let ctx = test_subagent_ctx();
+        let tc = ToolCall {
+            id: "test-tc-1".to_string(),
+            name: "terminal".to_string(),
+            arguments: json!({"command": "echo subagent-smoke"}).to_string(),
+            extra_content: None,
+        };
+        let mut last_verify_passed = false;
+        let out = subagent_effect_dispatch(&ctx, &tc, &json!({}), None, None, &mut last_verify_passed).await;
+        assert!(out.contains("subagent-smoke"), "expected command output, got: {out}");
+    }
+
+    #[tokio::test]
+    async fn execute_subagent_tool_dispatches_read_file_arm() {
+        let ctx = test_subagent_ctx();
+        let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs");
+        let tc = ToolCall {
+            id: "test-tc-2".to_string(),
+            name: "read_file".to_string(),
+            arguments: json!({"path": manifest, "offset": 1, "limit": 3}).to_string(),
+            extra_content: None,
+        };
+        let mut last_verify_passed = false;
+        let out = execute_subagent_tool(&ctx, &tc, None, &mut last_verify_passed).await;
+        assert!(out.contains("|"), "expected numbered lines, got: {out}");
+    }
+
+    async fn read_mock_http_request(
+        sock: &mut tokio::net::TcpStream,
+    ) -> (String, String) {
+        let mut buf = Vec::with_capacity(8192);
+        let mut tmp = [0u8; 4096];
+        let header_end = loop {
+            let n = sock.read(&mut tmp).await.unwrap();
+            assert!(n > 0, "unexpected EOF reading headers");
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let header_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let content_len = header_str
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                if k.trim().eq_ignore_ascii_case("content-length") {
+                    v.trim().parse::<usize>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        while buf.len() < header_end + content_len {
+            let n = sock.read(&mut tmp).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        let body = String::from_utf8_lossy(&buf[header_end..header_end + content_len]).to_string();
+        (header_str, body)
+    }
+
+    #[tokio::test]
+    async fn cloud_model_multi_round_tool_call_over_http_sends_openai_wire_format() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let work_dir = tmp.path().join("work");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::write(work_dir.join("hello.txt"), "line one\nline two\n").unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // Round 0: expect non-TIR prompt, list_dir tool, Gemini-safe schemas, reasoning.effort="high"
+            let (mut s0, _) = listener.accept().await.unwrap();
+            let (_h0, b0) = read_mock_http_request(&mut s0).await;
+            let req0: Value = serde_json::from_str(&b0).unwrap();
+            assert_eq!(req0["model"], "google/gemini-4-neon");
+            assert_eq!(req0["reasoning"]["effort"], "high");
+            let sys0 = req0["messages"][0]["content"].as_str().unwrap();
+            assert!(sys0.contains("NOT Basalt TIR"), "got sys: {sys0}");
+            assert!(!sys0.contains("running Inkling-2-Mini on Basalt TIR v4"));
+            let tools0 = req0["tools"].as_array().unwrap();
+            assert!(tools0.iter().any(|t| t["function"]["name"] == "list_dir"));
+            let job_spec = tools0.iter().find(|t| t["function"]["name"] == "job").unwrap();
+            assert!(job_spec["function"]["parameters"]["properties"]["steps"].get("items").is_some());
+
+            // Stream TWO tool calls with NO `index` field:
+            // 1) TIR alias `fs_inspect(op="ls")` with Gemini `extra_content.google.thought_signature`
+            // 2) `read_file` with empty `id` (must synthesize non-empty id!)
+            let sse0 = concat!(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_gem_1\",\"extra_content\":{\"google\":{\"thought_signature\":\"sig-xyz\"}},\"function\":{\"name\":\"fs_inspect\",\"arguments\":\"{\\\"op\\\":\\\"ls\\\",\\\"path\\\":\\\".\\\"}\"}}]}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"hello.txt\\\"}\"}}]}}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp0 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse0.len(),
+                sse0
+            );
+            s0.write_all(resp0.as_bytes()).await.unwrap();
+            drop(s0);
+
+            // Round 1: expect standard OpenAI `tool_calls` format, preserved thought_signature,
+            // synthesized non-empty id, null assistant content, and both tool outputs!
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let (_h1, b1) = read_mock_http_request(&mut s1).await;
+            let req1: Value = serde_json::from_str(&b1).unwrap();
+            let msgs1 = req1["messages"].as_array().unwrap();
+            let asst = msgs1.iter().find(|m| m["role"] == "assistant").unwrap();
+            assert!(asst["content"].is_null());
+            assert!(asst.get("reasoning_content").is_none());
+            let tcs = asst["tool_calls"].as_array().unwrap();
+            assert_eq!(tcs.len(), 2);
+            assert_eq!(tcs[0]["id"], "call_gem_1");
+            assert_eq!(tcs[0]["type"], "function");
+            assert_eq!(tcs[0]["function"]["name"], "fs_inspect");
+            assert_eq!(
+                tcs[0]["extra_content"]["google"]["thought_signature"],
+                "sig-xyz"
+            );
+            let synth_id = tcs[1]["id"].as_str().unwrap();
+            assert!(synth_id.starts_with("call_"), "expected synthesized id, got {synth_id}");
+            assert_eq!(tcs[1]["type"], "function");
+            assert_eq!(tcs[1]["function"]["name"], "read_file");
+
+            let tool_msgs: Vec<&Value> = msgs1.iter().filter(|m| m["role"] == "tool").collect();
+            assert_eq!(tool_msgs.len(), 2);
+            assert_eq!(tool_msgs[0]["tool_call_id"], "call_gem_1");
+            assert_eq!(tool_msgs[0]["name"], "fs_inspect");
+            assert!(tool_msgs[0]["content"].as_str().unwrap().contains("hello.txt"));
+            assert_eq!(tool_msgs[1]["tool_call_id"], synth_id);
+            assert!(tool_msgs[1]["content"].as_str().unwrap().contains("line one"));
+
+            let sse1 = "data: {\"choices\":[{\"delta\":{\"content\":\"All adapted!\"}}]}\n\ndata: [DONE]\n\n";
+            let resp1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse1.len(),
+                sse1
+            );
+            s1.write_all(resp1.as_bytes()).await.unwrap();
+        });
+
+        let mut vault = SecretVault::in_memory();
+        vault
+            .set("routers", "nous_proxy_url", &format!("http://{addr}/v1"))
+            .unwrap();
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        cfg.cwd = work_dir.to_string_lossy().to_string();
+        cfg.model = "nous/google/gemini-4-neon".to_string();
+        cfg.thinking_level = ThinkingLevel::Max;
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+        let sid = rt.create_session().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let trace = rt.run_turn(&sid, "inspect files", tx).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(trace.response_preview, "All adapted!");
+        assert_eq!(trace.client_tool_calls, 2);
+    }
+
+    #[tokio::test]
+    async fn local_non_tir_model_disables_basalt_tir_header_and_refreshes_prompt_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (headers, body) = read_mock_http_request(&mut sock).await;
+            let tir_header = headers
+                .lines()
+                .find(|l| l.to_ascii_lowercase().starts_with("x-basalt-tir:"))
+                .unwrap_or("");
+            assert!(
+                tir_header.to_ascii_lowercase().contains("off"),
+                "expected X-Basalt-TIR: off for qwen4-35b-a3b, got headers:\n{headers}"
+            );
+            let req: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(req["model"], "qwen4-35b-a3b");
+            assert!(req["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("NOT Basalt TIR"));
+
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"qwen ready\"}}]}\n\ndata: [DONE]\n\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        cfg.cwd = tmp.path().to_string_lossy().to_string();
+        cfg.base_url = format!("http://{addr}/v1");
+        cfg.model = "inkling2-mini".to_string();
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+
+        // Prime session prompt cache under TIR model
+        let tir_profile = rt.basalt.model_profile("inkling2-mini");
+        let (sys_tir, _) = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &tir_profile)
+            .await;
+        assert!(sys_tir.contains("Basalt TIR v4"));
+
+        // Switch active model to local non-TIR qwen4-35b-a3b: prompt cache MUST refresh!
+        rt.set_model("qwen4-35b-a3b").await;
+        let qwen_profile = rt.basalt.model_profile("qwen4-35b-a3b");
+        let (sys_qwen, _) = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &qwen_profile)
+            .await;
+        assert!(sys_qwen.contains("NOT Basalt TIR"));
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let trace = rt.run_turn(&sid, "hi qwen", tx).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(trace.response_preview, "qwen ready");
+    }
+
+    #[tokio::test]
+    async fn list_dir_enforces_scope_confinement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let allowed = tmp.path().join("allowed");
+        let denied = tmp.path().join("denied");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&denied).unwrap();
+        std::fs::write(allowed.join("ok.txt"), "hello").unwrap();
+
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = tmp.path().join("data").to_string_lossy().to_string();
+        cfg.cwd = allowed.to_string_lossy().to_string();
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+
+        let scope = ScopeDefinition {
+            name: "restricted".into(),
+            label: "Restricted".into(),
+            description: String::new(),
+            allowed_roots: vec![allowed.to_string_lossy().to_string()],
+            denied_subpaths: vec![],
+            hindsight_bank: "hermes".into(),
+            no_rsi_export: true,
+            encrypt_melange_timeline: false,
+            locked_reason: None,
+            accent_hint: String::new(),
+            enabled_plugins: vec![],
+        };
+
+        let tc_ok = ToolCall {
+            id: "ld1".into(),
+            name: "list_dir".into(),
+            arguments: json!({"path": "."}).to_string(),
+            extra_content: None,
+        };
+        let out_ok = rt
+            .try_execute_memory_tool(&sid, &tc_ok, Some(&scope), &tx)
+            .await
+            .unwrap();
+        assert!(out_ok.ok);
+        assert!(out_ok.output.contains("ok.txt"));
+
+        let tc_deny = ToolCall {
+            id: "ld2".into(),
+            name: "list_dir".into(),
+            arguments: json!({"path": denied.to_string_lossy()}).to_string(),
+            extra_content: None,
+        };
+        let out_deny = rt
+            .try_execute_memory_tool(&sid, &tc_deny, Some(&scope), &tx)
+            .await
+            .unwrap();
+        assert!(!out_deny.ok);
+        assert_eq!(out_deny.status, "denied");
+    }
+
+    #[tokio::test]
+    async fn continue_turn_auto_recovers_from_reasoning_only_empty_completion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // Round 0: simulates Basalt forcing wrap after a reasoning token cycle and the
+            // model stopping with reasoning_content only (empty content, no tool_calls).
+            let (mut s0, _) = listener.accept().await.unwrap();
+            let (_h0, _b0) = read_mock_http_request(&mut s0).await;
+            let sse0 = concat!(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"[tir:read_file] read_file(today-plan.html) loop... Let me use terminal cat instead.\"}}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp0 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse0.len(),
+                sse0
+            );
+            s0.write_all(resp0.as_bytes()).await.unwrap();
+            drop(s0);
+
+            // Round 1: harness should automatically retry with an ephemeral nudge and WITHOUT
+            // injecting the broken empty/looped assistant message into history.
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let (_h1, b1) = read_mock_http_request(&mut s1).await;
+            let req1: Value = serde_json::from_str(&b1).unwrap();
+            let msgs1 = req1["messages"].as_array().unwrap();
+            assert!(
+                !msgs1.iter().any(|m| m["role"] == "assistant"),
+                "broken empty assistant turn must not pollute retry context: {msgs1:?}"
+            );
+            let last_msg = msgs1.last().unwrap();
+            assert_eq!(last_msg["role"], "user");
+            assert!(
+                last_msg["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("without producing a visible reply or an outer tool call"),
+                "expected empty-reply recovery nudge, got: {last_msg:?}"
+            );
+
+            let sse1 = "data: {\"choices\":[{\"delta\":{\"content\":\"Top-3 plan recovered!\"}}]}\n\ndata: [DONE]\n\n";
+            let resp1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse1.len(),
+                sse1
+            );
+            s1.write_all(resp1.as_bytes()).await.unwrap();
+        });
+
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        cfg.base_url = format!("http://{addr}/v1");
+        cfg.model = "inkling2-mini".to_string();
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let trace = rt
+            .run_turn(&sid, "Draft a focused Top-3 plan for today", tx)
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert_eq!(trace.response_preview, "Top-3 plan recovered!");
+        // Ensure SQLite history has no ghost empty assistant message.
+        let history = rt.sessions.get_messages(&sid).await.unwrap();
+        let asst_msgs: Vec<&ChatMessage> = history.iter().filter(|m| m.role == "assistant").collect();
+        assert_eq!(asst_msgs.len(), 1);
+        assert_eq!(asst_msgs[0].content, "Top-3 plan recovered!");
+
+        let mut saw_retry_note = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let StreamEvent::ReasoningDelta { text } = ev {
+                if text.contains("retrying automatically (pass 1/2)") {
+                    saw_retry_note = true;
+                }
+            }
+        }
+        assert!(saw_retry_note, "expected ReasoningDelta auto-retry notice");
+    }
+
+    #[tokio::test]
+    async fn continue_turn_emits_fallback_after_exhausting_empty_retries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // 1 initial empty + 2 automatic empty retries = 3 requests total.
+            for _ in 0..3 {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let (_h, _b) = read_mock_http_request(&mut s).await;
+                let sse = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"stuck thinking\"}}]}\n\ndata: [DONE]\n\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                s.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        cfg.base_url = format!("http://{addr}/v1");
+        cfg.model = "inkling2-mini".to_string();
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let trace = rt.run_turn(&sid, "Draft a plan", tx).await.unwrap();
+        server.await.unwrap();
+
+        assert!(
+            trace.response_preview.contains("stopped without producing a reply"),
+            "expected visible fallback notice, got: {:?}",
+            trace.response_preview
+        );
+    }
 }
+

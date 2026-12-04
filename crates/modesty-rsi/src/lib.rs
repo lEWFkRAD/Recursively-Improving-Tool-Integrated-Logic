@@ -48,17 +48,38 @@ pub struct TurnTrace {
     pub anomaly_tags: Vec<String>,
 }
 
+fn is_non_tir_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    if lower.starts_with("openrouter/")
+        || lower.starts_with("nous/")
+        || lower.starts_with("gemini/")
+        || lower == "slash-command"
+    {
+        return true;
+    }
+    lower.contains("qwen")
+        || lower.contains("llama")
+        || lower.contains("glm")
+        || lower.contains("deepseek")
+        || lower.contains("gemma")
+        || lower.contains("mistral")
+        || lower.contains("claude")
+        || lower.contains("gpt-")
+        || lower.contains("gemini")
+}
+
 /// Automatically tag high-value diagnostic / regression turns for active closed-loop RSI.
 pub fn classify_anomalies(trace: &TurnTrace) -> Vec<String> {
     let mut tags = Vec::new();
-    if trace.tir_hops.is_empty() && trace.client_tool_calls >= 8 {
+    let non_tir = is_non_tir_model(&trace.model);
+    if !non_tir && trace.tir_hops.is_empty() && trace.client_tool_calls >= 8 {
         tags.push("tir_bypass_burst".to_string());
     }
     let tir_errors = trace.tir_hops.iter().filter(|h| !h.ok).count();
     if tir_errors >= 2 {
         tags.push("tir_error_retry".to_string());
     }
-    if trace.decode_tok_s > 0.0 && trace.decode_tok_s < 120.0 {
+    if !non_tir && trace.decode_tok_s > 0.0 && trace.decode_tok_s < 120.0 {
         tags.push("low_decode_tps".to_string());
     }
     if trace.kv_rollbacks >= 2 {
@@ -583,6 +604,27 @@ mod tests {
         let first_line = std::fs::read_to_string(&out).unwrap().lines().next().unwrap().to_string();
         let first: TurnTrace = serde_json::from_str(&first_line).unwrap();
         assert_eq!(first.id, "bypass");
+    }
+
+    #[test]
+    fn cloud_and_non_tir_models_skip_tir_bypass_and_decode_tps_anomalies() {
+        for model in [
+            "nous/anthropic/claude-sonnet-4.6",
+            "openrouter/openai/gpt-4.1",
+            "gemini/gemini-2.5-pro",
+            "qwen4-35b-a3b",
+        ] {
+            let mut t = sample_trace("cloud", "s", 14);
+            t.model = model.to_string();
+            t.tir_hops.clear();
+            t.decode_tok_s = 45.0;
+            t.kv_rollbacks = 0;
+            let tags = classify_anomalies(&t);
+            assert!(
+                tags.is_empty(),
+                "expected no false TIR anomalies for {model}, got {tags:?}"
+            );
+        }
     }
 
     #[test]
