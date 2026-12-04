@@ -113,18 +113,6 @@
         },
         {
           group: 'Actions',
-          icon: '▤',
-          title: 'Toggle Page / Bubbles Layout',
-          sub: 'Switch between document page layout and classic chat bubbles',
-          shortcut: 'Ctrl+Shift+W',
-          search: 'toggle page bubbles notebook workbench tufte margin rail layout',
-          run: () => {
-            const wo = window.StudioModules.WorkbenchOptics;
-            if (wo) wo.setWorkbenchMode(!document.body.classList.contains('workbench-mode'));
-          },
-        },
-        {
-          group: 'Actions',
           icon: '⛨',
           title: 'Toggle Changes Only Filter',
           sub: 'Filter chat to show only file edits and commands run',

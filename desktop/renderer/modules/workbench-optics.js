@@ -19,12 +19,10 @@
     try {
       const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {};
       return {
-        layout: raw.layout === 'bubbles' ? 'bubbles' : 'page',
-        showMargin: raw.showMargin !== false,
         showMinimap: raw.showMinimap !== false,
       };
     } catch {
-      return { layout: 'page', showMargin: true, showMinimap: true };
+      return { showMinimap: true };
     }
   }
 
@@ -83,8 +81,8 @@
     let tapeTooltipEl = null;
 
     function applyBodyClasses() {
-      document.body.classList.toggle('workbench-mode', prefs.layout === 'page');
-      document.body.classList.toggle('optics-hide-margin', !prefs.showMargin);
+      document.body.classList.remove('workbench-mode');
+      document.body.classList.add('optics-hide-margin');
       document.body.classList.toggle('optics-hide-minimap', !prefs.showMinimap);
     }
 
@@ -109,17 +107,6 @@
             </button>
             <div class="optics-menu hidden" id="view-menu-popover" role="dialog" aria-label="Chat view options">
               <div class="optics-menu-section">
-                <div class="optics-menu-title">Layout</div>
-                <div class="optics-seg" role="group" aria-label="Message layout">
-                  <button type="button" class="optics-seg-btn" data-layout="page">
-                    <strong>Page</strong>
-                    <span>Document + notes</span>
-                  </button>
-                  <button type="button" class="optics-seg-btn" data-layout="bubbles">
-                    <strong>Bubbles</strong>
-                    <span>Classic chat</span>
-                  </button>
-                </div>
                 <button type="button" class="optics-action-btn" id="opt-split-chat-btn">
                   <span>▥ Split Chat (Two Chats)</span>
                   <kbd>Ctrl+Shift+D</kbd>
@@ -134,13 +121,6 @@
                     <div class="optics-toggle-desc">Hide prose; show only file edits &amp; commands</div>
                   </div>
                   <input type="checkbox" id="opt-changes-only" />
-                </label>
-                <label class="optics-toggle-row">
-                  <div>
-                    <div class="optics-toggle-name">Margin telemetry</div>
-                    <div class="optics-toggle-desc">Show speed &amp; memory state beside replies (wide screens)</div>
-                  </div>
-                  <input type="checkbox" id="opt-show-margin" />
                 </label>
                 <label class="optics-toggle-row">
                   <div>
@@ -177,12 +157,6 @@
           setChangesOnly(false);
         });
 
-        bar.querySelectorAll('[data-layout]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            setLayout(btn.dataset.layout);
-          });
-        });
-
         bar.querySelector('#opt-split-chat-btn')?.addEventListener('click', () => {
           setMenuOpen(false);
           window.StudioModules?.SplitChat?.toggle?.();
@@ -190,12 +164,6 @@
 
         bar.querySelector('#opt-changes-only')?.addEventListener('change', (e) => {
           setChangesOnly(e.target.checked);
-        });
-        bar.querySelector('#opt-show-margin')?.addEventListener('change', (e) => {
-          prefs.showMargin = e.target.checked;
-          savePrefs(prefs);
-          applyBodyClasses();
-          syncMenuControls();
         });
         bar.querySelector('#opt-show-minimap')?.addEventListener('change', (e) => {
           prefs.showMinimap = e.target.checked;
@@ -227,14 +195,9 @@
     }
 
     function syncMenuControls() {
-      document.querySelectorAll('#view-menu-popover [data-layout]').forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.layout === prefs.layout);
-      });
       const cOnly = document.getElementById('opt-changes-only');
-      const sMarg = document.getElementById('opt-show-margin');
       const sMap = document.getElementById('opt-show-minimap');
       if (cOnly) cOnly.checked = changesOnly;
-      if (sMarg) sMarg.checked = prefs.showMargin;
       if (sMap) sMap.checked = prefs.showMinimap;
     }
 
@@ -258,12 +221,9 @@
       return rail;
     }
 
-    function setLayout(mode) {
-      prefs.layout = mode === 'bubbles' ? 'bubbles' : 'page';
-      savePrefs(prefs);
+    function setLayout() {
       applyBodyClasses();
       syncMenuControls();
-      syncChat();
     }
 
     function setChangesOnly(on) {
@@ -600,12 +560,7 @@
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
         const k = e.key.toLowerCase();
-        if (k === 'w') {
-          e.preventDefault();
-          const next = prefs.layout === 'page' ? 'bubbles' : 'page';
-          setLayout(next);
-          host.showToast(next === 'page' ? 'Switched to Page layout (with margin notes).' : 'Switched to Classic Bubbles layout.', 'info');
-        } else if (k === 'e') {
+        if (k === 'e') {
           e.preventDefault();
           setChangesOnly(!changesOnly);
         }
