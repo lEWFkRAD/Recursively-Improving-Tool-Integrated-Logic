@@ -3413,6 +3413,40 @@ async fn api_status(
     }))
 }
 
+/// Nous Portal usage snapshot, served read-only. The snapshot is collected
+/// on the Hermes seat (Omarchy) by `nous_usage_snapshot.py`, which fetches
+/// the account through Hermes's own portal client and aggregates the local
+/// Hermes state.db; it pushes a stats-only JSON (no credentials) to
+/// ~/.modesty/nous_usage.json. The gateway never holds the Nous credential:
+/// Nous refresh tokens are single-use, so only Hermes may refresh them.
+/// A missing or unreadable snapshot degrades to `available: false`.
+fn nous_usage_response(text: Option<&str>, now: i64) -> Value {
+    let Some(text) = text else {
+        return json!({"available": false, "reason": "no Nous usage snapshot yet"});
+    };
+    match serde_json::from_str::<Value>(text) {
+        Ok(mut snap) => {
+            let fetched = snap.get("fetched_at").and_then(Value::as_i64).unwrap_or(0);
+            let age = now.saturating_sub(fetched).max(0);
+            if let Some(obj) = snap.as_object_mut() {
+                obj.insert("age_seconds".to_string(), json!(age));
+                obj.insert("stale".to_string(), json!(age > 3600));
+            }
+            snap
+        }
+        Err(e) => json!({"available": false, "reason": format!("snapshot unreadable: {e}")}),
+    }
+}
+
+async fn api_nous_usage() -> Json<Value> {
+    let path = std::env::var("MODESTY_NOUS_USAGE_FILE").unwrap_or_else(|_| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        format!("{home}/.modesty/nous_usage.json")
+    });
+    let text = std::fs::read_to_string(&path).ok();
+    Json(nous_usage_response(text.as_deref(), chrono::Utc::now().timestamp()))
+}
+
 fn read_git_short_rev(repo_dir: &str) -> String {
     let git_dir = std::path::Path::new(repo_dir).join(".git");
     let Ok(head) = std::fs::read_to_string(git_dir.join("HEAD")) else {
@@ -7626,6 +7660,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/model/favorite", post(api_toggle_favorite_model))
         .route("/api/model", post(api_set_model))
         .route("/api/status", get(api_status))
+        .route("/api/nous/usage", get(api_nous_usage))
         .route("/api/scopes", get(api_scopes))
         .route("/api/scopes/active", post(api_set_scope_active))
         .route("/api/sessions", get(api_sessions).post(api_create_session))
@@ -8515,6 +8550,23 @@ mod tests {
         assert!(WEB_UI_HTML.contains("/api/rsi/feedback"));
         assert!(WEB_UI_HTML.contains("tool_call_pending"));
         assert!(WEB_UI_HTML.contains("Basalt") || WEB_UI_HTML.contains("basalt"));
+    }
+
+    #[test]
+    fn nous_usage_response_shapes() {
+        let missing = nous_usage_response(None, 1_700_000_000);
+        assert_eq!(missing["available"], json!(false));
+        let bad = nous_usage_response(Some("not json"), 1_700_000_000);
+        assert_eq!(bad["available"], json!(false));
+        let ok = nous_usage_response(
+            Some(r#"{"fetched_at": 1699996400, "account": {"available": true, "plan": "Hermes Ultra"}}"#),
+            1_700_000_000,
+        );
+        assert_eq!(ok["account"]["plan"], json!("Hermes Ultra"));
+        assert_eq!(ok["age_seconds"], json!(3600));
+        assert_eq!(ok["stale"], json!(false));
+        let stale = nous_usage_response(Some(r#"{"fetched_at": 1699990000}"#), 1_700_000_000);
+        assert_eq!(stale["stale"], json!(true));
     }
 
     #[test]
