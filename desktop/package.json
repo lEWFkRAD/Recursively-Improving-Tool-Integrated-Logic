@@ -7,8 +7,7 @@
     "start": "electron --no-sandbox .",
     "check": "node --check main.js && node --check preload.js && node --check renderer/app.js && for f in renderer/modules/*.js; do node --check \"$f\" || exit 1; done"
   },
-  "dependencies": {},
   "devDependencies": {
-    "electron": "^35.0.0"
+    "electron": "^35.7.5"
   }
 }

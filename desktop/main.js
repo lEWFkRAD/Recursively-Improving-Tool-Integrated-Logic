@@ -8,7 +8,12 @@ const fs = require('fs');
 const { fileURLToPath } = require('url');
 
 const BIND_ADDR = process.env.MODESTY_BIND || '127.0.0.1:8790';
-const API_BASE = process.env.MODESTY_URL || `http://${BIND_ADDR}`;
+// Gateway endpoint: MODESTY_URL / MODESTY_TOKEN env win; otherwise
+// gatewayUrl / gatewayToken from ~/.modesty/desktop-prefs.json are
+// applied below (after the prefs helpers), so a packaged app can be
+// pointed at a remote gateway with no local binary present.
+let API_BASE = process.env.MODESTY_URL || `http://${BIND_ADDR}`;
+let API_TOKEN = process.env.MODESTY_TOKEN || "";
 const BIN_PATH = process.env.MODESTY_BIN || path.resolve(__dirname, '..', 'target', 'release', 'modesty');
 const INDEX_HTML_PATH = path.join(__dirname, 'renderer', 'index.html');
 const INDEX_HTML_REAL = (() => {
@@ -100,7 +105,8 @@ function pingBackend(url) {
       resolve(false);
       return;
     }
-    const req = client.get(parsed, { timeout: 800 }, (res) => {
+    const headers = API_TOKEN ? { Authorization: `Bearer ${API_TOKEN}` } : {};
+    const req = client.get(parsed, { timeout: 800, headers }, (res) => {
       res.resume();
       resolve(res.statusCode === 200);
     });
@@ -115,6 +121,11 @@ function pingBackend(url) {
 async function ensureBackend() {
   if (await pingBackend(API_BASE)) {
     return true;
+  }
+  const isLoopbackBase = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/.test(API_BASE);
+  if (!isLoopbackBase) {
+    console.error(`[modesty-desktop] remote gateway ${API_BASE} unreachable; not spawning a local backend`);
+    return false;
   }
   if (!fs.existsSync(BIN_PATH)) {
     console.error(`[modesty-desktop] binary not found at ${BIN_PATH}`);
@@ -169,11 +180,37 @@ function saveDesktopPrefs(patch) {
   }
 }
 
+// Apply a saved remote gateway when the env did not choose one.
+const SAVED_PREFS = loadDesktopPrefs();
+if (!process.env.MODESTY_URL && SAVED_PREFS.gatewayUrl) {
+  API_BASE = String(SAVED_PREFS.gatewayUrl).replace(/\/+$/, "");
+}
+if (!API_TOKEN && SAVED_PREFS.gatewayToken) {
+  API_TOKEN = String(SAVED_PREFS.gatewayToken);
+}
+
 const ACTIVE_GLASS_WINDOW =
   process.env.MODESTY_GLASS_WINDOW === '1' || Boolean(loadDesktopPrefs().glassWindow);
 
 if (ACTIVE_GLASS_WINDOW) {
   app.commandLine.appendSwitch('enable-transparent-visuals');
+}
+
+// Linux: keep Chromium off the system Mesa/EGL stack for GPU compositing.
+// On Omarchy (Mesa 26.2.5 Gallium, hybrid Intel Iris Xe + NVIDIA) the GPU
+// process aborts inside dri_create_fence_fd via EGL_CreateSyncKHR and
+// Chromium respawns it endlessly, so the window never becomes usable
+// (repeated SIGABRT coredumps, 2026-12-04). Software rendering avoids the
+// Mesa EGL path entirely; this UI does not need GPU acceleration.
+if (process.platform === 'linux') {
+  app.disableHardwareAcceleration();
+}
+
+// Linux/Wayland: run on native Wayland instead of XWayland when a Wayland
+// session is present; XWayland compositing of this window costs a pinned
+// CPU core in the renderer (observed 2026-12-04 on Omarchy/Hyprland).
+if (process.platform === 'linux' && process.env.WAYLAND_DISPLAY) {
+  app.commandLine.appendSwitch('ozone-platform', 'wayland');
 }
 
 function createWindow() {
@@ -248,6 +285,7 @@ function createWindow() {
 
 ipcMain.handle('modesty:get-config', () => ({
   apiBase: API_BASE,
+  apiToken: API_TOKEN,
   bindAddr: BIND_ADDR,
   homeDir: os.homedir(),
   glassWindow: ACTIVE_GLASS_WINDOW,
