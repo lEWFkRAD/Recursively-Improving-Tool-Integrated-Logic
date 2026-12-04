@@ -1456,6 +1456,15 @@ async function refreshSessions() {
       const actions = document.createElement('div');
       actions.className = 'session-actions';
 
+      const splitBtn = document.createElement('button');
+      splitBtn.className = 'sess-act-btn';
+      splitBtn.title = 'Open side-by-side (or drag onto chat)';
+      splitBtn.textContent = '▥';
+      splitBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        window.StudioModules?.SplitChat?.open?.(s.id, label);
+      };
+
       const renBtn = document.createElement('button');
       renBtn.className = 'sess-act-btn';
       renBtn.title = 'Rename thread';
@@ -1509,13 +1518,16 @@ async function refreshSessions() {
         refreshSessions();
       };
 
+      actions.appendChild(splitBtn);
       actions.appendChild(renBtn);
       actions.appendChild(delBtn);
       item.appendChild(titleSpan);
       item.appendChild(actions);
       item.onclick = () => selectSession(s.id, label);
+      window.StudioModules?.SplitChat?.attachDragToSessionItem?.(item, s.id, label);
       el.appendChild(item);
     }
+    window.StudioModules?.SplitChat?.refreshSessions?.();
   } catch {}
 }
 
@@ -3175,6 +3187,7 @@ async function init() {
   window.StudioModules?.HarnessErgonomics?.init?.(studioHost);
   window.StudioModules?.JobsPanel?.init?.(studioHost);
   window.StudioModules?.WorkbenchOptics?.init?.(studioHost);
+  window.StudioModules?.SplitChat?.init?.(studioHost);
 
   $$('.nav-item').forEach((b) => { b.onclick = () => switchView(b.dataset.view); });
   $$('.subnav-tab').forEach((b) => { b.onclick = () => switchView(b.dataset.subview); });

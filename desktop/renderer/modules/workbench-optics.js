@@ -119,6 +119,10 @@
                     <span>Classic chat</span>
                   </button>
                 </div>
+                <button type="button" class="optics-action-btn" id="opt-split-chat-btn">
+                  <span>▥ Split View (Two Chats)</span>
+                  <kbd>Ctrl+Shift+D</kbd>
+                </button>
               </div>
 
               <div class="optics-menu-section">
@@ -176,6 +180,11 @@
           btn.addEventListener('click', () => {
             setLayout(btn.dataset.layout);
           });
+        });
+
+        bar.querySelector('#opt-split-chat-btn')?.addEventListener('click', () => {
+          setMenuOpen(false);
+          window.StudioModules?.SplitChat?.toggle?.();
         });
 
         bar.querySelector('#opt-changes-only')?.addEventListener('change', (e) => {

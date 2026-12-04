@@ -104,6 +104,15 @@
         },
         {
           group: 'Actions',
+          icon: '▥',
+          title: 'Split Chat (Two Chats Side-by-Side)',
+          sub: 'Open a second live chat pane; drag sidebar threads or resize the divider',
+          shortcut: 'Ctrl+Shift+D',
+          search: 'split chat two chats side by side dual panel drag',
+          run: () => window.StudioModules.SplitChat?.toggle?.(),
+        },
+        {
+          group: 'Actions',
           icon: '▤',
           title: 'Toggle Notebook Workbench Layout',
           sub: 'Switch between Tufte Notebook + margin rail and classic chat bubbles',
