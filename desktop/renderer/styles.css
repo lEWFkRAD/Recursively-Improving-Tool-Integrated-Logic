@@ -8215,3 +8215,120 @@ body.is-resizing-split iframe {
 }
 .sa-field-check { flex-direction: row; align-items: center; gap: 8px; padding-top: 20px; }
 .sa-form-actions { display: flex; justify-content: flex-end; }
+
+
+/* ── Promarchus Build Watch Preview Panel Plugin ──────────────────────── */
+#build-watch-toggle-btn.bw-online {
+  color: var(--green);
+}
+#build-watch-toggle-btn.active {
+  color: var(--accent);
+  background: var(--accent-dim);
+}
+.bw-panel-wrap {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+}
+.bw-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  flex-shrink: 0;
+}
+.bw-toolbar-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.bw-toolbar-state {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+.bw-views-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.bw-views-strip::-webkit-scrollbar { display: none; }
+.bw-view-pill {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bw-view-pill:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.bw-view-pill.active {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+}
+.bw-toolbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.bw-mini-btn {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 7px;
+  cursor: pointer;
+}
+.bw-mini-btn:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.bw-mini-btn.active {
+  color: var(--green);
+  border-color: rgba(63, 189, 182, 0.45);
+  background: var(--green-dim);
+}
+.bw-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: none;
+  background: #0a0c12;
+}
+.bw-offline-card {
+  padding: 28px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.bw-offline-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+.bw-offline-actions {
+  margin-top: 6px;
+}

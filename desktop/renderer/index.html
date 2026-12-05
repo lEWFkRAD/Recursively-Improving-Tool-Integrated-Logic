@@ -136,6 +136,11 @@
             <svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="3.5" width="12" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M6.5 6.2L10.3 8l-3.8 1.8V6.2z" fill="currentColor"/></svg>
           </button>
 
+          <!-- Build Watch Preview Panel Toggle -->
+          <button class="icon-btn" id="build-watch-toggle-btn" title="Promarchus Build Watch Preview Panel (Ctrl+Shift+W)" aria-label="Toggle Build Watch Preview Panel">
+            <svg viewBox="0 0 16 16" width="15" height="15"><rect x="1.8" y="2.5" width="12.4" height="8.5" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M5.2 13.5h5.6M8 11v2.5M4.5 7.5l2-2 1.8 1.8 3-3" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+
           <!-- Inspector Toggle -->
           <button class="icon-btn" id="split-toggle-btn" title="Toggle Inspector (Ctrl+\)" aria-label="Toggle Inspector">
             <svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M8.5 2.5v11" stroke="currentColor" stroke-width="1.35"/></svg>
@@ -284,6 +289,7 @@
             </div>
             <div class="split-tabs" id="split-tabs" role="tablist">
               <button type="button" class="split-tab active" data-split-tab="screen" role="tab">Screen / Diff</button>
+              <button type="button" class="split-tab" data-split-tab="build-watch" role="tab">Build Watch</button>
               <button type="button" class="split-tab" data-split-tab="steps" role="tab">Steps</button>
               <button type="button" class="split-tab" data-split-tab="inside" role="tab">Look inside</button>
               <button type="button" class="split-tab" data-split-tab="provenance" role="tab">Where it came from</button>
@@ -990,6 +996,7 @@
   <script src="modules/omnibox.js"></script>
   <script src="modules/harness-ergonomics.js"></script>
   <script src="modules/subagents-panel.js"></script>
+  <script src="modules/build-watch-panel.js"></script>
   <script src="modules/jobs-panel.js"></script>
   <script src="modules/workbench-optics.js"></script>
   <script src="modules/split-chat.js"></script>

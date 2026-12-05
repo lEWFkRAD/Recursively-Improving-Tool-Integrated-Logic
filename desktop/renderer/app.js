@@ -245,6 +245,8 @@ function renderSplitCanvas() {
         </div>
       `;
     }
+  } else if (splitState.tab === 'build-watch') {
+    window.StudioModules?.BuildWatchPanel?.renderInto?.(body);
   } else if (splitState.tab === 'steps') {
     const steps = splitState.steps.length ? splitState.steps : lastTurnSteps;
     if (!steps.length) {
@@ -3488,6 +3490,7 @@ async function init() {
   window.StudioModules?.Omnibox?.init?.(studioHost);
   window.StudioModules?.HarnessErgonomics?.init?.(studioHost);
   window.StudioModules?.SubagentsPanel?.init?.(studioHost);
+  window.StudioModules?.BuildWatchPanel?.init?.(studioHost);
   window.StudioModules?.JobsPanel?.init?.(studioHost);
   window.StudioModules?.WorkbenchOptics?.init?.(studioHost);
   window.StudioModules?.SplitChat?.init?.(studioHost);

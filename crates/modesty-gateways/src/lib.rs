@@ -4785,7 +4785,10 @@ fn is_https_request(headers: &HeaderMap) -> bool {
 }
 
 fn is_media_path(path: &str) -> bool {
-    path == "/api/file" || path.starts_with("/api/raw/")
+    path == "/api/file"
+        || path.starts_with("/api/raw/")
+        || path == "/api/build-watch"
+        || path.starts_with("/api/build-watch/")
 }
 
 fn is_static_pwa_shell_path(path: &str) -> bool {
@@ -4927,8 +4930,12 @@ async fn public_host_token_gate(
 
     let mut provided =
         extract_bearer_token(req.headers()).or_else(|| extract_cookie_token(req.headers()));
+    let mut query_token_used: Option<String> = None;
     if provided.is_none() && is_media_path(path) {
-        provided = extract_query_token(req.uri().query());
+        if let Some(qt) = extract_query_token(req.uri().query()) {
+            query_token_used = Some(qt.clone());
+            provided = Some(qt);
+        }
     }
 
     let ok = match (&expected, &provided) {
@@ -4938,7 +4945,19 @@ async fn public_host_token_gate(
     if !ok {
         return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     }
-    next.run(req).await
+    let path_owned = path.to_string();
+    let mut resp = next.run(req).await;
+    // If authenticated via ?token= on Build Watch root, also set the HttpOnly session cookie
+    // so relative stylesheet/module/preview requests inside the iframe authenticate cleanly.
+    if let Some(qt) = query_token_used {
+        if path_owned == "/api/build-watch" || path_owned == "/api/build-watch/" {
+            let cookie = build_session_cookie(&qt, true);
+            if let Ok(val) = HeaderValue::from_str(&cookie) {
+                resp.headers_mut().append(header::SET_COOKIE, val);
+            }
+        }
+    }
+    resp
 }
 
 fn is_allowed_origin(origin_raw: &str) -> bool {
@@ -7495,6 +7514,385 @@ async fn api_subagent_control(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Preview Panel Plugins & Promarchus Build Watch Reverse Proxy
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PreviewPanelManifest {
+    id: String,
+    title: String,
+    #[serde(default)]
+    description: String,
+    url: String,
+    #[serde(default)]
+    views: Vec<String>,
+    #[serde(default = "default_true_flag")]
+    auto_sync_session: bool,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+fn build_watch_upstream_base() -> String {
+    if let Ok(raw) = std::env::var("MODESTY_BUILD_WATCH_URL") {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if !trimmed.is_empty()
+            && (trimmed.starts_with("http://127.0.0.1:")
+                || trimmed.starts_with("http://localhost:"))
+        {
+            return trimmed.to_string();
+        }
+    }
+    let port = std::env::var("BUILD_WATCH_PORT")
+        .ok()
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .unwrap_or(8777);
+    format!("http://127.0.0.1:{port}")
+}
+
+fn build_watch_server_path() -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("MODESTY_BUILD_WATCH_DIR") {
+        let p = PathBuf::from(dir.trim()).join("server.py");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let home = std::env::var("HOME").ok()?;
+    let p = PathBuf::from(home).join("build-watch").join("server.py");
+    p.is_file().then_some(p)
+}
+
+fn build_watch_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_millis(800))
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+async fn probe_build_watch(upstream: &str) -> (bool, Vec<Value>) {
+    let url = format!("{upstream}/api/plugins");
+    match build_watch_http_client().get(&url).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            let plugins = resp
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|v| v.get("plugins").cloned())
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            (true, plugins)
+        }
+        _ => (false, Vec::new()),
+    }
+}
+
+fn load_custom_preview_panels(data_dir: &FsPath) -> Vec<PreviewPanelManifest> {
+    let dir = data_dir.join("preview-panels");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(raw) = std::fs::read_to_string(&p) {
+            if let Ok(m) = serde_json::from_str::<PreviewPanelManifest>(&raw) {
+                if !m.id.trim().is_empty() && !m.url.trim().is_empty() {
+                    out.push(m);
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+async fn api_preview_panels(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    let upstream = build_watch_upstream_base();
+    let server_script = build_watch_server_path();
+    let (bw_online, bw_plugins) = probe_build_watch(&upstream).await;
+
+    let mut views: Vec<Value> = vec![
+        json!({"id": "build", "title": "Build"}),
+        json!({"id": "home", "title": "Home"}),
+    ];
+    for p in &bw_plugins {
+        if !p.get("loaded").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        if let Some(vs) = p.get("views").and_then(|v| v.as_array()) {
+            for v in vs {
+                if let Some(vid) = v.get("id").and_then(|x| x.as_str()) {
+                    let title = v.get("title").and_then(|x| x.as_str()).unwrap_or(vid);
+                    views.push(json!({ "id": vid, "title": title }));
+                }
+            }
+        }
+    }
+
+    let mut panels: Vec<Value> = Vec::new();
+    if bw_online || server_script.is_some() {
+        panels.push(json!({
+            "id": "build-watch",
+            "title": "Build Watch",
+            "description": "Live Promarchus preview, diffs, rewind, 3D Command Deck, Model Lab, Fleet & VMs",
+            "url": "/api/build-watch/",
+            "online": bw_online,
+            "can_start": server_script.is_some(),
+            "auto_sync_session": true,
+            "views": views,
+            "plugins": bw_plugins,
+        }));
+    }
+    for custom in load_custom_preview_panels(&rt.data_dir_path()) {
+        panels.push(json!({
+            "id": custom.id,
+            "title": custom.title,
+            "description": custom.description,
+            "url": custom.url,
+            "online": true,
+            "can_start": false,
+            "auto_sync_session": custom.auto_sync_session,
+            "views": custom.views.into_iter().map(|v| json!({"id": v, "title": v})).collect::<Vec<_>>(),
+        }));
+    }
+
+    Json(json!({
+        "ok": true,
+        "build_watch": {
+            "online": bw_online,
+            "can_start": server_script.is_some(),
+            "url": "/api/build-watch/",
+            "views": views,
+        },
+        "panels": panels,
+    }))
+}
+
+async fn api_build_watch_start(State(_rt): State<Arc<ModestyRuntime>>) -> impl IntoResponse {
+    let upstream = build_watch_upstream_base();
+    let (already_online, _) = probe_build_watch(&upstream).await;
+    if already_online {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "online": true,
+                "started": false,
+                "url": "/api/build-watch/",
+            })),
+        )
+            .into_response();
+    }
+    let Some(script) = build_watch_server_path() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "ok": false,
+                "error": "Build Watch server.py not found at ~/build-watch/server.py",
+            })),
+        )
+            .into_response();
+    };
+    let workdir = script
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let log_path = std::env::var("HOME")
+        .map(|h| PathBuf::from(h).join(".cache/build-watch/modesty-launch.log"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("build-watch-modesty.log"));
+    if let Some(parent) = log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .ok();
+
+    let mut cmd = std::process::Command::new("python3");
+    cmd.arg(&script)
+        .current_dir(&workdir)
+        .env("BUILD_WATCH_SOURCE", "both")
+        .stdin(std::process::Stdio::null());
+    if let Some(f) = log_file {
+        if let Ok(f2) = f.try_clone() {
+            cmd.stdout(std::process::Stdio::from(f));
+            cmd.stderr(std::process::Stdio::from(f2));
+        }
+    } else {
+        cmd.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+    }
+
+    match cmd.spawn() {
+        Ok(_child) => {
+            for _ in 0..14 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let (ok, _) = probe_build_watch(&upstream).await;
+                if ok {
+                    return (
+                        StatusCode::OK,
+                        Json(json!({
+                            "ok": true,
+                            "online": true,
+                            "started": true,
+                            "url": "/api/build-watch/",
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+            (
+                StatusCode::ACCEPTED,
+                Json(json!({
+                    "ok": true,
+                    "online": false,
+                    "started": true,
+                    "message": "Build Watch launched and is still warming up.",
+                    "url": "/api/build-watch/",
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "ok": false,
+                "error": format!("Failed to launch Build Watch: {e}"),
+            })),
+        )
+            .into_response(),
+    }
+}
+
+fn strip_token_from_query(raw_query: Option<&str>) -> String {
+    let Some(q) = raw_query else {
+        return String::new();
+    };
+    let kept: Vec<&str> = q
+        .split('&')
+        .filter(|pair| !pair.is_empty() && !pair.starts_with("token="))
+        .collect();
+    if kept.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", kept.join("&"))
+    }
+}
+
+async fn proxy_build_watch_inner(
+    method: Method,
+    rel_path: &str,
+    raw_query: Option<&str>,
+    body_bytes: Bytes,
+    content_type_in: Option<String>,
+) -> axum::response::Response {
+    let upstream = build_watch_upstream_base();
+    let clean_rel = rel_path.trim_start_matches('/');
+    let q_str = strip_token_from_query(raw_query);
+    let target_url = if clean_rel.is_empty() {
+        format!("{upstream}/{q_str}")
+    } else {
+        format!("{upstream}/{clean_rel}{q_str}")
+    };
+
+    let client = build_watch_http_client();
+    let mut req = match method {
+        Method::POST => client.post(&target_url),
+        _ => client.get(&target_url),
+    };
+    if let Some(ct) = content_type_in {
+        req = req.header(reqwest::header::CONTENT_TYPE, ct);
+    }
+    if !body_bytes.is_empty() {
+        req = req.body(body_bytes);
+    }
+
+    match req.send().await {
+        Ok(resp) => {
+            let status = StatusCode::from_u16(resp.status().as_u16())
+                .unwrap_or(StatusCode::BAD_GATEWAY);
+            let ct = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("application/octet-stream")
+                .to_string();
+            let bytes = resp.bytes().await.unwrap_or_default();
+            let mut headers = HeaderMap::new();
+            if let Ok(v) = HeaderValue::from_str(&ct) {
+                headers.insert(header::CONTENT_TYPE, v);
+            }
+            if clean_rel.starts_with("api/") || clean_rel.starts_with("p/") {
+                headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            }
+            (status, headers, bytes).into_response()
+        }
+        Err(_) => {
+            if clean_rel.starts_with("api/") || clean_rel.starts_with("p/") {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "ok": false,
+                        "offline": true,
+                        "error": "Build Watch (:8777) is offline. Start it via POST /api/build-watch-start.",
+                    })),
+                )
+                    .into_response()
+            } else {
+                let html = "<!doctype html><html><body style=\"background:#1b1b1f;color:#e9e6dd;font-family:sans-serif;padding:24px\"><h3>Build Watch is offline</h3><p>Click <b>Start Build Watch</b> in Modesty to launch <code>~/build-watch/server.py</code>.</p></body></html>";
+                (StatusCode::SERVICE_UNAVAILABLE, Html(html)).into_response()
+            }
+        }
+    }
+}
+
+async fn api_build_watch_root_redirect(uri: axum::http::Uri) -> impl IntoResponse {
+    let loc = match uri.query() {
+        Some(q) if !q.is_empty() => format!("/api/build-watch/?{q}"),
+        _ => "/api/build-watch/".to_string(),
+    };
+    let mut headers = HeaderMap::new();
+    if let Ok(v) = HeaderValue::from_str(&loc) {
+        headers.insert(header::LOCATION, v);
+    }
+    (StatusCode::TEMPORARY_REDIRECT, headers)
+}
+
+async fn api_build_watch_root_get(uri: axum::http::Uri) -> axum::response::Response {
+    proxy_build_watch_inner(Method::GET, "", uri.query(), Bytes::new(), None).await
+}
+
+async fn api_build_watch_proxy_get(
+    Path(rest): Path<String>,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    proxy_build_watch_inner(Method::GET, &rest, uri.query(), Bytes::new(), None).await
+}
+
+async fn api_build_watch_proxy_post(
+    Path(rest): Path<String>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> axum::response::Response {
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    proxy_build_watch_inner(Method::POST, &rest, uri.query(), body, ct).await
+}
+
 async fn api_subagent_stream(
     State(rt): State<Arc<ModestyRuntime>>,
     Path(id): Path<String>,
@@ -8329,6 +8727,14 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/subagents/:id/stream", get(api_subagent_stream))
         .route("/api/subagents/:id/steer", post(api_subagent_steer))
         .route("/api/subagents/:id/control", post(api_subagent_control))
+        .route("/api/preview-panels", get(api_preview_panels))
+        .route("/api/build-watch-start", post(api_build_watch_start))
+        .route("/api/build-watch", get(api_build_watch_root_redirect))
+        .route("/api/build-watch/", get(api_build_watch_root_get))
+        .route(
+            "/api/build-watch/*rest",
+            get(api_build_watch_proxy_get).post(api_build_watch_proxy_post),
+        )
         .route("/api/jobs", get(api_jobs_list))
         .route("/api/jobs/:id", get(api_job_detail))
         .route("/api/jobs/:id/control", post(api_job_control))
@@ -10556,6 +10962,39 @@ mod tests {
             .unwrap();
         assert!(status.get("active_subagents").is_some());
         assert_eq!(status["subagents"]["total"], 1);
+
+        // 6. GET /api/preview-panels returns clean JSON registry & strip_token_from_query strips token
+        let panels: Value = client
+            .get(format!("{base}/api/preview-panels"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(panels["ok"], true);
+        assert!(panels["build_watch"].is_object());
+        assert_eq!(strip_token_from_query(Some("token=secret123&since=42")), "?since=42");
+        assert_eq!(strip_token_from_query(Some("token=secret123")), "");
+
+        // 7. GET /api/build-watch redirects to /api/build-watch/
+        let no_redir = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let redir = no_redir
+            .get(format!("{base}/api/build-watch?token=abc"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(redir.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            redir
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("/api/build-watch/?token=abc")
+        );
 
         server.abort();
         let _ = std::fs::remove_dir_all(&tmp);
