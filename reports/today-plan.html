@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Modesty — Top 3 Today</title>
+<style>
+  body { font-family: Georgia, serif; max-width: 760px; margin: 40px auto; padding: 0 20px; color: #2b2118; background: #faf6ef; line-height: 1.55; }
+  h1 { font-size: 1.9rem; border-bottom: 3px solid #b5651d; padding-bottom: 8px; }
+  .sub { color: #6b5a43; font-style: italic; }
+  .rank { display: inline-block; width: 30px; height: 30px; border-radius: 50%; background: #b5651d; color: #fff; text-align: center; line-height: 30px; font-weight: 700; margin-right: 8px; }
+  .item { background: #fff; border: 1px solid #e6dccb; border-radius: 10px; padding: 16px; margin: 14px 0; }
+  .tag { display: inline-block; font-size: 0.7rem; font-weight: 700; padding: 2px 8px; border-radius: 99px; margin-left: 6px; }
+  .now { background: #ffe1c2; color: #7a3b12; }
+  .wait { background: #e2e8f0; color: #334155; }
+  ul { padding-left: 20px; }
+  li { margin: 4px 0; }
+  footer { margin-top: 2rem; font-size: 0.8rem; color: #8a7a63; }
+</style>
+</head>
+<body>
+<h1>Top 3 for today</h1>
+<p class="sub">Focused, not exhaustive. Harness first, then wiring, then PRs. Everything else waits.</p>
+
+<div class="item">
+  <span class="rank">1</span><strong>Commit and verify the harness work</strong>
+  <span class="tag now">NOW</span>
+  <ul>
+    <li>Review the uncommitted diff: <code>crates/modesty-core/src/lib.rs</code> (tool_adapt wiring, extra_content, model_profile), new <code>tool_adapt.rs</code>, <code>modesty-rsi/lib.rs</code> (+44).</li>
+    <li>Wire <code>scripts/personal_data_mcp.py</code> into the MCP config (it is untracked, 408 lines, stdio).</li>
+    <li>Quick verify (cargo test --workspace or node --check), then commit docs/reports + code.</li>
+  </ul>
+</div>
+
+<div class="item">
+  <span class="rank">2</span><strong>Gateway <code>job</code> tool wiring</strong>
+  <span class="tag now">NOW</span>
+  <ul>
+    <li>Add the <code>job</code> tool next to the existing tools in the live gateway turn loop (the one remaining integration step).</li>
+    <li>Verify it is visible to the agent loop. Keep the production service stable, no restart without need.</li>
+  </ul>
+</div>
+
+<div class="item">
+  <span class="rank">3</span><strong>PR triage</strong>
+  <span class="tag now">NOW</span>
+  <ul>
+    <li>hermes-android #35–#38 (dependabot, MERGEABLE) — merge if green. #27/#30 already closed/superseded.</li>
+    <li>whiskey-office #31/#16/#15 mergeable; #25/#32 conflicting — note, don't force. #32 is the pyasn1 CVE hold, leave alone.</li>
+  </ul>
+</div>
+
+<div class="item">
+  <span class="rank">4</span><strong>Hand to Jeff, don't merge</strong>
+  <span class="tag wait">WAIT</span>
+  <ul>
+    <li>eats-world, document-reader, agents-guide — list for Jeff's decision.</li>
+  </ul>
+</div>
+
+<footer>Draft plan · Modesty · not client-facing</footer>
+</body>
+</html>

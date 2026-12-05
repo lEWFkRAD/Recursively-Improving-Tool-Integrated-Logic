@@ -1,0 +1,1070 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="nocturne">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Modesty UI Overhaul — Architecture &amp; Field Report (2026-12-03)</title>
+  <style>
+    :root {
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --radius: 14px;
+      --radius-sm: 9px;
+      --transition: 0.18s ease;
+    }
+
+    html[data-theme="nocturne"] {
+      color-scheme: dark;
+      --bg: #0c0c0f;
+      --surface: #16161b;
+      --surface-2: #1f1f26;
+      --code-bg: #0a0a0d;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.18);
+      --text: #f4f1ea;
+      --muted: #aaa59c;
+      --dim: #8a857d;
+      --accent: #e5b454;
+      --accent-dim: rgba(229, 180, 84, 0.14);
+      --accent-border: rgba(229, 180, 84, 0.42);
+      --accent-fg: #141210;
+      --tir: #92a8cc;
+      --calc: #5eead4;
+      --green: #5ec48b;
+      --green-dim: rgba(94, 196, 139, 0.14);
+      --amber: #e8a44e;
+      --amber-dim: rgba(232, 164, 78, 0.15);
+      --red: #e26666;
+      --red-dim: rgba(226, 102, 102, 0.15);
+      --shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+    }
+
+    html[data-theme="instrument"] {
+      color-scheme: light;
+      --bg: #f2efe9;
+      --surface: #faf8f4;
+      --surface-2: #e9e5dc;
+      --code-bg: #e7e3da;
+      --border: rgba(28, 28, 26, 0.22);
+      --border-strong: rgba(28, 28, 26, 0.65);
+      --text: #161614;
+      --muted: #52504a;
+      --dim: #66635b;
+      --accent: #e85d2a;
+      --accent-dim: rgba(232, 93, 42, 0.12);
+      --accent-border: rgba(232, 93, 42, 0.48);
+      --accent-fg: #faf8f4;
+      --tir: #2e6ca4;
+      --calc: #0f766e;
+      --green: #249856;
+      --green-dim: rgba(36, 152, 86, 0.14);
+      --amber: #c76f10;
+      --amber-dim: rgba(212, 122, 24, 0.14);
+      --red: #d2342c;
+      --red-dim: rgba(210, 52, 44, 0.12);
+      --shadow: 0 2px 0 rgba(28, 28, 26, 0.12);
+    }
+
+    html[data-theme="paper"] {
+      color-scheme: light;
+      --bg: #f8f5ef;
+      --surface: #ffffff;
+      --surface-2: #f0ece3;
+      --code-bg: #f0ede6;
+      --border: rgba(28, 26, 23, 0.12);
+      --border-strong: rgba(28, 26, 23, 0.28);
+      --text: #1c1a17;
+      --muted: #5e5950;
+      --dim: #7b756b;
+      --accent: #b4741d;
+      --accent-dim: rgba(180, 116, 29, 0.12);
+      --accent-border: rgba(180, 116, 29, 0.4);
+      --accent-fg: #ffffff;
+      --tir: #3b6ea5;
+      --calc: #0d9488;
+      --green: #2c8a56;
+      --green-dim: rgba(44, 138, 86, 0.12);
+      --amber: #b4741d;
+      --amber-dim: rgba(180, 116, 29, 0.13);
+      --red: #c24141;
+      --red-dim: rgba(194, 65, 65, 0.12);
+      --shadow: 0 10px 28px rgba(28, 26, 23, 0.08);
+    }
+
+    html[data-theme="oled"] {
+      color-scheme: dark;
+      --bg: #000000;
+      --surface: #1c1c1e;
+      --surface-2: #2c2c2e;
+      --code-bg: #121214;
+      --border: rgba(255, 255, 255, 0.13);
+      --border-strong: rgba(255, 255, 255, 0.25);
+      --text: #ffffff;
+      --muted: #aeaeb2;
+      --dim: #98989f;
+      --accent: #0a84ff;
+      --accent-dim: rgba(10, 132, 255, 0.18);
+      --accent-border: rgba(10, 132, 255, 0.5);
+      --accent-fg: #ffffff;
+      --tir: #64d2ff;
+      --calc: #5eead4;
+      --green: #30d158;
+      --green-dim: rgba(48, 209, 88, 0.16);
+      --amber: #ff9f0a;
+      --amber-dim: rgba(255, 159, 10, 0.16);
+      --red: #ff453a;
+      --red-dim: rgba(255, 69, 58, 0.16);
+      --shadow: 0 16px 40px rgba(0, 0, 0, 0.8);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 14.5px;
+      line-height: 1.62;
+      transition: background var(--transition), color var(--transition);
+    }
+    code, pre { font-family: var(--font-mono); }
+    code {
+      font-size: 0.88em;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+
+    .page {
+      max-width: 1100px;
+      margin: 0 auto;
+      padding: 28px 24px 80px;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 14px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 28px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 11px;
+      background: var(--accent-dim);
+      border: 1px solid var(--accent-border);
+      display: grid;
+      place-items: center;
+      color: var(--accent);
+    }
+    .brand-title {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .brand-sub {
+      font-size: 12px;
+      color: var(--muted);
+      font-family: var(--font-mono);
+    }
+    .theme-switcher {
+      display: inline-flex;
+      gap: 5px;
+      padding: 4px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .theme-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 99px;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .theme-btn:hover { color: var(--text); }
+    .theme-btn.active {
+      background: var(--accent);
+      color: var(--accent-fg);
+    }
+
+    /* Hero */
+    .hero {
+      margin-bottom: 28px;
+    }
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--accent);
+      margin-bottom: 8px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: clamp(26px, 4vw, 38px);
+      line-height: 1.15;
+      letter-spacing: -0.03em;
+    }
+    .lead {
+      margin: 0;
+      max-width: 760px;
+      font-size: 15.5px;
+      color: var(--muted);
+    }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 12px;
+      margin: 24px 0 34px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      box-shadow: var(--shadow);
+    }
+    .kpi-k {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--dim);
+    }
+    .kpi-v {
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin: 3px 0 2px;
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi-s {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    /* Sections */
+    section {
+      margin-bottom: 42px;
+    }
+    h2 {
+      margin: 0 0 6px;
+      font-size: 21px;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .sec-num {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--accent-dim);
+      border: 1px solid var(--accent-border);
+    }
+    .sec-sub {
+      margin: 0 0 18px;
+      color: var(--muted);
+      font-size: 13.5px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 14px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+    }
+    h3 {
+      margin: 0 0 8px;
+      font-size: 15.5px;
+      letter-spacing: -0.01em;
+    }
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 99px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .tag.ok    { background: var(--green-dim); color: var(--green); }
+    .tag.warn  { background: var(--amber-dim); color: var(--amber); }
+    .tag.bad   { background: var(--red-dim); color: var(--red); }
+    .tag.acc   { background: var(--accent-dim); color: var(--accent); }
+    .tag.muted { background: var(--surface-2); color: var(--muted); }
+
+    /* Interactive Workbench Optics Playground */
+    .demo-shell {
+      position: relative;
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+    .demo-chrome {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .demo-chrome-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .demo-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .pill-btn:hover { color: var(--text); border-color: var(--border-strong); }
+    .pill-btn.active {
+      border-color: var(--accent-border);
+      background: var(--accent-dim);
+      color: var(--accent);
+    }
+
+    .demo-stage {
+      position: relative;
+      display: grid;
+      grid-template-columns: 1fr 196px 18px;
+      gap: 18px;
+      padding: 20px 16px 24px 22px;
+      max-height: 520px;
+      overflow-y: auto;
+    }
+    .demo-stage.bubbles-mode {
+      grid-template-columns: 1fr 18px;
+    }
+    .demo-stage.bubbles-mode .demo-sidenotes { display: none; }
+    .demo-turns {
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+      min-width: 0;
+    }
+    .demo-turn {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      transition: opacity 0.16s ease;
+    }
+    .demo-turn.flash {
+      animation: demoFlash 0.85s ease-out;
+    }
+    @keyframes demoFlash {
+      0% { box-shadow: 0 0 0 2px var(--accent); border-radius: 10px; }
+      100% { box-shadow: 0 0 0 0 transparent; border-radius: 10px; }
+    }
+    .demo-prompt {
+      padding: 9px 14px;
+      border-radius: 6px 10px 10px 6px;
+      border-left: 2.5px solid var(--accent);
+      background: var(--surface);
+      font-weight: 560;
+      font-size: 13.5px;
+    }
+    .demo-stage.bubbles-mode .demo-prompt {
+      align-self: flex-end;
+      max-width: 78%;
+      border-left: none;
+      border: 1px solid var(--border);
+      border-radius: 16px 16px 4px 16px;
+      background: var(--surface-2);
+    }
+    .demo-tir-head {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .demo-tir-pill {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 3px 10px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+    }
+    .seismo-track {
+      display: inline-flex;
+      align-items: flex-end;
+      gap: 2.5px;
+      height: 22px;
+      padding: 3px 7px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .seismo-bar {
+      display: inline-block;
+      border: none;
+      padding: 0;
+      border-radius: 2px;
+      cursor: pointer;
+      transition: transform 0.1s ease;
+    }
+    .seismo-bar:hover { transform: scaleY(1.2); }
+    .cls-read     { background: var(--tir); }
+    .cls-calc     { background: var(--calc); }
+    .cls-sandbox  { background: var(--green); }
+    .cls-rollback { background: var(--amber); }
+    .cls-fold     { background: var(--dim); }
+    .cls-effect   { background: var(--accent); }
+    .cls-err      { background: var(--red); }
+
+    .seismo-readout {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--accent);
+      min-height: 16px;
+    }
+
+    .membrane-receipt {
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      border-left: 3px solid var(--accent);
+      background: var(--surface);
+      padding: 9px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .membrane-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .membrane-pre {
+      margin: 0;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: var(--code-bg);
+      color: var(--muted);
+      font-size: 11px;
+      overflow-x: auto;
+    }
+    .demo-prose {
+      font-size: 13.5px;
+      color: var(--text);
+    }
+    .demo-stage.effects-only .demo-turn:not([data-effect="1"]) .demo-prose,
+    .demo-stage.effects-only .demo-turn:not([data-effect="1"]) .demo-tir-head {
+      display: none;
+    }
+    .demo-stage.effects-only .demo-turn:not([data-effect="1"])::after {
+      content: "Cognition only · no outer-membrane mutations";
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--dim);
+    }
+    .demo-stage.effects-only .demo-turn[data-effect="1"] .demo-prose {
+      opacity: 0.72;
+    }
+
+    .demo-sidenotes {
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+      padding-top: 4px;
+    }
+    .side-card {
+      padding-left: 10px;
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--dim);
+    }
+    .side-card.hot { border-left-color: var(--accent-border); }
+
+    .demo-tape {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 4px 3px;
+      border-radius: 99px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .tape-seg {
+      position: relative;
+      width: 100%;
+      border: none;
+      border-radius: 99px;
+      cursor: pointer;
+      min-height: 24px;
+    }
+    .tape-seg.hot { background: var(--accent); opacity: 0.9; }
+    .tape-seg.folded { background: var(--dim); opacity: 0.45; }
+    .tape-seg.effect::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 5px;
+      height: 5px;
+      transform: translate(-50%, -50%);
+      border-radius: 99px;
+      background: var(--amber);
+      box-shadow: 0 0 0 1.5px var(--bg);
+    }
+
+    /* Tables */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--dim);
+      background: var(--surface-2);
+    }
+    .table-card {
+      padding: 0;
+      overflow: hidden;
+    }
+    .table-scroll {
+      overflow-x: auto;
+    }
+
+    /* Before/After list */
+    .ba-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .ba-row:last-child { border-bottom: none; padding-bottom: 0; }
+    .ba-before {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--red-dim);
+      border: 1px solid rgba(226, 102, 102, 0.28);
+      font-size: 13px;
+    }
+    .ba-after {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--green-dim);
+      border: 1px solid rgba(94, 196, 139, 0.3);
+      font-size: 13px;
+    }
+    .ba-label {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      margin-bottom: 4px;
+      display: block;
+    }
+    .ba-before .ba-label { color: var(--red); }
+    .ba-after .ba-label { color: var(--green); }
+
+    kbd {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+    }
+
+    ul.clean {
+      margin: 6px 0 0;
+      padding-left: 18px;
+      color: var(--muted);
+    }
+    ul.clean li { margin-bottom: 5px; }
+    ul.clean strong { color: var(--text); }
+
+    @media (max-width: 780px) {
+      .ba-row { grid-template-columns: 1fr; }
+      .demo-stage { grid-template-columns: 1fr 16px; }
+      .demo-sidenotes { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 256 256" width="24" height="24" fill="none">
+            <path d="M 106 85 L 101 55 L 117 69 L 128 45 L 139 69 L 155 55 L 150 85 Q 128 90 106 85 Z" stroke="currentColor" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="104" cy="152" r="11" fill="currentColor"/>
+            <circle cx="152" cy="152" r="11" fill="currentColor"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Modesty UI Overhaul &amp; Workbench Optics</div>
+          <div class="brand-sub">2026-12-03 · Desktop Electron · Axum Gateway · Native iOS</div>
+        </div>
+      </div>
+
+      <div class="theme-switcher" role="group" aria-label="Preview report theme">
+        <button class="theme-btn active" data-set-theme="nocturne">Nocturne</button>
+        <button class="theme-btn" data-set-theme="instrument">Instrument</button>
+        <button class="theme-btn" data-set-theme="paper">Paper</button>
+        <button class="theme-btn" data-set-theme="oled">Native OLED</button>
+      </div>
+    </header>
+
+    <div class="hero">
+      <div class="eyebrow">Shipped &amp; Live on :8790 (rev 1d481bd)</div>
+      <h1>From Chat Wrapper to GPU-Native Agent Instrument</h1>
+      <p class="lead">
+        A complete technical record of the adversarial UI audit, renderer security hardening, streaming performance overhaul,
+        chat ergonomics redesign, <strong>Workbench Optics (Ideas 1–4)</strong>, and cross-platform <strong>Durable Long-Running Jobs</strong>
+        integration across Rust, Electron Desktop, and SwiftUI iOS.
+      </p>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-k">Commits Shipped</div>
+        <div class="kpi-v">4</div>
+        <div class="kpi-s"><code>9bd8177</code> · <code>4317176</code> · <code>1d481bd</code> + iOS <code>aca30de</code></div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-k">Rust Workspace</div>
+        <div class="kpi-v">8 / 8 Crates</div>
+        <div class="kpi-s">100% tests passing · 16/16 gateway tests</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-k">Live Daemon</div>
+        <div class="kpi-v">12.2 MiB RSS</div>
+        <div class="kpi-s"><code>modesty.service</code> active · <code>/api/jobs</code> live</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-k">XSS Vectors Closed</div>
+        <div class="kpi-v">3 Classes</div>
+        <div class="kpi-s">Artifact titles, unsafe URLs, CSS <code>url()</code></div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-k">Theme Parity</div>
+        <div class="kpi-v">12 Desktop</div>
+        <div class="kpi-s">Added <strong>Instrument</strong> &amp; <strong>Native OLED</strong></div>
+      </div>
+    </div>
+
+    <!-- SECTION 1: INTERACTIVE WORKBENCH OPTICS DEMO -->
+    <section>
+      <h2><span class="sec-num">01</span> Interactive Preview: Workbench Optics (Ideas 1–4)</h2>
+      <p class="sec-sub">
+        Try the actual interaction mechanics shipped in <code>desktop/renderer/modules/workbench-optics.js</code> right here —
+        toggle <strong>Notebook ↔ Bubbles</strong>, flip <strong>Effects Only</strong>, hover the <strong>Cognitive Seismograph</strong> bars,
+        or click the right-edge <strong>KV Tape Head</strong> segments.
+      </p>
+
+      <div class="demo-shell">
+        <div class="demo-chrome">
+          <div class="demo-chrome-left">
+            <span class="tag acc">Live Sandbox</span>
+            <span>Workbench Optics Simulator</span>
+          </div>
+          <div class="demo-controls">
+            <button type="button" class="pill-btn active" id="demo-nb-btn">▤ Notebook Mode</button>
+            <button type="button" class="pill-btn" id="demo-eff-btn">⛨ Effects Only <span class="tag warn" style="margin-left:3px;">1</span></button>
+            <button type="button" class="pill-btn" id="demo-add-hop">⚡ Simulate TIR Hop</button>
+          </div>
+        </div>
+
+        <div class="demo-stage" id="demo-stage">
+          <div class="demo-turns">
+            <!-- Turn 1: Cognition only (KV Folded) -->
+            <div class="demo-turn" id="demo-t1" data-effect="0">
+              <div class="demo-prompt">Audit desktop/renderer/ for XSS vectors and streaming DOM bottlenecks.</div>
+              <div class="demo-tir-head">
+                <span class="demo-tir-pill">⚡ 9 TIR hops · 19ms · 1 fold ▸</span>
+                <div class="seismo-track" data-seismo="t1">
+                  <button class="seismo-bar cls-read" style="width:4px;height:48%" data-tip="fs_inspect · 1.2ms — app.js"></button>
+                  <button class="seismo-bar cls-read" style="width:5px;height:48%" data-tip="fs_inspect · 2.4ms — nocturne-upgrades.js"></button>
+                  <button class="seismo-bar cls-calc" style="width:6px;height:68%" data-tip="python_calc · 4.1ms — scan 85 innerHTML sites"></button>
+                  <button class="seismo-bar cls-read" style="width:4px;height:48%" data-tip="kb_recall · 0.9ms — security invariants"></button>
+                  <button class="seismo-bar cls-fold" style="width:4px;height:42%" data-tip="kv_fold · -3,120 stale tool tokens"></button>
+                </div>
+              </div>
+              <div class="demo-prose">
+                Found two root issues: <code>stepInkLoop</code> tears down <code>bub.innerHTML</code> at 60Hz from byte 0, and
+                <code>nocturne-upgrades.js</code> interpolates model-controlled Artifact Library titles unescaped.
+              </div>
+            </div>
+
+            <!-- Turn 2: Outer-Membrane Effect (KV Hot) -->
+            <div class="demo-turn" id="demo-t2" data-effect="1">
+              <div class="demo-prompt">Switch streaming to immutable block rendering and lock down the XSS paths.</div>
+              <div class="demo-tir-head">
+                <span class="demo-tir-pill" id="demo-t2-pill">⚡ 14 TIR hops · 42ms · 2 tools ▸</span>
+                <div class="seismo-track" id="demo-seismo-t2">
+                  <button class="seismo-bar cls-read" style="width:4px;height:48%" data-tip="fs_inspect · 1.4ms — renderMarkdown()"></button>
+                  <button class="seismo-bar cls-sandbox" style="width:7px;height:82%" data-tip="sandbox_patch · 6.2ms — splitStableMarkdownBlocks()"></button>
+                  <button class="seismo-bar cls-sandbox" style="width:8px;height:82%" data-tip="sandbox_test · 11.4ms — node unit assertions PASS"></button>
+                  <button class="seismo-bar cls-rollback" style="width:5px;height:90%" data-tip="kv_rollback · -410 speculative tokens"></button>
+                  <button class="seismo-bar cls-effect" style="width:9px;height:96%" data-tip="apply_verified_diff · 14.0ms — desktop/renderer/app.js"></button>
+                  <button class="seismo-bar cls-effect" style="width:7px;height:96%" data-tip="edit_file · 5.1ms — nocturne-upgrades.js"></button>
+                </div>
+              </div>
+              <div class="seismo-readout" id="demo-readout">Hover any Seismograph bar above to inspect hop telemetry.</div>
+              <div class="membrane-receipt">
+                <div class="membrane-top">
+                  <span>⛨ apply_verified_diff · desktop/renderer/app.js</span>
+                  <span class="tag ok">✓ APPLIED</span>
+                </div>
+                <pre class="membrane-pre">+ splitStableMarkdownBlocks() freezes completed fences &amp; paragraphs
++ resolveAssetSrc() rejects javascript:/vbscript:/data:text/html
++ safeStyleAttr() strips url() and expression()</pre>
+              </div>
+              <div class="demo-prose">
+                Completed top-level blocks now freeze into immutable <code>.md-block</code> DOM nodes while only the trailing
+                <code>.md-tail</code> updates at ~30Hz — keeping selection intact and zeroing iframe flicker at 600 tok/s.
+              </div>
+            </div>
+          </div>
+
+          <!-- Wide-screen Tufte Margin Sidenotes -->
+          <div class="demo-sidenotes">
+            <div class="side-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span class="tag muted">FOLDED</span>
+                <span>1.8s</span>
+              </div>
+              <div>9 TIR · 584 t/s</div>
+              <div>Cognition only</div>
+            </div>
+            <div class="side-card hot" style="margin-top:86px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span class="tag acc">KV HOT</span>
+                <span>2.4s</span>
+              </div>
+              <div>14 TIR · 2 effects · 612 t/s</div>
+              <div style="color:var(--green);">✓ Verifier intact</div>
+            </div>
+          </div>
+
+          <!-- KV-Cache Tape Head Minimap -->
+          <div class="demo-tape" title="KV-Cache Tape Head — click to jump to turn">
+            <button type="button" class="tape-seg folded" style="flex:2" data-jump="demo-t1" title="Turn 1 · KV Folded · 9 TIR"></button>
+            <button type="button" class="tape-seg hot effect" style="flex:3" data-jump="demo-t2" title="Turn 2 · KV Hot · 14 TIR · 2 outer effects"></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 2: BEFORE / AFTER ENGINEERING IMPROVEMENTS -->
+    <section>
+      <h2><span class="sec-num">02</span> Before vs. After: Root Defects Fixed</h2>
+      <p class="sec-sub">Changes came directly from an adversarial code audit rather than cosmetic guesswork.</p>
+
+      <div class="card">
+        <div class="ba-row">
+          <div class="ba-before">
+            <span class="ba-label">Before · 60Hz Full-Bubble Teardown</span>
+            <code>stepInkLoop</code> called <code>bub.innerHTML = renderMarkdown(slice, true)</code> from byte 0 every animation frame with a character damper (<code>revealVel</code>) — causing O(N²) reparsing, lost text selection, iframe flicker, and throttled 600 tok/s output.
+          </div>
+          <div class="ba-after">
+            <span class="ba-label">After · Block-Incremental ~30Hz Streaming</span>
+            <code>splitStableMarkdownBlocks()</code> commits closed code fences &amp; paragraphs once into immutable <code>.md-block</code> nodes; only <code>.md-tail</code> updates at ~30Hz, plus a floating <code>↓ Latest</code> pill when scrolled up.
+          </div>
+        </div>
+
+        <div class="ba-row">
+          <div class="ba-before">
+            <span class="ba-label">Before · Renderer XSS &amp; Listener Leaks</span>
+            Artifact Library interpolated model-controlled <code>title</code>/<code>subtitle</code>/<code>id</code> raw into <code>modal.innerHTML</code>; <code>resolveAssetSrc()</code> passed <code>javascript:</code>/<code>data:text/html</code> through; <code>safeStyleAttr()</code> allowed CSS <code>url()</code>; modal searches lost focus &amp; leaked backdrop listeners.
+          </div>
+          <div class="ba-after">
+            <span class="ba-label">After · Strict Escaping &amp; Protocol Allowlists</span>
+            Escaped all modal/tray interpolations in <code>nocturne-upgrades.js</code>, preserved search focus &amp; single <code>modal.onclick</code>, locked <code>resolveAssetSrc()</code> to safe schemes + base64 raster images, and stripped CSS <code>url()</code>/<code>expression()</code>.
+          </div>
+        </div>
+
+        <div class="ba-row">
+          <div class="ba-before">
+            <span class="ba-label">Before · Empty Void &amp; Pill Confetti</span>
+            Empty state sat at <code>10vh</code> above a bottom-pinned composer; 20–60 TIR hops wrapped into 4–8 rows of pills above answers; uniform <code>20px</code> message gaps blurred turns; 5 horizontal Thinking buttons crowded the composer bar.
+          </div>
+          <div class="ba-after">
+            <span class="ba-label">After · Centered Hero, Summary Pill &amp; Effort Popover</span>
+            Blank threads center greeting → composer → starters, then dock on send; TIR hops collapse into a live summary pill + <strong>Seismograph</strong>; asymmetric turn rhythm (<code>10px</code> intra / <code>32px</code> inter); 1-click <code>◈ High ▾</code> popover + <code>↑</code> prompt recall + Edit/Retry actions.
+          </div>
+        </div>
+
+        <div class="ba-row">
+          <div class="ba-before">
+            <span class="ba-label">Before · CLI-Only Durable Jobs</span>
+            <code>feat/long-running-jobs</code> had no HTTP contract in <code>modesty-gateways</code> and no Desktop or iOS UI to inspect milestones or unblock parked <code>confirm_first</code> steps.
+          </div>
+          <div class="ba-after">
+            <span class="ba-label">After · Authenticated /api/jobs* + Desktop &amp; iOS UI</span>
+            Shipped 5 CSRF/Bearer-protected routes preserving human-only approval isolation, Desktop <code>jobs-panel.js</code> modal + ambient pill, and native SwiftUI <code>JobsView.swift</code> with 1-tap Approve/Deny on iPhone.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: CROSS-PLATFORM ARCHITECTURE -->
+    <section>
+      <h2><span class="sec-num">03</span> Cross-Platform Surfaces Shipped</h2>
+      <p class="sec-sub">Desktop optimized for deep-work inspection; iOS optimized for glanceable triage and 1-tap approvals.</p>
+
+      <div class="grid-3">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <h3>Desktop Studio</h3>
+            <span class="tag ok">Electron · Zero-Build</span>
+          </div>
+          <ul class="clean">
+            <li><strong>Workbench Optics:</strong> Notebook layout + wide-screen margin rail, Cognitive Seismograph, KV Tape Head, Membrane Ledger + <code>Effects Only</code> lens.</li>
+            <li><strong>Chat Ergonomics:</strong> Center-stage hero, sticky <code>.code-head</code> on long diffs, hover-reveal Edit/Copy/Retry, <code>↑</code> history recall, vaulted scope chip.</li>
+            <li><strong>Themes &amp; Contrast:</strong> Added <strong>Instrument</strong> &amp; <strong>Native OLED</strong>; raised dark-theme <code>--text-dim</code> to WCAG AA.</li>
+            <li><strong>Jobs Modal:</strong> <code>Ctrl+Shift+J</code> + quiet sidebar pill with Pause/Resume/Stop/Kill &amp; parked-step approval.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <h3>Gateway Contract</h3>
+            <span class="tag acc">Rust · Axum :8790</span>
+          </div>
+          <ul class="clean">
+            <li><code>GET /api/jobs</code> — sorted job states, summary counts &amp; <code>scheduler_health</code>.</li>
+            <li><code>GET /api/jobs/:id</code> — folded state, reports, verbatim narrative &amp; bounded journal tail.</li>
+            <li><code>POST /api/jobs/:id/control</code> — <code>run</code> / <code>pause</code> / <code>stop</code> / <code>kill</code> as <code>ActorRole::Human</code>.</li>
+            <li><code>POST /api/jobs/:id/approve</code> &amp; <code>/deny</code> — human-only parked step decisions; LLM tool path remains hard-refused.</li>
+            <li>All SQLite calls offloaded via <code>spawn_blocking</code>; verified by <code>jobs_api_endpoints_work_end_to_end</code>.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <h3>iOS Companion</h3>
+            <span class="tag ok">SwiftUI · iOS 17+</span>
+          </div>
+          <ul class="clean">
+            <li><strong><code>JobsClient.swift</code>:</strong> Typed <code>Codable</code> models + Bearer-auth <code>URLSession</code> client.</li>
+            <li><strong><code>JobsView.swift</code>:</strong> Native <code>JobsSheet</code> + <code>JobDetailView</code> styled for Nocturne, Paper, Instrument &amp; OLED.</li>
+            <li><strong>1-Tap Mobile Unblock:</strong> Inline Approve/Deny directly on parked rows in the list.</li>
+            <li><strong>Ambient Banner:</strong> Surfaces in <code>ContentView</code> only when a job is awaiting approval, blocked, or running; also reachable from <code>ChatView</code> menu.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: SHORTCUTS & FILE LEDGER -->
+    <section>
+      <h2><span class="sec-num">04</span> Shortcuts &amp; Commit Ledger</h2>
+      <p class="sec-sub">Keyboard-first flow and exact files touched across both repositories.</p>
+
+      <div class="grid-2">
+        <div class="card table-card">
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr><th>Shortcut</th><th>Action</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd></td><td>Toggle Tufte Notebook Workbench vs. Classic Bubbles</td></tr>
+                <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></td><td>Toggle <code>Effects Only</code> outer-membrane changelog lens</td></tr>
+                <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd></td><td>Open Durable Long-Running Jobs modal</td></tr>
+                <tr><td><kbd>Ctrl</kbd>+<kbd>T</kbd></td><td>Cycle thinking effort (<code>Off → Low → Med → High → Max</code>)</td></tr>
+                <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>Recall previous sent prompts in an empty composer</td></tr>
+                <tr><td><kbd>Esc</kbd></td><td>Unwind layers cleanly: Popovers → Modals → Active Stream</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card table-card">
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr><th>Commit</th><th>Repo</th><th>Scope</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>9bd8177</code></td>
+                  <td><code>modesty</code></td>
+                  <td>Incremental streaming, XSS hardening, Instrument/OLED themes, <code>/api/jobs*</code> + <code>jobs-panel.js</code></td>
+                </tr>
+                <tr>
+                  <td><code>aca30de</code></td>
+                  <td><code>modesty-ios</code></td>
+                  <td><code>JobsClient.swift</code>, <code>JobsView.swift</code>, <code>Store.swift</code>, <code>ContentView.swift</code>, <code>ChatView.swift</code></td>
+                </tr>
+                <tr>
+                  <td><code>4317176</code></td>
+                  <td><code>modesty</code></td>
+                  <td>Centered empty hero, collapsible TIR summary, turn rhythm &amp; Edit/Retry, effort popover, sticky code headers</td>
+                </tr>
+                <tr>
+                  <td><code>1d481bd</code></td>
+                  <td><code>modesty</code></td>
+                  <td>Workbench Optics (<code>workbench-optics.js</code>): Notebook rail, Seismograph, KV Tape Head, Membrane Ledger</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      // Live report theme switcher
+      document.querySelectorAll('[data-set-theme]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const t = btn.dataset.setTheme;
+          document.documentElement.dataset.theme = t;
+          document.querySelectorAll('[data-set-theme]').forEach((b) => b.classList.toggle('active', b === btn));
+        });
+      });
+
+      // Interactive Workbench Optics simulator
+      const stage = document.getElementById('demo-stage');
+      const nbBtn = document.getElementById('demo-nb-btn');
+      const effBtn = document.getElementById('demo-eff-btn');
+      const readout = document.getElementById('demo-readout');
+      const seismoT2 = document.getElementById('demo-seismo-t2');
+      const pillT2 = document.getElementById('demo-t2-pill');
+
+      nbBtn?.addEventListener('click', () => {
+        const bubbles = stage.classList.toggle('bubbles-mode');
+        nbBtn.classList.toggle('active', !bubbles);
+        nbBtn.textContent = bubbles ? '○ Bubbles Mode' : '▤ Notebook Mode';
+      });
+
+      effBtn?.addEventListener('click', () => {
+        const on = stage.classList.toggle('effects-only');
+        effBtn.classList.toggle('active', on);
+      });
+
+      function bindSeismoTips(root) {
+        root.querySelectorAll('.seismo-bar').forEach((bar) => {
+          bar.onmouseenter = () => {
+            if (readout) readout.textContent = '▸ ' + (bar.dataset.tip || 'hop');
+          };
+        });
+      }
+      bindSeismoTips(document);
+
+      const sampleHops = [
+        { cls: 'read', w: 4, h: 48, ms: 1.1, tip: 'fs_inspect · 1.1ms — crates/modesty-gateways/src/lib.rs' },
+        { cls: 'calc', w: 6, h: 68, ms: 3.4, tip: 'python_calc · 3.4ms — verify contrast ratio (6.4:1)' },
+        { cls: 'sandbox', w: 8, h: 82, ms: 9.2, tip: 'sandbox_test · 9.2ms — cargo test jobs_api PASS' },
+        { cls: 'effect', w: 9, h: 96, ms: 12.6, tip: 'write_file · 12.6ms — workbench-optics.js' },
+      ];
+      let simCount = 14;
+      let simMs = 42;
+      let simIdx = 0;
+
+      document.getElementById('demo-add-hop')?.addEventListener('click', () => {
+        const h = sampleHops[simIdx++ % sampleHops.length];
+        simCount += 1;
+        simMs += h.ms;
+        const bar = document.createElement('button');
+        bar.className = 'seismo-bar cls-' + h.cls;
+        bar.style.width = h.w + 'px';
+        bar.style.height = h.h + '%';
+        bar.dataset.tip = h.tip;
+        bar.onmouseenter = () => { if (readout) readout.textContent = '▸ ' + h.tip; };
+        seismoT2?.appendChild(bar);
+        if (pillT2) pillT2.textContent = `⚡ ${simCount} TIR hops · ${Math.round(simMs)}ms · 2 tools ▸`;
+        if (readout) readout.textContent = '▸ ' + h.tip;
+      });
+
+      document.querySelectorAll('[data-jump]').forEach((seg) => {
+        seg.addEventListener('click', () => {
+          const el = document.getElementById(seg.dataset.jump);
+          if (!el) return;
+          el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          el.classList.remove('flash');
+          void el.offsetWidth;
+          el.classList.add('flash');
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

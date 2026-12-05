@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="840" viewBox="0 0 1280 840" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#b08968"/>
+    </marker>
+    <marker id="arrow-dark" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#8d5a8f"/>
+    </marker>
+  </defs>
+
+  <!-- background -->
+  <rect x="0" y="0" width="1280" height="840" rx="18" fill="#faf7f1"/>
+  <rect x="1" y="1" width="1278" height="838" rx="17" fill="none" stroke="#e3dccd" stroke-width="2"/>
+
+  <!-- title -->
+  <text x="40" y="48" font-size="27" font-weight="700" fill="#2f2a22" letter-spacing="-0.5">Modesty — Architecture</text>
+  <text x="40" y="73" font-size="13" fill="#8a8172">Rust + Electron agent harness · Inkling-2-Mini · Basalt TIR v4 (kernel_merge)</text>
+  <line x1="40" y1="90" x2="1240" y2="90" stroke="#e3dccd" stroke-width="1.5"/>
+
+  <!-- ============ CLIENTS ============ -->
+  <text x="40" y="106" font-size="11" font-weight="700" fill="#9a9078" letter-spacing="1.6">CLIENTS</text>
+
+  <g>
+    <rect x="40" y="116" width="230" height="82" rx="12" fill="#eef3f8" stroke="#cfdcea" stroke-width="1.5"/>
+    <text x="155" y="150" font-size="13.5" font-weight="700" fill="#2f4560" text-anchor="middle">Electron Desktop</text>
+    <text x="155" y="172" font-size="10.5" fill="#5c6f88" text-anchor="middle">renderer + main.js</text>
+
+    <rect x="282" y="116" width="230" height="82" rx="12" fill="#eef3f8" stroke="#cfdcea" stroke-width="1.5"/>
+    <text x="397" y="150" font-size="13.5" font-weight="700" fill="#2f4560" text-anchor="middle">TUI Cockpit</text>
+    <text x="397" y="172" font-size="10.5" fill="#5c6f88" text-anchor="middle">Ratatui · 4 themes</text>
+
+    <rect x="524" y="116" width="230" height="82" rx="12" fill="#eef3f8" stroke="#cfdcea" stroke-width="1.5"/>
+    <text x="639" y="150" font-size="13.5" font-weight="700" fill="#2f4560" text-anchor="middle">iPhone PWA</text>
+    <text x="639" y="172" font-size="10.5" fill="#5c6f88" text-anchor="middle">served from :8790</text>
+
+    <rect x="766" y="116" width="230" height="82" rx="12" fill="#eef3f8" stroke="#cfdcea" stroke-width="1.5"/>
+    <text x="881" y="150" font-size="13.5" font-weight="700" fill="#2f4560" text-anchor="middle">Native iOS</text>
+    <text x="881" y="172" font-size="10.5" fill="#5c6f88" text-anchor="middle">APNs companion</text>
+
+    <rect x="1008" y="116" width="232" height="82" rx="12" fill="#eef3f8" stroke="#cfdcea" stroke-width="1.5"/>
+    <text x="1124" y="150" font-size="13.5" font-weight="700" fill="#2f4560" text-anchor="middle">Bots</text>
+    <text x="1124" y="172" font-size="10.5" fill="#5c6f88" text-anchor="middle">Telegram · Discord · SMS</text>
+  </g>
+
+  <!-- arrows clients -> gateways -->
+  <g stroke="#b08968" stroke-width="2" fill="none">
+    <line x1="155" y1="198" x2="155" y2="224" marker-end="url(#arrow)"/>
+    <line x1="397" y1="198" x2="397" y2="224" marker-end="url(#arrow)"/>
+    <line x1="639" y1="198" x2="639" y2="224" marker-end="url(#arrow)"/>
+    <line x1="881" y1="198" x2="881" y2="224" marker-end="url(#arrow)"/>
+    <line x1="1124" y1="198" x2="1124" y2="224" marker-end="url(#arrow)"/>
+  </g>
+
+  <!-- ============ GATEWAYS ============ -->
+  <rect x="40" y="226" width="1200" height="64" rx="12" fill="#fdeee1" stroke="#ecc9a4" stroke-width="1.5"/>
+  <text x="64" y="254" font-size="15" font-weight="700" fill="#8a4b1f">modesty-gateways</text>
+  <text x="64" y="278" font-size="11.5" fill="#a4682f">Axum HTTP/SSE · 127.0.0.1:8790 · token auth + cookie login · PWA · APNs push · Twilio SMS · /v1/chat/completions</text>
+
+  <!-- arrow gateways -> core -->
+  <line x1="470" y1="290" x2="470" y2="316" stroke="#b08968" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="482" y="308" font-size="10" fill="#a08a6a">HTTP / SSE</text>
+
+  <!-- ============ CORE ============ -->
+  <rect x="40" y="318" width="860" height="238" rx="14" fill="#eef7f2" stroke="#bfe0ce" stroke-width="1.5"/>
+  <text x="60" y="342" font-size="12" font-weight="700" fill="#1f6b4a" letter-spacing="1.2">MODESTY-CORE</text>
+
+  <rect x="56" y="352" width="380" height="74" rx="10" fill="#ffffff" stroke="#cfe4d8" stroke-width="1.5"/>
+  <text x="70" y="379" font-size="12.5" font-weight="700" fill="#245c40">ModestyRuntime</text>
+  <text x="70" y="399" font-size="10" fill="#5d7a6b">run_turn · continue_turn · decide_and_continue</text>
+  <text x="70" y="414" font-size="10" fill="#5d7a6b">parallel outer tools via join_all</text>
+
+  <rect x="448" y="352" width="380" height="74" rx="10" fill="#ffffff" stroke="#cfe4d8" stroke-width="1.5"/>
+  <text x="462" y="379" font-size="12.5" font-weight="700" fill="#245c40">SessionStore</text>
+  <text x="462" y="399" font-size="10" fill="#5d7a6b">SQLite WAL + FTS5</text>
+  <text x="462" y="414" font-size="10" fill="#5d7a6b">sessions · rename · delete</text>
+
+  <rect x="56" y="436" width="380" height="74" rx="10" fill="#ffffff" stroke="#cfe4d8" stroke-width="1.5"/>
+  <text x="70" y="463" font-size="12.5" font-weight="700" fill="#245c40">BasaltClient</text>
+  <text x="70" y="483" font-size="10" fill="#5d7a6b">typed SSE · SseChunk</text>
+  <text x="70" y="498" font-size="10" fill="#5d7a6b">tcp_nodelay · borrowed payloads</text>
+
+  <rect x="448" y="436" width="380" height="74" rx="10" fill="#ffffff" stroke="#cfe4d8" stroke-width="1.5"/>
+  <text x="462" y="463" font-size="12.5" font-weight="700" fill="#245c40">KV Fold</text>
+  <text x="462" y="483" font-size="10" fill="#5d7a6b">fold_completed_turns_history</text>
+  <text x="462" y="498" font-size="10" fill="#5d7a6b">KV-prefix preservation</text>
+
+  <!-- ============ SIDE RAIL ============ -->
+  <text x="920" y="342" font-size="12" font-weight="700" fill="#6a4d8a" letter-spacing="1.2">SIDE MODULES</text>
+
+  <rect x="920" y="352" width="320" height="44" rx="9" fill="#fdfbff" stroke="#ddd0ec" stroke-width="1.5"/>
+  <text x="934" y="371" font-size="11.5" font-weight="700" fill="#4e3a66">modesty-effects</text>
+  <text x="934" y="387" font-size="9.5" fill="#7d6b92">policy · hard-deny · audit chain</text>
+
+  <rect x="920" y="402" width="320" height="44" rx="9" fill="#fdfbff" stroke="#ddd0ec" stroke-width="1.5"/>
+  <text x="934" y="421" font-size="11.5" font-weight="700" fill="#4e3a66">modesty-secrets</text>
+  <text x="934" y="437" font-size="9.5" fill="#7d6b92">vault · SecretRedactor · zeroize</text>
+
+  <rect x="920" y="452" width="320" height="44" rx="9" fill="#fdfbff" stroke="#ddd0ec" stroke-width="1.5"/>
+  <text x="934" y="471" font-size="11.5" font-weight="700" fill="#4e3a66">modesty-plugins</text>
+  <text x="934" y="487" font-size="9.5" fill="#7d6b92">MCP stdio + HTTP · secret scopes</text>
+
+  <rect x="920" y="502" width="320" height="44" rx="9" fill="#fdfbff" stroke="#ddd0ec" stroke-width="1.5"/>
+  <text x="934" y="521" font-size="11.5" font-weight="700" fill="#4e3a66">modesty-rsi</text>
+  <text x="934" y="537" font-size="9.5" fill="#7d6b92">closed-loop store · TIR scorecards</text>
+
+  <!-- arrow core -> rail -->
+  <line x1="900" y1="437" x2="918" y2="437" stroke="#8d5a8f" stroke-width="2" marker-end="url(#arrow-dark)"/>
+
+  <!-- ============ TIR ENGINE ============ -->
+  <rect x="40" y="578" width="860" height="118" rx="14" fill="#232b3a" stroke="#171d29" stroke-width="2"/>
+  <text x="64" y="606" font-size="15" font-weight="700" fill="#f5ead9">Basalt TIR v4 — GPU inner loop</text>
+  <text x="64" y="625" font-size="10.5" fill="#9fb0c9">kernel_merge · single streaming turn · no prompt re-submission per read</text>
+
+  <g font-size="10" font-weight="600" fill="#d7e0ef">
+    <rect x="56"  y="636" width="150" height="22" rx="11" fill="#313c52"/><text x="131" y="651" text-anchor="middle">fs_inspect</text>
+    <rect x="214" y="636" width="150" height="22" rx="11" fill="#313c52"/><text x="289" y="651" text-anchor="middle">kb_recall</text>
+    <rect x="372" y="636" width="150" height="22" rx="11" fill="#313c52"/><text x="447" y="651" text-anchor="middle">sys_probe</text>
+    <rect x="530" y="636" width="150" height="22" rx="11" fill="#313c52"/><text x="605" y="651" text-anchor="middle">fork_think</text>
+    <rect x="688" y="636" width="150" height="22" rx="11" fill="#313c52"/><text x="763" y="651" text-anchor="middle">python_calc</text>
+
+    <rect x="56"  y="664" width="150" height="22" rx="11" fill="#313c52"/><text x="131" y="679" text-anchor="middle">sandbox_shell</text>
+    <rect x="214" y="664" width="150" height="22" rx="11" fill="#313c52"/><text x="289" y="679" text-anchor="middle">sandbox_patch</text>
+    <rect x="372" y="664" width="150" height="22" rx="11" fill="#313c52"/><text x="447" y="679" text-anchor="middle">sandbox_test</text>
+    <rect x="530" y="664" width="150" height="22" rx="11" fill="#313c52"/><text x="605" y="679" text-anchor="middle">sandbox_diff</text>
+    <rect x="688" y="664" width="150" height="22" rx="11" fill="#313c52"/><text x="763" y="679" text-anchor="middle">mcp_plugin</text>
+  </g>
+
+  <!-- arrow core <-> TIR -->
+  <line x1="470" y1="556" x2="470" y2="576" stroke="#b08968" stroke-width="2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="482" y="570" font-size="10" fill="#a08a6a">streaming turn</text>
+
+  <!-- ============ CLI BAR ============ -->
+  <rect x="40" y="716" width="1200" height="52" rx="12" fill="#efece6" stroke="#d8d2c6" stroke-width="1.5"/>
+  <text x="64" y="739" font-size="13" font-weight="700" fill="#4a463d">modesty-cli</text>
+  <text x="64" y="757" font-size="10.5" fill="#7c7565">modesty tui · ask · serve · portable · status · secret · rsi · audit · plugins · personas</text>
+
+  <!-- arrow CLI -> TIR -->
+  <line x1="120" y1="716" x2="120" y2="698" stroke="#b08968" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="132" y="710" font-size="10" fill="#a08a6a">launches</text>
+
+  <!-- footer -->
+  <text x="640" y="800" font-size="11" fill="#9a9078" text-anchor="middle">Inner loop (GPU): read-only inspection, math, shadow testing · Outer membrane (Rust): persistence, policy, crypto, redaction, audit</text>
+</svg>

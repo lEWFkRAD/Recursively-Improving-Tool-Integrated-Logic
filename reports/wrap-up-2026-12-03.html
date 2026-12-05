@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Modesty — Wrap-up &amp; Tomorrow</title>
+<style>
+  body { font-family: Georgia, serif; max-width: 760px; margin: 2.5rem auto; padding: 0 1.25rem; color: #2b241c; background: #faf6ef; line-height: 1.55; }
+  h1 { font-size: 1.7rem; margin-bottom: 0.2rem; }
+  h2 { font-size: 1.05rem; text-transform: uppercase; letter-spacing: 0.06em; color: #8a7a63; border-bottom: 1px solid #e6dccb; padding-bottom: 6px; margin-top: 2rem; }
+  .sub { color: #6b5d4a; margin-top: 0; }
+  .item { background: #fff; border: 1px solid #e6dccb; border-radius: 10px; padding: 12px 14px; margin: 8px 0; }
+  .tag { display: inline-block; font-size: 0.68rem; font-weight: 700; padding: 2px 8px; border-radius: 99px; margin-right: 6px; }
+  .done { background: #dcf2dc; color: #166534; }
+  .open { background: #ffe1c2; color: #7a3b12; }
+  .hold { background: #f3d9d9; color: #7f1d1d; }
+  .wait { background: #e2e8f0; color: #334155; }
+  code { background: #f0e9dd; padding: 1px 5px; border-radius: 4px; font-size: 0.85em; }
+  footer { margin-top: 2rem; font-size: 0.78rem; color: #8a7a63; }
+</style>
+</head>
+<body>
+<h1>Wrap-up &amp; Tomorrow</h1>
+<p class="sub">Modesty harness · long-running-jobs branch · 2026-12-03</p>
+
+<h2>Today — done</h2>
+<div class="item"><span class="tag done">DONE</span><strong>Long-running jobs (slice 1)</strong> — job record, two-stream SQLite journal, lease, control flags, chaos test. All slices landed with tests; final full run green (150 passed). Branch: <code>feat/long-running-jobs</code>.</div>
+<div class="item"><span class="tag done">DONE</span><strong>Review brief</strong> — <code>docs/long-running-tasks-brief.md</code> (Kip review amendments) and <code>docs/long-running-tasks-record.md</code> are written and on disk.</div>
+<div class="item"><span class="tag done">DONE</span><strong>UI overhaul report</strong> — <code>reports/modesty-ui-overhaul-2026-12-03.html</code> and <code>reports/today-plan.html</code> exist.</div>
+
+<h2>Today — left open</h2>
+<div class="item"><span class="tag open">OPEN</span><strong>Uncommitted work</strong> — <code>crates/modesty-core/src/lib.rs</code> (+830/-545), <code>tool_adapt.rs</code> (new), <code>architecture.svg</code>, <code>scripts/personal_data_mcp.py</code> (new 408-line stdio MCP), the two docs/reports above. Nothing committed yet.</div>
+<div class="item"><span class="tag open">OPEN</span><strong>Gateway tool wiring</strong> — the one remaining integration step: a <code>job</code> tool next to the existing tools in the live gateway turn loop. Production service untouched.</div>
+<div class="item"><span class="tag hold">HOLD</span><strong>PRs</strong> — hermes-android #27/#30 are closed (superseded); #35/#36/#37/#38 open, all MERGEABLE (dependabot). Whiskey-office: #31/#16/#15 mergeable, #25/#32 conflicting. #32 is the pyasn1 CVE hold — leave alone.</div>
+<div class="item"><span class="tag wait">WAIT</span><strong>Jeff review</strong> — eats-world, document-reader, agents-guide. List for Jeff, don't merge blindly.</div>
+
+<h2>Tomorrow morning</h2>
+<div class="item"><span class="tag open">1</span><strong>Commit the harness work</strong> — review lib.rs diff + tool_adapt.rs, wire <code>personal_data_mcp.py</code> into MCP config, commit docs/reports. Then quick health check (<code>cargo test --workspace</code> or node --check).</div>
+<div class="item"><span class="tag open">2</span><strong>Gateway tool wiring</strong> — add the <code>job</code> tool to the live gateway turn loop; verify it is visible to the agent loop; keep the production service stable.</div>
+<div class="item"><span class="tag open">3</span><strong>PR triage</strong> — merge hermes-android dependabot PRs #35–#38 if green; sort whiskey-office (#31/#16/#15 mergeable; #25/#32 conflicting — note, don't force).</div>
+<div class="item"><span class="tag wait">4</span><strong>Jeff review list</strong> — hand over eats-world, document-reader, agents-guide for a decision.</div>
+
+<footer>Draft wrap-up · Modesty · not client-facing · 2026-12-03</footer>
+</body>
+</html>
