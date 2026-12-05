@@ -3,13 +3,13 @@
 </p>
 
 <p align="center">
-  <strong>A sovereign, single-binary Rust agent harness for Tool-Integrated Reasoning (Basalt TIR v4), multi-agent fleets, live Build Watch telemetry, durable jobs, and active closed-loop RSI.</strong>
+  <strong>A sovereign, single-binary Rust agent harness for the Barbatos inference engine (native TIR), multi-agent fleets, live Build Watch telemetry, durable jobs, and active closed-loop RSI.</strong>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Rust-8_Crates-26262A?style=flat-square&logo=rust&logoColor=E9E6DD&labelColor=1B1B1F" alt="Rust 8 Crates" />
   <img src="https://img.shields.io/badge/Tests-196_Passing-3FBDB6?style=flat-square&labelColor=1B1B1F" alt="196 Passing Tests" />
-  <img src="https://img.shields.io/badge/Engine-Basalt_TIR_v4_%2B_OpenAI-FF6556?style=flat-square&labelColor=1B1B1F" alt="Basalt TIR v4 + OpenAI" />
+  <img src="https://img.shields.io/badge/Engine-Barbatos_TIR_%2B_OpenAI-FF6556?style=flat-square&labelColor=1B1B1F" alt="Barbatos TIR + OpenAI" />
   <img src="https://img.shields.io/badge/Clients-Desktop_%C2%B7_TUI_%C2%B7_iOS_%C2%B7_PWA-26262A?style=flat-square&labelColor=1B1B1F" alt="Desktop, TUI, iOS, PWA" />
   <img src="https://img.shields.io/badge/License-MIT-82868B?style=flat-square&labelColor=1B1B1F" alt="MIT License" />
 </p>
@@ -32,7 +32,7 @@ Modern agent frameworks ship 100+ MB Python or Node runtimes that shuttle every 
 
 **Modesty flips that architecture inside out.**
 
-When paired with an inference engine supporting **Tool-Integrated Reasoning** (such as [Basalt TIR v4](https://github.com/lEWFkRAD/Recursively-Improving-Tool-Integrated-Logic) with `X-Basalt-TIR: kernel_merge`), the cognitive read/search/calc/shadow-test inner loop runs *inside the GPU decode pass* in sub-millisecond hops. Modesty is the **thin, auditable Rust outer membrane** around that engine—and works seamlessly with any OpenAI-compatible chat completions endpoint when TIR is off.
+When paired with [Barbatos](https://github.com/lEWFkRAD/barbatos) (our native Rust + Blackwell Twin-Reactor Looped-MoE inference engine with native `kernel_merge` Tool-Integrated Reasoning), the cognitive read/search/calc/shadow-test inner loop runs *inside the GPU decode pass* in sub-millisecond hops. Modesty is the **thin, auditable Rust outer membrane** around Barbatos—and works seamlessly with any OpenAI-compatible chat completions endpoint when TIR is off.
 
 Modesty owns the seven things an LLM engine should never do directly:
 
@@ -80,7 +80,7 @@ Modesty natively embeds **Promarchus Build Watch** as a first-class, authenticat
 | **`modesty audit --limit 5`** | **1.86 ms** / 6.05 MiB | Sync fast-path (0 Tokio threads, no plugin spawn) |
 | **`modesty personas`** | **1.19 ms** / 4.83 MiB | Zero async runtime startup |
 
-### End-to-End Evaluation (with Inkling-2-Mini + Basalt TIR v4)
+### End-to-End Evaluation (with Inkling-2-Mini + Native TIR)
 
 | Benchmark | Result | Throughput / Wall Time |
 | --- | --- | --- |
@@ -98,7 +98,7 @@ flowchart LR
   UI["Desktop (Rack V6 + 13 Themes) / Native iOS & Watch / TUI / PWA / Telegram / Discord / SMS"]
   GW["modesty-gateways (:8790 Axum HTTP + SSE + Subagent SSE + /api/build-watch/* Proxy + APNs)"]
   CORE["modesty-core (Scopes · Subagent Fleet · Durable Jobs · Outer KV-Fold · SQLite WAL+FTS5)"]
-  BASALT["Basalt TIR v4 Engine (kernel_merge in-GPU tools) or any OpenAI API"]
+  BARBATOS["Barbatos Engine (Twin-Reactor Looped-MoE · Native TIR) or any OpenAI API"]
   BW["Promarchus Build Watch (sessions.db + subagent_runs · 11 Live Telemetry & Preview Plugins)"]
   EFF["modesty-effects (Policy · Atomic Diff · SSRF Guard · SHA-256 Chained Audit)"]
   SEC["modesty-secrets (XChaCha20-Poly1305 Vault · Zeroization · Zero-Regex Redactor)"]
@@ -108,7 +108,7 @@ flowchart LR
   UI <--> GW
   GW <--> CORE
   GW <--> BW
-  CORE <--> BASALT
+  CORE <--> BARBATOS
   CORE --> EFF
   CORE --> PLUG
   CORE --> RSI
@@ -126,7 +126,7 @@ flowchart LR
 | [`modesty-effects`](crates/modesty-effects) | Tiered after-effect policy (`Auto` / `Confirm` / `Deny`), hard-deny destructive patterns, SSRF private-IP blocking (`is_blocked_ip`), atomic unified-diff applier with symlink escape checks & rollback backups, SHA-256 hash-chained append-only SQLite `audit.db` |
 | [`modesty-rsi`](crates/modesty-rsi) | Zero-PII trajectory store (`rsi.db`), strict `no_rsi_export` scope isolation, automatic anomaly tagging, TIR efficiency & KV hit scorecards, prioritized JSONL export, offline trainer hook |
 | [`modesty-plugins`](crates/modesty-plugins) | Parallel MCP client (**stdio** + **Streamable HTTP**) loading manifests from `~/.modesty/plugins/` with scoped secret injection |
-| [`modesty-core`](crates/modesty-core) | Typed SSE client (`X-Basalt-TIR: kernel_merge`), zero-regex `TirEventParser`, Sovereign Workspace Scopes, native **Subagent Fleet** (`subagent_runs` + live SSE fan-out + mid-flight steering), crash-resumable **Durable Jobs** (`jobs.db`), SQLite WAL+FTS5 `SessionStore`, outer KV-fold, built-in personas, Hindsight & Markdown memory |
+| [`modesty-core`](crates/modesty-core) | Typed SSE client (Barbatos native TIR `kernel_merge` + OpenAI-compatible), zero-regex `TirEventParser`, Sovereign Workspace Scopes, native **Subagent Fleet** (`subagent_runs` + live SSE fan-out + mid-flight steering), crash-resumable **Durable Jobs** (`jobs.db`), SQLite WAL+FTS5 `SessionStore`, outer KV-fold, built-in personas, Hindsight & Markdown memory |
 | [`modesty-gateways`](crates/modesty-gateways) | Hardened Axum HTTP/SSE API (`127.0.0.1:8790`), constant-time auth & `HttpOnly; Secure; SameSite=Lax` cookies, `/api/subagents/*`, `/api/jobs/*`, `/api/artifacts/*`, `/api/preview-panels`, authenticated `/api/build-watch/*` reverse proxy & on-demand launcher, embedded iPhone PWA, APNs push (`/api/push/register`), Melange/Sentinels/Morning Desk/Ghost Race routes, OpenAI-compatible `/v1/models` & `/v1/chat/completions`, Telegram, Discord, and Twilio SMS |
 | [`modesty-tui`](crates/modesty-tui) | Native Ratatui terminal cockpit with **Variation 6 Rack** default theme + 4 additional palettes, `Ctrl+F` Subagent Fleet cockpit, Model/Session pickers, Thinking cycler, collapsible GPU/TIR sidebar, multiline editor, and `y`/`a`/`n` approval modal |
 | [`modesty-cli`](crates/modesty-cli) | Single `modesty` binary with lazy Tokio initialization (`tui`, `ask`, `serve`, `portable`, `status`, `secret`, `rsi`, `audit`, `plugins`, `personas`) |
@@ -142,7 +142,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) and [desktop/BRAND.md](desktop/BRAND.md) 
 
 - **Rust 1.80+** (`cargo`, `rustc`)
 - **Node.js 20+** (only needed for the optional Electron desktop GUI in `desktop/`)
-- An OpenAI-compatible or **Basalt TIR v4** backend (defaults to `http://127.0.0.1:8010/v1`)
+- A **[Barbatos](https://github.com/lEWFkRAD/barbatos)** or OpenAI-compatible backend (defaults to `http://127.0.0.1:8010/v1`)
 
 ### Build & Run the Rust Harness
 
@@ -189,7 +189,7 @@ cargo build --release
 
 Useful flags and env vars for the portable leash:
 - `--data-dir <path>` / `MODESTY_DATA_DIR` — where sessions, vault, and memory live.
-- `--base-url <url>` / `MODESTY_BASE_URL` — which Basalt / OpenAI endpoint to talk to.
+- `--base-url <url>` / `MODESTY_BASE_URL` — which Barbatos / OpenAI endpoint to talk to.
 - `MODESTY_VAULT_PASSPHRASE` — force passphrase-only vault mode instead of `master.key`.
 
 ### Configuration
