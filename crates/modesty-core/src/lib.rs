@@ -6641,6 +6641,9 @@ impl SubagentManager {
                         None,
                         read_only,
                         max_steps_clamped,
+                        0,
+                        0,
+                        0,
                         exec_timeout,
                         ctx,
                         entries,
@@ -6798,7 +6801,7 @@ impl SubagentManager {
                 let started = Instant::now();
                 let now = Utc::now().to_rfc3339();
 
-                let (updated_info, live_tx_for_event) = {
+                let resume_tuple = {
                     let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
                     let running = g
                         .values()
@@ -6842,8 +6845,11 @@ impl SubagentManager {
                     h.interrupt_tx = Some(interrupt_tx);
                     h.control_tx = Some(control_tx);
                     h.info.status = "running".to_string();
-                    h.info.max_steps = add_steps;
-                    h.info.step = 0;
+                    let prior_steps = h.info.step;
+                    let prior_tir_hops = h.info.tir_hops;
+                    let prior_tool_calls = h.info.tool_calls;
+                    let new_max_steps = prior_steps.saturating_add(add_steps);
+                    h.info.max_steps = new_max_steps;
                     h.info.steering_count += 1;
                     h.info.updated_at = now;
                     let preview: String = scrubbed_msg.chars().take(120).collect();
@@ -6860,8 +6866,11 @@ impl SubagentManager {
                         trace: ev,
                         info: h.info.clone(),
                     });
-                    (h.info.clone(), h.live_tx.clone())
+                    (h.info.clone(), h.live_tx.clone(), prior_steps, prior_tir_hops, prior_tool_calls)
                 };
+
+                let (updated_info, live_tx_for_event, prior_steps, prior_tir_hops, prior_tool_calls) =
+                    resume_tuple;
 
                 let _ = live_tx_for_event.send(SubagentLiveEvent::Status {
                     info: updated_info.clone(),
@@ -6871,10 +6880,10 @@ impl SubagentManager {
                         id: updated_info.id.clone(),
                         role: updated_info.role.clone(),
                         status: "running".to_string(),
-                        step: 0,
-                        max_steps: add_steps,
-                        tir_hops: updated_info.tir_hops,
-                        tool_calls: updated_info.tool_calls,
+                        step: prior_steps,
+                        max_steps: updated_info.max_steps,
+                        tir_hops: prior_tir_hops,
+                        tool_calls: prior_tool_calls,
                         elapsed_ms: 0,
                         activity: updated_info.last_activity.clone(),
                         kind: Some("resume".to_string()),
@@ -6933,6 +6942,9 @@ impl SubagentManager {
                         },
                         read_only,
                         add_steps,
+                        prior_steps,
+                        prior_tir_hops,
+                        prior_tool_calls,
                         SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS,
                         ctx,
                         entries,
@@ -7478,6 +7490,9 @@ async fn run_subagent_worker(
     initial_messages: Option<Vec<ChatMessage>>,
     read_only: bool,
     max_steps: usize,
+    step_offset: usize,
+    prior_tir_hops: usize,
+    prior_tool_calls: usize,
     execution_timeout_secs: u64,
     ctx: SubagentWorkerCtx,
     entries: Arc<std::sync::Mutex<HashMap<String, SubagentHandle>>>,
@@ -7589,8 +7604,9 @@ async fn run_subagent_worker(
     };
 
     let steps = max_steps.clamp(1, 20);
-    let mut total_tir_hops = 0usize;
-    let mut total_tool_calls = 0usize;
+    let total_steps_cap = step_offset.saturating_add(steps);
+    let mut total_tir_hops = prior_tir_hops;
+    let mut total_tool_calls = prior_tool_calls;
     let mut final_content = String::new();
     let mut last_verify_passed = false;
     let mut empty_continuations = 0u32;
@@ -7676,13 +7692,13 @@ async fn run_subagent_worker(
             });
         }
 
-        let current_step = step_idx + 1;
+        let current_step = step_offset.saturating_add(step_idx + 1);
         SubagentManager::record_progress(
             &entries,
             parent_tx.as_ref(),
             id,
             "step",
-            format!("Step {current_step}/{steps} · thinking…"),
+            format!("Step {current_step}/{total_steps_cap} · thinking…"),
             String::new(),
             None,
             Some(current_step),
@@ -7848,7 +7864,7 @@ async fn run_subagent_worker(
                 messages.truncate(base_len);
                 let summary = if final_content.trim().is_empty() {
                     format!(
-                        "Stopped gracefully at step {current_step}/{steps} ({total_tir_hops} TIR hops, {total_tool_calls} tool calls)."
+                        "Stopped gracefully at step {current_step}/{total_steps_cap} ({total_tir_hops} TIR hops, {total_tool_calls} tool calls)."
                     )
                 } else {
                     scrub_with_rwlock(&ctx.redactor, &final_content)
@@ -7865,7 +7881,7 @@ async fn run_subagent_worker(
                 messages.truncate(base_len);
                 let partial = if final_content.trim().is_empty() {
                     format!(
-                        "Subagent timed out after {execution_timeout_secs}s at step {current_step}/{steps}."
+                        "Subagent timed out after {execution_timeout_secs}s at step {current_step}/{total_steps_cap}."
                     )
                 } else {
                     scrub_with_rwlock(&ctx.redactor, &final_content)
