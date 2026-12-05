@@ -8829,11 +8829,10 @@ body.is-resizing-split iframe {
   width: calc(100% + 44px);
   height: calc(100% + 20px);
 }
-/* Breathing-safe slots: expanded enough that inner icons, labels, and fields
-   stay comfortably inside the curved glass rim even at the inward breath dip. */
+/* Breathing-safe slots: subtle margin around gently breathing lenses */
 .glassen-slot {
   position: absolute !important;
-  inset: -4px -6px !important;
+  inset: -3px -5px !important;
   width: auto !important;
   height: auto !important;
   aspect-ratio: auto !important;
@@ -8850,19 +8849,25 @@ body.is-resizing-split iframe {
 }
 #attach-btn > .glassen-slot,
 #send > .glassen-slot {
-  inset: -3px !important;
+  inset: -2px !important;
 }
 #composer-card > .glassen-slot {
-  left: -2.6% !important;
-  right: -2.6% !important;
-  top: -5px !important;
-  bottom: -5px !important;
+  left: -1.1% !important;
+  right: -1.1% !important;
+  top: -3px !important;
+  bottom: -3px !important;
 }
 .bubble.glassen-hero > .glassen-slot {
-  left: -2.4% !important;
-  right: -2.4% !important;
-  top: -4px !important;
-  bottom: -4px !important;
+  left: -1.0% !important;
+  right: -1.0% !important;
+  top: -3px !important;
+  bottom: -3px !important;
+}
+.msg-row.user .bubble.glassen-hero > .glassen-slot {
+  left: -4px !important;
+  right: -4px !important;
+  top: -3px !important;
+  bottom: -3px !important;
 }
 #composer-card.glassen-host > :not(.glassen-slot):not(.composer-hairline) {
   position: relative;
@@ -8886,7 +8891,7 @@ body.glassen-on #composer-card {
   -webkit-backdrop-filter: none;
   border-color: transparent;
   box-shadow: none;
-  padding: 13px 22px 12px;
+  padding: 13px 20px 12px;
 }
 body.glassen-on #composer-card:focus-within {
   border-color: transparent;
@@ -8923,9 +8928,13 @@ body.glassen-on .bubble.glassen-hero {
   box-shadow: none !important;
 }
 body.glassen-on .msg-row.assistant .bubble.glassen-hero {
-  padding: 13px 22px;
+  padding: 13px 20px;
   border-radius: 14px;
 }
 body.glassen-on .msg-row.user .bubble.glassen-hero {
-  padding: 12px 20px;
+  padding: 11px 18px;
+  border-radius: 16px 16px 6px 16px;
+}
+body.glassen-on[data-theme="instrument"] .msg-row.user .bubble.glassen-hero {
+  color: var(--text) !important;
 }

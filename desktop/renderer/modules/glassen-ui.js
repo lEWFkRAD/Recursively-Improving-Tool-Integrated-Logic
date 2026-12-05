@@ -23,8 +23,15 @@
    ──────────────────────────────────────────────────────────────────────── */
 (() => {
   const LIGHT_THEMES = new Set(['daylight', 'nocturne-paper', 'glassos-light', 'instrument']);
-  const HERO_MAX = 3;
+  const HERO_MAX_ASST = 2;
+  const HERO_MAX_USER = 4;
   const HERO_MAX_HEIGHT = 420;
+  const HERO_MAX_USER_HEIGHT = 600;
+  // Dampen glassen's idle breathing scale (slot 3.w) to 25% of core amplitude
+  // (~±0.8% instead of ±3.5%) for a subtle, calm breath without outer push.
+  const BREATH_DAMP = 0.25;
+  const GLASS_STRIDE = 56;
+  const GLASS_CANVAS = 1086;
   // Minimal transparent margin on the 512px SDF mask (~2px border) so custom
   // shapes fill ~99.2% of each lens slot instead of glassen's 0.12 default.
   const SHAPE_PADDING = 0.004;
@@ -112,10 +119,6 @@
     return Number.isFinite(v) && v >= 0 ? v : fallback;
   }
 
-  function isDarkBubble(el, role) {
-    return role === 'hero-user' && currentTheme() === 'instrument';
-  }
-
   function readPalette() {
     const bgStr = cssVar('--bg') || '#1a1c1e';
     const elevStr = cssVar('--bg-elevated') || cssVar('--bg-input') || bgStr;
@@ -146,15 +149,14 @@
       }
 
       const palette = readPalette();
-      const useDark = isDarkTheme() || isDarkBubble(el, role);
+      const useDark = isDarkTheme();
       const accent = palette.accent;
       const elevated = palette.elevated;
       const bg = palette.bg;
 
       // Leave a clean transparent border on the source canvas so mipmap levels
-      // never bleed alpha to uv=0/1 (no 1px quad-edge seam) and base.a stays 0
-      // outside even the deepest inward breath dip.
-      const inset = isWide ? 0.93 : 0.87;
+      // never bleed alpha and base.a stays 0 outside the gently breathing rim.
+      const inset = isWide ? 0.96 : 0.90;
       const w = (spec.halfW / 100) * dim * inset;
       const h = (spec.halfH / 100) * dim * inset;
       const x = (dim - w) / 2;
@@ -172,8 +174,6 @@
           g.addColorStop(0.55, rgba(accent, 0.24, 'rgba(240,84,40,0.24)'));
           g.addColorStop(1, rgba(accent, 0.34, 'rgba(240,84,40,0.34)'));
         } else {
-          // Mix accent cleanly onto elevated light surface so alpha stays 1.0
-          // inside the lens (no white P[0] wash)
           c.fillStyle = rgba(elevated || bg, 1, '#f6f5f0');
           c.fillRect(x, y, w, h);
           g.addColorStop(0, rgba(accent, 0.30, 'rgba(240,84,40,0.30)'));
@@ -182,6 +182,28 @@
         }
         c.fillStyle = g;
         c.fillRect(x, y, w, h);
+      } else if (role === 'hero-user') {
+        // User messages: luminous accent-tinted liquid glass (distinct from
+        // neutral assistant glass while staying crisp and high-contrast).
+        if (!useDark) {
+          c.fillStyle = rgba(elevated || bg, 1, '#f6f5f0');
+          c.fillRect(x, y, w, h);
+          const g = c.createLinearGradient(x, y, x, y + h);
+          g.addColorStop(0, rgba(accent, 0.20, 'rgba(240,84,40,0.20)'));
+          g.addColorStop(0.5, rgba(accent, 0.08, 'rgba(240,84,40,0.08)'));
+          g.addColorStop(1, rgba(accent, 0.18, 'rgba(240,84,40,0.18)'));
+          c.fillStyle = g;
+          c.fillRect(x, y, w, h);
+        } else {
+          c.fillStyle = rgba(shiftRgb(elevated || bg, 10), 1, '#26282e');
+          c.fillRect(x, y, w, h);
+          const g = c.createLinearGradient(x, y, x, y + h);
+          g.addColorStop(0, rgba(accent, 0.30, 'rgba(240,84,40,0.30)'));
+          g.addColorStop(0.5, rgba(accent, 0.14, 'rgba(240,84,40,0.14)'));
+          g.addColorStop(1, rgba(accent, 0.24, 'rgba(240,84,40,0.24)'));
+          c.fillStyle = g;
+          c.fillRect(x, y, w, h);
+        }
       } else if (role === 'pill' && (el.id === 'scope-pill' || (el.id === 'auto-exec-btn' && el.classList.contains('on')))) {
         if (!useDark) {
           c.fillStyle = rgba(elevated || bg, 1, '#f6f5f0');
@@ -197,13 +219,6 @@
           g.addColorStop(0.55, rgba(accent, 0.08, 'rgba(240,84,40,0.08)'));
           g.addColorStop(1, rgba(accent, 0.16, 'rgba(240,84,40,0.16)'));
         }
-        c.fillStyle = g;
-        c.fillRect(x, y, w, h);
-      } else if (isDarkBubble(el, role)) {
-        const g = c.createLinearGradient(x, y, x, y + h);
-        g.addColorStop(0, '#2b2a28');
-        g.addColorStop(0.45, '#1e1d1b');
-        g.addColorStop(1, '#141413');
         c.fillStyle = g;
         c.fillRect(x, y, w, h);
       } else if (useDark) {
@@ -307,33 +322,33 @@
     const w = Math.max(1, r.width || 1);
     const h = Math.max(1, r.height || 1);
     const aspect = Math.min(w, h) / Math.max(w, h);
-    const dark = isDarkTheme() || isDarkBubble(el, role);
-    const isWide = role === 'dock' || role === 'hero-assistant' || role === 'hero-user' || aspect < 0.35;
+    const dark = isDarkTheme();
+    const isWide = role === 'dock' || role === 'hero-assistant' || (role === 'hero-user' && w > 380) || aspect < 0.35;
 
     let refraction, dispersion, shadow, highlights;
     if (dark) {
       if (isWide) {
         refraction = Math.round(Math.max(46, Math.min(145, 280 * aspect)));
-        dispersion = 6.0;
+        dispersion = role === 'hero-user' ? 6.5 : 6.0;
         shadow = 0.38;
-        highlights = 0.78;
+        highlights = role === 'hero-user' ? 0.90 : 0.78;
       } else {
         refraction = 148;
         dispersion = 6.5;
         shadow = 0.65;
-        highlights = 0.95;
+        highlights = 0.98;
       }
     } else {
       // Light themes: shadow=0 eliminates the wide 270px Gaussian fog/box seam
       // around cropped canvases while keeping crisp curved-rim refraction.
       if (isWide) {
         refraction = Math.round(Math.max(32, Math.min(96, 195 * aspect)));
-        dispersion = 4.6;
+        dispersion = role === 'hero-user' ? 5.2 : 4.6;
         shadow = 0.0;
-        highlights = 0.36;
+        highlights = role === 'hero-user' ? 0.48 : 0.36;
       } else {
         refraction = 104;
-        dispersion = 5.2;
+        dispersion = 5.4;
         shadow = 0.0;
         highlights = 0.56;
       }
@@ -353,11 +368,35 @@
   }
 
   /* ── surface construction & lens tracking ────────────────────────── */
+  function installBreathDampener(canvas) {
+    const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false });
+    if (!gl || gl.__glassenBreathDamped) return;
+    const orig = gl.bufferSubData.bind(gl);
+    gl.bufferSubData = function (target, offset, srcData, srcOffset, length) {
+      if (
+        srcData instanceof Float32Array &&
+        srcData.length >= GLASS_STRIDE &&
+        srcData.length % GLASS_STRIDE === 0 &&
+        srcData[1] === GLASS_CANVAS
+      ) {
+        for (let i = 0; i < srcData.length; i += GLASS_STRIDE) {
+          const s = srcData[i + 15];
+          if (s > 0) srcData[i + 15] = 1 + (s - 1) * BREATH_DAMP;
+        }
+      }
+      if (arguments.length <= 3) return orig(target, offset, srcData);
+      if (arguments.length === 4) return orig(target, offset, srcData, srcOffset);
+      return orig(target, offset, srcData, srcOffset, length);
+    };
+    gl.__glassenBreathDamped = true;
+  }
+
   async function buildCompactSurface(container) {
     container.classList.add('goop-orb-surface');
     const canvas = document.createElement('canvas');
     container.insertBefore(canvas, container.firstChild);
     chromeEls.push(canvas);
+    installBreathDampener(canvas);
     const surface = await G.createGlassSurface(canvas, {
       onError: (e) => console.error('[glassen] surface error', e),
     });
@@ -498,36 +537,52 @@
     if (!chat || !scroll) return;
     const sr = scroll.getBoundingClientRect();
 
-    const bubbles = $$('.bubble', chat).filter((b) => {
+    const userBubbles = [];
+    const asstBubbles = [];
+    for (const b of $$('.bubble', chat)) {
+      const isUser = Boolean(b.closest('.msg-row.user'));
       const r = b.getBoundingClientRect();
-      if (r.width < 120 || r.height <= 0 || r.height > HERO_MAX_HEIGHT) return false;
+      const minW = isUser ? 36 : 120;
+      const maxH = isUser ? HERO_MAX_USER_HEIGHT : HERO_MAX_HEIGHT;
+      if (r.width < minW || r.height <= 0 || r.height > maxH) continue;
       const visTop = Math.max(r.top, sr.top);
       const visBot = Math.min(r.bottom, sr.bottom);
       const visH = visBot - visTop;
-      // Require the bubble to be meaningfully visible in the scroll viewport
-      // so off-screen / barely-peeking tall bubbles don't waste raster time.
-      return visH >= 28 && (visH / r.height) >= 0.4;
-    });
+      if (visH < 24 || (visH / r.height) < 0.35) continue;
+      if (isUser) userBubbles.push(b);
+      else asstBubbles.push(b);
+    }
 
-    // Respect a total hero pixel budget on software WebGL (SwiftShader) so
-    // open threads stay high-FPS even with tall assistant responses.
-    let picked = bubbles.slice(-HERO_MAX);
-    if (softwareGL && picked.length > 1) {
-      const MAX_SW_PIXELS = 340000;
-      const kept = [];
+    // Prioritize visible user messages (compact & fast) alongside recent
+    // assistant responses, staying within a fast pixel budget on SwiftShader.
+    let pickedUsers = userBubbles.slice(-HERO_MAX_USER);
+    let pickedAsst = asstBubbles.slice(-HERO_MAX_ASST);
+    if (softwareGL) {
+      const MAX_SW_PIXELS = 360000;
+      const keptUsers = [];
       let area = 0;
-      for (let i = picked.length - 1; i >= 0; i--) {
-        const r = picked[i].getBoundingClientRect();
+      for (let i = pickedUsers.length - 1; i >= 0; i--) {
+        const r = pickedUsers[i].getBoundingClientRect();
         const px = (r.width + 44) * (r.height + 20);
-        if (kept.length === 0 || area + px <= MAX_SW_PIXELS) {
-          kept.unshift(picked[i]);
+        if (keptUsers.length === 0 || area + px <= MAX_SW_PIXELS) {
+          keptUsers.unshift(pickedUsers[i]);
           area += px;
         }
       }
-      picked = kept;
+      const keptAsst = [];
+      for (let i = pickedAsst.length - 1; i >= 0; i--) {
+        const r = pickedAsst[i].getBoundingClientRect();
+        const px = (r.width + 44) * (r.height + 20);
+        if (keptAsst.length === 0 || area + px <= MAX_SW_PIXELS) {
+          keptAsst.unshift(pickedAsst[i]);
+          area += px;
+        }
+      }
+      pickedUsers = keptUsers;
+      pickedAsst = keptAsst;
     }
 
-    const want = new Set(picked);
+    const want = new Set([...pickedUsers, ...pickedAsst]);
 
     for (const el of Array.from(heroMounted.keys())) {
       if (!want.has(el) || !document.contains(el)) {
