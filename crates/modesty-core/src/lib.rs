@@ -2525,6 +2525,8 @@ impl SessionStore {
                     info,
                     events,
                     messages,
+                    live_reasoning: String::new(),
+                    live_content: String::new(),
                 }))
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -5605,6 +5607,10 @@ pub struct SubagentDetail {
     pub events: Vec<SubagentTraceEvent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<ChatMessage>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub live_reasoning: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub live_content: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -5814,6 +5820,8 @@ struct SubagentHandle {
     events: VecDeque<SubagentTraceEvent>,
     event_seq: u64,
     messages: Vec<ChatMessage>,
+    live_reasoning: String,
+    live_content: String,
 }
 
 fn subagent_is_active_status(status: &str) -> bool {
@@ -6224,6 +6232,10 @@ impl SubagentManager {
                 if let Some(s) = status_override {
                     h.info.status = s.to_string();
                 }
+                if kind == "step" {
+                    h.live_reasoning.clear();
+                    h.live_content.clear();
+                }
                 h.info.last_activity = label.chars().take(140).collect();
                 let ev = Self::push_event_locked(h, kind, label, detail, ok, elapsed_ms);
                 (Some(h.info.clone()), Some(ev), Some(h.live_tx.clone()))
@@ -6263,9 +6275,26 @@ impl SubagentManager {
         if text.is_empty() {
             return;
         }
+        const MAX_LIVE_BUF: usize = 8192;
         let live_tx = {
-            let g = entries.lock().unwrap_or_else(|e| e.into_inner());
-            g.get(id).map(|h| h.live_tx.clone())
+            let mut g = entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(h) = g.get_mut(id) {
+                let target = if kind == "reasoning" {
+                    &mut h.live_reasoning
+                } else {
+                    &mut h.live_content
+                };
+                target.push_str(&text);
+                if target.len() > MAX_LIVE_BUF {
+                    let drop_n = target.len() - MAX_LIVE_BUF;
+                    let start = target.ceil_char_boundary(drop_n);
+                    target.drain(..start);
+                }
+                h.info.elapsed_ms = h.started.elapsed().as_millis() as u64;
+                Some(h.live_tx.clone())
+            } else {
+                None
+            }
         };
         if let Some(tx) = live_tx {
             let _ = tx.send(SubagentLiveEvent::Delta {
@@ -6431,15 +6460,7 @@ impl SubagentManager {
             );
         }
 
-        if let Some(ref tx) = parent_tx {
-            let _ = tx.send(StreamEvent::SubagentStart {
-                id: id.clone(),
-                role: role.clone(),
-                persona: persona.clone(),
-                prompt_preview: prompt_preview.clone(),
-            });
-        }
-
+        let start_event_tx = parent_tx.clone();
         let slot_guard = SubagentSlotGuard {
             id: id.clone(),
             started,
@@ -6472,19 +6493,32 @@ impl SubagentManager {
             events: VecDeque::new(),
             event_seq: 0,
             messages: Vec::new(),
+            live_reasoning: String::new(),
+            live_content: String::new(),
         };
         Self::push_event_locked(
             &mut handle,
             "start",
             format!("Spawned {} ({})", role, persona),
-            prompt_preview,
+            prompt_preview.clone(),
             Some(true),
             0,
         );
         let init_events: Vec<SubagentTraceEvent> = handle.events.iter().cloned().collect();
-        guard.insert(id, handle);
+        guard.insert(id.clone(), handle);
         Self::evict_completed_locked(&mut guard);
         drop(guard);
+
+        // Emit SubagentStart AFTER handle is inserted so immediate clicks on the UI
+        // never race with GET /api/subagents/:id/stream.
+        if let Some(ref tx) = start_event_tx {
+            let _ = tx.send(StreamEvent::SubagentStart {
+                id,
+                role,
+                persona,
+                prompt_preview,
+            });
+        }
 
         if let Some(ref store) = self.sessions {
             let store = Arc::clone(store);
@@ -6733,11 +6767,15 @@ impl SubagentManager {
                             events: VecDeque::new(),
                             event_seq: 0,
                             messages: prev_messages.clone(),
+                            live_reasoning: String::new(),
+                            live_content: String::new(),
                         }
                     });
                     h.started = started;
                     h.finished_seq = None;
                     h.notified = false;
+                    h.live_reasoning.clear();
+                    h.live_content.clear();
                     h.watch_tx = watch_tx;
                     h.watch_rx = watch_rx.clone();
                     h.steer_tx = Some(steer_tx);
@@ -7113,6 +7151,8 @@ impl SubagentManager {
                     info,
                     events,
                     messages,
+                    live_reasoning: h.live_reasoning.clone(),
+                    live_content: h.live_content.clone(),
                 });
             }
         }
@@ -7156,6 +7196,8 @@ impl SubagentManager {
                     info,
                     events: h.events.iter().cloned().collect(),
                     messages: h.messages.clone(),
+                    live_reasoning: h.live_reasoning.clone(),
+                    live_content: h.live_content.clone(),
                 };
                 return Ok((detail, rx));
             }
@@ -7930,7 +7972,7 @@ async fn run_subagent_worker(
                 id,
                 "tool_done",
                 format!("{} {}", if tool_ok { "✓" } else { "✗" }, call_label),
-                scrubbed.chars().take(240).collect(),
+                scrubbed.chars().take(500).collect(),
                 Some(tool_ok),
                 Some(current_step),
                 Some(total_tir_hops),

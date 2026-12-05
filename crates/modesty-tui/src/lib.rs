@@ -8920,6 +8920,8 @@ mod tests {
                 info,
                 events: vec![],
                 messages: vec![],
+                live_reasoning: String::new(),
+                live_content: String::new(),
             }),
             tab: 0,
             scroll: 0,

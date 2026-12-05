@@ -7418,6 +7418,8 @@ async fn api_subagent_detail(
                 "subagent": detail.info,
                 "events": detail.events,
                 "messages": detail.messages,
+                "live_reasoning": detail.live_reasoning,
+                "live_content": detail.live_content,
             })),
         )
             .into_response(),
@@ -7515,6 +7517,8 @@ async fn api_subagent_stream(
         "subagent": detail.info,
         "events": detail.events,
         "messages": detail.messages,
+        "live_reasoning": detail.live_reasoning,
+        "live_content": detail.live_content,
     });
     let _ = tx.send(snap.to_string());
 

@@ -233,6 +233,8 @@ function renderSplitCanvas() {
       if (splitState.onRefreshTerminal && $('#split-refresh-term')) {
         $('#split-refresh-term').onclick = () => splitState.onRefreshTerminal();
       }
+    } else if (splitState.kind === 'subagent') {
+      window.StudioModules?.SubagentsPanel?.renderSideWatcher?.(body);
     } else if (splitState.kind === 'markdown' && splitState.markdown) {
       body.innerHTML = `<div class="split-md md">${renderMarkdown(splitState.markdown, false)}</div>`;
     } else {
@@ -2576,12 +2578,10 @@ async function consumeSseStream(res, onToolExecuted) {
             ok: true,
             summary: ev.prompt_preview || ev.task || ev.goal || ev.summary || 'running…',
           });
-          window.StudioModules?.HarnessErgonomics?.handleSubagentStart?.(reasoning, ev);
-          window.StudioModules?.SubagentsPanel?.handleSubagentStart?.(ev);
+          window.StudioModules?.SubagentsPanel?.handleSubagentStart?.(ev, row);
         } else if (kind === 'subagent_progress') {
           if (subagentCount === 0) subagentCount = 1;
-          window.StudioModules?.HarnessErgonomics?.handleSubagentProgress?.(reasoning, ev);
-          window.StudioModules?.SubagentsPanel?.handleSubagentProgress?.(ev);
+          window.StudioModules?.SubagentsPanel?.handleSubagentProgress?.(ev, row);
         } else if (kind === 'subagent_done') {
           if (subagentCount === 0) subagentCount = 1;
           const stepEntry = lastTurnSteps.find((s) => s.kind === 'Subagent' && ev.id && s.id === ev.id);
@@ -2590,8 +2590,7 @@ async function consumeSseStream(res, onToolExecuted) {
             stepEntry.ok = st === 'done' || st === 'ok' || st === 'completed' || st === 'stopped';
             stepEntry.summary = ev.summary || `${st} (${ev.tir_hops || 0} hops)`;
           }
-          window.StudioModules?.HarnessErgonomics?.handleSubagentDone?.(reasoning, ev);
-          window.StudioModules?.SubagentsPanel?.handleSubagentDone?.(ev);
+          window.StudioModules?.SubagentsPanel?.handleSubagentDone?.(ev, row);
         } else if (kind === 'checkpoint_created') {
           turnCheckpoint = ev;
           if (turnFooter) {

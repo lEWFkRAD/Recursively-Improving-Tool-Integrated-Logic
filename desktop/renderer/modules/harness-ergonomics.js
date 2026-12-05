@@ -825,7 +825,7 @@
         chip.type = 'button';
         chip.className = 'subagent-chip running clickable';
         chip.dataset.subagentId = key;
-        chip.onclick = () => window.StudioModules?.SubagentsPanel?.open?.(key, false);
+        chip.onclick = () => window.StudioModules?.SubagentsPanel?.watch?.(key);
         bar.appendChild(chip);
         rec = { el: chip, role, startedAt: performance.now() };
         map.set(key, rec);
@@ -859,7 +859,7 @@
         chip.type = 'button';
         chip.className = 'subagent-chip running clickable';
         chip.dataset.subagentId = key;
-        chip.onclick = () => window.StudioModules?.SubagentsPanel?.open?.(key, false);
+        chip.onclick = () => window.StudioModules?.SubagentsPanel?.watch?.(key);
         bar.appendChild(chip);
         rec = { el: chip, role, startedAt: performance.now() };
         map.set(key, rec);
@@ -892,7 +892,7 @@
         const chip = document.createElement('button');
         chip.type = 'button';
         chip.dataset.subagentId = key;
-        chip.onclick = () => window.StudioModules?.SubagentsPanel?.open?.(key, false);
+        chip.onclick = () => window.StudioModules?.SubagentsPanel?.watch?.(key);
         bar.appendChild(chip);
         rec = { el: chip, role, startedAt: performance.now() };
         map.set(key, rec);
