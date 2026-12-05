@@ -151,37 +151,44 @@ body[data-theme="nocturne-paper"] .empty-wordmark.wm-light-bg,
 body[data-theme="instrument"] .empty-wordmark.wm-light-bg,
 body[data-theme="glassos-light"] .empty-wordmark.wm-light-bg { display: block; }
 
-/* ── Theme: Rack (Variation 6 brand theme, default) ─────────────────── */
+/* ── Theme: Rack (M-01 Matte-Charcoal CNC Hardware Instrument, default) ── */
 body[data-theme="rack"],
 html[data-theme="rack"] {
   color-scheme: dark;
-  --bg: #26262a;
-  --bg-sidebar: #1b1b1f;
-  --bg-elevated: #2e2e33;
-  --bg-input: #232327;
-  --bg-hover: rgba(233, 230, 221, 0.06);
-  --bg-active: rgba(255, 101, 86, 0.13);
-  --user-bubble: #333338;
-  --tool-bg: #232327;
-  --code-bg: #17171a;
-  --border: rgba(233, 230, 221, 0.10);
-  --border-strong: rgba(233, 230, 221, 0.22);
-  --text: #e9e6dd;
-  --text-muted: rgba(233, 230, 221, 0.76);
-  --text-dim: rgba(233, 230, 221, 0.58);
-  --accent: #ff6556;
-  --secondary: #3fbdb6;
-  --tir: #3fbdb6;
-  --accent-fg: #ffffff;
-  --accent-dim: rgba(255, 101, 86, 0.14);
-  --accent-border: rgba(255, 101, 86, 0.42);
-  --green: #3fbdb6;
-  --green-dim: rgba(63, 189, 182, 0.14);
+  --bg: #2a2827;
+  --bg-sidebar: #201e1d;
+  --bg-elevated: #363331;
+  --bg-input: #1d1b1a;
+  --bg-hover: rgba(236, 232, 224, 0.06);
+  --bg-active: rgba(255, 84, 66, 0.14);
+  --user-bubble: #353230;
+  --tool-bg: #1e1c1b;
+  --code-bg: #161514;
+  --border: rgba(236, 232, 224, 0.11);
+  --border-strong: rgba(236, 232, 224, 0.22);
+  --text: #ece8e0;
+  --text-muted: rgba(236, 232, 224, 0.76);
+  --text-dim: rgba(236, 232, 224, 0.56);
+  --accent: #ff5442;
+  --secondary: #6cf2ea;
+  --tir: #6cf2ea;
+  --accent-fg: #fff9f7;
+  --accent-dim: rgba(255, 84, 66, 0.16);
+  --accent-border: rgba(255, 84, 66, 0.50);
+  --green: #6cf2ea;
+  --green-dim: rgba(108, 242, 234, 0.14);
   --amber: #eab367;
-  --red: #ff6556;
-  --red-dim: rgba(255, 101, 86, 0.16);
-  --shadow: 0 18px 48px rgba(10, 10, 12, 0.55);
-  --scroll-thumb: #45454b;
+  --red: #ff5442;
+  --red-dim: rgba(255, 84, 66, 0.18);
+  --shadow: 0 18px 48px rgba(8, 7, 7, 0.62);
+  --scroll-thumb: #474442;
+  --led-cyan: #6cf2ea;
+  --led-cyan-glow: rgba(108, 242, 234, 0.48);
+  --led-coral: #ff5442;
+  --led-coral-glow: rgba(255, 84, 66, 0.52);
+  --m01-grain: url("assets/al-grain.png");
+  --m01-scale-h: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='14' viewBox='0 0 200 14'%3E%3Cg stroke='rgba(236,232,224,0.34)' stroke-width='1'%3E%3Cline x1='24' y1='4' x2='24' y2='10'/%3E%3Cline x1='38' y1='5' x2='38' y2='10'/%3E%3Cline x1='52' y1='4' x2='52' y2='10'/%3E%3Cline x1='66' y1='5' x2='66' y2='10'/%3E%3Cline x1='80' y1='4' x2='80' y2='10'/%3E%3Cline x1='120' y1='4' x2='120' y2='10'/%3E%3Cline x1='134' y1='5' x2='134' y2='10'/%3E%3Cline x1='148' y1='4' x2='148' y2='10'/%3E%3Cline x1='162' y1='5' x2='162' y2='10'/%3E%3Cline x1='176' y1='4' x2='176' y2='10'/%3E%3C/g%3E%3Cline x1='100' y1='2' x2='100' y2='12' stroke='%23ff5442' stroke-width='2' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='7' r='2.3' fill='%23ff5442'/%3E%3Ctext x='186' y='10' fill='rgba(236,232,224,0.34)' font-family='monospace' font-size='8'%3E0%3C/text%3E%3C/svg%3E");
+  --m01-scale-v: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='120' viewBox='0 0 14 120'%3E%3Cg stroke='rgba(236,232,224,0.16)' stroke-width='1'%3E%3Cline x1='2' y1='10' x2='9' y2='10'/%3E%3Cline x1='2' y1='22' x2='6' y2='22'/%3E%3Cline x1='2' y1='34' x2='6' y2='34'/%3E%3Cline x1='2' y1='46' x2='6' y2='46'/%3E%3Cline x1='2' y1='58' x2='10' y2='58'/%3E%3Cline x1='2' y1='70' x2='6' y2='70'/%3E%3Cline x1='2' y1='82' x2='6' y2='82'/%3E%3Cline x1='2' y1='94' x2='6' y2='94'/%3E%3Cline x1='2' y1='106' x2='9' y2='106'/%3E%3C/g%3E%3C/svg%3E");
 }
 
 /* ── Theme: Barbatos (ASW-G-08 Gundam Frame · Titanium, Cobalt, Crimson & Ahab Gold) ── */
@@ -5426,25 +5433,47 @@ body[data-theme="glassos-light"] .composer-dock {
 }
 
 
-/* ── Nocturne Editorial Themes & Modesty Build 65 Desktop Upgrades ────────── */
+/* ── Nocturne M-01 Hardware Dark Theme (paired with Rack & iOS Nocturne) ── */
 :root[data-theme="nocturne"],
 body[data-theme="nocturne"] {
-  --bg: #0c0c0f;
-  --bg-sidebar: #111116;
-  --bg-card: #16161d;
-  --bg-elevated: #1e1e28;
-  --bg-hover: rgba(229, 180, 84, 0.08);
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --text: #f4f1ea;
-  --text-dim: #aaa59c;
-  --text-muted: #76726c;
-  --accent: #e5b454;
-  --accent-soft: rgba(229, 180, 84, 0.15);
-  --accent-ink: #12100c;
-  --green: #5ec48b;
-  --amber: #e5b454;
-  --red: #e26666;
+  color-scheme: dark;
+  --bg: #272524;
+  --bg-sidebar: #1e1c1b;
+  --bg-card: #2f2c2a;
+  --bg-elevated: #34312f;
+  --bg-input: #1b1918;
+  --bg-hover: rgba(236, 232, 224, 0.06);
+  --bg-active: rgba(255, 84, 66, 0.14);
+  --user-bubble: #33302e;
+  --tool-bg: #1d1b1a;
+  --code-bg: #151413;
+  --border: rgba(236, 232, 224, 0.11);
+  --border-strong: rgba(236, 232, 224, 0.22);
+  --text: #ece8e0;
+  --text-muted: rgba(236, 232, 224, 0.76);
+  --text-dim: rgba(236, 232, 224, 0.56);
+  --accent: #ff5442;
+  --accent-soft: rgba(255, 84, 66, 0.16);
+  --accent-dim: rgba(255, 84, 66, 0.16);
+  --accent-border: rgba(255, 84, 66, 0.50);
+  --accent-ink: #fff9f7;
+  --accent-fg: #fff9f7;
+  --secondary: #6cf2ea;
+  --tir: #6cf2ea;
+  --green: #6cf2ea;
+  --green-dim: rgba(108, 242, 234, 0.14);
+  --amber: #eab367;
+  --red: #ff5442;
+  --red-dim: rgba(255, 84, 66, 0.18);
+  --shadow: 0 18px 48px rgba(8, 7, 7, 0.62);
+  --scroll-thumb: #474442;
+  --led-cyan: #6cf2ea;
+  --led-cyan-glow: rgba(108, 242, 234, 0.48);
+  --led-coral: #ff5442;
+  --led-coral-glow: rgba(255, 84, 66, 0.52);
+  --m01-grain: url("assets/al-grain.png");
+  --m01-scale-h: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='14' viewBox='0 0 200 14'%3E%3Cg stroke='rgba(236,232,224,0.34)' stroke-width='1'%3E%3Cline x1='24' y1='4' x2='24' y2='10'/%3E%3Cline x1='38' y1='5' x2='38' y2='10'/%3E%3Cline x1='52' y1='4' x2='52' y2='10'/%3E%3Cline x1='66' y1='5' x2='66' y2='10'/%3E%3Cline x1='80' y1='4' x2='80' y2='10'/%3E%3Cline x1='120' y1='4' x2='120' y2='10'/%3E%3Cline x1='134' y1='5' x2='134' y2='10'/%3E%3Cline x1='148' y1='4' x2='148' y2='10'/%3E%3Cline x1='162' y1='5' x2='162' y2='10'/%3E%3Cline x1='176' y1='4' x2='176' y2='10'/%3E%3C/g%3E%3Cline x1='100' y1='2' x2='100' y2='12' stroke='%23ff5442' stroke-width='2' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='7' r='2.3' fill='%23ff5442'/%3E%3Ctext x='186' y='10' fill='rgba(236,232,224,0.34)' font-family='monospace' font-size='8'%3E0%3C/text%3E%3C/svg%3E");
+  --m01-scale-v: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='120' viewBox='0 0 14 120'%3E%3Cg stroke='rgba(236,232,224,0.16)' stroke-width='1'%3E%3Cline x1='2' y1='10' x2='9' y2='10'/%3E%3Cline x1='2' y1='22' x2='6' y2='22'/%3E%3Cline x1='2' y1='34' x2='6' y2='34'/%3E%3Cline x1='2' y1='46' x2='6' y2='46'/%3E%3Cline x1='2' y1='58' x2='10' y2='58'/%3E%3Cline x1='2' y1='70' x2='6' y2='70'/%3E%3Cline x1='2' y1='82' x2='6' y2='82'/%3E%3Cline x1='2' y1='94' x2='6' y2='94'/%3E%3Cline x1='2' y1='106' x2='9' y2='106'/%3E%3C/g%3E%3C/svg%3E");
 }
 
 :root[data-theme="nocturne-paper"],
@@ -9577,6 +9606,469 @@ body[data-theme="glassos-light"] {
   width: 30px;
   height: 30px;
   border-radius: 7px;
+}
+
+/* ── M-01 Matte-Charcoal CNC Hardware Instrument Skin (Rack & Nocturne) ────
+   Directly inspired by the Modesty M-01 hardware icon: bead-blasted dark
+   charcoal aluminum plates, deep milled panel grooves, etched calibration
+   tick scales, glowing cyan-mint (#6cf2ea) & coral-red (#ff5442) LED lines,
+   slotted rocker switches with embedded LEDs, recessed EXECUTE actuator,
+   and subtle corner fasteners. Zero idle CPU / pure static CSS & SVG. */
+body[data-theme="rack"] .workspace,
+body[data-theme="rack"] #chat-pane,
+body[data-theme="nocturne"] .workspace,
+body[data-theme="nocturne"] #chat-pane {
+  background-color: var(--bg);
+  background-image:
+    var(--m01-scale-v),
+    var(--m01-grain),
+    linear-gradient(155deg, #322f2d 0%, #2a2827 50%, #211f1e 100%);
+  background-repeat: repeat-y, repeat, no-repeat;
+  background-position: 0 56px, 0 0, 0 0;
+  background-size: 14px 120px, 96px 96px, 100% 100%;
+}
+
+/* Deep CNC sidebar chassis plate with milled panel trench */
+body[data-theme="rack"] .sidebar,
+body[data-theme="nocturne"] .sidebar {
+  background-color: var(--bg-sidebar);
+  background-image:
+    var(--m01-grain),
+    linear-gradient(180deg, #272524 0%, #1d1b1a 100%);
+  background-size: 96px 96px, 100% 100%;
+  border-right: 2px solid #121110;
+  box-shadow:
+    inset -1px 0 0 rgba(255, 255, 255, 0.08),
+    1px 0 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Engraved M-01 technical stamp in sidebar brand row */
+body[data-theme="rack"] .sidebar-top,
+body[data-theme="nocturne"] .sidebar-top {
+  position: relative;
+}
+body[data-theme="rack"] .sidebar-top::after,
+body[data-theme="nocturne"] .sidebar-top::after {
+  content: "M-01";
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: rgba(236, 232, 224, 0.44);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #171514;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.72), 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+/* Topbar hardware fascia with etched calibration scale & glowing cyan LED seam */
+body[data-theme="rack"] .topbar,
+body[data-theme="nocturne"] .topbar {
+  position: relative;
+  background-color: #2c2a28;
+  background-image:
+    var(--m01-scale-h),
+    var(--m01-grain),
+    linear-gradient(180deg, #353230 0%, #262423 100%);
+  background-repeat: no-repeat, repeat, no-repeat;
+  background-position: center 2px, 0 0, 0 0;
+  background-size: 200px 14px, 96px 96px, 100% 100%;
+  border-bottom: 2px solid #121110;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    0 1px 0 rgba(108, 242, 234, 0.14),
+    0 2px 12px rgba(0, 0, 0, 0.32);
+}
+body[data-theme="rack"] .topbar::after,
+body[data-theme="nocturne"] .topbar::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: -2px;
+  height: 1.5px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(108, 242, 234, 0.18) 18%,
+    rgba(108, 242, 234, 0.52) 50%,
+    rgba(255, 84, 66, 0.42) 82%,
+    transparent 100%
+  );
+  box-shadow: 0 0 8px rgba(108, 242, 234, 0.32);
+}
+
+/* Silkscreen technical mono typography */
+body[data-theme="rack"] .brand-name,
+body[data-theme="nocturne"] .brand-name {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+}
+body[data-theme="rack"] .section-label,
+body[data-theme="rack"] .settings-eyebrow,
+body[data-theme="rack"] .optics-menu-title,
+body[data-theme="rack"] .code-head,
+body[data-theme="rack"] .session-day-divider,
+body[data-theme="rack"] .reasoning-head,
+body[data-theme="nocturne"] .section-label,
+body[data-theme="nocturne"] .settings-eyebrow,
+body[data-theme="nocturne"] .optics-menu-title,
+body[data-theme="nocturne"] .code-head,
+body[data-theme="nocturne"] .session-day-divider,
+body[data-theme="nocturne"] .reasoning-head {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+/* Glowing cyan-mint phosphor online LED (matching M-01 mouse eyes) */
+body[data-theme="rack"] #conn-dot.online,
+body[data-theme="nocturne"] #conn-dot.online {
+  background: var(--led-cyan);
+  box-shadow:
+    0 0 6px var(--led-cyan),
+    0 0 12px var(--led-cyan-glow),
+    inset 0 1px 1px rgba(255, 255, 255, 0.85);
+}
+
+/* Physical milled charcoal panel keycaps seated in dark CNC cutouts */
+body[data-theme="rack"] .new-chat-btn,
+body[data-theme="rack"] .btn-ghost,
+body[data-theme="rack"] .btn-secondary,
+body[data-theme="rack"] .optics-pill,
+body[data-theme="rack"] .scope-pill,
+body[data-theme="rack"] .condition-pill,
+body[data-theme="rack"] .audit-seal-pill,
+body[data-theme="rack"] .chip-btn,
+body[data-theme="rack"] .attach-btn,
+body[data-theme="rack"] .composer-effort-pill,
+body[data-theme="rack"] .composer-model-wrap,
+body[data-theme="rack"] .split-pane-float-pill,
+body[data-theme="rack"] .bg-tasks-chip,
+body[data-theme="rack"] .scroll-latest-btn,
+body[data-theme="rack"] .nocturne-mini-btn,
+body[data-theme="rack"] .copy-btn,
+body[data-theme="rack"] .html-tab,
+body[data-theme="nocturne"] .new-chat-btn,
+body[data-theme="nocturne"] .btn-ghost,
+body[data-theme="nocturne"] .btn-secondary,
+body[data-theme="nocturne"] .optics-pill,
+body[data-theme="nocturne"] .scope-pill,
+body[data-theme="nocturne"] .condition-pill,
+body[data-theme="nocturne"] .audit-seal-pill,
+body[data-theme="nocturne"] .chip-btn,
+body[data-theme="nocturne"] .attach-btn,
+body[data-theme="nocturne"] .composer-effort-pill,
+body[data-theme="nocturne"] .composer-model-wrap,
+body[data-theme="nocturne"] .split-pane-float-pill,
+body[data-theme="nocturne"] .bg-tasks-chip,
+body[data-theme="nocturne"] .scroll-latest-btn,
+body[data-theme="nocturne"] .nocturne-mini-btn,
+body[data-theme="nocturne"] .copy-btn,
+body[data-theme="nocturne"] .html-tab {
+  background: linear-gradient(180deg, #403d3b 0%, #2e2b2a 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 0 0 1px #121110,
+    0 2px 0 #141312,
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.36);
+}
+body[data-theme="rack"] .new-chat-btn:hover,
+body[data-theme="rack"] .btn-ghost:hover,
+body[data-theme="rack"] .btn-secondary:hover,
+body[data-theme="rack"] .optics-pill:hover,
+body[data-theme="rack"] .scope-pill:hover,
+body[data-theme="rack"] .condition-pill:hover,
+body[data-theme="rack"] .audit-seal-pill:hover,
+body[data-theme="rack"] .attach-btn:hover,
+body[data-theme="rack"] .composer-effort-pill:hover,
+body[data-theme="rack"] .composer-model-wrap:hover,
+body[data-theme="rack"] .bg-tasks-chip:hover,
+body[data-theme="nocturne"] .new-chat-btn:hover,
+body[data-theme="nocturne"] .btn-ghost:hover,
+body[data-theme="nocturne"] .btn-secondary:hover,
+body[data-theme="nocturne"] .optics-pill:hover,
+body[data-theme="nocturne"] .scope-pill:hover,
+body[data-theme="nocturne"] .condition-pill:hover,
+body[data-theme="nocturne"] .audit-seal-pill:hover,
+body[data-theme="nocturne"] .attach-btn:hover,
+body[data-theme="nocturne"] .composer-effort-pill:hover,
+body[data-theme="nocturne"] .composer-model-wrap:hover,
+body[data-theme="nocturne"] .bg-tasks-chip:hover {
+  background: linear-gradient(180deg, #494643 0%, #353230 100%);
+  border-color: rgba(108, 242, 234, 0.36);
+  box-shadow:
+    0 0 0 1px #121110,
+    0 2px 0 #141312,
+    0 0 10px rgba(108, 242, 234, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+/* Slash command keycap with coral LED rim */
+body[data-theme="rack"] .slash-trigger-btn,
+body[data-theme="nocturne"] .slash-trigger-btn {
+  background: linear-gradient(180deg, #433230 0%, #312423 100%);
+  border: 1px solid rgba(255, 84, 66, 0.48);
+  color: #ff7a6b;
+  box-shadow:
+    0 0 0 1px #121110,
+    0 2px 0 #141312,
+    0 0 8px rgba(255, 84, 66, 0.18),
+    inset 0 1px 0 rgba(255, 190, 180, 0.22);
+}
+
+/* Recessed crimson-coral EXECUTE actuator keycaps (Send, Primary CTA, Auto) */
+body[data-theme="rack"] .btn-primary,
+body[data-theme="rack"] .send-btn,
+body[data-theme="rack"] .btn-approve,
+body[data-theme="rack"] #auto-exec-btn.on,
+body[data-theme="nocturne"] .btn-primary,
+body[data-theme="nocturne"] .send-btn,
+body[data-theme="nocturne"] .btn-approve,
+body[data-theme="nocturne"] #auto-exec-btn.on {
+  background: linear-gradient(180deg, #ff6454 0%, #dc3628 100%);
+  color: #fff9f7;
+  border: 1px solid #a82419;
+  box-shadow:
+    0 0 0 1.5px #121110,
+    0 2px 0 #6e1710,
+    0 0 14px rgba(255, 84, 66, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.24);
+}
+body[data-theme="rack"] #auto-exec-btn.on::before,
+body[data-theme="nocturne"] #auto-exec-btn.on::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: #fff3ef;
+  box-shadow: 0 0 6px #ffffff, 0 0 10px #ff5442;
+}
+
+/* Glowing scope dot on #scope-pill */
+body[data-theme="rack"] .scope-dot,
+body[data-theme="nocturne"] .scope-dot {
+  box-shadow: 0 0 7px currentColor;
+}
+
+/* Slotted PRIV-GATEWAY rocker switch with embedded pinhead LED on thumb cap */
+body[data-theme="rack"] .toggle-row input[type="checkbox"],
+body[data-theme="nocturne"] .toggle-row input[type="checkbox"] {
+  background: #151413;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.80),
+    0 1px 0 rgba(255, 255, 255, 0.08);
+}
+body[data-theme="rack"] .toggle-row input[type="checkbox"]::after,
+body[data-theme="nocturne"] .toggle-row input[type="checkbox"]::after {
+  background:
+    radial-gradient(circle at 50% 50%, #242221 0%, #242221 20%, transparent 24%),
+    linear-gradient(180deg, #524f4c 0%, #353331 100%);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+body[data-theme="rack"] .toggle-row input[type="checkbox"]:checked,
+body[data-theme="nocturne"] .toggle-row input[type="checkbox"]:checked {
+  background: linear-gradient(180deg, #2b1816 0%, #3a1f1c 100%);
+  border-color: rgba(255, 84, 66, 0.58);
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.72),
+    0 0 10px rgba(255, 84, 66, 0.26);
+}
+body[data-theme="rack"] .toggle-row input[type="checkbox"]:checked::after,
+body[data-theme="nocturne"] .toggle-row input[type="checkbox"]:checked::after {
+  background:
+    radial-gradient(circle at 50% 50%, #fff0ec 0%, #ff5442 26%, rgba(255, 84, 66, 0.35) 48%, transparent 56%),
+    linear-gradient(180deg, #5c5754 0%, #3b3836 100%);
+  box-shadow:
+    0 0 8px rgba(255, 84, 66, 0.65),
+    0 1px 2px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+/* Deep recessed CNC telemetry bay with 4 subtle corner screws & glowing segmented LEDs */
+body[data-theme="rack"] .gpu-pill,
+body[data-theme="nocturne"] .gpu-pill {
+  background:
+    radial-gradient(circle at 7px 7px, #111010 0 2px, rgba(255,255,255,0.14) 2.5px, transparent 3.2px),
+    radial-gradient(circle at calc(100% - 7px) 7px, #111010 0 2px, rgba(255,255,255,0.14) 2.5px, transparent 3.2px),
+    radial-gradient(circle at 7px calc(100% - 7px), #111010 0 2px, rgba(255,255,255,0.14) 2.5px, transparent 3.2px),
+    radial-gradient(circle at calc(100% - 7px) calc(100% - 7px), #111010 0 2px, rgba(255,255,255,0.14) 2.5px, transparent 3.2px),
+    linear-gradient(180deg, #191716 0%, #22201f 100%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.72),
+    0 1px 0 rgba(255, 255, 255, 0.08);
+  font-variant-numeric: tabular-nums;
+}
+body[data-theme="rack"] .vram-bar,
+body[data-theme="rack"] .kv-bar,
+body[data-theme="nocturne"] .vram-bar,
+body[data-theme="nocturne"] .kv-bar {
+  height: 6px;
+  border-radius: 2px;
+  background: #121110;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.85), 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+body[data-theme="rack"] .vram-fill,
+body[data-theme="nocturne"] .vram-fill {
+  border-radius: 1px;
+  background: repeating-linear-gradient(
+    90deg,
+    #ff5442 0px,
+    #ff5442 6px,
+    transparent 6px,
+    transparent 8px
+  );
+  box-shadow: 0 0 8px var(--led-coral-glow);
+}
+body[data-theme="rack"] .kv-fill,
+body[data-theme="nocturne"] .kv-fill {
+  border-radius: 1px;
+  background: repeating-linear-gradient(
+    90deg,
+    #6cf2ea 0px,
+    #6cf2ea 6px,
+    transparent 6px,
+    transparent 8px
+  );
+  box-shadow: 0 0 8px var(--led-cyan-glow);
+}
+
+/* Raised active tiles & nav tabs with glowing cyan-mint LED left indicator bar */
+body[data-theme="rack"] .session-item.active,
+body[data-theme="rack"] .nav-item.active,
+body[data-theme="rack"] .subnav-tab.active,
+body[data-theme="nocturne"] .session-item.active,
+body[data-theme="nocturne"] .nav-item.active,
+body[data-theme="nocturne"] .subnav-tab.active {
+  background: linear-gradient(180deg, #3c3937 0%, #2d2a29 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 3px 0 0 var(--led-cyan),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 1.5px 0 #121110,
+    0 0 10px rgba(108, 242, 234, 0.12);
+}
+
+/* Recessed milled pockets for search, reasoning drawers, code wells & fader map */
+body[data-theme="rack"] .search-wrap,
+body[data-theme="rack"] .reasoning-panel,
+body[data-theme="rack"] .code-wrap,
+body[data-theme="rack"] .kv-tape-rail,
+body[data-theme="nocturne"] .search-wrap,
+body[data-theme="nocturne"] .reasoning-panel,
+body[data-theme="nocturne"] .code-wrap,
+body[data-theme="nocturne"] .kv-tape-rail {
+  background: linear-gradient(180deg, #171514 0%, #201e1d 100%);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.70),
+    0 1px 0 rgba(255, 255, 255, 0.07);
+}
+body[data-theme="rack"] .code-head,
+body[data-theme="nocturne"] .code-head {
+  background: linear-gradient(180deg, #242221 0%, #1c1a19 100%);
+  border-bottom: 1px solid rgba(108, 242, 234, 0.16);
+}
+
+/* Morning briefing & hardware enclosure cards with glowing coral LED strip */
+body[data-theme="rack"] .morning-brief-banner,
+body[data-theme="nocturne"] .morning-brief-banner {
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-left: 3px solid var(--led-coral);
+  background: linear-gradient(180deg, #353230 0%, #282625 100%);
+  box-shadow:
+    0 0 0 1px #121110,
+    0 2px 0 #141312,
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    -2px 0 12px rgba(255, 84, 66, 0.24);
+}
+body[data-theme="rack"] .morning-banner-ico,
+body[data-theme="nocturne"] .morning-banner-ico {
+  background: linear-gradient(180deg, #3c2624 0%, #2a1b1a 100%);
+  border: 1px solid rgba(255, 84, 66, 0.36);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 8px rgba(255, 84, 66, 0.22);
+}
+
+/* Clean milled user message slabs (crisp, non-glass, coral edge pip) */
+body[data-theme="rack"] .msg-row.user .bubble,
+body[data-theme="nocturne"] .msg-row.user .bubble {
+  background: linear-gradient(180deg, #393634 0%, #2d2b29 100%);
+  color: #f2eee6;
+  border-radius: 9px 9px 3px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-left: 2.5px solid var(--led-coral);
+  box-shadow:
+    0 0 0 1px #141312,
+    0 2px 0 #141312,
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* Machined dark CNC popovers, modals & settings cards */
+body[data-theme="rack"] .panel-card,
+body[data-theme="rack"] .studio-popover,
+body[data-theme="rack"] .optics-menu,
+body[data-theme="rack"] .composer-effort-popover,
+body[data-theme="rack"] .bg-tasks-popover,
+body[data-theme="rack"] .slash-tray,
+body[data-theme="rack"] .omnibox-modal,
+body[data-theme="rack"] .nocturne-modal,
+body[data-theme="rack"] .split-ctx-menu,
+body[data-theme="nocturne"] .panel-card,
+body[data-theme="nocturne"] .studio-popover,
+body[data-theme="nocturne"] .optics-menu,
+body[data-theme="nocturne"] .composer-effort-popover,
+body[data-theme="nocturne"] .bg-tasks-popover,
+body[data-theme="nocturne"] .slash-tray,
+body[data-theme="nocturne"] .omnibox-modal,
+body[data-theme="nocturne"] .nocturne-modal,
+body[data-theme="nocturne"] .split-ctx-menu {
+  background: linear-gradient(180deg, #322f2d 0%, #242221 100%);
+  border-color: rgba(255, 255, 255, 0.15);
+  box-shadow:
+    0 0 0 1px #111010,
+    inset 0 1px 0 rgba(255, 255, 255, 0.15),
+    0 16px 40px rgba(0, 0, 0, 0.56);
+}
+
+/* Glowing cyan LED divider inside the Glassen composer deck */
+body[data-theme="rack"] #composer-card .composer-bar,
+body[data-theme="nocturne"] #composer-card .composer-bar {
+  border-top: 1px solid rgba(108, 242, 234, 0.22);
+}
+body.glassen-on[data-theme="rack"] #composer-card,
+body.glassen-on[data-theme="nocturne"] #composer-card {
+  border: 1.5px solid rgba(255, 255, 255, 0.20);
+  box-shadow:
+    0 0 0 1.5px #121110,
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.55),
+    0 8px 26px rgba(0, 0, 0, 0.48);
+}
+body.glassen-on[data-theme="rack"] #composer-card:focus-within,
+body.glassen-on[data-theme="nocturne"] #composer-card:focus-within {
+  border-color: rgba(108, 242, 234, 0.58);
+  box-shadow:
+    0 0 0 1.5px #121110,
+    0 0 16px rgba(108, 242, 234, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 8px 26px rgba(0, 0, 0, 0.52);
 }
 
 /* ── Glassen Composer-Only Lens (2026-12-05, renderer/modules/glassen-ui.js) ──
