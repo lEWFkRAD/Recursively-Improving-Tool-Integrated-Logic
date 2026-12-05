@@ -6557,6 +6557,59 @@ body[data-theme="instrument"] .nocturne-starter-card:hover {
   border-color: rgba(240, 84, 40, 0.48);
 }
 
+/* Machined rectangular geometry — replace stadium pills with crisp chamfered keys */
+body[data-theme="instrument"] .scope-pill,
+body[data-theme="instrument"] .condition-pill,
+body[data-theme="instrument"] .audit-seal-pill,
+body[data-theme="instrument"] .chip-btn,
+body[data-theme="instrument"] .scope-compartment-badge,
+body[data-theme="instrument"] .attach-btn,
+body[data-theme="instrument"] .send-btn,
+body[data-theme="instrument"] .composer-effort-pill,
+body[data-theme="instrument"] .composer-model-wrap,
+body[data-theme="instrument"] .composer-pill,
+body[data-theme="instrument"] .composer-toggle,
+body[data-theme="instrument"] .composer-scope-chip,
+body[data-theme="instrument"] .slash-trigger-btn,
+body[data-theme="instrument"] .think-seg,
+body[data-theme="instrument"] .spec-seg,
+body[data-theme="instrument"] .tir-summary-pill,
+body[data-theme="instrument"] .tir-chip,
+body[data-theme="instrument"] .subagent-chip,
+body[data-theme="instrument"] .state-pill,
+body[data-theme="instrument"] .scope-tag,
+body[data-theme="instrument"] .seal-state-chip,
+body[data-theme="instrument"] .split-kind-pill,
+body[data-theme="instrument"] .mel-pill,
+body[data-theme="instrument"] .mel-fidelity-badge,
+body[data-theme="instrument"] .rule-chip,
+body[data-theme="instrument"] .scroll-latest-btn,
+body[data-theme="instrument"] .artifact-float-tools,
+body[data-theme="instrument"] .artifact-streaming-bar,
+body[data-theme="instrument"] .nav-badge,
+body[data-theme="instrument"] .drop-veil span {
+  border-radius: 6px;
+}
+body[data-theme="instrument"] .think-opt,
+body[data-theme="instrument"] .spec-opt {
+  border-radius: 4px;
+}
+body[data-theme="instrument"] .kv-tape-rail {
+  border-radius: 4px;
+}
+body[data-theme="instrument"] .kv-tape-seg {
+  border-radius: 2px;
+}
+body[data-theme="instrument"] .composer-card {
+  border-radius: 9px;
+}
+body.glassen-on[data-theme="instrument"] .msg-row.assistant .bubble.glassen-hero {
+  border-radius: 9px;
+}
+body.glassen-on[data-theme="instrument"] .msg-row.user .bubble.glassen-hero {
+  border-radius: 8px;
+}
+
 body[data-theme="oled"],
 html[data-theme="oled"] {
   color-scheme: dark;

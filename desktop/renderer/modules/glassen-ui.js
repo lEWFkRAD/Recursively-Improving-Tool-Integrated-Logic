@@ -297,7 +297,7 @@
     const size = Math.max(r.width, r.height);
     const halfW = Math.max(2, Math.min(100, (r.width / size) * 100));
     const halfH = Math.max(2, Math.min(100, (r.height / size) * 100));
-    const radPx = Math.min(cssRadius(hostEl, fallbackRadius) + 2, Math.min(r.width, r.height) / 2);
+    const radPx = Math.min(cssRadius(hostEl, fallbackRadius), Math.min(r.width, r.height) / 2);
     const rUnits = Math.max(0.5, Math.min(halfW - 0.05, halfH - 0.05, (radPx / size) * 200));
     const q = (v) => (Math.round(v * 2) / 2).toFixed(1);
     const key = `${q(halfW)}:${q(halfH)}:${q(rUnits)}`;
