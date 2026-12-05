@@ -1984,6 +1984,8 @@ body[data-theme="synthwave"] .md h3 {
 .msg-row.user .bubble {
   position: relative;
   overflow: hidden;
+}
+body[data-theme="synthwave"] .msg-row.user .bubble {
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }
@@ -2057,9 +2059,11 @@ body[data-theme="synthwave"] .md h3 {
 
 /* Ambient Reasoning Whisper Styling */
 .reasoning-panel {
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
+}
+body[data-theme="synthwave"] .reasoning-panel {
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  transition: border-color 0.25s ease, box-shadow 0.25s ease;
 }
 .reasoning-panel.thinking {
   border-color: color-mix(in srgb, var(--tir) 38%, transparent);
@@ -6101,8 +6105,8 @@ html[data-theme="instrument"] {
   --shadow: 0 2px 0 rgba(20, 20, 18, 0.14);
   --scroll-thumb: rgba(20, 20, 18, 0.24);
   --radius: 10px;
-  /* Ultra-fine bead-blasted aluminum micro-grain (tiled static SVG, 0 runtime cost) */
-  --al-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.042'/%3E%3C/svg%3E");
+  /* Ultra-fine bead-blasted aluminum micro-grain (pre-baked static 96x96 PNG tile, zero SVG filter cost) */
+  --al-grain: url("assets/al-grain.png");
 }
 
 /* CNC-milled anodized aluminum chassis panels & engraved seams */
@@ -6112,14 +6116,14 @@ body[data-theme="instrument"] #chat-pane {
   background-image:
     var(--al-grain),
     linear-gradient(155deg, #e7e6e1 0%, #dfded9 48%, #d5d4ce 100%);
-  background-size: 120px 120px, 100% 100%;
+  background-size: 96px 96px, 100% 100%;
 }
 body[data-theme="instrument"] .sidebar {
   background-color: var(--bg-sidebar);
   background-image:
     var(--al-grain),
     linear-gradient(180deg, #d9d8d2 0%, #cfcec8 100%);
-  background-size: 120px 120px, 100% 100%;
+  background-size: 96px 96px, 100% 100%;
   border-right: 1px solid rgba(20, 20, 18, 0.24);
   box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.45);
 }
@@ -6128,7 +6132,7 @@ body[data-theme="instrument"] .topbar {
   background-image:
     var(--al-grain),
     linear-gradient(180deg, #e7e6e1 0%, #dad9d3 100%);
-  background-size: 120px 120px, 100% 100%;
+  background-size: 96px 96px, 100% 100%;
   border-bottom: 1px solid rgba(20, 20, 18, 0.22);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.68), 0 1px 0 rgba(255, 255, 255, 0.52);
 }
@@ -9234,46 +9238,352 @@ body.is-resizing-split iframe {
   margin-top: 6px;
 }
 
-/* ── Glassen lenses (2026-12-05, renderer/modules/glassen-ui.js) ───────
-   Rules bite only while body.glassen-on (added after a successful
-   glassen init). With glass off or failed, the stock look is untouched. */
-body.glassen-on {
-  /* Dark-theme anodized titanium / gunmetal bezel tokens */
-  --gl-bezel-border: rgba(255, 255, 255, 0.22);
-  --gl-bezel-border-soft: rgba(255, 255, 255, 0.15);
-  --gl-bezel-hi: rgba(255, 255, 255, 0.24);
-  --gl-bezel-lo: rgba(0, 0, 0, 0.45);
-  --gl-bezel-groove: rgba(0, 0, 0, 0.52);
-  --gl-bezel-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
+/* ── Universal 3D Tactile Machined Hardware System (All Themes) ────────
+   Applies 3D raised machined keycaps, anodized accent action keys,
+   recessed milled wells, rocker switches, and rectangular chamfered
+   geometry consistently across every theme (dark anodized titanium/
+   gunmetal on dark themes; CNC-milled satin aluminum on light themes). */
+body {
+  --hw-key-top: color-mix(in srgb, var(--bg-elevated) 86%, #ffffff 14%);
+  --hw-key-bot: color-mix(in srgb, var(--bg-elevated) 84%, #000000 16%);
+  --hw-key-hover-top: color-mix(in srgb, var(--bg-elevated) 78%, #ffffff 22%);
+  --hw-key-hover-bot: color-mix(in srgb, var(--bg-elevated) 92%, #000000 8%);
+  --hw-key-border: color-mix(in srgb, var(--text) 20%, transparent);
+  --hw-key-border-hover: color-mix(in srgb, var(--text) 34%, transparent);
+  --hw-key-edge: rgba(0, 0, 0, 0.56);
+  --hw-key-hi: rgba(255, 255, 255, 0.16);
+  --hw-key-lo: rgba(0, 0, 0, 0.30);
+  --hw-well-top: color-mix(in srgb, var(--bg) 76%, #000000 24%);
+  --hw-well-bot: color-mix(in srgb, var(--bg) 88%, #000000 12%);
+  --hw-well-border: color-mix(in srgb, var(--text) 16%, transparent);
+  --hw-well-inset: rgba(0, 0, 0, 0.48);
+  --hw-well-lip: rgba(255, 255, 255, 0.08);
+  --hw-bezel-border: rgba(255, 255, 255, 0.22);
+  --hw-bezel-hi: rgba(255, 255, 255, 0.24);
+  --hw-bezel-lo: rgba(0, 0, 0, 0.45);
+  --hw-bezel-groove: rgba(0, 0, 0, 0.52);
+  --hw-bezel-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
 }
-body.glassen-on[data-theme="instrument"],
-body.glassen-on[data-theme="daylight"],
-body.glassen-on[data-theme="nocturne-paper"],
-body.glassen-on[data-theme="glassos-light"] {
-  /* Light-theme CNC-milled silver aluminum bezel tokens */
-  --gl-bezel-border: rgba(22, 22, 20, 0.30);
-  --gl-bezel-border-soft: rgba(22, 22, 20, 0.22);
-  --gl-bezel-hi: rgba(255, 255, 255, 0.88);
-  --gl-bezel-lo: rgba(22, 22, 20, 0.14);
-  --gl-bezel-groove: rgba(255, 255, 255, 0.56);
-  --gl-bezel-shadow: 0 3px 10px rgba(20, 20, 18, 0.10);
+body[data-theme="instrument"],
+body[data-theme="daylight"],
+body[data-theme="nocturne-paper"],
+body[data-theme="glassos-light"] {
+  --hw-key-top: color-mix(in srgb, var(--bg-elevated) 55%, #ffffff 45%);
+  --hw-key-bot: color-mix(in srgb, var(--bg) 76%, var(--bg-elevated) 24%);
+  --hw-key-hover-top: color-mix(in srgb, var(--bg-elevated) 38%, #ffffff 62%);
+  --hw-key-hover-bot: color-mix(in srgb, var(--bg) 56%, #ffffff 44%);
+  --hw-key-border: rgba(20, 20, 18, 0.24);
+  --hw-key-border-hover: rgba(20, 20, 18, 0.42);
+  --hw-key-edge: rgba(20, 20, 18, 0.16);
+  --hw-key-hi: rgba(255, 255, 255, 0.88);
+  --hw-key-lo: rgba(20, 20, 18, 0.06);
+  --hw-well-top: color-mix(in srgb, var(--bg) 86%, #000000 14%);
+  --hw-well-bot: color-mix(in srgb, var(--bg) 93%, #000000 7%);
+  --hw-well-border: rgba(20, 20, 18, 0.22);
+  --hw-well-inset: rgba(20, 20, 18, 0.14);
+  --hw-well-lip: rgba(255, 255, 255, 0.62);
+  --hw-bezel-border: rgba(22, 22, 20, 0.30);
+  --hw-bezel-hi: rgba(255, 255, 255, 0.88);
+  --hw-bezel-lo: rgba(22, 22, 20, 0.14);
+  --hw-bezel-groove: rgba(255, 255, 255, 0.56);
+  --hw-bezel-shadow: 0 3px 10px rgba(20, 20, 18, 0.10);
 }
-.glassen-anchor {
-  position: absolute !important;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  aspect-ratio: auto;
-  visibility: hidden;
-  pointer-events: none;
+
+/* Rectangular chamfered hardware geometry across every theme */
+.scope-pill,
+.condition-pill,
+.audit-seal-pill,
+.chip-btn,
+.scope-compartment-badge,
+.attach-btn,
+.send-btn,
+.composer-effort-pill,
+.composer-model-wrap,
+.composer-pill,
+.composer-toggle,
+.composer-scope-chip,
+.slash-trigger-btn,
+.think-seg,
+.spec-seg,
+.tir-summary-pill,
+.tir-chip,
+.subagent-chip,
+.scroll-latest-btn,
+.nav-badge,
+.subnav-tab,
+.nocturne-chip,
+.nocturne-mini-btn,
+.nocturne-cmd-cat,
+.nocturne-art-badge,
+.state-pill,
+.jobs-pill,
+.sa-switcher-pill,
+.sa-status-pill,
+.triage-chip,
+.triage-count,
+.nm-badge,
+.nm-active-pill,
+.optics-count,
+.membrane-seal,
+.new-chat-btn,
+.btn-primary,
+.btn-ghost,
+.btn-secondary,
+.btn-approve,
+.btn-deny,
+.optics-pill,
+.split-pane-float-pill,
+.bg-tasks-chip,
+.copy-btn,
+.html-tab,
+.toggle-row input[type="checkbox"] {
+  border-radius: 6px;
 }
+.toggle-row input[type="checkbox"]::after,
+.think-opt,
+.spec-opt {
+  border-radius: 4px;
+}
+.theme-card,
+.session-item,
+.nav-item,
+.icon-btn {
+  border-radius: 7px;
+}
+.theme-swatch span { border-radius: 3px; }
+.kv-tape-rail { border-radius: 4px; }
+.kv-tape-seg { border-radius: 2px; }
+
+/* 3D Raised Machined Keycaps — all buttons, header pills & controls across all themes */
+.new-chat-btn,
+.btn-ghost,
+.btn-secondary,
+.optics-pill,
+.scope-pill,
+.condition-pill,
+.audit-seal-pill,
+.chip-btn,
+.attach-btn,
+.composer-effort-pill,
+.composer-model-wrap,
+.slash-trigger-btn,
+.split-pane-float-pill,
+.bg-tasks-chip,
+.scroll-latest-btn,
+.nocturne-mini-btn,
+.copy-btn,
+.html-tab,
+.btn-deny {
+  background: linear-gradient(180deg, var(--hw-key-top) 0%, var(--hw-key-bot) 100%);
+  border: 1px solid var(--hw-key-border);
+  box-shadow:
+    0 1.5px 0 var(--hw-key-edge),
+    inset 0 1px 0 var(--hw-key-hi),
+    inset 0 -1px 0 var(--hw-key-lo);
+  transition: transform 0.08s ease, box-shadow 0.08s ease, border-color 0.12s ease, background 0.12s ease;
+}
+.new-chat-btn:hover,
+.btn-ghost:hover,
+.btn-secondary:hover,
+.optics-pill:hover,
+.scope-pill:hover,
+.condition-pill:hover,
+.audit-seal-pill:hover,
+.chip-btn:hover,
+.attach-btn:hover,
+.composer-effort-pill:hover,
+.composer-model-wrap:hover,
+.slash-trigger-btn:hover,
+.split-pane-float-pill:hover,
+.bg-tasks-chip:hover,
+.scroll-latest-btn:hover,
+.nocturne-mini-btn:hover,
+.copy-btn:hover,
+.html-tab:hover,
+.btn-deny:hover {
+  background: linear-gradient(180deg, var(--hw-key-hover-top) 0%, var(--hw-key-hover-bot) 100%);
+  border-color: var(--hw-key-border-hover);
+}
+.new-chat-btn:active,
+.btn-ghost:active,
+.btn-secondary:active,
+.optics-pill:active,
+.scope-pill:active,
+.condition-pill:active,
+.audit-seal-pill:active,
+.chip-btn:active,
+.attach-btn:active,
+.composer-effort-pill:active,
+.composer-model-wrap:active,
+.slash-trigger-btn:active,
+.split-pane-float-pill:active,
+.bg-tasks-chip:active,
+.scroll-latest-btn:active,
+.nocturne-mini-btn:active,
+.copy-btn:active,
+.html-tab:active,
+.btn-primary:active,
+.btn-approve:active,
+.btn-deny:active,
+.send-btn:active {
+  transform: translateY(1px);
+  box-shadow: inset 0 1.5px 2.5px var(--hw-well-inset);
+}
+
+/* Accent-tinted keycaps for Slash trigger & Scope pill */
+.slash-trigger-btn {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent) 16%, var(--hw-key-top)) 0%,
+    color-mix(in srgb, var(--accent) 10%, var(--hw-key-bot)) 100%
+  );
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--hw-key-border));
+}
+.scope-pill {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--hw-key-border));
+}
+
+/* 3D Anodized Accent Primary & Action Keycaps across all themes */
+.btn-primary,
+.send-btn,
+.btn-approve,
+#auto-exec-btn.on {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent) 88%, #ffffff 12%) 0%,
+    color-mix(in srgb, var(--accent) 88%, #000000 12%) 100%
+  );
+  color: var(--accent-fg, #faf9f5);
+  border: 1px solid color-mix(in srgb, var(--accent) 72%, #000000 28%);
+  box-shadow:
+    0 1.5px 0 color-mix(in srgb, var(--accent) 56%, #000000 44%),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.18);
+  transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.12s ease;
+}
+.btn-primary:hover,
+.send-btn:hover,
+.btn-approve:hover,
+#auto-exec-btn.on:hover {
+  filter: brightness(1.06);
+}
+.send-btn.streaming {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--red) 90%, #ffffff 10%) 0%,
+    color-mix(in srgb, var(--red) 84%, #000000 16%) 100%
+  );
+  border-color: color-mix(in srgb, var(--red) 70%, #000000 30%);
+  box-shadow:
+    0 1.5px 0 color-mix(in srgb, var(--red) 52%, #000000 48%),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  color: #fff;
+}
+
+/* Recessed Milled Hardware Wells across all themes */
+.search-wrap,
+.gpu-pill,
+.reasoning-panel,
+.code-wrap,
+.kv-tape-rail,
+.think-seg,
+.spec-seg {
+  background: linear-gradient(180deg, var(--hw-well-top) 0%, var(--hw-well-bot) 100%);
+  border: 1px solid var(--hw-well-border);
+  box-shadow:
+    inset 0 1.5px 3px var(--hw-well-inset),
+    0 1px 0 var(--hw-well-lip);
+}
+.search-wrap,
+.gpu-pill,
+.code-wrap {
+  border-radius: 8px;
+}
+.reasoning-panel {
+  border-radius: 9px;
+}
+
+/* Raised 3D Active Tiles, Segmented Keys, and Machined Rocker Switches */
+.session-item.active,
+.nav-item.active,
+.subnav-tab.active,
+.think-opt.active,
+.spec-opt.active,
+.icon-btn.active,
+.html-tab.active {
+  background: linear-gradient(180deg, var(--hw-key-top) 0%, var(--hw-key-bot) 100%);
+  border: 1px solid var(--hw-key-border);
+  box-shadow:
+    0 1px 0 var(--hw-key-edge),
+    inset 0 1px 0 var(--hw-key-hi);
+}
+.toggle-row input[type="checkbox"] {
+  border: 1px solid var(--hw-well-border);
+  background: var(--hw-well-top);
+  box-shadow: inset 0 1px 2px var(--hw-well-inset);
+}
+.toggle-row input[type="checkbox"]::after {
+  background: linear-gradient(180deg, var(--hw-key-hover-top) 0%, var(--hw-key-bot) 100%);
+  box-shadow: 0 1px 1.5px var(--hw-key-edge), inset 0 1px 0 var(--hw-key-hi);
+}
+.toggle-row input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 72%, #000000 28%);
+}
+
+/* Unified 3D Machined Popovers, Modals & Dropdowns across all themes */
+.studio-popover,
+.optics-menu,
+.composer-effort-popover,
+.bg-tasks-popover,
+.slash-tray,
+.omnibox-modal,
+.nocturne-modal,
+.split-ctx-menu {
+  border-radius: 9px;
+  border-color: var(--hw-bezel-border);
+  box-shadow:
+    inset 0 1px 0 var(--hw-bezel-hi),
+    0 14px 36px rgba(0, 0, 0, 0.28);
+}
+
+/* Clean Unified Composer Control Baseline (28px row, 30x30 send key) */
+#composer-card {
+  border-radius: 9px;
+  padding: 11px 14px 10px;
+  gap: 8px;
+}
+#composer-card .composer-hairline {
+  display: none;
+}
+#composer-card textarea {
+  padding: 2px 3px 4px;
+}
+#composer-card .composer-bar {
+  border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+  padding-top: 8px;
+}
+#attach-btn,
+.slash-trigger-btn,
+.composer-model-wrap,
+#composer-effort-pill {
+  height: 28px;
+  box-sizing: border-box;
+}
+#attach-btn {
+  width: 28px;
+}
+#send {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+}
+
+/* ── Glassen Composer-Only Lens (2026-12-05, renderer/modules/glassen-ui.js) ──
+   Real optical WebGL2 glass exclusively on #composer-card while body.glassen-on.
+   Chat text bubbles and buttons remain crisp 3D hardware surfaces. */
 .glassen-host {
   position: relative;
-}
-/* Surface canvases cropped tightly to their containers for high FPS.
-   Explicit z-index keeps topbar & composer popovers above chat bubbles! */
-.topbar.goop-orb-surface {
-  z-index: 40;
 }
 .composer-dock.goop-orb-surface {
   z-index: 25;
@@ -9283,19 +9593,7 @@ body.glassen-on[data-theme="glassos-light"] {
   bottom: -6px;
   height: calc(100% + 14px);
 }
-.bubble.glassen-hero.goop-orb-surface {
-  isolation: isolate;
-  overflow: visible !important;
-}
-.bubble.glassen-hero.goop-orb-surface > canvas {
-  left: -10px;
-  right: -10px;
-  top: -6px;
-  bottom: -6px;
-  width: calc(100% + 20px);
-  height: calc(100% + 12px);
-}
-/* Flush 1.0x slots seated cleanly inside each element's machined metal bezel */
+/* Flush 1.0x slot seated cleanly inside #composer-card's machined metal bezel */
 .glassen-slot {
   position: absolute !important;
   inset: -1px !important;
@@ -9313,8 +9611,7 @@ body.glassen-on[data-theme="glassos-light"] {
 .glassen-slot.glassen-interactive {
   pointer-events: auto;
 }
-#composer-card > .glassen-slot,
-.bubble.glassen-hero > .glassen-slot {
+#composer-card > .glassen-slot {
   left: -0.4% !important;
   right: -0.4% !important;
   top: -1px !important;
@@ -9333,78 +9630,6 @@ body.glassen-on[data-theme="glassos-light"] {
   outline: 2px solid var(--accent, #ff6b4a);
   outline-offset: 2px;
 }
-
-/* Carry rectangular hardware geometry & machined bezels across all themes while glassen is on */
-body.glassen-on .scope-pill,
-body.glassen-on .condition-pill,
-body.glassen-on .audit-seal-pill,
-body.glassen-on .chip-btn,
-body.glassen-on .scope-compartment-badge,
-body.glassen-on .attach-btn,
-body.glassen-on .send-btn,
-body.glassen-on .composer-effort-pill,
-body.glassen-on .composer-model-wrap,
-body.glassen-on .composer-pill,
-body.glassen-on .composer-toggle,
-body.glassen-on .composer-scope-chip,
-body.glassen-on .slash-trigger-btn,
-body.glassen-on .think-seg,
-body.glassen-on .spec-seg,
-body.glassen-on .tir-summary-pill,
-body.glassen-on .tir-chip,
-body.glassen-on .subagent-chip,
-body.glassen-on .scroll-latest-btn,
-body.glassen-on .nav-badge,
-body.glassen-on .subnav-tab,
-body.glassen-on .nocturne-chip,
-body.glassen-on .nocturne-mini-btn,
-body.glassen-on .nocturne-cmd-cat,
-body.glassen-on .nocturne-art-badge,
-body.glassen-on .state-pill,
-body.glassen-on .jobs-pill,
-body.glassen-on .sa-switcher-pill,
-body.glassen-on .sa-status-pill,
-body.glassen-on .triage-chip,
-body.glassen-on .triage-count,
-body.glassen-on .nm-badge,
-body.glassen-on .nm-active-pill,
-body.glassen-on .optics-count,
-body.glassen-on .membrane-seal,
-body.glassen-on .btn-primary,
-body.glassen-on .btn-ghost,
-body.glassen-on .btn-secondary,
-body.glassen-on .btn-approve,
-body.glassen-on .btn-deny,
-body.glassen-on .toggle-row input[type="checkbox"] {
-  border-radius: 6px;
-}
-body.glassen-on .toggle-row input[type="checkbox"]::after {
-  border-radius: 4px;
-}
-body.glassen-on .think-opt,
-body.glassen-on .spec-opt {
-  border-radius: 4px;
-}
-body.glassen-on .theme-card { border-radius: 7px; }
-body.glassen-on .theme-swatch span { border-radius: 3px; }
-body.glassen-on .kv-tape-rail { border-radius: 4px; }
-body.glassen-on .kv-tape-seg { border-radius: 2px; }
-body.glassen-on .studio-popover,
-body.glassen-on .optics-menu,
-body.glassen-on .composer-effort-popover,
-body.glassen-on .bg-tasks-popover,
-body.glassen-on .slash-tray,
-body.glassen-on .omnibox-modal,
-body.glassen-on .nocturne-modal,
-body.glassen-on .split-ctx-menu {
-  border-radius: 9px;
-  border-color: var(--gl-bezel-border);
-  box-shadow:
-    inset 0 1px 0 var(--gl-bezel-hi),
-    0 14px 36px rgba(0, 0, 0, 0.28);
-}
-
-/* Composer deck: precision metal bezel, clean top edge, unified 28px control row */
 body.glassen-on .composer-dock {
   background: transparent;
 }
@@ -9412,108 +9637,18 @@ body.glassen-on #composer-card {
   background: transparent;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  border-radius: 9px;
-  border: 1.5px solid var(--gl-bezel-border);
+  border: 1.5px solid var(--hw-bezel-border);
   box-shadow:
-    inset 0 1px 0 var(--gl-bezel-hi),
-    inset 0 -1px 0 var(--gl-bezel-lo),
-    0 0 0 1px var(--gl-bezel-groove),
-    var(--gl-bezel-shadow);
-  padding: 11px 14px 10px;
-  gap: 8px;
-}
-body.glassen-on #composer-card .composer-hairline {
-  display: none;
+    inset 0 1px 0 var(--hw-bezel-hi),
+    inset 0 -1px 0 var(--hw-bezel-lo),
+    0 0 0 1px var(--hw-bezel-groove),
+    var(--hw-bezel-shadow);
 }
 body.glassen-on #composer-card:focus-within {
   border-color: var(--accent-border);
   box-shadow:
     0 0 0 2px var(--accent-dim),
-    inset 0 1px 0 var(--gl-bezel-hi),
-    inset 0 -1px 0 var(--gl-bezel-lo),
-    var(--gl-bezel-shadow);
-}
-body.glassen-on #composer-card textarea {
-  padding: 2px 3px 4px;
-}
-body.glassen-on #composer-card .composer-bar {
-  border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
-  padding-top: 8px;
-}
-body.glassen-on #attach-btn,
-body.glassen-on .slash-trigger-btn,
-body.glassen-on .composer-model-wrap,
-body.glassen-on #composer-effort-pill {
-  height: 28px;
-  box-sizing: border-box;
-}
-body.glassen-on #attach-btn {
-  width: 28px;
-}
-
-/* Machined metal bezels around glass buttons & topbar indicator keys */
-body.glassen-on #attach-btn,
-body.glassen-on #composer-effort-pill,
-body.glassen-on #scope-pill,
-body.glassen-on #condition-pill,
-body.glassen-on #audit-seal-pill,
-body.glassen-on #auto-exec-btn {
-  background: transparent;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  border: 1px solid var(--gl-bezel-border);
-  box-shadow:
-    inset 0 1px 0 var(--gl-bezel-hi),
-    inset 0 -1px 0 var(--gl-bezel-lo),
-    0 1px 2px rgba(0, 0, 0, 0.12);
-}
-body.glassen-on #scope-pill,
-body.glassen-on #auto-exec-btn.on {
-  border-color: color-mix(in srgb, var(--accent-border) 72%, var(--gl-bezel-border));
-}
-body.glassen-on #send {
-  width: 30px;
-  height: 30px;
-  background: transparent;
-  border: 1px solid color-mix(in srgb, var(--accent-border, var(--gl-bezel-border)) 82%, var(--gl-bezel-border));
-  color: var(--accent);
-  box-shadow:
-    inset 0 1px 0 var(--gl-bezel-hi),
-    inset 0 -1px 0 var(--gl-bezel-lo),
-    0 1px 3px rgba(0, 0, 0, 0.14);
-}
-body.glassen-on #send.streaming {
-  background: var(--red);
-  border-color: var(--red);
-  color: #fff;
-}
-
-/* Machined metal bezels around glass conversation cards */
-body.glassen-on .bubble.glassen-hero {
-  background: transparent !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-}
-body.glassen-on .msg-row.assistant .bubble.glassen-hero {
-  padding: 12px 16px;
-  border-radius: 9px;
-  border: 1px solid var(--gl-bezel-border-soft) !important;
-  box-shadow:
-    inset 0 1px 0 var(--gl-bezel-hi),
-    inset 0 -1px 0 var(--gl-bezel-lo),
-    0 0 0 1px var(--gl-bezel-groove),
-    0 2px 8px rgba(0, 0, 0, 0.08) !important;
-}
-body.glassen-on .msg-row.user .bubble.glassen-hero {
-  padding: 10px 16px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--accent-border) 68%, var(--gl-bezel-border)) !important;
-  box-shadow:
-    inset 0 1px 0 var(--gl-bezel-hi),
-    inset 0 -1px 0 var(--gl-bezel-lo),
-    0 0 0 1px var(--gl-bezel-groove),
-    0 2px 8px rgba(0, 0, 0, 0.08) !important;
-}
-body.glassen-on[data-theme="instrument"] .msg-row.user .bubble.glassen-hero {
-  color: var(--text) !important;
+    inset 0 1px 0 var(--hw-bezel-hi),
+    inset 0 -1px 0 var(--hw-bezel-lo),
+    var(--hw-bezel-shadow);
 }

@@ -3967,8 +3967,8 @@ async function init() {
   $('#sms-save').onclick = saveSms;
 
   await Promise.all([pollStatus(true), loadModels(true), refreshSessions(), loadGateways(), loadRsi()]);
-  setInterval(() => pollStatus(false), 3000);
-  setInterval(() => loadModels(false), 15000);
+  setInterval(() => { if (!document.hidden) pollStatus(false); }, 3000);
+  setInterval(() => { if (!document.hidden) loadModels(false); }, 15000);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       pollStatus(true);

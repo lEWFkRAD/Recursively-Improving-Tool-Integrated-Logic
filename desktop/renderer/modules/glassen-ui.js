@@ -1,21 +1,21 @@
 'use strict';
-/* ── Glassen elastic-glass chrome (2026-12-05) ───────────────────────────
-   Real glassen lenses (npm glassen@0.1.0, bundled into
+/* ── Glassen elastic-glass composer deck (2026-12-05) ────────────────────
+   Real glassen optical lens (npm glassen@0.1.0, bundled into
    renderer/glassen-bundle.js with its WASM core inlined as bytes — the
    renderer is sandboxed under file://, so no .wasm fetch and no preload
-   bridge) mounted on:
-     · the composer dock            (#composer-card on .composer-dock)
-     · composer buttons             (#attach-btn, #send, #composer-effort-pill)
-     · header pills                 (.topbar: #scope-pill, #condition-pill,
-                                     #audit-seal-pill, #auto-exec-btn)
-     · hero chat bubbles            (the last 3 visible .bubble in the open thread)
+   bridge) mounted exclusively on the composer deck (#composer-card inside
+   .composer-dock).
 
-   Performance & pixels: each surface is tightly cropped to its host
-   (.composer-dock, .topbar, and per-bubble cropped canvases) and each lens
-   uses its own cached painted Canvas2D source (zero gl.copyTexSubImage2D
-   backdrop copies, zero full-pane scene blits, zero per-frame uploads,
-   single instanced draw call per surface). glassen/dom was evaluated and
-   rejected (MutationObserver recapture storms during token streaming).
+   Performance & resource hygiene:
+     · Single tightly cropped WebGL2 surface (.composer-dock) with a single
+       cached Canvas2D source (zero backdrop copies, zero scene blits,
+       single draw call, sampling: 'nearest').
+     · Adaptive 256px SDF shape (4x less RAM & WASM build time vs 512px)
+       with locked 1.0x scale (BREATH_DAMP = 0.0) inside a machined bezel.
+     · Adaptive idle RAF pacer: full 60 FPS during pointer/scroll/keyboard/
+       resize/theme interaction, parking cleanly to 0 FPS (0% WebGL CPU)
+       once settled so SwiftShader never burns idle CPU cores.
+     · Explicit WEBGL_lose_context + canvas zeroing on teardown.
 
    Off switch: Settings → "Elastic glass (Glassen)" (desktop pref
    `glassenUi`, via main/preload) or MODESTY_GLASS=0 in the environment.
@@ -23,42 +23,157 @@
    ──────────────────────────────────────────────────────────────────────── */
 (() => {
   const LIGHT_THEMES = new Set(['daylight', 'nocturne-paper', 'glassos-light', 'instrument']);
-  const HERO_MAX_ASST = 2;
-  const HERO_MAX_USER = 4;
-  const HERO_MAX_HEIGHT = 420;
-  const HERO_MAX_USER_HEIGHT = 600;
-  // Lock custom-shape scale to 1.0 (0% idle resize) so lenses sit rock-solid
-  // inside their machined metal bezels while keeping live specular glint and
+  // Lock custom-shape scale to 1.0 (0% idle resize) so the glass sits flush
+  // inside its machined metal bezel while keeping live specular glint and
   // interactive drag-stretch intact.
   const BREATH_DAMP = 0.0;
   const GLASS_STRIDE = 56;
   const GLASS_CANVAS = 1086;
-  // Minimal transparent margin on the 512px SDF mask (~2px border) so custom
-  // shapes fill ~99.2% of each lens slot instead of glassen's 0.12 default.
-  const SHAPE_PADDING = 0.004;
+  const MAX_SHAPE_CACHE = 8;
 
   let G = null;
   let enabled = false;
   let live = false;
+  let sessionSeq = 0;
   let softwareGL = false;
   let mounts = [];
   let tracked = new Map(); // el -> rec
   let surfaces = [];
+  let surfaceCanvases = new Map(); // surface -> canvas
   let chromeEls = [];
-  let shapeObjs = [];
-  let shapeCache = new Map();
+  let shapeObjs = new Set();
+  let shapeCache = new Map(); // key -> { promise, shape, lastUsed }
   let observers = [];
   let listeners = [];
-  let heroMounted = new Map(); // bubbleEl -> { surface, canvas, rec }
-  let heroObserver = null;
-  let heroTimer = null;
   let themeTimer = null;
+  let paletteCache = { theme: null, value: null };
+
+  /* ── adaptive idle RAF pacer (60 FPS interactive, 0% idle WebGL CPU) ── */
+  const glassenDrawFns = new WeakSet();
+  let rafPatched = false;
+  let origRaf = null;
+  let origCancelRaf = null;
+  let capturingDrawFn = false;
+  let activeUntil = 0;
+  let isPointerDown = false;
+  let lastMoveBump = 0;
+  let syntheticSeq = -1;
+  const parkedDraws = new Map(); // syntheticId -> { cb, realId }
 
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
   const currentTheme = () => document.body.getAttribute('data-theme') || 'rack';
   const isDarkTheme = () => !LIGHT_THEMES.has(currentTheme());
-  const cssVar = (name) => getComputedStyle(document.body).getPropertyValue(name).trim();
+
+  function idleSettleMs() {
+    return softwareGL ? 900 : 2000;
+  }
+
+  function flushParkedDraws() {
+    if (!parkedDraws.size || !origRaf) return;
+    for (const [sid, entry] of parkedDraws) {
+      if (entry.realId) continue;
+      const cb = entry.cb;
+      entry.realId = origRaf((ts) => {
+        parkedDraws.delete(sid);
+        cb(ts);
+      });
+    }
+  }
+
+  function bumpActivity(durationMs) {
+    const now = performance.now();
+    const span = durationMs || idleSettleMs();
+    if (now + span > activeUntil) activeUntil = now + span;
+    if (parkedDraws.size) flushParkedDraws();
+  }
+
+  function installRafPacer() {
+    if (rafPatched) return;
+    origRaf = window.requestAnimationFrame.bind(window);
+    origCancelRaf = window.cancelAnimationFrame.bind(window);
+    window.requestAnimationFrame = function pacedRaf(cb) {
+      if (capturingDrawFn) glassenDrawFns.add(cb);
+      if (glassenDrawFns.has(cb)) {
+        const now = performance.now();
+        if (!isPointerDown && now > activeUntil) {
+          const sid = syntheticSeq--;
+          parkedDraws.set(sid, { cb, realId: 0 });
+          return sid;
+        }
+      }
+      return origRaf(cb);
+    };
+    window.cancelAnimationFrame = function pacedCancelRaf(id) {
+      if (id < 0 && parkedDraws.has(id)) {
+        const entry = parkedDraws.get(id);
+        parkedDraws.delete(id);
+        if (entry.realId) origCancelRaf(entry.realId);
+        return;
+      }
+      return origCancelRaf(id);
+    };
+    rafPatched = true;
+    activeUntil = performance.now() + idleSettleMs() + 500;
+
+    const onDown = () => { isPointerDown = true; bumpActivity(); };
+    const onUp = () => { isPointerDown = false; bumpActivity(); };
+    const onMove = () => {
+      const now = performance.now();
+      if (now - lastMoveBump < 80) return;
+      lastMoveBump = now;
+      bumpActivity();
+    };
+    const onAct = () => bumpActivity();
+    const onVis = () => { if (!document.hidden) bumpActivity(); };
+
+    window.addEventListener('pointerdown', onDown, { passive: true, capture: true });
+    window.addEventListener('pointerup', onUp, { passive: true, capture: true });
+    window.addEventListener('pointercancel', onUp, { passive: true, capture: true });
+    window.addEventListener('pointermove', onMove, { passive: true, capture: true });
+    window.addEventListener('wheel', onAct, { passive: true, capture: true });
+    window.addEventListener('keydown', onAct, { passive: true, capture: true });
+    window.addEventListener('resize', onAct, { passive: true });
+    window.addEventListener('focus', onAct, { passive: true });
+    document.addEventListener('visibilitychange', onVis);
+
+    listeners.push(() => {
+      window.removeEventListener('pointerdown', onDown, { capture: true });
+      window.removeEventListener('pointerup', onUp, { capture: true });
+      window.removeEventListener('pointercancel', onUp, { capture: true });
+      window.removeEventListener('pointermove', onMove, { capture: true });
+      window.removeEventListener('wheel', onAct, { capture: true });
+      window.removeEventListener('keydown', onAct, { capture: true });
+      window.removeEventListener('resize', onAct);
+      window.removeEventListener('focus', onAct);
+      document.removeEventListener('visibilitychange', onVis);
+    });
+  }
+
+  function uninstallRafPacer() {
+    if (!rafPatched) return;
+    for (const entry of parkedDraws.values()) {
+      if (entry.realId && origCancelRaf) origCancelRaf(entry.realId);
+    }
+    parkedDraws.clear();
+    if (origRaf) window.requestAnimationFrame = origRaf;
+    if (origCancelRaf) window.cancelAnimationFrame = origCancelRaf;
+    origRaf = null;
+    origCancelRaf = null;
+    rafPatched = false;
+    isPointerDown = false;
+    capturingDrawFn = false;
+  }
+
+  function disposeCanvasGL(canvas) {
+    if (!canvas) return;
+    try {
+      const gl = canvas.getContext('webgl2');
+      gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    } catch { /* ignore */ }
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 
   /* ── color & canvas helpers ──────────────────────────────────────── */
   function parseColor(str) {
@@ -121,21 +236,25 @@
   }
 
   function readPalette() {
-    const bgStr = cssVar('--bg') || '#1a1c1e';
-    const elevStr = cssVar('--bg-elevated') || cssVar('--bg-input') || bgStr;
-    const accentStr = cssVar('--accent') || '#f05428';
-    return {
+    const theme = currentTheme();
+    if (paletteCache.theme === theme && paletteCache.value) return paletteCache.value;
+    const style = getComputedStyle(document.body);
+    const bgStr = style.getPropertyValue('--bg').trim() || '#1a1c1e';
+    const elevStr = style.getPropertyValue('--bg-elevated').trim() || style.getPropertyValue('--bg-input').trim() || bgStr;
+    const accentStr = style.getPropertyValue('--accent').trim() || '#f05428';
+    const value = {
       bgStr,
       bg: parseColor(bgStr),
       elevated: parseColor(elevStr),
       accent: parseColor(accentStr),
     };
+    paletteCache = { theme, value };
+    return value;
   }
 
-  /* ── per-lens cached optical source (transparent outside the lens) ─ */
-  function createLensSource(el, role) {
-    const isWide = role === 'dock' || role === 'hero-assistant' || role === 'hero-user';
-    const dim = isWide ? 256 : 128;
+  /* ── cached optical source for the composer deck ─────────────────── */
+  function createLensSource() {
+    const dim = 256;
     const canvas = document.createElement('canvas');
     canvas.width = dim;
     canvas.height = dim;
@@ -151,13 +270,10 @@
 
       const palette = readPalette();
       const useDark = isDarkTheme();
-      const accent = palette.accent;
       const elevated = palette.elevated;
       const bg = palette.bg;
 
-      // With locked 1.0x scale, the backing can fill ~99% of the lens so the
-      // top and side rims refract rich tonal glass instead of empty white/black.
-      const inset = isWide ? 0.988 : 0.96;
+      const inset = 0.988;
       const w = (spec.halfW / 100) * dim * inset;
       const h = (spec.halfH / 100) * dim * inset;
       const x = (dim - w) / 2;
@@ -168,61 +284,7 @@
       traceRoundRect(c, x, y, w, h, rad);
       c.clip();
 
-      if (role === 'send' && !el.classList.contains('streaming')) {
-        const g = c.createLinearGradient(x, y, x, y + h);
-        if (useDark) {
-          g.addColorStop(0, rgba(accent, 0.42, 'rgba(240,84,40,0.42)'));
-          g.addColorStop(0.55, rgba(accent, 0.24, 'rgba(240,84,40,0.24)'));
-          g.addColorStop(1, rgba(accent, 0.34, 'rgba(240,84,40,0.34)'));
-        } else {
-          c.fillStyle = rgba(elevated || bg, 1, '#f6f5f0');
-          c.fillRect(x, y, w, h);
-          g.addColorStop(0, rgba(accent, 0.30, 'rgba(240,84,40,0.30)'));
-          g.addColorStop(0.5, rgba(accent, 0.16, 'rgba(240,84,40,0.16)'));
-          g.addColorStop(1, rgba(accent, 0.24, 'rgba(240,84,40,0.24)'));
-        }
-        c.fillStyle = g;
-        c.fillRect(x, y, w, h);
-      } else if (role === 'hero-user') {
-        // User messages: luminous accent-tinted liquid glass (distinct from
-        // neutral assistant glass while staying crisp and high-contrast).
-        if (!useDark) {
-          c.fillStyle = rgba(elevated || bg, 1, '#f6f5f0');
-          c.fillRect(x, y, w, h);
-          const g = c.createLinearGradient(x, y, x, y + h);
-          g.addColorStop(0, rgba(accent, 0.20, 'rgba(240,84,40,0.20)'));
-          g.addColorStop(0.5, rgba(accent, 0.08, 'rgba(240,84,40,0.08)'));
-          g.addColorStop(1, rgba(accent, 0.18, 'rgba(240,84,40,0.18)'));
-          c.fillStyle = g;
-          c.fillRect(x, y, w, h);
-        } else {
-          c.fillStyle = rgba(shiftRgb(elevated || bg, 10), 1, '#26282e');
-          c.fillRect(x, y, w, h);
-          const g = c.createLinearGradient(x, y, x, y + h);
-          g.addColorStop(0, rgba(accent, 0.30, 'rgba(240,84,40,0.30)'));
-          g.addColorStop(0.5, rgba(accent, 0.14, 'rgba(240,84,40,0.14)'));
-          g.addColorStop(1, rgba(accent, 0.24, 'rgba(240,84,40,0.24)'));
-          c.fillStyle = g;
-          c.fillRect(x, y, w, h);
-        }
-      } else if (role === 'pill' && (el.id === 'scope-pill' || (el.id === 'auto-exec-btn' && el.classList.contains('on')))) {
-        if (!useDark) {
-          c.fillStyle = rgba(elevated || bg, 1, '#f6f5f0');
-          c.fillRect(x, y, w, h);
-        }
-        const g = c.createLinearGradient(x, y, x, y + h);
-        if (useDark) {
-          g.addColorStop(0, rgba(accent, 0.28, 'rgba(240,84,40,0.28)'));
-          g.addColorStop(0.5, rgba(elevated || bg, 0.92, 'rgba(34,36,40,0.92)'));
-          g.addColorStop(1, rgba(accent, 0.18, 'rgba(240,84,40,0.18)'));
-        } else {
-          g.addColorStop(0, rgba(accent, 0.22, 'rgba(240,84,40,0.22)'));
-          g.addColorStop(0.55, rgba(accent, 0.08, 'rgba(240,84,40,0.08)'));
-          g.addColorStop(1, rgba(accent, 0.16, 'rgba(240,84,40,0.16)'));
-        }
-        c.fillStyle = g;
-        c.fillRect(x, y, w, h);
-      } else if (useDark) {
+      if (useDark) {
         const topTone = shiftRgb(elevated || bg, 18);
         const midTone = elevated || shiftRgb(bg, 8);
         const botTone = shiftRgb(bg, -6);
@@ -233,8 +295,6 @@
         c.fillStyle = g;
         c.fillRect(x, y, w, h);
       } else {
-        // Light theme optical glass — mineral sapphire sheen tuned to complement
-        // bead-blasted warm silver aluminum on Instrument and clean paper themes.
         const isInstrument = currentTheme() === 'instrument';
         const topTone = shiftRgb(elevated || bg, isInstrument ? 10 : 6);
         const midTone = shiftRgb(elevated || bg, isInstrument ? 3 : 1);
@@ -247,7 +307,7 @@
         c.fillRect(x, y, w, h);
       }
 
-      // Crisp internal perimeter contrast for curved-rim refraction & dispersion.
+      // Internal perimeter contrast for curved-rim refraction & dispersion.
       const rimGrad = c.createLinearGradient(x, y, x + w * 0.25, y + h);
       if (useDark) {
         rimGrad.addColorStop(0, 'rgba(255, 255, 255, 0.22)');
@@ -274,7 +334,7 @@
     };
   }
 
-  /* ── exact runtime shapes matching each slot's measured rect ─────── */
+  /* ── exact runtime shape matching the composer slot rect ─────────── */
   function roundedRectPath(halfW, halfH, rUnits) {
     const x0 = 100 - halfW, x1 = 100 + halfW;
     const y0 = 100 - halfH, y1 = 100 + halfH;
@@ -300,71 +360,89 @@
     const halfH = Math.max(2, Math.min(100, (r.height / size) * 100));
     const radPx = Math.min(cssRadius(hostEl, fallbackRadius), Math.min(r.width, r.height) / 2);
     const rUnits = Math.max(0.5, Math.min(halfW - 0.05, halfH - 0.05, (radPx / size) * 200));
+    const res = 256;
     const q = (v) => (Math.round(v * 2) / 2).toFixed(1);
-    const key = `${q(halfW)}:${q(halfH)}:${q(rUnits)}`;
-    return { key, halfW: parseFloat(q(halfW)), halfH: parseFloat(q(halfH)), rUnits: parseFloat(q(rUnits)) };
+    const key = `${res}:${q(halfW)}:${q(halfH)}:${q(rUnits)}`;
+    return { key, res, halfW: parseFloat(q(halfW)), halfH: parseFloat(q(halfH)), rUnits: parseFloat(q(rUnits)) };
+  }
+
+  function pruneShapeCache() {
+    if (shapeCache.size <= MAX_SHAPE_CACHE) return;
+    const activeKeys = new Set();
+    for (const rec of tracked.values()) {
+      if (rec.shapeKey) activeKeys.add(rec.shapeKey);
+    }
+    const candidates = [];
+    for (const [key, entry] of shapeCache.entries()) {
+      if (!activeKeys.has(key)) candidates.push([key, entry]);
+    }
+    candidates.sort((a, b) => a[1].lastUsed - b[1].lastUsed);
+    for (const [key, entry] of candidates) {
+      if (shapeCache.size <= MAX_SHAPE_CACHE) break;
+      shapeCache.delete(key);
+      if (entry.shape) {
+        try { entry.shape.destroy(); } catch { /* already gone */ }
+        shapeObjs.delete(entry.shape);
+      }
+    }
   }
 
   function shapeFromSpec(spec) {
     if (!spec) return Promise.resolve(null);
-    if (!shapeCache.has(spec.key)) {
-      const path = roundedRectPath(spec.halfW, spec.halfH, spec.rUnits);
-      const p = G.createPathShape(path, {
-        viewBox: [0, 0, 200, 200],
-        padding: SHAPE_PADDING,
-        resolution: 512,
-      })
-        .then((s) => { shapeObjs.push(s); return s; })
-        .catch(() => null);
-      shapeCache.set(spec.key, p);
+    const hit = shapeCache.get(spec.key);
+    if (hit) {
+      hit.lastUsed = performance.now();
+      return hit.promise;
     }
-    return shapeCache.get(spec.key);
+    const gen = sessionSeq;
+    const path = roundedRectPath(spec.halfW, spec.halfH, spec.rUnits);
+    const entry = { promise: null, shape: null, lastUsed: performance.now() };
+    entry.promise = G.createPathShape(path, {
+      viewBox: [0, 0, 200, 200],
+      padding: spec.res <= 256 ? 0.01 : 0.004,
+      resolution: spec.res,
+    })
+      .then((s) => {
+        if (gen !== sessionSeq || !shapeCache.has(spec.key)) {
+          try { s.destroy(); } catch { /* ignore */ }
+          return null;
+        }
+        entry.shape = s;
+        shapeObjs.add(s);
+        return s;
+      })
+      .catch((err) => {
+        console.warn('[glassen] shape build failed', err);
+        return null;
+      });
+    shapeCache.set(spec.key, entry);
+    pruneShapeCache();
+    return entry.promise;
   }
 
-  /* ── theme- & aspect-calibrated optics ───────────────────────────── */
-  function opticsFor(el, slotEl, role) {
+  /* ── theme- & aspect-calibrated composer optics ──────────────────── */
+  function opticsFor(slotEl) {
     const r = slotEl.getBoundingClientRect();
     const w = Math.max(1, r.width || 1);
     const h = Math.max(1, r.height || 1);
     const aspect = Math.min(w, h) / Math.max(w, h);
     const dark = isDarkTheme();
-    const isWide = role === 'dock' || role === 'hero-assistant' || (role === 'hero-user' && w > 380) || aspect < 0.35;
 
-    let refraction, dispersion, shadow, highlights;
     if (dark) {
-      if (isWide) {
-        refraction = Math.round(Math.max(36, Math.min(120, 230 * aspect)));
-        dispersion = role === 'hero-user' ? 4.8 : 3.6;
-        shadow = 0.0;
-        highlights = role === 'hero-user' ? 0.72 : 0.58;
-      } else {
-        refraction = 128;
-        dispersion = 4.8;
-        shadow = 0.0;
-        highlights = 0.78;
-      }
-    } else {
-      // Light themes: shadow=0 eliminates canvas-edge fog; restrained corner
-      // dispersion & highlights keep the top edge crisp inside its metal bezel.
-      if (isWide) {
-        refraction = Math.round(Math.max(26, Math.min(84, 170 * aspect)));
-        dispersion = role === 'hero-user' ? 3.8 : 2.8;
-        shadow = 0.0;
-        highlights = role === 'hero-user' ? 0.40 : 0.28;
-      } else {
-        refraction = 92;
-        dispersion = 4.2;
-        shadow = 0.0;
-        highlights = 0.44;
-      }
+      return {
+        appearance: 'dark',
+        refraction: Math.round(Math.max(36, Math.min(120, 230 * aspect))),
+        dispersion: 3.6,
+        shadow: 0.0,
+        highlights: 0.58,
+      };
     }
-
     return {
-      appearance: dark ? 'dark' : 'light',
-      refraction,
-      dispersion,
-      shadow,
-      highlights,
+      appearance: 'light',
+      refraction: Math.round(Math.max(26, Math.min(84, 170 * aspect))),
+      dispersion: 2.8,
+      shadow: 0.0,
+      highlights: 0.28,
     };
   }
 
@@ -406,24 +484,25 @@
       onError: (e) => console.error('[glassen] surface error', e),
     });
     surfaces.push(surface);
+    surfaceCanvases.set(surface, canvas);
     return { surface, canvas };
   }
 
-  async function syncTrackedLens(rec) {
+  async function syncTrackedLens(rec, forceRepaint = false) {
     if (!live || !document.contains(rec.el) || !document.contains(rec.slot)) return;
     const spec = measureShapeSpec(rec.el, rec.slot, rec.fallbackRadius);
     if (!spec) return;
-    const opt = opticsFor(rec.el, rec.slot, rec.role);
+    const opt = opticsFor(rec.slot);
     const oKey = opticsKey(opt);
     const shapeChanged = spec.key !== rec.shapeKey;
     const opticsChanged = oKey !== rec.opticsKey;
-    if (!shapeChanged && !opticsChanged) return;
+    if (!shapeChanged && !opticsChanged && !forceRepaint) return;
 
     const shape = shapeChanged ? await shapeFromSpec(spec) : undefined;
     if (!live || !tracked.has(rec.el)) return;
 
     const patch = {};
-    if (shapeChanged) {
+    if (shapeChanged || forceRepaint) {
       rec.spec = spec;
       rec.sourceObj.paint(spec);
       if (shape) {
@@ -435,12 +514,14 @@
       Object.assign(patch, opt);
       rec.opticsKey = oKey;
     }
-    if (Object.keys(patch).length > 0) {
-      rec.mount.update(patch);
+    if (Object.keys(patch).length > 0 || forceRepaint) {
+      bumpActivity();
+      capturingDrawFn = true;
+      try { rec.mount.update(patch); } finally { capturingDrawFn = false; }
     }
   }
 
-  async function mountLens(surface, el, { role, zIndex, interactive = false, fallbackRadius = 12 }) {
+  async function mountLens(surface, el, { zIndex, interactive = true, fallbackRadius = 9 }) {
     if (!el || !surface) return null;
     el.classList.add('glassen-host');
     const slot = document.createElement('span');
@@ -458,17 +539,24 @@
       return null;
     }
 
-    const sourceObj = createLensSource(el, role);
+    const sourceObj = createLensSource();
     sourceObj.paint(spec);
 
-    const opt = opticsFor(el, slot, role);
-    const m = surface.add(slot, {
-      ...opt,
-      source: sourceObj.source,
-      shape: shape || undefined,
-      zIndex,
-      interactive,
-    });
+    const opt = opticsFor(slot);
+    bumpActivity();
+    let m;
+    capturingDrawFn = true;
+    try {
+      m = surface.add(slot, {
+        ...opt,
+        source: sourceObj.source,
+        shape: shape || undefined,
+        zIndex,
+        interactive,
+      });
+    } finally {
+      capturingDrawFn = false;
+    }
     mounts.push(m);
 
     const rec = {
@@ -478,7 +566,6 @@
       mount: m,
       sourceObj,
       spec,
-      role,
       zIndex,
       interactive,
       fallbackRadius,
@@ -500,209 +587,49 @@
     return rec;
   }
 
-  function unmountLens(el) {
-    const rec = tracked.get(el);
-    if (!rec) return;
-    clearTimeout(rec.resizeTimer);
-    if (rec.ro) {
-      try { rec.ro.disconnect(); } catch { /* already gone */ }
-      const oi = observers.indexOf(rec.ro);
-      if (oi >= 0) observers.splice(oi, 1);
-    }
-    try { rec.mount.destroy(); } catch { /* already gone */ }
-    const mi = mounts.indexOf(rec.mount);
-    if (mi >= 0) mounts.splice(mi, 1);
-    if (rec.slot) rec.slot.remove();
-    tracked.delete(el);
-    el.classList.remove('glassen-hero', 'glassen-host', 'goop-orb', 'glassen-lens');
-  }
-
-  /* ── hero bubbles: tightly cropped per-bubble surfaces ───────────── */
-  function unmountHeroBubble(el) {
-    const entry = heroMounted.get(el);
-    heroMounted.delete(el);
-    unmountLens(el);
-    if (entry && entry.surface) {
-      try { entry.surface.destroy(); } catch { /* already gone */ }
-      const si = surfaces.indexOf(entry.surface);
-      if (si >= 0) surfaces.splice(si, 1);
-    }
-    if (entry && entry.canvas) {
-      entry.canvas.remove();
-      const ci = chromeEls.indexOf(entry.canvas);
-      if (ci >= 0) chromeEls.splice(ci, 1);
-    }
-    el.classList.remove('goop-orb-surface', 'glassen-hero', 'glassen-host');
-  }
-
-  function refreshHeroes() {
-    if (!live) return;
-    const chat = $('#chat');
-    const scroll = $('#chat-scroll');
-    if (!chat || !scroll) return;
-    const sr = scroll.getBoundingClientRect();
-
-    const userBubbles = [];
-    const asstBubbles = [];
-    for (const b of $$('.bubble', chat)) {
-      const isUser = Boolean(b.closest('.msg-row.user'));
-      const r = b.getBoundingClientRect();
-      const minW = isUser ? 36 : 120;
-      const maxH = isUser ? HERO_MAX_USER_HEIGHT : HERO_MAX_HEIGHT;
-      if (r.width < minW || r.height <= 0 || r.height > maxH) continue;
-      const visTop = Math.max(r.top, sr.top);
-      const visBot = Math.min(r.bottom, sr.bottom);
-      const visH = visBot - visTop;
-      if (visH < 24 || (visH / r.height) < 0.35) continue;
-      if (isUser) userBubbles.push(b);
-      else asstBubbles.push(b);
-    }
-
-    // Prioritize visible user messages (compact & fast) alongside recent
-    // assistant responses, staying within a fast pixel budget on SwiftShader.
-    let pickedUsers = userBubbles.slice(-HERO_MAX_USER);
-    let pickedAsst = asstBubbles.slice(-HERO_MAX_ASST);
-    if (softwareGL) {
-      const MAX_SW_PIXELS = 360000;
-      const keptUsers = [];
-      let area = 0;
-      for (let i = pickedUsers.length - 1; i >= 0; i--) {
-        const r = pickedUsers[i].getBoundingClientRect();
-        const px = (r.width + 44) * (r.height + 20);
-        if (keptUsers.length === 0 || area + px <= MAX_SW_PIXELS) {
-          keptUsers.unshift(pickedUsers[i]);
-          area += px;
-        }
-      }
-      const keptAsst = [];
-      for (let i = pickedAsst.length - 1; i >= 0; i--) {
-        const r = pickedAsst[i].getBoundingClientRect();
-        const px = (r.width + 44) * (r.height + 20);
-        if (keptAsst.length === 0 || area + px <= MAX_SW_PIXELS) {
-          keptAsst.unshift(pickedAsst[i]);
-          area += px;
-        }
-      }
-      pickedUsers = keptUsers;
-      pickedAsst = keptAsst;
-    }
-
-    const want = new Set([...pickedUsers, ...pickedAsst]);
-
-    for (const el of Array.from(heroMounted.keys())) {
-      if (!want.has(el) || !document.contains(el)) {
-        unmountHeroBubble(el);
-      }
-    }
-
-    for (const b of want) {
-      if (heroMounted.has(b)) continue;
-      b.classList.add('glassen-hero');
-      const role = b.closest('.msg-row.user') ? 'hero-user' : 'hero-assistant';
-      const pending = { surface: null, canvas: null, rec: null };
-      heroMounted.set(b, pending);
-      buildCompactSurface(b)
-        .then(({ surface, canvas }) => {
-          if (!live || !heroMounted.has(b) || !document.contains(b)) {
-            try { surface.destroy(); } catch { /* ignore */ }
-            const si = surfaces.indexOf(surface);
-            if (si >= 0) surfaces.splice(si, 1);
-            canvas.remove();
-            const ci = chromeEls.indexOf(canvas);
-            if (ci >= 0) chromeEls.splice(ci, 1);
-            b.classList.remove('goop-orb-surface', 'glassen-hero', 'glassen-host');
-            heroMounted.delete(b);
-            return null;
-          }
-          pending.surface = surface;
-          pending.canvas = canvas;
-          return mountLens(surface, b, {
-            role,
-            zIndex: 1,
-            interactive: false,
-            fallbackRadius: 14,
-          });
-        })
-        .then((rec) => {
-          if (!rec) return;
-          if (!live || !heroMounted.has(b)) {
-            unmountHeroBubble(b);
-            return;
-          }
-          pending.rec = rec;
-        })
-        .catch(() => {
-          unmountHeroBubble(b);
-        });
-    }
-  }
-
-  function startHeroWatch() {
-    const chat = $('#chat');
-    const scroll = $('#chat-scroll');
-    const pane = $('#chat-pane');
-    if (chat) {
-      heroObserver = new MutationObserver(() => {
-        clearTimeout(heroTimer);
-        heroTimer = setTimeout(refreshHeroes, 450);
-      });
-      heroObserver.observe(chat, { childList: true, subtree: true });
-    }
-    if (scroll) {
-      const onScroll = () => {
-        clearTimeout(heroTimer);
-        heroTimer = setTimeout(refreshHeroes, 220);
-      };
-      scroll.addEventListener('scroll', onScroll, { passive: true });
-      listeners.push(() => scroll.removeEventListener('scroll', onScroll));
-    }
-    if (pane) {
-      const paneObs = new MutationObserver(() => {
-        clearTimeout(heroTimer);
-        heroTimer = setTimeout(refreshHeroes, 140);
-      });
-      paneObs.observe(pane, { attributes: true, attributeFilter: ['class'] });
-      observers.push(paneObs);
-    }
-    refreshHeroes();
-  }
-
   /* ── lifecycle ───────────────────────────────────────────────────── */
   function teardown() {
     live = false;
-    if (heroObserver) { heroObserver.disconnect(); heroObserver = null; }
-    clearTimeout(heroTimer);
+    sessionSeq++;
+    clearTimeout(themeTimer);
     for (const off of listeners.splice(0)) { try { off(); } catch { /* ignore */ } }
+    uninstallRafPacer();
     for (const rec of tracked.values()) { clearTimeout(rec.resizeTimer); }
     tracked.clear();
-    heroMounted.clear();
     for (const m of mounts.splice(0)) { try { m.destroy(); } catch { /* already gone */ } }
-    for (const s of surfaces.splice(0)) { try { s.destroy(); } catch { /* already gone */ } }
-    for (const s of shapeObjs.splice(0)) { try { s.destroy(); } catch { /* already gone */ } }
+    for (const s of surfaces.splice(0)) {
+      try { s.destroy(); } catch { /* already gone */ }
+      const cv = surfaceCanvases.get(s);
+      if (cv) disposeCanvasGL(cv);
+    }
+    surfaceCanvases.clear();
+    for (const s of shapeObjs) { try { s.destroy(); } catch { /* already gone */ } }
+    shapeObjs.clear();
     shapeCache.clear();
+    paletteCache = { theme: null, value: null };
     for (const o of observers.splice(0)) { try { o.disconnect(); } catch { /* already gone */ } }
-    for (const el of chromeEls.splice(0)) { el.remove(); }
+    for (const el of chromeEls.splice(0)) {
+      if (el.tagName === 'CANVAS') disposeCanvasGL(el);
+      el.remove();
+    }
     $$('.glassen-slot').forEach((el) => el.remove());
     $$('.glassen-host, .glassen-lens, .glassen-hero').forEach((el) => el.classList.remove('glassen-host', 'goop-orb', 'glassen-lens', 'glassen-hero'));
     $$('.goop-orb-surface').forEach((el) => el.classList.remove('goop-orb-surface'));
     document.body.classList.remove('glassen-on');
   }
 
-  function watchStateRepaint(el) {
-    if (!el) return;
-    const obs = new MutationObserver(() => {
-      const rec = tracked.get(el);
-      if (live && rec && rec.spec) {
-        rec.sourceObj.paint(rec.spec);
-        rec.mount.update({});
-      }
-    });
-    obs.observe(el, { attributes: true, attributeFilter: ['class', 'data-scope'] });
-    observers.push(obs);
+  function refreshThemeInPlace() {
+    if (!live) return;
+    paletteCache = { theme: null, value: null };
+    bumpActivity();
+    for (const rec of tracked.values()) {
+      syncTrackedLens(rec, true);
+    }
   }
 
   async function init() {
     if (live || !enabled) return;
+    sessionSeq++;
     try {
       G = window.__glassen;
       if (!G) throw new Error('glassen bundle not loaded');
@@ -718,69 +645,38 @@
       try { probeGl.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* ignore */ }
       await G.initGlass(G.wasmBytes);
 
-      // Add glassen-on before measuring so expanded breathing-safe padding is
-      // reflected immediately in the initial shape measurements.
       document.body.classList.add('glassen-on');
+      installRafPacer();
 
-      /* composer dock surface: tightly cropped to .composer-dock */
+      /* Single compact WebGL2 surface strictly for the composer deck */
       const dock = $('.composer-dock');
       if (!dock) throw new Error('.composer-dock not found');
       const { surface: dockSurface } = await buildCompactSurface(dock);
 
       await mountLens(dockSurface, $('#composer-card'), {
-        role: 'dock',
         zIndex: 2,
         interactive: true,
-        fallbackRadius: 16,
-      });
-      await mountLens(dockSurface, $('#attach-btn'), {
-        role: 'button',
-        zIndex: 3,
-        interactive: false,
-        fallbackRadius: 14,
-      });
-      const sendEl = $('#send');
-      await mountLens(dockSurface, sendEl, {
-        role: 'send',
-        zIndex: 3,
-        interactive: false,
-        fallbackRadius: 17,
-      });
-      watchStateRepaint(sendEl);
-      await mountLens(dockSurface, $('#composer-effort-pill'), {
-        role: 'pill',
-        zIndex: 3,
-        interactive: false,
-        fallbackRadius: 12,
+        fallbackRadius: 9,
       });
 
-      /* header surface: tightly cropped to .topbar */
-      const bar = $('.topbar');
-      if (bar) {
-        const { surface: barSurface } = await buildCompactSurface(bar);
-        for (const sel of ['#scope-pill', '#condition-pill', '#audit-seal-pill', '#auto-exec-btn']) {
-          const el = $(sel);
-          if (!el) continue;
-          await mountLens(barSurface, el, {
-            role: 'pill',
-            zIndex: 2,
-            interactive: false,
-            fallbackRadius: 14,
-          });
-          watchStateRepaint(el);
-        }
+      const chatView = $('#view-chat');
+      if (chatView) {
+        const viewObs = new MutationObserver(() => {
+          if (chatView.classList.contains('active')) bumpActivity();
+        });
+        viewObs.observe(chatView, { attributes: true, attributeFilter: ['class'] });
+        observers.push(viewObs);
       }
 
       live = true;
-      startHeroWatch();
-      console.log(`[glassen] init ok — ${mounts.length} mounts on ${surfaces.length} compact surfaces (dock, composer buttons, header pills, hero bubbles)`);
+      console.log(`[glassen] init ok — composer-only lens on 1 compact surface (softwareGL=${softwareGL})`);
     } catch (err) {
       console.error('[glassen] init failed', err);
       teardown();
     }
   }
 
-  /* ── boot + settings toggle + theme rebuild ──────────────────────── */
+  /* ── boot + settings toggle + in-place theme repaint ─────────────── */
   async function boot() {
     let cfg = {};
     try {
@@ -810,7 +706,7 @@
     new MutationObserver(() => {
       if (!enabled || !live) return;
       clearTimeout(themeTimer);
-      themeTimer = setTimeout(() => { teardown(); init(); }, 180);
+      themeTimer = setTimeout(refreshThemeInPlace, 80);
     }).observe(document.body, { attributes: true, attributeFilter: ['data-theme'] });
 
     window.addEventListener('pagehide', teardown);
