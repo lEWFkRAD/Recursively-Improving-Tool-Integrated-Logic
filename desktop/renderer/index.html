@@ -1,31 +1,26 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="fireside" data-scope="code">
+<html lang="en" data-theme="rack" data-scope="code">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Modesty</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body data-sys-state="normal" data-theme="fireside" data-scope="code">
+<body data-sys-state="normal" data-theme="rack" data-scope="code">
   <div class="app">
     <!-- SIDEBAR -->
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-top">
         <div class="brand-left">
           <div class="logo-mark" title="Modesty">
-            <svg class="mouse-mascot" viewBox="0 0 256 256" width="24" height="24" fill="none" aria-hidden="true">
-              <path class="mouse-crown" d="M 98 70 L 94 46 L 114 58 L 128 34 L 142 58 L 162 46 L 158 70 Z" stroke-width="5" stroke-linejoin="round"/>
-              <path class="mouse-head" d="M 103 104 A 32 32 0 1 0 69 144 C 70 184 98 214 128 214 C 158 214 186 184 187 144 A 32 32 0 1 0 153 104 Q 128 97 103 104 Z" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
-              <rect class="mouse-eye" x="101" y="140" width="9" height="16" rx="4.5"/>
-              <rect class="mouse-eye" x="146" y="140" width="9" height="16" rx="4.5"/>
-              <path class="mouse-nose" d="M 121 170 L 135 170 L 128 180 Z" stroke-width="4" stroke-linejoin="round"/>
-            </svg>
+            <img class="brand-icon" src="assets/app-icon-256.png" alt="Modesty" width="24" height="24" />
           </div>
           <span class="brand-name">Modesty</span>
           <span class="status-dot" id="conn-dot" title="Basalt connection"></span>
         </div>
 
         <div class="theme-dots" aria-label="Theme switcher">
+          <button class="theme-dot" data-pick-theme="rack" title="Rack (Modesty V6)" style="background:linear-gradient(135deg,#ff6556,#3fbdb6)"></button>
           <button class="theme-dot" data-pick-theme="nocturne" title="Nocturne" style="background:linear-gradient(135deg,#e5b454,#0c0c0f)"></button>
           <button class="theme-dot" data-pick-theme="nocturne-paper" title="Paper" style="background:linear-gradient(135deg,#f8f5ef,#b4741d)"></button>
           <button class="theme-dot" data-pick-theme="instrument" title="Instrument" style="background:linear-gradient(135deg,#f2efe9,#e85d2a)"></button>
@@ -190,6 +185,8 @@
                 <div class="morning-brief-banner hidden" id="morning-brief-banner"></div>
 
                 <div class="empty-state" id="empty-state">
+                  <img class="empty-wordmark wm-dark-bg" src="assets/wordmark-light-on-transparent.png" alt="Modesty" />
+                  <img class="empty-wordmark wm-light-bg" src="assets/wordmark-dark-on-transparent.png" alt="Modesty" />
                   <h1 class="empty-heading">What shall we build?</h1>
                   <div class="synth-horizon" aria-hidden="true"><span class="horizon-core">◈</span></div>
                   <p class="empty-sub">
@@ -656,6 +653,10 @@
                 <button class="theme-card" data-pick-theme="obsidian">
                   <div class="theme-swatch"><span style="background:#0f1012"></span><span style="background:#f4f4f5"></span><span style="background:#71717a"></span></div>
                   <div class="theme-card-name">Obsidian</div>
+                </button>
+                <button class="theme-card" data-pick-theme="rack">
+                  <div class="theme-swatch"><span style="background:#26262a"></span><span style="background:#ff6556"></span><span style="background:#3fbdb6"></span></div>
+                  <div class="theme-card-name">Rack</div>
                 </button>
                 <button class="theme-card" data-pick-theme="glassos">
                   <div class="theme-swatch"><span style="background:#101726"></span><span style="background:#8ec5ff"></span><span style="background:rgba(255,255,255,0.65)"></span></div>

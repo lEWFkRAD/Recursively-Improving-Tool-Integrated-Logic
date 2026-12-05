@@ -26,6 +26,109 @@
 
 /* ── Theme Tokens ─────────────────────────────────────────────────────────── */
 
+
+/* ── Modesty Brand — Variation 6 "Modular Rack & Circuit Grid" (2026-12-04) ──
+   Palette from Jeff's brand sheet: Charcoal N-01, Steel Gray S-02,
+   Off-White W-03, Coral Orange C-04, LED Teal T-05.
+   Display font: Chakra Petch (SIL OFL 1.1 — see renderer/assets/fonts/OFL.txt),
+   a stand-in for the brand sheet's generated specimen until a custom font is cut. */
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("assets/fonts/ChakraPetch-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("assets/fonts/ChakraPetch-SemiBold.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("assets/fonts/ChakraPetch-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --font-display: "Chakra Petch", "Inter", "Segoe UI", sans-serif;
+  --brand-charcoal: #26262a;
+  --brand-charcoal-deep: #1b1b1f;
+  --brand-panel: #2e2e33;
+  --brand-steel: #82868b;
+  --brand-offwhite: #e9e6dd;
+  --brand-coral: #ff6556;
+  --brand-teal: #3fbdb6;
+}
+
+.brand-name,
+.empty-heading,
+.topbar-title,
+.theme-card-name {
+  font-family: var(--font-display);
+}
+
+.logo-mark img.brand-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: block;
+}
+
+.empty-wordmark {
+  width: 300px;
+  max-width: 72%;
+  height: auto;
+  display: block;
+  margin: 0 auto 12px;
+}
+.empty-wordmark.wm-light-bg { display: none; }
+body[data-theme="daylight"] .empty-wordmark.wm-dark-bg,
+body[data-theme="nocturne-paper"] .empty-wordmark.wm-dark-bg,
+body[data-theme="instrument"] .empty-wordmark.wm-dark-bg,
+body[data-theme="glassos-light"] .empty-wordmark.wm-dark-bg { display: none; }
+body[data-theme="daylight"] .empty-wordmark.wm-light-bg,
+body[data-theme="nocturne-paper"] .empty-wordmark.wm-light-bg,
+body[data-theme="instrument"] .empty-wordmark.wm-light-bg,
+body[data-theme="glassos-light"] .empty-wordmark.wm-light-bg { display: block; }
+
+/* ── Theme: Rack (Variation 6 brand theme, default) ─────────────────── */
+body[data-theme="rack"],
+html[data-theme="rack"] {
+  color-scheme: dark;
+  --bg: #26262a;
+  --bg-sidebar: #1b1b1f;
+  --bg-elevated: #2e2e33;
+  --bg-input: #232327;
+  --bg-hover: rgba(233, 230, 221, 0.06);
+  --bg-active: rgba(255, 101, 86, 0.13);
+  --user-bubble: #333338;
+  --tool-bg: #232327;
+  --code-bg: #17171a;
+  --border: rgba(233, 230, 221, 0.10);
+  --border-strong: rgba(233, 230, 221, 0.22);
+  --text: #e9e6dd;
+  --text-muted: rgba(233, 230, 221, 0.76);
+  --text-dim: rgba(233, 230, 221, 0.58);
+  --accent: #ff6556;
+  --secondary: #3fbdb6;
+  --tir: #3fbdb6;
+  --accent-fg: #ffffff;
+  --accent-dim: rgba(255, 101, 86, 0.14);
+  --accent-border: rgba(255, 101, 86, 0.42);
+  --green: #3fbdb6;
+  --green-dim: rgba(63, 189, 182, 0.14);
+  --amber: #eab367;
+  --red: #ff6556;
+  --red-dim: rgba(255, 101, 86, 0.16);
+  --shadow: 0 18px 48px rgba(10, 10, 12, 0.55);
+  --scroll-thumb: #45454b;
+}
+
 body[data-theme="synthwave"],
 html[data-theme="synthwave"] {
   color-scheme: dark;
@@ -308,9 +411,10 @@ html, body {
 }
 
 .brand-name {
-  font-weight: 650;
-  font-size: 14.5px;
-  letter-spacing: -0.02em;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 0.03em;
 }
 
 .status-dot {

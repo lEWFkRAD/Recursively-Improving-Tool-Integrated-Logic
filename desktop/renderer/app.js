@@ -14,7 +14,7 @@ let busy = false;
 let activeAbort = null;
 let frameSeq = 0;
 
-const VALID_THEMES = ['nocturne', 'nocturne-paper', 'instrument', 'oled', 'glassos', 'glassos-light', 'fireside', 'obsidian', 'matcha', 'twilight', 'daylight', 'synthwave'];
+const VALID_THEMES = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'oled', 'glassos', 'glassos-light', 'fireside', 'obsidian', 'matcha', 'twilight', 'daylight', 'synthwave'];
 
 const VIEW_TITLES = {
   chat: 'Chat',
@@ -1201,7 +1201,7 @@ function toggleSidebar() {
 }
 
 function applyTheme(name) {
-  const t = VALID_THEMES.includes(name) ? name : 'fireside';
+  const t = VALID_THEMES.includes(name) ? name : 'rack';
   document.documentElement.dataset.theme = t;
   document.body.dataset.theme = t;
   $$('[data-pick-theme]').forEach((el) => el.classList.toggle('active', el.dataset.pickTheme === t));
@@ -3622,7 +3622,7 @@ async function init() {
   syncEmptyChatLayout();
 
   // Theme selection (dots + settings cards — Fireside default, GlassOS & all themes supported)
-  const savedTheme = localStorage.getItem('modesty_theme') || 'fireside';
+  const savedTheme = localStorage.getItem('modesty_theme') || 'rack';
   applyTheme(savedTheme);
   $$('[data-pick-theme]').forEach((el) => {
     el.onclick = () => {
