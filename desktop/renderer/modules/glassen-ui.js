@@ -232,13 +232,16 @@
         c.fillStyle = g;
         c.fillRect(x, y, w, h);
       } else {
-        const topTone = shiftRgb(elevated || bg, 6);
-        const midTone = elevated || shiftRgb(bg, 3);
-        const botTone = shiftRgb(bg, -12);
+        // Light theme optical glass — mineral sapphire sheen tuned to complement
+        // bead-blasted warm silver aluminum on Instrument and clean paper themes.
+        const isInstrument = currentTheme() === 'instrument';
+        const topTone = shiftRgb(elevated || bg, isInstrument ? 10 : 6);
+        const midTone = shiftRgb(elevated || bg, isInstrument ? 3 : 1);
+        const botTone = shiftRgb(bg, isInstrument ? -16 : -12);
         const g = c.createLinearGradient(x, y, x, y + h);
-        g.addColorStop(0, rgba(topTone, 1, 'rgb(252,251,247)'));
-        g.addColorStop(0.55, rgba(midTone, 1, 'rgb(245,243,238)'));
-        g.addColorStop(1, rgba(botTone, 1, 'rgb(224,220,211)'));
+        g.addColorStop(0, rgba(topTone, 1, 'rgb(248,248,244)'));
+        g.addColorStop(0.52, rgba(midTone, 1, 'rgb(239,238,233)'));
+        g.addColorStop(1, rgba(botTone, 1, 'rgb(207,206,200)'));
         c.fillStyle = g;
         c.fillRect(x, y, w, h);
       }
@@ -250,9 +253,10 @@
         rimGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.04)');
         rimGrad.addColorStop(1, 'rgba(0, 0, 0, 0.26)');
       } else {
-        rimGrad.addColorStop(0, 'rgba(255, 255, 255, 0.65)');
-        rimGrad.addColorStop(0.5, 'rgba(24, 24, 22, 0.03)');
-        rimGrad.addColorStop(1, 'rgba(24, 24, 22, 0.16)');
+        const isInstrument = currentTheme() === 'instrument';
+        rimGrad.addColorStop(0, isInstrument ? 'rgba(255, 255, 255, 0.78)' : 'rgba(255, 255, 255, 0.65)');
+        rimGrad.addColorStop(0.5, 'rgba(20, 20, 18, 0.04)');
+        rimGrad.addColorStop(1, isInstrument ? 'rgba(20, 20, 18, 0.20)' : 'rgba(24, 24, 22, 0.16)');
       }
       c.lineWidth = Math.max(1.5, Math.min(3.5, Math.min(w, h) * 0.08));
       c.strokeStyle = rimGrad;

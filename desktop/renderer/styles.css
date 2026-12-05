@@ -6062,51 +6062,73 @@ body[data-theme="nocturne-paper"] {
   flex: 1;
 }
 
-/* ── Instrument (Teenage Engineering / Braun Hardware) & Native OLED Themes ── */
+/* ── Instrument (Teenage Engineering OP-1 Field Bead-Blasted Aluminum + Optical Glass) ── */
 
 body[data-theme="instrument"],
 html[data-theme="instrument"] {
   color-scheme: light;
-  --bg: #eceae3;
-  --bg-sidebar: #e2dfd6;
-  --bg-elevated: #f6f5f0;
-  --bg-input: #f6f5f0;
-  --bg-hover: rgba(24, 24, 22, 0.055);
-  --bg-active: #f6f5f0;
+  /* Natural bead-blasted warm silver anodized aluminum */
+  --bg: #dfded9;
+  --bg-sidebar: #d2d1cb;
+  --bg-elevated: #eeede8;
+  --bg-input: #eeede8;
+  --bg-hover: rgba(20, 20, 18, 0.06);
+  --bg-active: #eeede8;
   --user-bubble: #191918;
-  --tool-bg: #e4e1d8;
-  --code-bg: #e3e0d7;
-  --border: rgba(24, 24, 22, 0.16);
-  --border-strong: rgba(24, 24, 22, 0.42);
-  --text: #181816;
-  --text-muted: #56544e;
-  --text-dim: #706d65;
-  --ink: #181816;
-  --ink-muted: #56544e;
-  --hairline: rgba(24, 24, 22, 0.16);
+  --tool-bg: #d5d4ce;
+  --code-bg: #d2d1cb;
+  --border: rgba(20, 20, 18, 0.18);
+  --border-strong: rgba(20, 20, 18, 0.36);
+  --text: #161614;
+  --text-muted: #4f4e49;
+  --text-dim: #686660;
+  --ink: #161614;
+  --ink-muted: #4f4e49;
+  --hairline: rgba(20, 20, 18, 0.18);
   --accent: #f05428;
   --secondary: #191918;
   --tir: #2563eb;
   --accent-fg: #faf9f5;
-  --accent-dim: rgba(240, 84, 40, 0.12);
-  --accent-border: rgba(240, 84, 40, 0.55);
-  --green: #1b9e68;
-  --green-dim: rgba(27, 158, 104, 0.14);
+  --accent-dim: rgba(240, 84, 40, 0.13);
+  --accent-border: rgba(240, 84, 40, 0.52);
+  --green: #189662;
+  --green-dim: rgba(24, 150, 98, 0.14);
   --amber: #d4961a;
   --red: #d4352c;
   --red-dim: rgba(212, 53, 44, 0.12);
-  --shadow: 0 2px 0 rgba(24, 24, 22, 0.12);
-  --scroll-thumb: rgba(24, 24, 22, 0.24);
+  --shadow: 0 2px 0 rgba(20, 20, 18, 0.14);
+  --scroll-thumb: rgba(20, 20, 18, 0.24);
   --radius: 10px;
+  /* Ultra-fine bead-blasted aluminum micro-grain (tiled static SVG, 0 runtime cost) */
+  --al-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.042'/%3E%3C/svg%3E");
 }
 
-/* Machined panel seams & silkscreen typography */
+/* CNC-milled anodized aluminum chassis panels & engraved seams */
+body[data-theme="instrument"] .workspace,
+body[data-theme="instrument"] #chat-pane {
+  background-color: var(--bg);
+  background-image:
+    var(--al-grain),
+    linear-gradient(155deg, #e7e6e1 0%, #dfded9 48%, #d5d4ce 100%);
+  background-size: 120px 120px, 100% 100%;
+}
 body[data-theme="instrument"] .sidebar {
-  border-right: 1px solid rgba(24, 24, 22, 0.18);
+  background-color: var(--bg-sidebar);
+  background-image:
+    var(--al-grain),
+    linear-gradient(180deg, #d9d8d2 0%, #cfcec8 100%);
+  background-size: 120px 120px, 100% 100%;
+  border-right: 1px solid rgba(20, 20, 18, 0.24);
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.45);
 }
 body[data-theme="instrument"] .topbar {
-  border-bottom: 1px solid rgba(24, 24, 22, 0.15);
-  background: var(--bg);
+  background-color: #dcdbd5;
+  background-image:
+    var(--al-grain),
+    linear-gradient(180deg, #e7e6e1 0%, #dad9d3 100%);
+  background-size: 120px 120px, 100% 100%;
+  border-bottom: 1px solid rgba(20, 20, 18, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.68), 0 1px 0 rgba(255, 255, 255, 0.52);
 }
 body[data-theme="instrument"] .brand-name {
   font-family: var(--font-mono);
@@ -6126,17 +6148,20 @@ body[data-theme="instrument"] .code-head {
   text-transform: uppercase;
 }
 
-/* Tactile machined keycap buttons */
+/* Tactile machined satin-aluminum keycaps */
 body[data-theme="instrument"] .new-chat-btn,
 body[data-theme="instrument"] .btn-ghost,
 body[data-theme="instrument"] .optics-pill,
 body[data-theme="instrument"] .composer-effort-pill,
 body[data-theme="instrument"] .composer-model-wrap,
 body[data-theme="instrument"] .split-pane-float-pill {
-  background: var(--bg-elevated);
-  border: 1px solid rgba(24, 24, 22, 0.24);
+  background: linear-gradient(180deg, #f3f2ed 0%, #e4e3dd 100%);
+  border: 1px solid rgba(20, 20, 18, 0.24);
   border-radius: 7px;
-  box-shadow: 0 1px 0 rgba(24, 24, 22, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  box-shadow:
+    0 1.5px 0 rgba(20, 20, 18, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    inset 0 -1px 0 rgba(20, 20, 18, 0.06);
   transition: transform 0.08s ease, box-shadow 0.08s ease, border-color 0.12s ease;
 }
 body[data-theme="instrument"] .new-chat-btn:hover,
@@ -6144,7 +6169,8 @@ body[data-theme="instrument"] .btn-ghost:hover,
 body[data-theme="instrument"] .optics-pill:hover,
 body[data-theme="instrument"] .composer-effort-pill:hover,
 body[data-theme="instrument"] .composer-model-wrap:hover {
-  border-color: rgba(24, 24, 22, 0.45);
+  border-color: rgba(20, 20, 18, 0.42);
+  background: linear-gradient(180deg, #f8f7f3 0%, #eae9e3 100%);
 }
 body[data-theme="instrument"] .new-chat-btn:active,
 body[data-theme="instrument"] .btn-ghost:active,
@@ -6154,35 +6180,64 @@ body[data-theme="instrument"] .composer-model-wrap:active,
 body[data-theme="instrument"] .btn-primary:active,
 body[data-theme="instrument"] .send-btn:active {
   transform: translateY(1px);
-  box-shadow: none;
+  box-shadow: inset 0 1px 2px rgba(20, 20, 18, 0.14);
+}
+body[data-theme="instrument"] .new-chat-btn kbd,
+body[data-theme="instrument"] .search-wrap kbd {
+  background: rgba(20, 20, 18, 0.07);
+  border: 1px solid rgba(20, 20, 18, 0.14);
+  border-radius: 4px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+body[data-theme="instrument"] .slash-trigger-btn {
+  background: linear-gradient(180deg, #f3ece5 0%, #e5dbd1 100%);
+  border: 1px solid rgba(240, 84, 40, 0.36);
+  box-shadow:
+    0 1px 0 rgba(20, 20, 18, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.78);
 }
 
-/* Signature TE Signal Orange primary keycaps */
+/* Recessed milled search slot */
+body[data-theme="instrument"] .search-wrap {
+  background: linear-gradient(180deg, #c7c6bf 0%, #d1d0ca 100%);
+  border: 1px solid rgba(20, 20, 18, 0.22);
+  border-radius: 7px;
+  box-shadow:
+    inset 0 1.5px 3px rgba(20, 20, 18, 0.14),
+    0 1px 0 rgba(255, 255, 255, 0.62);
+}
+
+/* Signature TE Signal Orange anodized primary keycaps */
 body[data-theme="instrument"] .btn-primary,
 body[data-theme="instrument"] .send-btn {
-  background: #f05428;
+  background: linear-gradient(180deg, #f46237 0%, #e6491e 100%);
   color: #faf9f5;
-  border: 1px solid #c93e17;
-  box-shadow: 0 1.5px 0 #b83712, inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  border: 1px solid #bd3914;
+  box-shadow: 0 1.5px 0 #a33010, inset 0 1px 0 rgba(255, 255, 255, 0.34);
 }
 body[data-theme="instrument"] .send-btn {
   border-radius: 8px;
 }
 body[data-theme="instrument"] .send-btn.streaming {
-  background: #d4352c;
-  border-color: #a9241d;
-  box-shadow: 0 1.5px 0 #8f1d17;
+  background: linear-gradient(180deg, #dc4138 0%, #c42c23 100%);
+  border-color: #9e211a;
+  box-shadow: 0 1.5px 0 #841b15;
 }
 
-/* Active thread tile — clean raised ceramic keycap (no left accent bar) */
+/* Active thread tile — clean raised machined keycap */
 body[data-theme="instrument"] .session-item {
   border-radius: 7px;
   border: 1px solid transparent;
 }
+body[data-theme="instrument"] .session-item:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
 body[data-theme="instrument"] .session-item.active {
-  background: var(--bg-elevated);
-  border-color: rgba(24, 24, 22, 0.24);
-  box-shadow: 0 1px 0 rgba(24, 24, 22, 0.1);
+  background: linear-gradient(180deg, #f2f1ec 0%, #e3e2dc 100%);
+  border-color: rgba(20, 20, 18, 0.24);
+  box-shadow:
+    0 1px 0 rgba(20, 20, 18, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.84);
 }
 body[data-theme="instrument"] .session-day-divider {
   font-family: var(--font-mono);
@@ -6190,20 +6245,22 @@ body[data-theme="instrument"] .session-day-divider {
   letter-spacing: 0.1em;
 }
 
-/* Hardware telemetry deck & segmented LED VRAM meter */
+/* Hardware telemetry bay & recessed segmented LED VRAM meter */
 body[data-theme="instrument"] .gpu-pill {
-  background: var(--bg-elevated);
-  border: 1px solid rgba(24, 24, 22, 0.22);
+  background: linear-gradient(180deg, #c9c8c2 0%, #d4d3cd 100%);
+  border: 1px solid rgba(20, 20, 18, 0.28);
   border-radius: 8px;
-  box-shadow: 0 1px 0 rgba(24, 24, 22, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  box-shadow:
+    inset 0 1.5px 3px rgba(20, 20, 18, 0.15),
+    0 1px 0 rgba(255, 255, 255, 0.68);
   font-variant-numeric: tabular-nums;
 }
 body[data-theme="instrument"] .vram-bar,
 body[data-theme="instrument"] .kv-bar {
   height: 6px;
   border-radius: 2px;
-  background: #d7d3c8;
-  box-shadow: inset 0 1px 1px rgba(24, 24, 22, 0.14);
+  background: #bdbcb5;
+  box-shadow: inset 0 1px 2px rgba(20, 20, 18, 0.24), 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 body[data-theme="instrument"] .vram-fill {
   border-radius: 1px;
@@ -6245,38 +6302,75 @@ body[data-theme="instrument"] .kv-fill.hot {
   );
 }
 body[data-theme="instrument"] #conn-dot.online {
-  background: #1b9e68;
-  box-shadow: 0 0 0 2.5px rgba(27, 158, 104, 0.22);
+  background: #189662;
+  box-shadow: 0 0 0 2.5px rgba(24, 150, 98, 0.24);
 }
 
-/* Chamfered matte charcoal user keycap bubble & recessed code wells */
+/* Recessed CNC aluminum wells for reasoning drawers, code blocks & fader map */
+body[data-theme="instrument"] .reasoning-panel {
+  background: linear-gradient(180deg, #d1d0ca 0%, #dad9d3 100%);
+  border: 1px solid rgba(20, 20, 18, 0.20);
+  border-radius: 9px;
+  box-shadow:
+    inset 0 1px 2px rgba(20, 20, 18, 0.11),
+    0 1px 0 rgba(255, 255, 255, 0.62);
+}
+body[data-theme="instrument"] .reasoning-head {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+body[data-theme="instrument"] .morning-brief-banner {
+  border-radius: 9px;
+  border: 1px solid rgba(20, 20, 18, 0.22);
+  border-left: 3px solid #f05428;
+  background: linear-gradient(180deg, #ecebe6 0%, #deddd7 100%);
+  box-shadow:
+    0 1.5px 0 rgba(20, 20, 18, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+body[data-theme="instrument"] .morning-banner-ico {
+  background: linear-gradient(180deg, #f3e6de 0%, #e8d5c9 100%);
+  border: 1px solid rgba(240, 84, 40, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+body[data-theme="instrument"] .kv-tape-rail {
+  background: linear-gradient(90deg, #c2c1ba 0%, #cccbc4 100%);
+  border: 1px solid rgba(20, 20, 18, 0.22);
+  box-shadow:
+    inset 0 1.5px 3px rgba(20, 20, 18, 0.20),
+    0 1px 0 rgba(255, 255, 255, 0.62);
+}
+
+/* Chamfered matte charcoal user keycap bubble (stock fallback) & recessed code wells */
 body[data-theme="instrument"] .msg-row.user .bubble {
   background: #191918;
   color: #f7f6f1;
   border-radius: 10px 10px 3px 10px;
-  border: 1px solid rgba(24, 24, 22, 0.85);
-  box-shadow: 0 1.5px 0 rgba(24, 24, 22, 0.22);
+  border: 1px solid rgba(20, 20, 18, 0.85);
+  box-shadow: 0 1.5px 0 rgba(20, 20, 18, 0.22);
 }
 body[data-theme="instrument"] .code-wrap {
   border-radius: 8px;
-  border: 1px solid rgba(24, 24, 22, 0.2);
-  background: #e3e0d7;
+  border: 1px solid rgba(20, 20, 18, 0.22);
+  background: #d3d2cc;
+  box-shadow: inset 0 1px 2px rgba(20, 20, 18, 0.10), 0 1px 0 rgba(255, 255, 255, 0.58);
 }
 body[data-theme="instrument"] .code-head {
-  background: #dad6cb;
-  border-bottom: 1px solid rgba(24, 24, 22, 0.14);
+  background: linear-gradient(180deg, #cbc9c2 0%, #d3d2cc 100%);
+  border-bottom: 1px solid rgba(20, 20, 18, 0.16);
 }
 
-/* Tactile recessed composer deck & hardware cards */
+/* Tactile recessed composer deck & hardware cards (stock fallback) */
 body[data-theme="instrument"] .composer-card {
   border-radius: 10px;
-  border: 1px solid rgba(24, 24, 22, 0.28);
-  background: var(--bg-elevated);
-  box-shadow: 0 1.5px 0 rgba(24, 24, 22, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(20, 20, 18, 0.28);
+  background: linear-gradient(180deg, #f3f2ed 0%, #e6e5df 100%);
+  box-shadow: 0 1.5px 0 rgba(20, 20, 18, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.84);
 }
 body[data-theme="instrument"] .composer-card:focus-within {
   border-color: #f05428;
-  box-shadow: 0 0 0 2px rgba(240, 84, 40, 0.16), 0 1.5px 0 rgba(24, 24, 22, 0.12);
+  box-shadow: 0 0 0 2px rgba(240, 84, 40, 0.16), 0 1.5px 0 rgba(20, 20, 18, 0.14);
 }
 body[data-theme="instrument"] .panel-card,
 body[data-theme="instrument"] .nocturne-modal,
@@ -6286,30 +6380,181 @@ body[data-theme="instrument"] .slash-tray,
 body[data-theme="instrument"] .optics-menu,
 body[data-theme="instrument"] .split-ctx-menu {
   border-radius: 10px;
-  border-color: rgba(24, 24, 22, 0.28);
-  box-shadow: 0 2px 0 rgba(24, 24, 22, 0.12);
+  border-color: rgba(20, 20, 18, 0.26);
+  background: linear-gradient(180deg, #f0efe9 0%, #e4e3dd 100%);
+  box-shadow: 0 2px 0 rgba(20, 20, 18, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.8);
 }
 
-/* Machined rocker-style switches in Settings */
+/* Machined rocker-style switches & nav tabs */
 body[data-theme="instrument"] .toggle-row input[type="checkbox"] {
   border-radius: 6px;
-  border: 1px solid rgba(24, 24, 22, 0.26);
-  background: #d7d3c8;
+  border: 1px solid rgba(20, 20, 18, 0.28);
+  background: #c8c7c0;
+  box-shadow: inset 0 1px 2px rgba(20, 20, 18, 0.18);
 }
 body[data-theme="instrument"] .toggle-row input[type="checkbox"]::after {
   border-radius: 4px;
-  background: #faf9f5;
-  box-shadow: 0 1px 1px rgba(24, 24, 22, 0.25);
+  background: linear-gradient(180deg, #faf9f5 0%, #e7e6e0 100%);
+  box-shadow: 0 1px 1.5px rgba(20, 20, 18, 0.28);
 }
 body[data-theme="instrument"] .toggle-row input[type="checkbox"]:checked {
   background: #f05428;
-  border-color: #c93e17;
+  border-color: #bd3914;
 }
 body[data-theme="instrument"] .subnav-tab.active,
 body[data-theme="instrument"] .nav-item.active {
-  background: var(--bg-elevated);
-  border: 1px solid rgba(24, 24, 22, 0.22);
-  box-shadow: 0 1px 0 rgba(24, 24, 22, 0.1);
+  background: linear-gradient(180deg, #f3f2ed 0%, #e4e3dd 100%);
+  border: 1px solid rgba(20, 20, 18, 0.24);
+  box-shadow: 0 1px 0 rgba(20, 20, 18, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.84);
+}
+
+/* Bare silkscreen icon buttons — reveal subtle machined hover/active state */
+body[data-theme="instrument"] .icon-btn {
+  color: #45443f;
+  border-radius: 7px;
+}
+body[data-theme="instrument"] .icon-btn:hover {
+  background: rgba(20, 20, 18, 0.07);
+  border-color: rgba(20, 20, 18, 0.14);
+  box-shadow: inset 0 1px 2px rgba(20, 20, 18, 0.10);
+  color: #161614;
+}
+body[data-theme="instrument"] .icon-btn.active {
+  background: linear-gradient(180deg, #f2f1ec 0%, #e3e2dc 100%);
+  border-color: rgba(20, 20, 18, 0.26);
+  box-shadow: 0 1px 0 rgba(20, 20, 18, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.84);
+  color: #f05428;
+}
+
+/* Micro-keycaps inside recessed hardware telemetry bay */
+body[data-theme="instrument"] .bg-tasks-chip {
+  background: linear-gradient(180deg, #ecebe5 0%, #dcdbd5 100%);
+  border: 1px solid rgba(20, 20, 18, 0.22);
+  border-radius: 5px;
+  box-shadow: 0 1px 0 rgba(20, 20, 18, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.78);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+body[data-theme="instrument"] .bg-tasks-chip:hover {
+  border-color: rgba(20, 20, 18, 0.40);
+  background: linear-gradient(180deg, #f4f3ee 0%, #e5e4de 100%);
+}
+
+/* Bare silkscreen message actions (Copy / Edit / Retry) */
+body[data-theme="instrument"] .fb-btn {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.03em;
+  color: #5b5953;
+}
+body[data-theme="instrument"] .fb-btn:hover {
+  background: rgba(20, 20, 18, 0.07);
+  color: #161614;
+}
+
+/* Recessed tool-call, subagent, todo & ghost-race telemetry strips */
+body[data-theme="instrument"] .tir-summary-pill,
+body[data-theme="instrument"] .tir-chip,
+body[data-theme="instrument"] .subagent-chip {
+  background: linear-gradient(180deg, #d1d0ca 0%, #dad9d3 100%);
+  border: 1px solid rgba(20, 20, 18, 0.20);
+  box-shadow: inset 0 1px 2px rgba(20, 20, 18, 0.10), 0 1px 0 rgba(255, 255, 255, 0.58);
+  font-family: var(--font-mono);
+}
+body[data-theme="instrument"] .todo-strip,
+body[data-theme="instrument"] .subagents-dock,
+body[data-theme="instrument"] .ghost-race-strip {
+  background: linear-gradient(180deg, #d3d2cc 0%, #dcdbd5 100%);
+  border: 1px solid rgba(20, 20, 18, 0.22);
+  border-radius: 9px;
+  box-shadow: inset 0 1px 2px rgba(20, 20, 18, 0.10), 0 1px 0 rgba(255, 255, 255, 0.62);
+}
+
+/* Beveled instrument screen enclosure for inline HTML artifacts & tables */
+body[data-theme="instrument"] .html-card {
+  background: linear-gradient(180deg, #e8e7e2 0%, #d8d7d1 100%);
+  border: 1px solid rgba(20, 20, 18, 0.28);
+  border-radius: 10px;
+  box-shadow:
+    0 2px 0 rgba(20, 20, 18, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.80);
+}
+body[data-theme="instrument"] .html-head {
+  background: linear-gradient(180deg, #deddd7 0%, #d2d1cb 100%);
+  border-bottom: 1px solid rgba(20, 20, 18, 0.18);
+  font-family: var(--font-mono);
+}
+body[data-theme="instrument"] .html-tab {
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+body[data-theme="instrument"] .html-tab.active {
+  background: linear-gradient(180deg, #f3f2ed 0%, #e4e3dd 100%);
+  border: 1px solid rgba(20, 20, 18, 0.24);
+  box-shadow: 0 1px 0 rgba(20, 20, 18, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+body[data-theme="instrument"] .artifact-float-tools,
+body[data-theme="instrument"] .artifact-streaming-bar,
+body[data-theme="instrument"] .scroll-latest-btn {
+  background: linear-gradient(180deg, #f3f2ed 0%, #e3e2dc 100%);
+  border: 1px solid rgba(20, 20, 18, 0.26);
+  box-shadow: 0 2px 6px rgba(20, 20, 18, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+body[data-theme="instrument"] .table-wrap {
+  background: #d7d6d0;
+  border: 1px solid rgba(20, 20, 18, 0.22);
+  box-shadow: inset 0 1px 2px rgba(20, 20, 18, 0.10), 0 1px 0 rgba(255, 255, 255, 0.58);
+}
+
+/* Safety-interlock approval card */
+body[data-theme="instrument"] .approval-card {
+  background: linear-gradient(180deg, #ecebe6 0%, #deddd7 100%);
+  border: 1px solid rgba(20, 20, 18, 0.26);
+  border-left: 3px solid #d4961a;
+  border-radius: 9px;
+  box-shadow: 0 2px 0 rgba(20, 20, 18, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.80);
+}
+body[data-theme="instrument"] .approval-card pre {
+  background: #cecdc6;
+  border-color: rgba(20, 20, 18, 0.20);
+  box-shadow: inset 0 1px 2px rgba(20, 20, 18, 0.14);
+}
+
+/* Split Inspector, Preview Pane toolbar & Settings subnav in matching aluminum */
+body[data-theme="instrument"] .split-inspector {
+  background-color: #d6d5cf;
+  background-image:
+    var(--al-grain),
+    linear-gradient(180deg, #dcdbd5 0%, #d1d0ca 100%);
+  background-size: 120px 120px, 100% 100%;
+  border-left: 1px solid rgba(20, 20, 18, 0.24);
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.52);
+}
+body[data-theme="instrument"] .split-tabs,
+body[data-theme="instrument"] .bw-toolbar,
+body[data-theme="instrument"] .settings-subnav {
+  background: linear-gradient(180deg, #e1e0da 0%, #d4d3cd 100%);
+  border-bottom: 1px solid rgba(20, 20, 18, 0.20);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.62), 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+body[data-theme="instrument"] .split-tab.active {
+  background: linear-gradient(180deg, #f3f2ed 0%, #e4e3dd 100%);
+  border: 1px solid rgba(20, 20, 18, 0.24);
+  box-shadow: 0 1px 0 rgba(20, 20, 18, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.84);
+}
+body[data-theme="instrument"] .mel-btn {
+  background: linear-gradient(180deg, #f3f2ed 0%, #e4e3dd 100%);
+  border: 1px solid rgba(20, 20, 18, 0.24);
+  box-shadow: 0 1px 0 rgba(20, 20, 18, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.84);
+}
+body[data-theme="instrument"] .nocturne-starter-card {
+  background: linear-gradient(180deg, #f0efe9 0%, #e2e1db 100%);
+  border: 1px solid rgba(20, 20, 18, 0.22);
+  box-shadow: 0 1.5px 0 rgba(20, 20, 18, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.80);
+}
+body[data-theme="instrument"] .nocturne-starter-card:hover {
+  border-color: rgba(240, 84, 40, 0.48);
 }
 
 body[data-theme="oled"],
