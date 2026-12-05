@@ -540,7 +540,7 @@ fn rewrite_non_tir_tool_description(name: &str, spec: &mut Value) {
             "Apply a unified diff atomically to the workspace (with automatic backup and rollback on error).",
         ),
         "subagent" => Some(
-            "Delegate focused subtasks to concurrent specialist subagents. Actions: spawn, wait, list, kill.",
+            "Delegate focused subtasks to concurrent specialist subagents and inspect or steer them live. Actions: spawn, wait, list, inspect, steer, pause, resume, stop, kill.",
         ),
         "job" => Some(
             "Create and manage durable, crash-resumable multi-hour jobs backed by jobs.db (with git worktree checkpoints and verbatim narrative stream). Actions: create, start, resume, list, status, reports, narrative, narrate, amend, control. Note: human approvals and independent verification cannot be self-granted via this tool.",

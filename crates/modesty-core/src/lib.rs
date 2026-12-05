@@ -1550,6 +1550,19 @@ pub enum StreamEvent {
         persona: String,
         prompt_preview: String,
     },
+    SubagentProgress {
+        id: String,
+        role: String,
+        status: String,
+        step: usize,
+        max_steps: usize,
+        tir_hops: usize,
+        tool_calls: usize,
+        elapsed_ms: u64,
+        activity: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+    },
     SubagentDone {
         id: String,
         role: String,
@@ -1942,7 +1955,18 @@ impl SessionStore {
                 session_id TEXT PRIMARY KEY,
                 items_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS subagent_runs (
+                id TEXT PRIMARY KEY,
+                parent_session_id TEXT NOT NULL,
+                scope TEXT,
+                info_json TEXT NOT NULL,
+                events_json TEXT NOT NULL,
+                messages_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_subagent_runs_session ON subagent_runs(parent_session_id, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_subagent_runs_updated ON subagent_runs(updated_at DESC);",
         )?;
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN reasoning_content TEXT", []);
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN images TEXT", []);
@@ -2441,6 +2465,137 @@ impl SessionStore {
         let conn = self.conn.lock().await;
         conn.execute("DELETE FROM session_todos WHERE session_id = ?1", params![session_id])?;
         Ok(())
+    }
+
+    pub async fn save_subagent_run(
+        &self,
+        info: &SubagentInfo,
+        events: &[SubagentTraceEvent],
+        messages: &[ChatMessage],
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let info_json = serde_json::to_string(info)?;
+        let events_json = serde_json::to_string(events)?;
+        let messages_json = serde_json::to_string(messages)?;
+        let conn = self.conn.lock().await;
+        conn.execute(
+            "INSERT INTO subagent_runs(id, parent_session_id, scope, info_json, events_json, messages_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+               parent_session_id = excluded.parent_session_id,
+               scope = excluded.scope,
+               info_json = excluded.info_json,
+               events_json = excluded.events_json,
+               messages_json = excluded.messages_json,
+               updated_at = excluded.updated_at",
+            params![
+                info.id,
+                info.parent_session_id,
+                info.scope,
+                info_json,
+                events_json,
+                messages_json,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub async fn load_subagent_run(&self, id: &str) -> Result<Option<SubagentDetail>> {
+        let conn = self.conn.lock().await;
+        let res = conn.query_row(
+            "SELECT info_json, events_json, messages_json FROM subagent_runs WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        );
+        match res {
+            Ok((info_raw, events_raw, msgs_raw)) => {
+                let info = serde_json::from_str::<SubagentInfo>(&info_raw)?;
+                let events = serde_json::from_str::<Vec<SubagentTraceEvent>>(&events_raw)
+                    .unwrap_or_default();
+                let messages =
+                    serde_json::from_str::<Vec<ChatMessage>>(&msgs_raw).unwrap_or_default();
+                Ok(Some(SubagentDetail {
+                    info,
+                    events,
+                    messages,
+                }))
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub async fn list_subagent_runs(
+        &self,
+        session_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SubagentInfo>> {
+        let conn = self.conn.lock().await;
+        let lim = limit.clamp(1, 200) as i64;
+        let mut out = Vec::new();
+        if let Some(sid) = session_id {
+            let mut stmt = conn.prepare(
+                "SELECT info_json FROM subagent_runs WHERE parent_session_id = ?1 ORDER BY updated_at DESC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![sid, lim], |r| r.get::<_, String>(0))?;
+            for raw in rows.flatten() {
+                if let Ok(info) = serde_json::from_str::<SubagentInfo>(&raw) {
+                    out.push(info);
+                }
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT info_json FROM subagent_runs ORDER BY updated_at DESC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![lim], |r| r.get::<_, String>(0))?;
+            for raw in rows.flatten() {
+                if let Ok(info) = serde_json::from_str::<SubagentInfo>(&raw) {
+                    out.push(info);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn reconcile_interrupted_subagents(&self) -> Result<usize> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().await;
+        let mut stmt = conn.prepare(
+            "SELECT id, info_json FROM subagent_runs WHERE info_json LIKE '%\"status\":\"running\"%' OR info_json LIKE '%\"status\":\"paused\"%'",
+        )?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .flatten()
+            .collect();
+        drop(stmt);
+        let mut count = 0usize;
+        for (id, raw) in rows {
+            if let Ok(mut info) = serde_json::from_str::<SubagentInfo>(&raw) {
+                if info.status == "running" || info.status == "paused" {
+                    info.status = "interrupted".to_string();
+                    info.last_activity = "interrupted by restart".to_string();
+                    info.updated_at = now.clone();
+                    if info.summary.is_empty() {
+                        info.summary = "Subagent was interrupted when Modesty restarted. Send a follow-up message to resume it.".to_string();
+                    }
+                    if let Ok(updated_json) = serde_json::to_string(&info) {
+                        let _ = conn.execute(
+                            "UPDATE subagent_runs SET info_json = ?1, updated_at = ?2 WHERE id = ?3",
+                            params![updated_json, now, id],
+                        );
+                        count += 1;
+                    }
+                }
+            }
+        }
+        Ok(count)
     }
 }
 
@@ -5392,18 +5547,124 @@ impl BackgroundTaskManager {
 
 pub const SUBAGENT_MAX_CONCURRENT: usize = 4;
 pub const SUBAGENT_MAX_DEPTH: u8 = 1;
+const SUBAGENT_MAX_EVENTS: usize = 200;
+const SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS: u64 = 300;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubagentInfo {
     pub id: String,
+    #[serde(default)]
+    pub parent_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     pub role: String,
     pub persona: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub thinking_level: String,
     pub read_only: bool,
     pub status: String,
+    #[serde(default)]
+    pub step: usize,
+    #[serde(default)]
+    pub max_steps: usize,
     pub elapsed_ms: u64,
     pub tir_hops: usize,
-    pub summary: String,
+    #[serde(default)]
+    pub tool_calls: usize,
+    #[serde(default)]
+    pub last_activity: String,
+    #[serde(default)]
+    pub prompt: String,
     pub prompt_preview: String,
+    pub summary: String,
+    #[serde(default)]
+    pub steering_count: usize,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubagentTraceEvent {
+    pub seq: u64,
+    pub ts: String,
+    pub kind: String,
+    pub label: String,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubagentDetail {
+    pub info: SubagentInfo,
+    pub events: Vec<SubagentTraceEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<ChatMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SubagentSummaryCounts {
+    pub total: usize,
+    pub running: usize,
+    pub paused: usize,
+    pub done: usize,
+    pub error: usize,
+    pub max_concurrent: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum SubagentLiveEvent {
+    Status {
+        info: SubagentInfo,
+    },
+    Trace {
+        trace: SubagentTraceEvent,
+        info: SubagentInfo,
+    },
+    Delta {
+        id: String,
+        kind: String, // "content" | "reasoning"
+        text: String,
+    },
+    Done {
+        info: SubagentInfo,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubagentControl {
+    Run,
+    Pause,
+    StopGracefully,
+}
+
+#[derive(Debug, Clone)]
+pub struct SubagentSteeringMsg {
+    pub sender: String,
+    pub text: String,
+    pub interrupt: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SubagentSpawnRequest {
+    pub parent_session_id: String,
+    pub role: String,
+    pub persona: String,
+    pub prompt: String,
+    pub context: Option<String>,
+    pub read_only: Option<bool>,
+    pub max_steps: usize,
+    pub execution_timeout_secs: u64,
+    pub model: Option<String>,
+    pub thinking_level: Option<ThinkingLevel>,
+    pub allowed_tools: Option<Vec<String>>,
+    pub cwd: Option<String>,
 }
 
 /// Determine whether a subagent should be restricted to read-only tools.
@@ -5423,9 +5684,23 @@ pub fn subagent_is_read_only(explicit: Option<bool>, role: &str, persona: &str) 
 }
 
 /// Filter parent tool schemas for a subagent:
-/// - Always strips `subagent`, `ask_user`, and `self_rebuild` (depth guard & non-interactive safety).
+/// - Always strips parent-only / unsupported tools (`subagent`, `ask_user`, `self_rebuild`,
+///   `bg_task`, `job`, `memory_update`, `hindsight_retain`, `plan_set`, `plan_step`,
+///   `goal_update`, `session_stats`, `file_attach`).
 /// - When `read_only == true`, only keeps read-only inspection/search/recall/skill tools.
 pub fn filter_tools_for_subagent(tools: &[Value], read_only: bool) -> Vec<Value> {
+    filter_tools_for_subagent_with_allowlist(tools, read_only, None)
+}
+
+pub fn filter_tools_for_subagent_with_allowlist(
+    tools: &[Value],
+    read_only: bool,
+    allowed_tools: Option<&[String]>,
+) -> Vec<Value> {
+    let allow_set: Option<std::collections::HashSet<String>> = allowed_tools
+        .filter(|list| !list.is_empty())
+        .map(|list| list.iter().map(|s| s.trim().to_ascii_lowercase()).collect());
+
     tools
         .iter()
         .filter(|spec| {
@@ -5433,10 +5708,7 @@ pub fn filter_tools_for_subagent(tools: &[Value], read_only: bool) -> Vec<Value>
                 .pointer("/function/name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            if matches!(name, "subagent" | "ask_user" | "self_rebuild") {
-                return false;
-            }
-            if read_only {
+            let supported = if read_only {
                 matches!(
                     name,
                     "read_file"
@@ -5448,6 +5720,29 @@ pub fn filter_tools_for_subagent(tools: &[Value], read_only: bool) -> Vec<Value>
                         | "hindsight_reflect"
                         | "load_skill"
                 )
+            } else {
+                matches!(
+                    name,
+                    "read_file"
+                        | "search_files"
+                        | "list_dir"
+                        | "write_file"
+                        | "edit_file"
+                        | "apply_verified_diff"
+                        | "terminal"
+                        | "web_search"
+                        | "web_fetch"
+                        | "hindsight_recall"
+                        | "hindsight_reflect"
+                        | "load_skill"
+                        | "mcp_plugin"
+                ) || name.starts_with("mcp__")
+            };
+            if !supported {
+                return false;
+            }
+            if let Some(ref set) = allow_set {
+                set.contains(&name.to_ascii_lowercase())
             } else {
                 true
             }
@@ -5475,14 +5770,18 @@ pub fn resolve_subagent_persona_prompt(role: &str, persona: &str) -> String {
     if let Some(p) = persona_by_name(role_lookup) {
         return p.system_prompt.to_string();
     }
-    let clean_role = if role.trim().is_empty() { "specialist" } else { role.trim() };
+    let clean_role = if role.trim().is_empty() {
+        "specialist"
+    } else {
+        role.trim()
+    };
     format!(
         "You are a focused {clean_role} subagent delegated a single subtask on Basalt TIR v4. \
          Inspect primary sources directly, stay within scope, and return a concise, concrete report with exact file paths and evidence."
     )
 }
 
-struct SubagentWorkerCtx {
+pub(crate) struct SubagentWorkerCtx {
     basalt: BasaltClient,
     effects: Arc<EffectEngine>,
     plugins: Arc<Mutex<PluginRegistry>>,
@@ -5496,63 +5795,164 @@ struct SubagentWorkerCtx {
     parent_session_id: String,
     force_auto: bool,
     tools: Vec<Value>,
+    allowed_tools: Option<Vec<String>>,
+    checkpoints: Option<CheckpointManager>,
 }
 
 struct SubagentHandle {
     info: SubagentInfo,
     started: Instant,
     finished_seq: Option<u64>,
+    notified: bool,
+    watch_tx: watch::Sender<Option<SubagentInfo>>,
     watch_rx: watch::Receiver<Option<SubagentInfo>>,
-    abort_handle: tokio::task::AbortHandle,
+    abort_handle: Option<tokio::task::AbortHandle>,
+    steer_tx: Option<UnboundedSender<SubagentSteeringMsg>>,
+    interrupt_tx: Option<watch::Sender<u64>>,
+    control_tx: Option<watch::Sender<SubagentControl>>,
+    live_tx: broadcast::Sender<SubagentLiveEvent>,
+    events: VecDeque<SubagentTraceEvent>,
+    event_seq: u64,
+    messages: Vec<ChatMessage>,
+}
+
+fn subagent_is_active_status(status: &str) -> bool {
+    matches!(status, "running" | "paused")
 }
 
 struct SubagentSlotGuard {
     id: String,
-    role: String,
-    persona: String,
-    read_only: bool,
-    prompt_preview: String,
     started: Instant,
     entries: Arc<std::sync::Mutex<HashMap<String, SubagentHandle>>>,
     seq: Arc<std::sync::atomic::AtomicU64>,
-    watch_tx: watch::Sender<Option<SubagentInfo>>,
-    parent_tx: UnboundedSender<StreamEvent>,
+    sessions: Option<Arc<SessionStore>>,
+    parent_tx: Option<UnboundedSender<StreamEvent>>,
     completed: bool,
 }
 
 impl SubagentSlotGuard {
-    fn finish(mut self, status: String, tir_hops: usize, summary: String) {
+    fn finish(
+        mut self,
+        status: String,
+        tir_hops: usize,
+        tool_calls: usize,
+        summary: String,
+        messages: Vec<ChatMessage>,
+    ) {
         self.completed = true;
         let elapsed_ms = self.started.elapsed().as_millis() as u64;
-        let final_info = SubagentInfo {
-            id: self.id.clone(),
-            role: self.role.clone(),
-            persona: self.persona.clone(),
-            read_only: self.read_only,
-            status: status.clone(),
-            elapsed_ms,
-            tir_hops,
-            summary: summary.clone(),
-            prompt_preview: self.prompt_preview.clone(),
-        };
+        let now = Utc::now().to_rfc3339();
         let seq_n = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        {
+        let (final_info, events_snap, msgs_snap, should_notify, watch_tx, live_tx) = {
             let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(h) = g.get_mut(&self.id) {
-                h.info = final_info.clone();
+            let mut notify = false;
+            let mut wtx = None;
+            let mut ltx = None;
+            let mut evs = Vec::new();
+            let mut msnap = messages.clone();
+            let info = if let Some(h) = g.get_mut(&self.id) {
+                h.info.status = status.clone();
+                h.info.elapsed_ms = elapsed_ms;
+                h.info.tir_hops = tir_hops;
+                h.info.tool_calls = tool_calls;
+                h.info.summary = summary.clone();
+                h.info.last_activity = match status.as_str() {
+                    "done" => "completed".to_string(),
+                    "stopped" => "stopped gracefully".to_string(),
+                    "timeout" => "timed out".to_string(),
+                    "killed" => "killed".to_string(),
+                    other => other.to_string(),
+                };
+                h.info.updated_at = now.clone();
                 h.finished_seq = Some(seq_n);
-            }
+                h.abort_handle = None;
+                h.steer_tx = None;
+                h.interrupt_tx = None;
+                h.control_tx = None;
+                if !messages.is_empty() {
+                    h.messages = messages;
+                }
+                msnap = h.messages.clone();
+                SubagentManager::push_event_locked(
+                    h,
+                    if status == "error" || status == "failed" {
+                        "error"
+                    } else if status == "killed" {
+                        "killed"
+                    } else {
+                        "done"
+                    },
+                    format!("Finished ({status})"),
+                    summary.chars().take(240).collect(),
+                    Some(status == "done" || status == "stopped"),
+                    elapsed_ms,
+                );
+                evs = h.events.iter().cloned().collect();
+                if !h.notified {
+                    h.notified = true;
+                    notify = true;
+                }
+                wtx = Some(h.watch_tx.clone());
+                ltx = Some(h.live_tx.clone());
+                h.info.clone()
+            } else {
+                SubagentInfo {
+                    id: self.id.clone(),
+                    parent_session_id: String::new(),
+                    scope: None,
+                    role: "specialist".to_string(),
+                    persona: "specialist".to_string(),
+                    model: String::new(),
+                    thinking_level: String::new(),
+                    read_only: true,
+                    status: status.clone(),
+                    step: 0,
+                    max_steps: 0,
+                    elapsed_ms,
+                    tir_hops,
+                    tool_calls,
+                    last_activity: status.clone(),
+                    prompt: String::new(),
+                    prompt_preview: String::new(),
+                    summary: summary.clone(),
+                    steering_count: 0,
+                    created_at: now.clone(),
+                    updated_at: now,
+                }
+            };
             SubagentManager::evict_completed_locked(&mut g);
+            (info, evs, msnap, notify, wtx, ltx)
+        };
+
+        if let Some(wtx) = watch_tx {
+            let _ = wtx.send(Some(final_info.clone()));
         }
-        let _ = self.watch_tx.send(Some(final_info));
-        let _ = self.parent_tx.send(StreamEvent::SubagentDone {
-            id: self.id.clone(),
-            role: self.role.clone(),
-            status,
-            elapsed_ms,
-            tir_hops,
-            summary,
-        });
+        if let Some(ltx) = live_tx {
+            let _ = ltx.send(SubagentLiveEvent::Done {
+                info: final_info.clone(),
+            });
+        }
+        if should_notify {
+            if let Some(ref tx) = self.parent_tx {
+                let _ = tx.send(StreamEvent::SubagentDone {
+                    id: final_info.id.clone(),
+                    role: final_info.role.clone(),
+                    status: final_info.status.clone(),
+                    elapsed_ms: final_info.elapsed_ms,
+                    tir_hops: final_info.tir_hops,
+                    summary: final_info.summary.clone(),
+                });
+            }
+        }
+        if let Some(ref store) = self.sessions {
+            let store = Arc::clone(store);
+            let info_persist = final_info;
+            tokio::spawn(async move {
+                let _ = store
+                    .save_subagent_run(&info_persist, &events_snap, &msgs_snap)
+                    .await;
+            });
+        }
     }
 }
 
@@ -5572,44 +5972,105 @@ impl Drop for SubagentSlotGuard {
             "Subagent task was cancelled/dropped and slot was automatically released.".to_string()
         };
         let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        let now = Utc::now().to_rfc3339();
         let seq_n = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let final_info = {
+        let (final_info, events_snap, msgs_snap, should_notify, watch_tx, live_tx) = {
             let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            let mut notify = false;
+            let mut wtx = None;
+            let mut ltx = None;
+            let mut evs = Vec::new();
+            let mut msnap = Vec::new();
             let info = if let Some(h) = g.get_mut(&self.id) {
-                if h.info.status == "running" {
+                if subagent_is_active_status(&h.info.status) {
                     h.info.status = status.clone();
                     h.info.elapsed_ms = elapsed_ms;
+                    h.info.last_activity = status.clone();
+                    h.info.updated_at = now.clone();
                     if h.info.summary.is_empty() {
                         h.info.summary = summary.clone();
                     }
                     h.finished_seq = Some(seq_n);
+                    SubagentManager::push_event_locked(
+                        h,
+                        if status == "failed" { "error" } else { "killed" },
+                        format!("Terminated ({status})"),
+                        h.info.summary.chars().take(200).collect(),
+                        Some(false),
+                        elapsed_ms,
+                    );
                 }
+                h.abort_handle = None;
+                h.steer_tx = None;
+                h.interrupt_tx = None;
+                h.control_tx = None;
+                evs = h.events.iter().cloned().collect();
+                msnap = h.messages.clone();
+                if !h.notified {
+                    h.notified = true;
+                    notify = true;
+                }
+                wtx = Some(h.watch_tx.clone());
+                ltx = Some(h.live_tx.clone());
                 h.info.clone()
             } else {
                 SubagentInfo {
                     id: self.id.clone(),
-                    role: self.role.clone(),
-                    persona: self.persona.clone(),
-                    read_only: self.read_only,
+                    parent_session_id: String::new(),
+                    scope: None,
+                    role: "specialist".to_string(),
+                    persona: "specialist".to_string(),
+                    model: String::new(),
+                    thinking_level: String::new(),
+                    read_only: true,
                     status: status.clone(),
+                    step: 0,
+                    max_steps: 0,
                     elapsed_ms,
                     tir_hops: 0,
+                    tool_calls: 0,
+                    last_activity: status.clone(),
+                    prompt: String::new(),
+                    prompt_preview: String::new(),
                     summary: summary.clone(),
-                    prompt_preview: self.prompt_preview.clone(),
+                    steering_count: 0,
+                    created_at: now.clone(),
+                    updated_at: now,
                 }
             };
             SubagentManager::evict_completed_locked(&mut g);
-            info
+            (info, evs, msnap, notify, wtx, ltx)
         };
-        let _ = self.watch_tx.send(Some(final_info.clone()));
-        let _ = self.parent_tx.send(StreamEvent::SubagentDone {
-            id: final_info.id,
-            role: final_info.role,
-            status: final_info.status,
-            elapsed_ms: final_info.elapsed_ms,
-            tir_hops: final_info.tir_hops,
-            summary: final_info.summary,
-        });
+        if let Some(wtx) = watch_tx {
+            let _ = wtx.send(Some(final_info.clone()));
+        }
+        if let Some(ltx) = live_tx {
+            let _ = ltx.send(SubagentLiveEvent::Done {
+                info: final_info.clone(),
+            });
+        }
+        if should_notify {
+            if let Some(ref tx) = self.parent_tx {
+                let _ = tx.send(StreamEvent::SubagentDone {
+                    id: final_info.id.clone(),
+                    role: final_info.role.clone(),
+                    status: final_info.status.clone(),
+                    elapsed_ms: final_info.elapsed_ms,
+                    tir_hops: final_info.tir_hops,
+                    summary: final_info.summary.clone(),
+                });
+            }
+        }
+        if let Some(ref store) = self.sessions {
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                let store = Arc::clone(store);
+                rt.spawn(async move {
+                    let _ = store
+                        .save_subagent_run(&final_info, &events_snap, &msgs_snap)
+                        .await;
+                });
+            }
+        }
     }
 }
 
@@ -5618,6 +6079,19 @@ pub struct SubagentManager {
     pub max_depth: u8,
     entries: Arc<std::sync::Mutex<HashMap<String, SubagentHandle>>>,
     seq: Arc<std::sync::atomic::AtomicU64>,
+    sessions: Option<Arc<SessionStore>>,
+}
+
+impl Drop for SubagentManager {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.entries.lock() {
+            for h in g.values_mut() {
+                if let Some(abort) = h.abort_handle.take() {
+                    abort.abort();
+                }
+            }
+        }
+    }
 }
 
 impl Default for SubagentManager {
@@ -5633,14 +6107,54 @@ impl SubagentManager {
             max_depth,
             entries: Arc::new(std::sync::Mutex::new(HashMap::new())),
             seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            sessions: None,
         }
+    }
+
+    pub fn with_sessions(
+        max_concurrent: usize,
+        max_depth: u8,
+        sessions: Arc<SessionStore>,
+    ) -> Self {
+        Self {
+            max_concurrent: max_concurrent.max(1),
+            max_depth,
+            entries: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            sessions: Some(sessions),
+        }
+    }
+
+    fn push_event_locked(
+        h: &mut SubagentHandle,
+        kind: &str,
+        label: String,
+        detail: String,
+        ok: Option<bool>,
+        elapsed_ms: u64,
+    ) -> SubagentTraceEvent {
+        h.event_seq += 1;
+        let ev = SubagentTraceEvent {
+            seq: h.event_seq,
+            ts: Utc::now().to_rfc3339(),
+            kind: kind.to_string(),
+            label,
+            detail,
+            ok,
+            elapsed_ms,
+        };
+        if h.events.len() >= SUBAGENT_MAX_EVENTS {
+            h.events.pop_front();
+        }
+        h.events.push_back(ev.clone());
+        ev
     }
 
     fn evict_completed_locked(map: &mut HashMap<String, SubagentHandle>) {
         let mut completed: Vec<(u64, String)> = map
             .iter()
             .filter_map(|(id, h)| {
-                if h.info.status != "running" {
+                if !subagent_is_active_status(&h.info.status) {
                     Some((h.finished_seq.unwrap_or(0), id.clone()))
                 } else {
                     None
@@ -5662,7 +6176,7 @@ impl SubagentManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-            .filter(|h| h.info.status == "running")
+            .filter(|h| subagent_is_active_status(&h.info.status))
             .count()
     }
 
@@ -5676,8 +6190,130 @@ impl SubagentManager {
         Ok(())
     }
 
+    /// Record a live progress update for an active subagent, broadcast to live
+    /// subscribers, and emit `StreamEvent::SubagentProgress` to the parent stream.
+    #[allow(clippy::too_many_arguments)]
+    fn record_progress(
+        entries: &Arc<std::sync::Mutex<HashMap<String, SubagentHandle>>>,
+        parent_tx: Option<&UnboundedSender<StreamEvent>>,
+        id: &str,
+        kind: &str,
+        label: String,
+        detail: String,
+        ok: Option<bool>,
+        step: Option<usize>,
+        tir_hops: Option<usize>,
+        tool_calls: Option<usize>,
+        status_override: Option<&str>,
+    ) {
+        let (info_opt, trace_opt, live_tx_opt) = {
+            let mut g = entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(h) = g.get_mut(id) {
+                let elapsed_ms = h.started.elapsed().as_millis() as u64;
+                h.info.elapsed_ms = elapsed_ms;
+                h.info.updated_at = Utc::now().to_rfc3339();
+                if let Some(st) = step {
+                    h.info.step = st;
+                }
+                if let Some(hops) = tir_hops {
+                    h.info.tir_hops = hops;
+                }
+                if let Some(tc) = tool_calls {
+                    h.info.tool_calls = tc;
+                }
+                if let Some(s) = status_override {
+                    h.info.status = s.to_string();
+                }
+                h.info.last_activity = label.chars().take(140).collect();
+                let ev = Self::push_event_locked(h, kind, label, detail, ok, elapsed_ms);
+                (Some(h.info.clone()), Some(ev), Some(h.live_tx.clone()))
+            } else {
+                (None, None, None)
+            }
+        };
+
+        if let (Some(info), Some(trace), Some(live_tx)) = (info_opt, trace_opt, live_tx_opt) {
+            let _ = live_tx.send(SubagentLiveEvent::Trace {
+                trace,
+                info: info.clone(),
+            });
+            if let Some(tx) = parent_tx {
+                let _ = tx.send(StreamEvent::SubagentProgress {
+                    id: info.id,
+                    role: info.role,
+                    status: info.status,
+                    step: info.step,
+                    max_steps: info.max_steps,
+                    tir_hops: info.tir_hops,
+                    tool_calls: info.tool_calls,
+                    elapsed_ms: info.elapsed_ms,
+                    activity: info.last_activity,
+                    kind: Some(kind.to_string()),
+                });
+            }
+        }
+    }
+
+    fn emit_delta(
+        entries: &Arc<std::sync::Mutex<HashMap<String, SubagentHandle>>>,
+        id: &str,
+        kind: &str,
+        text: String,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let live_tx = {
+            let g = entries.lock().unwrap_or_else(|e| e.into_inner());
+            g.get(id).map(|h| h.live_tx.clone())
+        };
+        if let Some(tx) = live_tx {
+            let _ = tx.send(SubagentLiveEvent::Delta {
+                id: id.to_string(),
+                kind: kind.to_string(),
+                text,
+            });
+        }
+    }
+
+    fn sync_messages(
+        entries: &Arc<std::sync::Mutex<HashMap<String, SubagentHandle>>>,
+        sessions: &Option<Arc<SessionStore>>,
+        id: &str,
+        messages: &[ChatMessage],
+        summary_preview: Option<&str>,
+    ) {
+        let snapshot = {
+            let mut g = entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(h) = g.get_mut(id) {
+                h.messages = messages.to_vec();
+                if let Some(sp) = summary_preview {
+                    if !sp.trim().is_empty() {
+                        h.info.summary = sp.to_string();
+                    }
+                }
+                h.info.elapsed_ms = h.started.elapsed().as_millis() as u64;
+                h.info.updated_at = Utc::now().to_rfc3339();
+                Some((
+                    h.info.clone(),
+                    h.events.iter().cloned().collect::<Vec<_>>(),
+                    h.messages.clone(),
+                ))
+            } else {
+                None
+            }
+        };
+        if let (Some(store), Some((info, evs, msgs))) = (sessions.as_ref(), snapshot) {
+            let store = Arc::clone(store);
+            tokio::spawn(async move {
+                let _ = store.save_subagent_run(&info, &evs, &msgs).await;
+            });
+        }
+    }
+
     /// Atomically reserve a concurrency slot under the lock, spawn `work`, and release
     /// via `SubagentSlotGuard` on normal completion, error, cancellation, or panic.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn spawn_future<F>(
         &self,
@@ -5694,28 +6330,100 @@ impl SubagentManager {
             + Send
             + 'static,
     {
+        self.spawn_future_scoped(
+            current_depth,
+            String::new(),
+            None,
+            role,
+            persona,
+            String::new(),
+            String::new(),
+            prompt_preview.clone(),
+            prompt_preview,
+            read_only,
+            8,
+            Some(parent_tx),
+            move |id, _steer_rx, _int_rx, _ctrl_rx| {
+                Box::pin(async move {
+                    let (st, hops, sum) = work(id).await;
+                    (st, hops, 0, sum, Vec::new())
+                })
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_future_scoped<F>(
+        &self,
+        current_depth: u8,
+        parent_session_id: String,
+        scope: Option<String>,
+        role: String,
+        persona: String,
+        model: String,
+        thinking_level: String,
+        prompt: String,
+        prompt_preview: String,
+        read_only: bool,
+        max_steps: usize,
+        parent_tx: Option<UnboundedSender<StreamEvent>>,
+        work: F,
+    ) -> Result<(SubagentInfo, watch::Receiver<Option<SubagentInfo>>)>
+    where
+        F: FnOnce(
+                String,
+                tokio::sync::mpsc::UnboundedReceiver<SubagentSteeringMsg>,
+                watch::Receiver<u64>,
+                watch::Receiver<SubagentControl>,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = (String, usize, usize, String, Vec<ChatMessage>),
+                        > + Send,
+                >,
+            > + Send
+            + 'static,
+    {
         self.validate_depth(current_depth)?;
 
         let id = format!("sub-{}", &Uuid::new_v4().to_string()[..8]);
+        let now = Utc::now().to_rfc3339();
         let initial_info = SubagentInfo {
             id: id.clone(),
+            parent_session_id,
+            scope,
             role: role.clone(),
             persona: persona.clone(),
+            model,
+            thinking_level,
             read_only,
             status: "running".to_string(),
+            step: 0,
+            max_steps,
             elapsed_ms: 0,
             tir_hops: 0,
-            summary: String::new(),
+            tool_calls: 0,
+            last_activity: "starting…".to_string(),
+            prompt,
             prompt_preview: prompt_preview.clone(),
+            summary: String::new(),
+            steering_count: 0,
+            created_at: now.clone(),
+            updated_at: now,
         };
 
         let (watch_tx, watch_rx) = watch::channel::<Option<SubagentInfo>>(None);
+        let (steer_tx, steer_rx) = tokio::sync::mpsc::unbounded_channel::<SubagentSteeringMsg>();
+        let (interrupt_tx, interrupt_rx) = watch::channel::<u64>(0);
+        let (control_tx, control_rx) = watch::channel::<SubagentControl>(SubagentControl::Run);
+        let (live_tx, _) = broadcast::channel::<SubagentLiveEvent>(128);
         let started = Instant::now();
 
-        // Single critical section: check concurrency limit, spawn task with RAII guard,
-        // and insert reservation BEFORE releasing the lock (eliminating TOCTOU race).
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        let running = guard.values().filter(|h| h.info.status == "running").count();
+        let running = guard
+            .values()
+            .filter(|h| subagent_is_active_status(&h.info.status))
+            .count();
         if running >= self.max_concurrent {
             anyhow::bail!(
                 "subagent concurrency limit ({}) reached; wait for or kill an active subagent first",
@@ -5723,42 +6431,69 @@ impl SubagentManager {
             );
         }
 
-        let _ = parent_tx.send(StreamEvent::SubagentStart {
-            id: id.clone(),
-            role: role.clone(),
-            persona: persona.clone(),
-            prompt_preview: prompt_preview.clone(),
-        });
+        if let Some(ref tx) = parent_tx {
+            let _ = tx.send(StreamEvent::SubagentStart {
+                id: id.clone(),
+                role: role.clone(),
+                persona: persona.clone(),
+                prompt_preview: prompt_preview.clone(),
+            });
+        }
 
         let slot_guard = SubagentSlotGuard {
             id: id.clone(),
-            role,
-            persona,
-            read_only,
-            prompt_preview,
             started,
             entries: Arc::clone(&self.entries),
             seq: Arc::clone(&self.seq),
-            watch_tx,
+            sessions: self.sessions.clone(),
             parent_tx,
             completed: false,
         };
         let id_task = id.clone();
         let join = tokio::spawn(async move {
             let slot_guard = slot_guard;
-            let (status, tir_hops, summary) = work(id_task).await;
-            slot_guard.finish(status, tir_hops, summary);
+            let (status, tir_hops, tool_calls, summary, messages) =
+                work(id_task, steer_rx, interrupt_rx, control_rx).await;
+            slot_guard.finish(status, tir_hops, tool_calls, summary, messages);
         });
 
-        let handle = SubagentHandle {
+        let mut handle = SubagentHandle {
             info: initial_info.clone(),
             started,
             finished_seq: None,
+            notified: false,
+            watch_tx,
             watch_rx: watch_rx.clone(),
-            abort_handle: join.abort_handle(),
+            abort_handle: Some(join.abort_handle()),
+            steer_tx: Some(steer_tx),
+            interrupt_tx: Some(interrupt_tx),
+            control_tx: Some(control_tx),
+            live_tx,
+            events: VecDeque::new(),
+            event_seq: 0,
+            messages: Vec::new(),
         };
+        Self::push_event_locked(
+            &mut handle,
+            "start",
+            format!("Spawned {} ({})", role, persona),
+            prompt_preview,
+            Some(true),
+            0,
+        );
+        let init_events: Vec<SubagentTraceEvent> = handle.events.iter().cloned().collect();
         guard.insert(id, handle);
         Self::evict_completed_locked(&mut guard);
+        drop(guard);
+
+        if let Some(ref store) = self.sessions {
+            let store = Arc::clone(store);
+            let info_persist = initial_info.clone();
+            tokio::spawn(async move {
+                let _ = store.save_subagent_run(&info_persist, &init_events, &[]).await;
+            });
+        }
+
         Ok((initial_info, watch_rx))
     }
 
@@ -5771,29 +6506,55 @@ impl SubagentManager {
         prompt: String,
         read_only: bool,
         max_steps: usize,
+        execution_timeout_secs: u64,
         ctx: SubagentWorkerCtx,
-        parent_tx: UnboundedSender<StreamEvent>,
+        parent_tx: Option<UnboundedSender<StreamEvent>>,
     ) -> Result<(SubagentInfo, watch::Receiver<Option<SubagentInfo>>)> {
-        let prompt_preview: String = prompt.chars().take(160).collect();
+        let scrubbed_prompt = scrub_with_rwlock(&ctx.redactor, &prompt);
+        let prompt_preview: String = scrubbed_prompt.chars().take(160).collect();
         let role_task = role.clone();
         let persona_task = persona.clone();
-        self.spawn_future(
+        let parent_session_id = ctx.parent_session_id.clone();
+        let scope = ctx.active_scope.as_ref().map(|s| s.name.clone());
+        let model = ctx.active_model.clone();
+        let thinking_level = ctx.active_thinking.as_str().to_string();
+        let entries = Arc::clone(&self.entries);
+        let sessions = self.sessions.clone();
+        let parent_tx_worker = parent_tx.clone();
+        let max_steps_clamped = max_steps.clamp(1, 20);
+        let exec_timeout = execution_timeout_secs.clamp(15, 900);
+
+        self.spawn_future_scoped(
             current_depth,
+            parent_session_id,
+            scope,
             role,
             persona,
+            model,
+            thinking_level,
+            scrubbed_prompt,
             prompt_preview,
             read_only,
+            max_steps_clamped,
             parent_tx,
-            move |id_task| {
+            move |id_task, steer_rx, interrupt_rx, control_rx| {
                 Box::pin(async move {
                     run_subagent_worker(
                         &id_task,
                         &role_task,
                         &persona_task,
                         &prompt,
+                        None,
                         read_only,
-                        max_steps,
+                        max_steps_clamped,
+                        exec_timeout,
                         ctx,
+                        entries,
+                        sessions,
+                        parent_tx_worker,
+                        steer_rx,
+                        interrupt_rx,
+                        control_rx,
                     )
                     .await
                 })
@@ -5801,40 +6562,655 @@ impl SubagentManager {
         )
     }
 
+    /// Steer a running/paused subagent OR resume a completed subagent with a follow-up message.
+    /// Returns `(resumed, updated_info, optional_watch_rx)`.
+    #[allow(clippy::too_many_arguments)]
+    async fn steer_or_resume(
+        &self,
+        id: &str,
+        session_filter: Option<&str>,
+        sender: &str,
+        message: &str,
+        interrupt: bool,
+        extra_steps: Option<usize>,
+        resume_ctx: Option<SubagentWorkerCtx>,
+        parent_tx: Option<UnboundedSender<StreamEvent>>,
+    ) -> Result<(bool, SubagentInfo, Option<watch::Receiver<Option<SubagentInfo>>>)> {
+        let msg_clean = message.trim();
+        if msg_clean.is_empty() {
+            anyhow::bail!("steering message must not be empty");
+        }
+
+        // First check live in-memory map for an active subagent.
+        enum Action {
+            SteeredActive(SubagentInfo, watch::Receiver<Option<SubagentInfo>>),
+            ResumeFrom(SubagentInfo, Vec<ChatMessage>),
+        }
+
+        let mem_action: Option<Action> = {
+            let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(h) = g.get_mut(id) {
+                if let Some(sf) = session_filter {
+                    if !h.info.parent_session_id.is_empty() && h.info.parent_session_id != sf {
+                        anyhow::bail!("subagent not found in this session: {id}");
+                    }
+                }
+                if subagent_is_active_status(&h.info.status) {
+                    if let Some(ref stx) = h.steer_tx {
+                        let _ = stx.send(SubagentSteeringMsg {
+                            sender: sender.to_string(),
+                            text: msg_clean.to_string(),
+                            interrupt,
+                        });
+                        if interrupt {
+                            if let Some(ref itx) = h.interrupt_tx {
+                                let next = *itx.borrow() + 1;
+                                let _ = itx.send(next);
+                            }
+                        }
+                        // Auto-resume if paused when steered
+                        if h.info.status == "paused" {
+                            if let Some(ref ctrl) = h.control_tx {
+                                let _ = ctrl.send(SubagentControl::Run);
+                            }
+                            h.info.status = "running".to_string();
+                        }
+                        h.info.steering_count += 1;
+                        let elapsed_ms = h.started.elapsed().as_millis() as u64;
+                        h.info.elapsed_ms = elapsed_ms;
+                        h.info.updated_at = Utc::now().to_rfc3339();
+                        let preview: String = msg_clean.chars().take(120).collect();
+                        h.info.last_activity = format!("steered ({sender}): {preview}");
+                        let ev = Self::push_event_locked(
+                            h,
+                            "steer",
+                            format!(
+                                "Steered by {sender}{}",
+                                if interrupt { " [interrupt]" } else { "" }
+                            ),
+                            msg_clean.to_string(),
+                            Some(true),
+                            elapsed_ms,
+                        );
+                        let _ = h.live_tx.send(SubagentLiveEvent::Trace {
+                            trace: ev,
+                            info: h.info.clone(),
+                        });
+                        if let Some(ref tx) = parent_tx {
+                            let _ = tx.send(StreamEvent::SubagentProgress {
+                                id: h.info.id.clone(),
+                                role: h.info.role.clone(),
+                                status: h.info.status.clone(),
+                                step: h.info.step,
+                                max_steps: h.info.max_steps,
+                                tir_hops: h.info.tir_hops,
+                                tool_calls: h.info.tool_calls,
+                                elapsed_ms,
+                                activity: h.info.last_activity.clone(),
+                                kind: Some("steer".to_string()),
+                            });
+                        }
+                        Some(Action::SteeredActive(h.info.clone(), h.watch_rx.clone()))
+                    } else {
+                        Some(Action::ResumeFrom(h.info.clone(), h.messages.clone()))
+                    }
+                } else {
+                    Some(Action::ResumeFrom(h.info.clone(), h.messages.clone()))
+                }
+            } else {
+                None
+            }
+        };
+
+        let action = match mem_action {
+            Some(a) => a,
+            None => {
+                if let Some(ref store) = self.sessions {
+                    if let Ok(Some(persisted)) = store.load_subagent_run(id).await {
+                        if let Some(sf) = session_filter {
+                            if !persisted.info.parent_session_id.is_empty()
+                                && persisted.info.parent_session_id != sf
+                            {
+                                anyhow::bail!("subagent not found in this session: {id}");
+                            }
+                        }
+                        Action::ResumeFrom(persisted.info, persisted.messages)
+                    } else {
+                        anyhow::bail!("subagent not found: {id}");
+                    }
+                } else {
+                    anyhow::bail!("subagent not found: {id}");
+                }
+            }
+        };
+
+        match action {
+            Action::SteeredActive(info, wrx) => Ok((false, info, Some(wrx))),
+            Action::ResumeFrom(prev_info, prev_messages) => {
+                let ctx = resume_ctx.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "subagent {id} has finished ({}) and no runtime context was provided to resume it",
+                        prev_info.status
+                    )
+                })?;
+                let scrubbed_msg = scrub_with_rwlock(&ctx.redactor, msg_clean);
+                let add_steps = extra_steps.unwrap_or(6).clamp(1, 20);
+                let (watch_tx, watch_rx) = watch::channel::<Option<SubagentInfo>>(None);
+                let (steer_tx, steer_rx) =
+                    tokio::sync::mpsc::unbounded_channel::<SubagentSteeringMsg>();
+                let (interrupt_tx, interrupt_rx) = watch::channel::<u64>(0);
+                let (control_tx, control_rx) =
+                    watch::channel::<SubagentControl>(SubagentControl::Run);
+                let started = Instant::now();
+                let now = Utc::now().to_rfc3339();
+
+                let (updated_info, live_tx_for_event) = {
+                    let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+                    let running = g
+                        .values()
+                        .filter(|h| subagent_is_active_status(&h.info.status))
+                        .count();
+                    if running >= self.max_concurrent {
+                        anyhow::bail!(
+                            "subagent concurrency limit ({}) reached; wait for or kill an active subagent first",
+                            self.max_concurrent
+                        );
+                    }
+                    let h = g.entry(id.to_string()).or_insert_with(|| {
+                        let (ltx, _) = broadcast::channel(128);
+                        SubagentHandle {
+                            info: prev_info.clone(),
+                            started,
+                            finished_seq: None,
+                            notified: false,
+                            watch_tx: watch_tx.clone(),
+                            watch_rx: watch_rx.clone(),
+                            abort_handle: None,
+                            steer_tx: None,
+                            interrupt_tx: None,
+                            control_tx: None,
+                            live_tx: ltx,
+                            events: VecDeque::new(),
+                            event_seq: 0,
+                            messages: prev_messages.clone(),
+                        }
+                    });
+                    h.started = started;
+                    h.finished_seq = None;
+                    h.notified = false;
+                    h.watch_tx = watch_tx;
+                    h.watch_rx = watch_rx.clone();
+                    h.steer_tx = Some(steer_tx);
+                    h.interrupt_tx = Some(interrupt_tx);
+                    h.control_tx = Some(control_tx);
+                    h.info.status = "running".to_string();
+                    h.info.max_steps = add_steps;
+                    h.info.step = 0;
+                    h.info.steering_count += 1;
+                    h.info.updated_at = now;
+                    let preview: String = scrubbed_msg.chars().take(120).collect();
+                    h.info.last_activity = format!("resumed ({sender}): {preview}");
+                    let ev = Self::push_event_locked(
+                        h,
+                        "steer",
+                        format!("Resumed with follow-up from {sender}"),
+                        scrubbed_msg.clone(),
+                        Some(true),
+                        0,
+                    );
+                    let _ = h.live_tx.send(SubagentLiveEvent::Trace {
+                        trace: ev,
+                        info: h.info.clone(),
+                    });
+                    (h.info.clone(), h.live_tx.clone())
+                };
+
+                let _ = live_tx_for_event.send(SubagentLiveEvent::Status {
+                    info: updated_info.clone(),
+                });
+                if let Some(ref tx) = parent_tx {
+                    let _ = tx.send(StreamEvent::SubagentProgress {
+                        id: updated_info.id.clone(),
+                        role: updated_info.role.clone(),
+                        status: "running".to_string(),
+                        step: 0,
+                        max_steps: add_steps,
+                        tir_hops: updated_info.tir_hops,
+                        tool_calls: updated_info.tool_calls,
+                        elapsed_ms: 0,
+                        activity: updated_info.last_activity.clone(),
+                        kind: Some("resume".to_string()),
+                    });
+                }
+
+                // Prepare preserved transcript with follow-up directive appended.
+                let mut seed_msgs = prev_messages;
+                if !seed_msgs.is_empty() {
+                    seed_msgs.push(ChatMessage {
+                        role: "user".to_string(),
+                        content: format!("[Follow-up from {sender}]: {scrubbed_msg}"),
+                        reasoning_content: None,
+                        tool_call_id: None,
+                        name: None,
+                        tool_calls: None,
+                        images: None,
+                    });
+                }
+
+                let slot_guard = SubagentSlotGuard {
+                    id: id.to_string(),
+                    started,
+                    entries: Arc::clone(&self.entries),
+                    seq: Arc::clone(&self.seq),
+                    sessions: self.sessions.clone(),
+                    parent_tx: parent_tx.clone(),
+                    completed: false,
+                };
+                let id_task = id.to_string();
+                let role_task = updated_info.role.clone();
+                let persona_task = updated_info.persona.clone();
+                let prompt_task = if seed_msgs.is_empty() {
+                    format!(
+                        "{}\n\n[Previous summary]:\n{}\n\n[Follow-up from {}]: {}",
+                        updated_info.prompt, updated_info.summary, sender, scrubbed_msg
+                    )
+                } else {
+                    updated_info.prompt.clone()
+                };
+                let read_only = updated_info.read_only;
+                let entries = Arc::clone(&self.entries);
+                let sessions = self.sessions.clone();
+
+                let join = tokio::spawn(async move {
+                    let slot_guard = slot_guard;
+                    let (status, tir_hops, tool_calls, summary, messages) = run_subagent_worker(
+                        &id_task,
+                        &role_task,
+                        &persona_task,
+                        &prompt_task,
+                        if seed_msgs.is_empty() {
+                            None
+                        } else {
+                            Some(seed_msgs)
+                        },
+                        read_only,
+                        add_steps,
+                        SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS,
+                        ctx,
+                        entries,
+                        sessions,
+                        parent_tx,
+                        steer_rx,
+                        interrupt_rx,
+                        control_rx,
+                    )
+                    .await;
+                    slot_guard.finish(status, tir_hops, tool_calls, summary, messages);
+                });
+
+                {
+                    let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(h) = g.get_mut(id) {
+                        h.abort_handle = Some(join.abort_handle());
+                    }
+                }
+
+                Ok((true, updated_info, Some(watch_rx)))
+            }
+        }
+    }
+
+    /// Control a running or paused subagent: `"pause"`, `"resume"`, `"stop"` (graceful), `"kill"` (abort).
+    pub async fn control(
+        &self,
+        id: &str,
+        session_filter: Option<&str>,
+        action: &str,
+        parent_tx: Option<&UnboundedSender<StreamEvent>>,
+    ) -> Result<SubagentInfo> {
+        match action.trim().to_ascii_lowercase().as_str() {
+            "kill" => self.kill_scoped(id, session_filter, parent_tx).await,
+            "pause" => {
+                let (info, live_tx) = {
+                    let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+                    let h = g
+                        .get_mut(id)
+                        .ok_or_else(|| anyhow::anyhow!("subagent not found: {id}"))?;
+                    if let Some(sf) = session_filter {
+                        if !h.info.parent_session_id.is_empty() && h.info.parent_session_id != sf {
+                            anyhow::bail!("subagent not found in this session: {id}");
+                        }
+                    }
+                    if !subagent_is_active_status(&h.info.status) {
+                        anyhow::bail!("subagent {id} is not active (status={})", h.info.status);
+                    }
+                    if let Some(ref ctrl) = h.control_tx {
+                        let _ = ctrl.send(SubagentControl::Pause);
+                    }
+                    h.info.status = "paused".to_string();
+                    let elapsed_ms = h.started.elapsed().as_millis() as u64;
+                    h.info.elapsed_ms = elapsed_ms;
+                    h.info.last_activity = "paused — waiting to resume or steer".to_string();
+                    h.info.updated_at = Utc::now().to_rfc3339();
+                    let ev = Self::push_event_locked(
+                        h,
+                        "pause",
+                        "Paused".to_string(),
+                        "Execution paused between steps".to_string(),
+                        Some(true),
+                        elapsed_ms,
+                    );
+                    let _ = h.live_tx.send(SubagentLiveEvent::Trace {
+                        trace: ev,
+                        info: h.info.clone(),
+                    });
+                    (h.info.clone(), h.live_tx.clone())
+                };
+                let _ = live_tx.send(SubagentLiveEvent::Status { info: info.clone() });
+                if let Some(tx) = parent_tx {
+                    let _ = tx.send(StreamEvent::SubagentProgress {
+                        id: info.id.clone(),
+                        role: info.role.clone(),
+                        status: "paused".to_string(),
+                        step: info.step,
+                        max_steps: info.max_steps,
+                        tir_hops: info.tir_hops,
+                        tool_calls: info.tool_calls,
+                        elapsed_ms: info.elapsed_ms,
+                        activity: info.last_activity.clone(),
+                        kind: Some("pause".to_string()),
+                    });
+                }
+                Ok(info)
+            }
+            "resume" | "run" => {
+                let (info, live_tx) = {
+                    let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+                    let h = g
+                        .get_mut(id)
+                        .ok_or_else(|| anyhow::anyhow!("subagent not found: {id}"))?;
+                    if let Some(sf) = session_filter {
+                        if !h.info.parent_session_id.is_empty() && h.info.parent_session_id != sf {
+                            anyhow::bail!("subagent not found in this session: {id}");
+                        }
+                    }
+                    if !subagent_is_active_status(&h.info.status) {
+                        anyhow::bail!(
+                            "subagent {id} is not paused (status={}); use steer/message to continue a finished subagent",
+                            h.info.status
+                        );
+                    }
+                    if let Some(ref ctrl) = h.control_tx {
+                        let _ = ctrl.send(SubagentControl::Run);
+                    }
+                    h.info.status = "running".to_string();
+                    let elapsed_ms = h.started.elapsed().as_millis() as u64;
+                    h.info.elapsed_ms = elapsed_ms;
+                    h.info.last_activity = "resumed".to_string();
+                    h.info.updated_at = Utc::now().to_rfc3339();
+                    let ev = Self::push_event_locked(
+                        h,
+                        "resume",
+                        "Resumed".to_string(),
+                        "Execution resumed".to_string(),
+                        Some(true),
+                        elapsed_ms,
+                    );
+                    let _ = h.live_tx.send(SubagentLiveEvent::Trace {
+                        trace: ev,
+                        info: h.info.clone(),
+                    });
+                    (h.info.clone(), h.live_tx.clone())
+                };
+                let _ = live_tx.send(SubagentLiveEvent::Status { info: info.clone() });
+                if let Some(tx) = parent_tx {
+                    let _ = tx.send(StreamEvent::SubagentProgress {
+                        id: info.id.clone(),
+                        role: info.role.clone(),
+                        status: "running".to_string(),
+                        step: info.step,
+                        max_steps: info.max_steps,
+                        tir_hops: info.tir_hops,
+                        tool_calls: info.tool_calls,
+                        elapsed_ms: info.elapsed_ms,
+                        activity: info.last_activity.clone(),
+                        kind: Some("resume".to_string()),
+                    });
+                }
+                Ok(info)
+            }
+            "stop" => {
+                let (info, live_tx) = {
+                    let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+                    let h = g
+                        .get_mut(id)
+                        .ok_or_else(|| anyhow::anyhow!("subagent not found: {id}"))?;
+                    if let Some(sf) = session_filter {
+                        if !h.info.parent_session_id.is_empty() && h.info.parent_session_id != sf {
+                            anyhow::bail!("subagent not found in this session: {id}");
+                        }
+                    }
+                    if !subagent_is_active_status(&h.info.status) {
+                        return Ok(h.info.clone());
+                    }
+                    if let Some(ref ctrl) = h.control_tx {
+                        let _ = ctrl.send(SubagentControl::StopGracefully);
+                    }
+                    let elapsed_ms = h.started.elapsed().as_millis() as u64;
+                    h.info.elapsed_ms = elapsed_ms;
+                    h.info.last_activity = "stopping gracefully…".to_string();
+                    h.info.updated_at = Utc::now().to_rfc3339();
+                    let ev = Self::push_event_locked(
+                        h,
+                        "stop",
+                        "Graceful stop requested".to_string(),
+                        "Wrapping up current findings".to_string(),
+                        Some(true),
+                        elapsed_ms,
+                    );
+                    let _ = h.live_tx.send(SubagentLiveEvent::Trace {
+                        trace: ev,
+                        info: h.info.clone(),
+                    });
+                    (h.info.clone(), h.live_tx.clone())
+                };
+                let _ = live_tx.send(SubagentLiveEvent::Status { info: info.clone() });
+                Ok(info)
+            }
+            other => anyhow::bail!("unknown subagent control action '{other}' (expected pause, resume, stop, kill)"),
+        }
+    }
+
     pub async fn list(&self) -> Vec<SubagentInfo> {
-        let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out: Vec<SubagentInfo> = g
-            .values()
-            .map(|h| {
+        self.list_filtered(None).await
+    }
+
+    pub async fn list_filtered(&self, session_id: Option<&str>) -> Vec<SubagentInfo> {
+        let mut by_id: HashMap<String, SubagentInfo> = HashMap::new();
+        {
+            let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            for h in g.values() {
+                if let Some(sid) = session_id {
+                    if !h.info.parent_session_id.is_empty() && h.info.parent_session_id != sid {
+                        continue;
+                    }
+                    if h.info.parent_session_id.is_empty() && !sid.is_empty() {
+                        continue;
+                    }
+                }
                 let mut info = h.info.clone();
-                if info.status == "running" {
+                if subagent_is_active_status(&info.status) {
                     info.elapsed_ms = h.started.elapsed().as_millis() as u64;
                 }
-                info
-            })
-            .collect();
-        out.sort_by(|a, b| a.id.cmp(&b.id));
+                by_id.insert(info.id.clone(), info);
+            }
+        }
+        if let Some(ref store) = self.sessions {
+            if let Ok(persisted) = store.list_subagent_runs(session_id, 64).await {
+                for info in persisted {
+                    by_id.entry(info.id.clone()).or_insert(info);
+                }
+            }
+        }
+        let mut out: Vec<SubagentInfo> = by_id.into_values().collect();
+        out.sort_by(|a, b| {
+            let a_active = subagent_is_active_status(&a.status);
+            let b_active = subagent_is_active_status(&b.status);
+            b_active
+                .cmp(&a_active)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
         out
     }
 
+    pub async fn summary_counts(&self, session_id: Option<&str>) -> SubagentSummaryCounts {
+        let items = self.list_filtered(session_id).await;
+        let mut counts = SubagentSummaryCounts {
+            total: items.len(),
+            max_concurrent: self.max_concurrent,
+            ..Default::default()
+        };
+        for item in &items {
+            match item.status.as_str() {
+                "running" => counts.running += 1,
+                "paused" => counts.paused += 1,
+                "done" | "stopped" => counts.done += 1,
+                _ => counts.error += 1,
+            }
+        }
+        counts
+    }
+
+    pub async fn detail(
+        &self,
+        id: &str,
+        session_filter: Option<&str>,
+        events_limit: usize,
+        include_messages: bool,
+    ) -> Result<SubagentDetail> {
+        let limit = events_limit.clamp(1, SUBAGENT_MAX_EVENTS);
+        {
+            let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(h) = g.get(id) {
+                if let Some(sf) = session_filter {
+                    if !h.info.parent_session_id.is_empty() && h.info.parent_session_id != sf {
+                        anyhow::bail!("subagent not found in this session: {id}");
+                    }
+                }
+                let mut info = h.info.clone();
+                if subagent_is_active_status(&info.status) {
+                    info.elapsed_ms = h.started.elapsed().as_millis() as u64;
+                }
+                let skip = h.events.len().saturating_sub(limit);
+                let events = h.events.iter().skip(skip).cloned().collect();
+                let messages = if include_messages {
+                    h.messages.clone()
+                } else {
+                    Vec::new()
+                };
+                return Ok(SubagentDetail {
+                    info,
+                    events,
+                    messages,
+                });
+            }
+        }
+        if let Some(ref store) = self.sessions {
+            if let Some(mut persisted) = store.load_subagent_run(id).await? {
+                if let Some(sf) = session_filter {
+                    if !persisted.info.parent_session_id.is_empty()
+                        && persisted.info.parent_session_id != sf
+                    {
+                        anyhow::bail!("subagent not found in this session: {id}");
+                    }
+                }
+                if persisted.events.len() > limit {
+                    let start = persisted.events.len() - limit;
+                    persisted.events = persisted.events.split_off(start);
+                }
+                if !include_messages {
+                    persisted.messages.clear();
+                }
+                return Ok(persisted);
+            }
+        }
+        anyhow::bail!("subagent not found: {id}")
+    }
+
+    pub async fn subscribe(
+        &self,
+        id: &str,
+    ) -> Result<(SubagentDetail, Option<broadcast::Receiver<SubagentLiveEvent>>)> {
+        {
+            let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(h) = g.get(id) {
+                let mut info = h.info.clone();
+                let rx = if subagent_is_active_status(&info.status) {
+                    info.elapsed_ms = h.started.elapsed().as_millis() as u64;
+                    Some(h.live_tx.subscribe())
+                } else {
+                    Some(h.live_tx.subscribe())
+                };
+                let detail = SubagentDetail {
+                    info,
+                    events: h.events.iter().cloned().collect(),
+                    messages: h.messages.clone(),
+                };
+                return Ok((detail, rx));
+            }
+        }
+        let detail = self.detail(id, None, 120, true).await?;
+        Ok((detail, None))
+    }
+
     pub async fn wait(&self, ids: Option<Vec<String>>, timeout_secs: u64) -> Vec<SubagentInfo> {
+        self.wait_scoped(None, ids, timeout_secs).await
+    }
+
+    pub async fn wait_scoped(
+        &self,
+        session_id: Option<&str>,
+        ids: Option<Vec<String>>,
+        timeout_secs: u64,
+    ) -> Vec<SubagentInfo> {
         let targets: Vec<(String, watch::Receiver<Option<SubagentInfo>>)> = {
             let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             match ids {
                 Some(ref req_ids) if !req_ids.is_empty() => req_ids
                     .iter()
-                    .filter_map(|id| g.get(id).map(|h| (id.clone(), h.watch_rx.clone())))
+                    .filter_map(|id| {
+                        g.get(id).and_then(|h| {
+                            if let Some(sid) = session_id {
+                                if !h.info.parent_session_id.is_empty()
+                                    && h.info.parent_session_id != sid
+                                {
+                                    return None;
+                                }
+                            }
+                            Some((id.clone(), h.watch_rx.clone()))
+                        })
+                    })
                     .collect(),
                 _ => g
                     .iter()
-                    .filter(|(_, h)| h.info.status == "running")
+                    .filter(|(_, h)| {
+                        subagent_is_active_status(&h.info.status)
+                            && session_id
+                                .map(|sid| {
+                                    h.info.parent_session_id.is_empty()
+                                        || h.info.parent_session_id == sid
+                                })
+                                .unwrap_or(true)
+                    })
                     .map(|(id, h)| (id.clone(), h.watch_rx.clone()))
                     .collect(),
             }
         };
 
         // Shared deadline across all awaited subagents (never reset sequentially per agent).
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs.clamp(5, 600));
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_secs(timeout_secs.clamp(5, 600));
         let mut results = Vec::with_capacity(targets.len());
         for (id, mut rx) in targets {
             let done = tokio::time::timeout_at(deadline, async {
@@ -5860,7 +7236,7 @@ impl SubagentManager {
                 .get(&id)
             {
                 let mut info = h.info.clone();
-                if info.status == "running" {
+                if subagent_is_active_status(&info.status) {
                     info.elapsed_ms = h.started.elapsed().as_millis() as u64;
                 }
                 results.push(info);
@@ -5874,34 +7250,113 @@ impl SubagentManager {
         id: &str,
         parent_tx: Option<&UnboundedSender<StreamEvent>>,
     ) -> Result<SubagentInfo> {
+        self.kill_scoped(id, None, parent_tx).await
+    }
+
+    pub async fn kill_scoped(
+        &self,
+        id: &str,
+        session_filter: Option<&str>,
+        parent_tx: Option<&UnboundedSender<StreamEvent>>,
+    ) -> Result<SubagentInfo> {
         let seq_n = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let info = {
+        let now = Utc::now().to_rfc3339();
+        let (info, events_snap, msgs_snap, should_notify, watch_tx, live_tx) = {
             let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             let h = g
                 .get_mut(id)
                 .ok_or_else(|| anyhow::anyhow!("subagent not found: {id}"))?;
-            h.abort_handle.abort();
-            h.info.status = "killed".to_string();
-            h.info.elapsed_ms = h.started.elapsed().as_millis() as u64;
-            h.finished_seq = Some(seq_n);
-            if h.info.summary.is_empty() {
-                h.info.summary = "Killed by parent agent.".to_string();
+            if let Some(sf) = session_filter {
+                if !h.info.parent_session_id.is_empty() && h.info.parent_session_id != sf {
+                    anyhow::bail!("subagent not found in this session: {id}");
+                }
             }
+            if let Some(abort) = h.abort_handle.take() {
+                abort.abort();
+            }
+            h.steer_tx = None;
+            h.interrupt_tx = None;
+            h.control_tx = None;
+            if subagent_is_active_status(&h.info.status) {
+                h.info.status = "killed".to_string();
+                h.info.elapsed_ms = h.started.elapsed().as_millis() as u64;
+                h.info.last_activity = "killed".to_string();
+                h.info.updated_at = now;
+                h.finished_seq = Some(seq_n);
+                if h.info.summary.is_empty() {
+                    h.info.summary = "Killed before completion.".to_string();
+                }
+                Self::push_event_locked(
+                    h,
+                    "killed",
+                    "Killed".to_string(),
+                    h.info.summary.clone(),
+                    Some(false),
+                    h.info.elapsed_ms,
+                );
+            }
+            let notify = if !h.notified {
+                h.notified = true;
+                true
+            } else {
+                false
+            };
             let info = h.info.clone();
+            let evs: Vec<SubagentTraceEvent> = h.events.iter().cloned().collect();
+            let msgs = h.messages.clone();
+            let wtx = h.watch_tx.clone();
+            let ltx = h.live_tx.clone();
             Self::evict_completed_locked(&mut g);
-            info
+            (info, evs, msgs, notify, wtx, ltx)
         };
-        if let Some(tx) = parent_tx {
-            let _ = tx.send(StreamEvent::SubagentDone {
-                id: info.id.clone(),
-                role: info.role.clone(),
-                status: info.status.clone(),
-                elapsed_ms: info.elapsed_ms,
-                tir_hops: info.tir_hops,
-                summary: info.summary.clone(),
+        let _ = watch_tx.send(Some(info.clone()));
+        let _ = live_tx.send(SubagentLiveEvent::Done { info: info.clone() });
+        if should_notify {
+            if let Some(tx) = parent_tx {
+                let _ = tx.send(StreamEvent::SubagentDone {
+                    id: info.id.clone(),
+                    role: info.role.clone(),
+                    status: info.status.clone(),
+                    elapsed_ms: info.elapsed_ms,
+                    tir_hops: info.tir_hops,
+                    summary: info.summary.clone(),
+                });
+            }
+        }
+        if let Some(ref store) = self.sessions {
+            let store = Arc::clone(store);
+            let info_persist = info.clone();
+            tokio::spawn(async move {
+                let _ = store
+                    .save_subagent_run(&info_persist, &events_snap, &msgs_snap)
+                    .await;
             });
         }
         Ok(info)
+    }
+
+    pub async fn kill_all_for_session(
+        &self,
+        session_id: &str,
+        parent_tx: Option<&UnboundedSender<StreamEvent>>,
+    ) -> Vec<SubagentInfo> {
+        let active_ids: Vec<String> = {
+            let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            g.values()
+                .filter(|h| {
+                    subagent_is_active_status(&h.info.status)
+                        && (session_id.is_empty() || h.info.parent_session_id == session_id)
+                })
+                .map(|h| h.info.id.clone())
+                .collect()
+        };
+        let mut killed = Vec::new();
+        for id in active_ids {
+            if let Ok(info) = self.kill_scoped(&id, None, parent_tx).await {
+                killed.push(info);
+            }
+        }
+        killed
     }
 }
 
@@ -5912,83 +7367,116 @@ fn scrub_with_rwlock(redactor: &Arc<std::sync::RwLock<SecretRedactor>>, text: &s
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_subagent_worker(
     id: &str,
     role: &str,
     persona: &str,
     prompt: &str,
+    initial_messages: Option<Vec<ChatMessage>>,
     read_only: bool,
     max_steps: usize,
+    execution_timeout_secs: u64,
     ctx: SubagentWorkerCtx,
-) -> (String, usize, String) {
+    entries: Arc<std::sync::Mutex<HashMap<String, SubagentHandle>>>,
+    sessions: Option<Arc<SessionStore>>,
+    parent_tx: Option<UnboundedSender<StreamEvent>>,
+    mut steer_rx: tokio::sync::mpsc::UnboundedReceiver<SubagentSteeringMsg>,
+    mut interrupt_rx: watch::Receiver<u64>,
+    mut control_rx: watch::Receiver<SubagentControl>,
+) -> (String, usize, usize, String, Vec<ChatMessage>) {
     let sub_profile = ctx.basalt.model_profile(&ctx.active_model);
-    let mut sys_sections = vec![tool_adapt::adapt_system_prompt_for_profile(
-        &resolve_subagent_persona_prompt(role, persona),
-        &sub_profile,
-    )];
-    if let Some((path, rules)) = load_repo_rules(Path::new(&ctx.config.cwd)) {
-        let fname = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "MODESTY.md".to_string());
-        sys_sections.push(format!("## Repository Rules (`{fname}`)\n{rules}"));
-    }
-    if let Some(ref sc) = ctx.active_scope {
-        let mut note = format!(
-            "## Inherited Scope: `{}` ({})\n- Hindsight bank: `{}`\n- RSI export: {}",
-            sc.name,
-            sc.label,
-            sc.hindsight_bank,
-            if sc.no_rsi_export {
-                "LOCKED (no_rsi_export=true)"
-            } else {
-                "enabled"
-            }
-        );
-        if !sc.allowed_roots.is_empty() {
-            note.push_str(&format!("\n- Allowed roots: {}", sc.allowed_roots.join(", ")));
-        }
-        if !sc.denied_subpaths.is_empty() {
-            note.push_str(&format!(
-                "\n- Denied subpaths: {}",
-                sc.denied_subpaths.join(", ")
-            ));
-        }
-        sys_sections.push(note);
-    }
-    if read_only {
-        sys_sections.push(
-            "## Mode\nRead-only subagent: inspect, analyze, and report findings without mutating files."
-                .to_string(),
-        );
-    }
-
-    let mut messages = vec![
-        ChatMessage {
-            role: "system".to_string(),
-            content: sys_sections.join("\n\n"),
-            reasoning_content: None,
-            tool_call_id: None,
-            name: None,
-            tool_calls: None,
-            images: None,
-        },
-        ChatMessage {
-            role: "user".to_string(),
-            content: prompt.to_string(),
-            reasoning_content: None,
-            tool_call_id: None,
-            name: None,
-            tool_calls: None,
-            images: None,
-        },
-    ];
-
     let sub_tools = tool_adapt::adapt_tools_for_profile(
-        &filter_tools_for_subagent(&ctx.tools, read_only),
+        &filter_tools_for_subagent_with_allowlist(
+            &ctx.tools,
+            read_only,
+            ctx.allowed_tools.as_deref(),
+        ),
         &sub_profile,
         true,
     );
+
+    let mut messages = if let Some(existing) = initial_messages {
+        existing
+    } else {
+        let mut sys_sections = vec![tool_adapt::adapt_system_prompt_for_profile(
+            &resolve_subagent_persona_prompt(role, persona),
+            &sub_profile,
+        )];
+        if let Some((path, rules)) = load_repo_rules(Path::new(&ctx.config.cwd)) {
+            let fname = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "MODESTY.md".to_string());
+            sys_sections.push(format!("## Repository Rules (`{fname}`)\n{rules}"));
+        }
+        let has_load_skill = sub_tools
+            .iter()
+            .any(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some("load_skill"));
+        if has_load_skill {
+            let skill_reg = SkillRegistry::scan(&ctx.data_dir, Path::new(&ctx.config.cwd));
+            if !skill_reg.is_empty() {
+                sys_sections.push(format!(
+                    "## Available Skills (call `load_skill` to read full instructions)\n{}",
+                    skill_reg.render_catalog()
+                ));
+            }
+        }
+        if let Some(ref sc) = ctx.active_scope {
+            let mut note = format!(
+                "## Inherited Scope: `{}` ({})\n- Hindsight bank: `{}`\n- RSI export: {}",
+                sc.name,
+                sc.label,
+                sc.hindsight_bank,
+                if sc.no_rsi_export {
+                    "LOCKED (no_rsi_export=true)"
+                } else {
+                    "enabled"
+                }
+            );
+            if !sc.allowed_roots.is_empty() {
+                note.push_str(&format!("\n- Allowed roots: {}", sc.allowed_roots.join(", ")));
+            }
+            if !sc.denied_subpaths.is_empty() {
+                note.push_str(&format!(
+                    "\n- Denied subpaths: {}",
+                    sc.denied_subpaths.join(", ")
+                ));
+            }
+            sys_sections.push(note);
+        }
+        if read_only {
+            sys_sections.push(
+                "## Mode\nRead-only subagent: inspect, analyze, and report findings without mutating files."
+                    .to_string(),
+            );
+        }
+        sys_sections.push(
+            "## Steering Protocol\nIf you receive a `[Steering from human]` or `[Steering from agent]` message mid-task, prioritize that new direction immediately.".to_string(),
+        );
+
+        vec![
+            ChatMessage {
+                role: "system".to_string(),
+                content: sys_sections.join("\n\n"),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+            },
+            ChatMessage {
+                role: "user".to_string(),
+                content: prompt.to_string(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+            },
+        ]
+    };
+
     let scope_name = ctx.active_scope.as_ref().map(|s| s.name.clone());
     let opts = BasaltRequestOptions {
         scope: scope_name.clone(),
@@ -6000,12 +7488,107 @@ async fn run_subagent_worker(
 
     let steps = max_steps.clamp(1, 20);
     let mut total_tir_hops = 0usize;
+    let mut total_tool_calls = 0usize;
     let mut final_content = String::new();
     let mut last_verify_passed = false;
     let mut empty_continuations = 0u32;
     let mut pending_nudge: Option<String> = None;
+    let mut checkpoint_taken = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(execution_timeout_secs.clamp(15, 900));
 
-    for step in 0..steps {
+    SubagentManager::sync_messages(&entries, &sessions, id, &messages, None);
+
+    let mut step_idx = 0usize;
+    while step_idx < steps {
+        // Respect execution deadline
+        if tokio::time::Instant::now() >= deadline {
+            let partial = if final_content.trim().is_empty() {
+                format!(
+                    "Subagent reached execution timeout ({execution_timeout_secs}s) after {step_idx} steps."
+                )
+            } else {
+                scrub_with_rwlock(&ctx.redactor, &final_content)
+            };
+            return (
+                "timeout".to_string(),
+                total_tir_hops,
+                total_tool_calls,
+                partial,
+                messages,
+            );
+        }
+
+        // Wait while paused; exit cleanly on graceful stop.
+        loop {
+            let ctrl = *control_rx.borrow();
+            match ctrl {
+                SubagentControl::Run => break,
+                SubagentControl::Pause => {
+                    let wait_res =
+                        tokio::time::timeout_at(deadline, control_rx.changed()).await;
+                    if wait_res.is_err() || matches!(wait_res, Ok(Err(_))) {
+                        let partial = if final_content.trim().is_empty() {
+                            "Subagent timed out while paused.".to_string()
+                        } else {
+                            scrub_with_rwlock(&ctx.redactor, &final_content)
+                        };
+                        return (
+                            "timeout".to_string(),
+                            total_tir_hops,
+                            total_tool_calls,
+                            partial,
+                            messages,
+                        );
+                    }
+                }
+                SubagentControl::StopGracefully => {
+                    let summary = if final_content.trim().is_empty() {
+                        format!(
+                            "Stopped gracefully after {step_idx} step(s) ({total_tir_hops} TIR hops, {total_tool_calls} tool calls)."
+                        )
+                    } else {
+                        scrub_with_rwlock(&ctx.redactor, &final_content)
+                    };
+                    return (
+                        "stopped".to_string(),
+                        total_tir_hops,
+                        total_tool_calls,
+                        summary,
+                        messages,
+                    );
+                }
+            }
+        }
+
+        // Drain any queued steering messages before starting the step.
+        while let Ok(smsg) = steer_rx.try_recv() {
+            let scrubbed = scrub_with_rwlock(&ctx.redactor, &smsg.text);
+            messages.push(ChatMessage {
+                role: "user".to_string(),
+                content: format!("[Steering from {}]: {}", smsg.sender, scrubbed),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+            });
+        }
+
+        let current_step = step_idx + 1;
+        SubagentManager::record_progress(
+            &entries,
+            parent_tx.as_ref(),
+            id,
+            "step",
+            format!("Step {current_step}/{steps} · thinking…"),
+            String::new(),
+            None,
+            Some(current_step),
+            Some(total_tir_hops),
+            Some(total_tool_calls),
+            Some("running"),
+        );
+
         let base_len = messages.len();
         if let Some(nudge) = pending_nudge.take() {
             messages.push(ChatMessage {
@@ -6018,34 +7601,193 @@ async fn run_subagent_worker(
                 images: None,
             });
         }
-        let (sub_tx, _sub_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-        let comp = match ctx
-            .basalt
-            .stream_chat_with_options(
-                &ctx.active_model,
-                ctx.active_thinking,
-                &messages,
-                &sub_tools,
-                &opts,
-                sub_tx,
-            )
-            .await
-        {
-            Ok(c) => c,
-            Err(e) => {
-                let err_msg = scrub_with_rwlock(&ctx.redactor, &format!("subagent request failed: {e}"));
-                return ("error".to_string(), total_tir_hops, err_msg);
+
+        // Live event forwarder for inner TIR hops & content/reasoning deltas!
+        let (sub_tx, mut sub_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+        let entries_fwd = Arc::clone(&entries);
+        let parent_tx_fwd = parent_tx.clone();
+        let id_fwd = id.to_string();
+        let redactor_fwd = Arc::clone(&ctx.redactor);
+        let mut live_tir_hops = total_tir_hops;
+        let fwd_handle = tokio::spawn(async move {
+            while let Some(ev) = sub_rx.recv().await {
+                match ev {
+                    StreamEvent::TirHop {
+                        tool,
+                        summary,
+                        ok,
+                        latency_ms,
+                        ..
+                    } => {
+                        live_tir_hops += 1;
+                        let clean_sum = scrub_with_rwlock(&redactor_fwd, &summary);
+                        SubagentManager::record_progress(
+                            &entries_fwd,
+                            parent_tx_fwd.as_ref(),
+                            &id_fwd,
+                            "tir_hop",
+                            format!("TIR {tool} ({:.0}ms)", latency_ms),
+                            clean_sum,
+                            Some(ok),
+                            None,
+                            Some(live_tir_hops),
+                            None,
+                            None,
+                        );
+                    }
+                    StreamEvent::ContentDelta { text } => {
+                        let clean = scrub_with_rwlock(&redactor_fwd, &text);
+                        SubagentManager::emit_delta(&entries_fwd, &id_fwd, "content", clean);
+                    }
+                    StreamEvent::ReasoningDelta { text } => {
+                        let clean = scrub_with_rwlock(&redactor_fwd, &text);
+                        SubagentManager::emit_delta(&entries_fwd, &id_fwd, "reasoning", clean);
+                    }
+                    StreamEvent::ToolCallProgress { tool, bytes } => {
+                        SubagentManager::record_progress(
+                            &entries_fwd,
+                            parent_tx_fwd.as_ref(),
+                            &id_fwd,
+                            "tool",
+                            format!("Preparing {tool} ({bytes} B)"),
+                            String::new(),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let seen_interrupt = *interrupt_rx.borrow();
+        let stream_fut = ctx.basalt.stream_chat_with_options(
+            &ctx.active_model,
+            ctx.active_thinking,
+            &messages,
+            &sub_tools,
+            &opts,
+            sub_tx,
+        );
+
+        enum StreamOutcome {
+            Completed(Result<TurnCompletion>),
+            InterruptedForSteer,
+            StoppedGracefully,
+            TimedOut,
+        }
+
+        let outcome = tokio::select! {
+            res = tokio::time::timeout_at(deadline, stream_fut) => {
+                match res {
+                    Ok(r) => StreamOutcome::Completed(r),
+                    Err(_) => StreamOutcome::TimedOut,
+                }
+            }
+            _ = async {
+                loop {
+                    if *interrupt_rx.borrow() != seen_interrupt {
+                        break;
+                    }
+                    if interrupt_rx.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            } => StreamOutcome::InterruptedForSteer,
+            _ = async {
+                loop {
+                    if *control_rx.borrow() == SubagentControl::StopGracefully {
+                        break;
+                    }
+                    if control_rx.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            } => StreamOutcome::StoppedGracefully,
+        };
+        let _ = fwd_handle.await;
+
+        let comp = match outcome {
+            StreamOutcome::Completed(Ok(c)) => c,
+            StreamOutcome::Completed(Err(e)) => {
+                messages.truncate(base_len);
+                let err_msg =
+                    scrub_with_rwlock(&ctx.redactor, &format!("subagent request failed: {e}"));
+                return (
+                    "error".to_string(),
+                    total_tir_hops,
+                    total_tool_calls,
+                    err_msg,
+                    messages,
+                );
+            }
+            StreamOutcome::InterruptedForSteer => {
+                messages.truncate(base_len);
+                SubagentManager::record_progress(
+                    &entries,
+                    parent_tx.as_ref(),
+                    id,
+                    "steer",
+                    "Redirecting immediately on steering input".to_string(),
+                    String::new(),
+                    Some(true),
+                    Some(current_step),
+                    Some(total_tir_hops),
+                    Some(total_tool_calls),
+                    Some("running"),
+                );
+                // Re-run this step with the new steering directive!
+                continue;
+            }
+            StreamOutcome::StoppedGracefully => {
+                messages.truncate(base_len);
+                let summary = if final_content.trim().is_empty() {
+                    format!(
+                        "Stopped gracefully at step {current_step}/{steps} ({total_tir_hops} TIR hops, {total_tool_calls} tool calls)."
+                    )
+                } else {
+                    scrub_with_rwlock(&ctx.redactor, &final_content)
+                };
+                return (
+                    "stopped".to_string(),
+                    total_tir_hops,
+                    total_tool_calls,
+                    summary,
+                    messages,
+                );
+            }
+            StreamOutcome::TimedOut => {
+                messages.truncate(base_len);
+                let partial = if final_content.trim().is_empty() {
+                    format!(
+                        "Subagent timed out after {execution_timeout_secs}s at step {current_step}/{steps}."
+                    )
+                } else {
+                    scrub_with_rwlock(&ctx.redactor, &final_content)
+                };
+                return (
+                    "timeout".to_string(),
+                    total_tir_hops,
+                    total_tool_calls,
+                    partial,
+                    messages,
+                );
             }
         };
-        messages.truncate(base_len);
 
+        messages.truncate(base_len);
         total_tir_hops += comp.tir_hops.len();
+
         let empty_reply = comp.tool_calls.is_empty() && comp.content.trim().is_empty();
-        if empty_reply && empty_continuations < 2 && step + 1 < steps {
+        if empty_reply && empty_continuations < 2 && step_idx + 1 < steps {
             empty_continuations += 1;
             pending_nudge = Some(
                 "[Harness note: your previous step ended without a visible reply or tool call (e.g. a reasoning cutoff or loop). Do not repeat stalled inline reads; either call a standard outer tool now or write your final summary directly.]".to_string(),
             );
+            step_idx += 1;
             continue;
         }
         if !comp.content.trim().is_empty() {
@@ -6069,7 +7811,31 @@ async fn run_subagent_worker(
             images: None,
         });
 
+        let preview_summary = scrub_with_rwlock(&ctx.redactor, &final_content);
+        SubagentManager::sync_messages(
+            &entries,
+            &sessions,
+            id,
+            &messages,
+            Some(&preview_summary),
+        );
+
         if comp.tool_calls.is_empty() {
+            // If steering arrived right as we finished, keep going for another step!
+            if let Ok(smsg) = steer_rx.try_recv() {
+                let scrubbed = scrub_with_rwlock(&ctx.redactor, &smsg.text);
+                messages.push(ChatMessage {
+                    role: "user".to_string(),
+                    content: format!("[Steering from {}]: {}", smsg.sender, scrubbed),
+                    reasoning_content: None,
+                    tool_call_id: None,
+                    name: None,
+                    tool_calls: None,
+                    images: None,
+                });
+                step_idx += 1;
+                continue;
+            }
             break;
         }
 
@@ -6077,17 +7843,100 @@ async fn run_subagent_worker(
             let orig_id = raw_tc.id.clone();
             let orig_name = raw_tc.name.clone();
             let tc = tool_adapt::normalize_tool_call(&raw_tc);
-            let allowed = sub_tools
-                .iter()
-                .any(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some(tc.name.as_str()));
-            let tool_out = if !allowed {
-                format!("DENIED: tool '{}' is not permitted in this subagent.", tc.name)
+            let allowed = sub_tools.iter().any(|s| {
+                s.pointer("/function/name").and_then(|v| v.as_str()) == Some(tc.name.as_str())
+            });
+
+            // Auto-checkpoint before first mutating tool call in a subagent
+            if allowed
+                && !checkpoint_taken
+                && matches!(
+                    tc.name.as_str(),
+                    "write_file" | "edit_file" | "apply_verified_diff"
+                )
+            {
+                if let Some(ref cp) = ctx.checkpoints {
+                    let turn_id = format!("sub-{id}-{}", Utc::now().timestamp());
+                    let label = format!("before subagent {role} ({id}) {}", tc.name);
+                    if let Ok(Some(info)) = cp.create_checkpoint(&ctx.parent_session_id, &turn_id, &label) {
+                        checkpoint_taken = true;
+                        if let Some(ref ptx) = parent_tx {
+                            let _ = ptx.send(StreamEvent::CheckpointCreated {
+                                session_id: info.session_id,
+                                turn_id: info.turn_id,
+                                tree_hash: info.tree_hash,
+                                label: info.label,
+                            });
+                        }
+                    }
+                }
+            }
+
+            total_tool_calls += 1;
+            let arg_hint = serde_json::from_str::<Value>(&tc.arguments)
+                .ok()
+                .and_then(|v| {
+                    v.get("path")
+                        .or_else(|| v.get("pattern"))
+                        .or_else(|| v.get("command"))
+                        .or_else(|| v.get("query"))
+                        .or_else(|| v.get("url"))
+                        .or_else(|| v.get("name"))
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.chars().take(72).collect::<String>())
+                })
+                .unwrap_or_default();
+            let call_label = if arg_hint.is_empty() {
+                tc.name.clone()
             } else {
-                execute_subagent_tool(&ctx, &tc, scope_name.as_deref(), &mut last_verify_passed).await
+                format!("{} {}", tc.name, arg_hint)
+            };
+            SubagentManager::record_progress(
+                &entries,
+                parent_tx.as_ref(),
+                id,
+                "tool",
+                call_label.clone(),
+                String::new(),
+                None,
+                Some(current_step),
+                Some(total_tir_hops),
+                Some(total_tool_calls),
+                None,
+            );
+
+            let tool_out = if !allowed {
+                format!(
+                    "DENIED: tool '{}' is not permitted in this subagent.",
+                    tc.name
+                )
+            } else {
+                execute_subagent_tool(&ctx, &tc, scope_name.as_deref(), &mut last_verify_passed)
+                    .await
             };
             let scrubbed = scrub_with_rwlock(&ctx.redactor, &tool_out);
-            let compact =
-                offload_large_tool_output(&ctx.data_dir, &ctx.parent_session_id, &tc.name, &scrubbed);
+            let compact = offload_large_tool_output(
+                &ctx.data_dir,
+                &ctx.parent_session_id,
+                &tc.name,
+                &scrubbed,
+            );
+            let tool_ok = !scrubbed.starts_with("DENIED:")
+                && !scrubbed.starts_with("Blocked by")
+                && !scrubbed.contains(" error:");
+            SubagentManager::record_progress(
+                &entries,
+                parent_tx.as_ref(),
+                id,
+                "tool_done",
+                format!("{} {}", if tool_ok { "✓" } else { "✗" }, call_label),
+                scrubbed.chars().take(240).collect(),
+                Some(tool_ok),
+                Some(current_step),
+                Some(total_tir_hops),
+                Some(total_tool_calls),
+                None,
+            );
             messages.push(ChatMessage {
                 role: "tool".to_string(),
                 content: compact,
@@ -6098,6 +7947,9 @@ async fn run_subagent_worker(
                 images: None,
             });
         }
+
+        SubagentManager::sync_messages(&entries, &sessions, id, &messages, None);
+        step_idx += 1;
     }
 
     let summary = if final_content.trim().is_empty() {
@@ -6105,7 +7957,13 @@ async fn run_subagent_worker(
     } else {
         scrub_with_rwlock(&ctx.redactor, &final_content)
     };
-    ("done".to_string(), total_tir_hops, summary)
+    (
+        "done".to_string(),
+        total_tir_hops,
+        total_tool_calls,
+        summary,
+        messages,
+    )
 }
 
 async fn execute_subagent_tool(
@@ -6978,7 +8836,18 @@ impl ModestyRuntime {
             jobs::JobStore::open(&data_dir.join("jobs.db"))
                 .unwrap_or_else(|_| jobs::JobStore::in_memory().expect("jobs in-memory")),
         );
-        let subagents = Arc::new(SubagentManager::default());
+        let sessions = Arc::new(store);
+        let subagents = Arc::new(SubagentManager::with_sessions(
+            SUBAGENT_MAX_CONCURRENT,
+            SUBAGENT_MAX_DEPTH,
+            Arc::clone(&sessions),
+        ));
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let s_reconcile = Arc::clone(&sessions);
+            rt.spawn(async move {
+                let _ = s_reconcile.reconcile_interrupted_subagents().await;
+            });
+        }
         let checkpoints = CheckpointManager::new(PathBuf::from(&config.cwd));
         let basalt = BasaltClient::new(&config);
         basalt.set_router_keys(extract_router_keys_from_vault(&vault));
@@ -6991,7 +8860,7 @@ impl ModestyRuntime {
             live_scope: RwLock::new(None),
             sentinel_tx,
             config,
-            sessions: Arc::new(store),
+            sessions,
             effects: Arc::new(effects),
             rsi: Arc::new(rsi),
             vault: Arc::new(RwLock::new(vault)),
@@ -7024,6 +8893,207 @@ impl ModestyRuntime {
 
     pub async fn list_bg_tasks(&self) -> Vec<BackgroundTaskInfo> {
         self.bg_tasks.list_tasks().await
+    }
+
+    pub async fn list_subagents(&self, session_id: Option<&str>) -> Vec<SubagentInfo> {
+        self.subagents.list_filtered(session_id).await
+    }
+
+    pub async fn subagent_summary(&self, session_id: Option<&str>) -> SubagentSummaryCounts {
+        self.subagents.summary_counts(session_id).await
+    }
+
+    pub async fn inspect_subagent(
+        &self,
+        id: &str,
+        events_limit: usize,
+        include_messages: bool,
+    ) -> Result<SubagentDetail> {
+        self.subagents
+            .detail(id, None, events_limit, include_messages)
+            .await
+    }
+
+    pub async fn subscribe_subagent(
+        &self,
+        id: &str,
+    ) -> Result<(SubagentDetail, Option<broadcast::Receiver<SubagentLiveEvent>>)> {
+        self.subagents.subscribe(id).await
+    }
+
+    async fn build_subagent_worker_ctx(
+        &self,
+        parent_session_id: &str,
+        scope_override: Option<ScopeDefinition>,
+        model_override: Option<String>,
+        thinking_override: Option<ThinkingLevel>,
+        allowed_tools: Option<Vec<String>>,
+        cwd_override: Option<String>,
+        force_auto: bool,
+        parent_tools: Option<&[Value]>,
+    ) -> Result<SubagentWorkerCtx> {
+        let active_scope = match scope_override {
+            Some(s) => Some(s),
+            None => {
+                let sid = if parent_session_id.is_empty() {
+                    None
+                } else {
+                    Some(parent_session_id)
+                };
+                self.resolve_scope(sid).await
+            }
+        };
+        let active_model = match model_override.filter(|s| !s.trim().is_empty()) {
+            Some(m) => m,
+            None => self.active_model().await,
+        };
+        let active_thinking = match thinking_override {
+            Some(t) => t,
+            None => self.active_thinking_level().await,
+        };
+        let mut cfg = self.config.clone();
+        if let Some(raw_cwd) = cwd_override.filter(|s| !s.trim().is_empty()) {
+            let resolved = resolve_tool_path(&self.config.cwd, &raw_cwd);
+            enforce_scope_path_for_def(active_scope.as_ref(), &resolved)?;
+            cfg.cwd = resolved.to_string_lossy().to_string();
+        }
+        let tools = match parent_tools {
+            Some(t) => t.to_vec(),
+            None => self
+                .all_tool_specs_cow_for_scope(active_scope.as_ref())
+                .await
+                .into_owned(),
+        };
+        Ok(SubagentWorkerCtx {
+            basalt: self.basalt.clone_handle(),
+            effects: Arc::clone(&self.effects),
+            plugins: Arc::clone(&self.plugins),
+            hindsight: self.hindsight.clone(),
+            redactor: Arc::clone(&self.redactor),
+            config: cfg,
+            data_dir: self.data_dir_path(),
+            active_model,
+            active_thinking,
+            active_scope,
+            parent_session_id: parent_session_id.to_string(),
+            force_auto,
+            tools,
+            allowed_tools,
+            checkpoints: Some(self.checkpoints.clone()),
+        })
+    }
+
+    pub async fn spawn_subagent_direct(
+        &self,
+        req: SubagentSpawnRequest,
+        parent_tx: Option<UnboundedSender<StreamEvent>>,
+    ) -> Result<SubagentInfo> {
+        let prompt_trimmed = req.prompt.trim();
+        if prompt_trimmed.is_empty() {
+            anyhow::bail!("subagent prompt must not be empty");
+        }
+        let role = if req.role.trim().is_empty() {
+            "specialist".to_string()
+        } else {
+            req.role.trim().to_string()
+        };
+        let persona = if req.persona.trim().is_empty() {
+            role.clone()
+        } else {
+            req.persona.trim().to_string()
+        };
+        let read_only = subagent_is_read_only(req.read_only, &role, &persona);
+        let full_prompt = match req.context.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(ctx_text) => format!("{prompt_trimmed}\n\n## Context from Parent\n{ctx_text}"),
+            None => prompt_trimmed.to_string(),
+        };
+        let force_auto = self.effects.is_auto_approve();
+        let ctx = self
+            .build_subagent_worker_ctx(
+                &req.parent_session_id,
+                None,
+                req.model,
+                req.thinking_level,
+                req.allowed_tools,
+                req.cwd,
+                force_auto,
+                None,
+            )
+            .await?;
+        let (info, _wrx) = self
+            .subagents
+            .spawn(
+                0,
+                role,
+                persona,
+                full_prompt,
+                read_only,
+                req.max_steps,
+                req.execution_timeout_secs,
+                ctx,
+                parent_tx,
+            )
+            .await?;
+        Ok(info)
+    }
+
+    pub async fn steer_subagent(
+        &self,
+        id: &str,
+        sender: &str,
+        message: &str,
+        interrupt: bool,
+        extra_steps: Option<usize>,
+        parent_tx: Option<UnboundedSender<StreamEvent>>,
+    ) -> Result<(bool, SubagentInfo)> {
+        let detail_opt = self.subagents.detail(id, None, 1, false).await.ok();
+        let parent_sid = detail_opt
+            .as_ref()
+            .map(|d| d.info.parent_session_id.clone())
+            .unwrap_or_default();
+        let model_ov = detail_opt
+            .as_ref()
+            .map(|d| d.info.model.clone())
+            .filter(|m| !m.is_empty());
+        let thinking_ov = detail_opt
+            .as_ref()
+            .and_then(|d| ThinkingLevel::parse_str(&d.info.thinking_level));
+        let force_auto = self.effects.is_auto_approve();
+        let ctx = self
+            .build_subagent_worker_ctx(
+                &parent_sid,
+                None,
+                model_ov,
+                thinking_ov,
+                None,
+                None,
+                force_auto,
+                None,
+            )
+            .await?;
+        let (resumed, info, _wrx) = self
+            .subagents
+            .steer_or_resume(
+                id,
+                None,
+                sender,
+                message,
+                interrupt,
+                extra_steps,
+                Some(ctx),
+                parent_tx,
+            )
+            .await?;
+        Ok((resumed, info))
+    }
+
+    pub async fn control_subagent(
+        &self,
+        id: &str,
+        control: &str,
+        parent_tx: Option<&UnboundedSender<StreamEvent>>,
+    ) -> Result<SubagentInfo> {
+        self.subagents.control(id, None, control, parent_tx).await
     }
 
     pub async fn read_bg_task_output(&self, id: &str, tail: usize) -> Result<BackgroundTaskOutput> {
@@ -8185,6 +10255,14 @@ impl ModestyRuntime {
              - Eager `mcp__*` tools are exposed directly; deferred MCP plugins in Available MCP Plugins are inspected/invoked via `mcp_plugin`.",
             self.hindsight.base_url, hs_bank, recall_hint
         ));
+        sections.push(
+            "## Subagent Delegation & Background Execution\n\
+             - Use `subagent` to delegate focused subtasks to concurrent specialists (up to 4 slots): call `spawn` with `wait=false` across multiple independent subtasks in one turn, then `wait` to gather all results in parallel.\n\
+             - Give every subagent a self-contained `prompt` (plus optional `context`, `model`, `thinking_level`, or `tools` allowlist). Prefer `read_only=true` for research, audits, and reviews.\n\
+             - Track & steer active or completed subagents with `inspect` (live steps/tools/output), `steer` (redirect mid-run with optional `interrupt=true`, or follow up on a finished subagent without losing its context), `pause`/`resume`, `stop` (graceful wrap-up), and `kill`.\n\
+             - Use `bg_task` for long-lived shell processes (servers, watchers, builds) and `job` for crash-resumable multi-hour workflows."
+                .to_string(),
+        );
         sections.join("\n\n")
     }
 
@@ -8570,20 +10648,29 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "subagent",
-                        "description": "Delegate focused subtasks to concurrent specialist subagents across Basalt GPU slots. Actions: spawn, wait, list, kill.",
+                        "description": "Delegate focused subtasks to concurrent specialist subagents across Basalt GPU slots, and inspect or steer them live. Actions: spawn, wait, list, inspect, steer, pause, resume, stop, kill.",
                         "parameters": {
                             "type": "object",
                             "properties": {
-                                "action": {"type": "string", "enum": ["spawn", "wait", "list", "kill"]},
-                                "role": {"type": "string", "description": "Short specialist role label (e.g. research, reviewer, coder)"},
+                                "action": {"type": "string", "enum": ["spawn", "wait", "list", "inspect", "steer", "pause", "resume", "stop", "kill"]},
+                                "role": {"type": "string", "description": "Short specialist role label (e.g. research, reviewer, coder, debugger)"},
                                 "persona": {"type": "string", "description": "Persona name (coder, researcher, security-reviewer, accountant)"},
                                 "prompt": {"type": "string", "description": "Self-contained subtask prompt (for action=spawn)"},
-                                "read_only": {"type": "boolean", "description": "Restrict to read-only tools (default true for research/reviewer)"},
-                                "wait": {"type": "boolean", "description": "Wait for completion before returning (default true)"},
-                                "max_steps": {"type": "integer", "description": "Max tool rounds (1-20, default 8)"},
+                                "context": {"type": "string", "description": "Optional extra context, file paths, or constraints passed to the subagent (for action=spawn)"},
+                                "read_only": {"type": "boolean", "description": "Restrict to read-only tools (default true for research/reviewer/audit)"},
+                                "wait": {"type": "boolean", "description": "Wait for completion before returning (default true for spawn; optional for steer)"},
+                                "max_steps": {"type": "integer", "description": "Max tool rounds (1-20, default 8 for spawn, 6 for steer resume)"},
+                                "model": {"type": "string", "description": "Optional model override for this subagent (defaults to current session model)"},
+                                "thinking_level": {"type": "string", "enum": ["off", "low", "medium", "high", "max"], "description": "Optional thinking effort override for this subagent"},
+                                "tools": {"type": "array", "items": {"type": "string"}, "description": "Optional tool name allowlist narrowing this subagent's tools"},
+                                "cwd": {"type": "string", "description": "Optional working directory override inside active scope (for action=spawn)"},
                                 "ids": {"type": "array", "items": {"type": "string"}, "description": "Subagent IDs (for action=wait)"},
-                                "timeout_secs": {"type": "integer", "description": "Wait timeout in seconds (default 180)"},
-                                "id": {"type": "string", "description": "Subagent ID (for action=kill)"}
+                                "timeout_secs": {"type": "integer", "description": "Wait/execution timeout in seconds (default 180)"},
+                                "id": {"type": "string", "description": "Subagent ID (for inspect, steer, pause, resume, stop, kill)"},
+                                "message": {"type": "string", "description": "Steering guidance or follow-up instruction (for action=steer; resumes completed subagents with preserved context)"},
+                                "interrupt": {"type": "boolean", "description": "If true on action=steer, interrupt the subagent's in-flight LLM step immediately to redirect it"},
+                                "tail_events": {"type": "integer", "description": "Number of recent trace events to return (for action=inspect, default 20)"},
+                                "all": {"type": "boolean", "description": "If true on action=kill, kill all active subagents in the current session"}
                             },
                             "required": ["action"]
                         }
@@ -11458,13 +13545,13 @@ impl ModestyRuntime {
             .to_ascii_lowercase();
         match action.as_str() {
             "spawn" => {
-                let prompt = args
+                let raw_prompt = args
                     .get("prompt")
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .trim()
                     .to_string();
-                if prompt.is_empty() {
+                if raw_prompt.is_empty() {
                     return EffectOutcome {
                         ok: false,
                         status: "error".to_string(),
@@ -11472,6 +13559,15 @@ impl ModestyRuntime {
                         audit_id: Uuid::new_v4().to_string(),
                     };
                 }
+                let context_extra = args
+                    .get("context")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let prompt = match context_extra {
+                    Some(c) => format!("{raw_prompt}\n\n## Context from Parent\n{c}"),
+                    None => raw_prompt,
+                };
                 let role = args
                     .get("role")
                     .and_then(|v| v.as_str())
@@ -11497,26 +13593,71 @@ impl ModestyRuntime {
                     .get("timeout_secs")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(180);
+                let model_override = args
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+                let thinking_override = args
+                    .get("thinking_level")
+                    .and_then(|v| v.as_str())
+                    .and_then(ThinkingLevel::parse_str);
+                let allowed_tools: Option<Vec<String>> = args
+                    .get("tools")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .filter(|v: &Vec<String>| !v.is_empty());
+                let cwd_override = args
+                    .get("cwd")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
 
-                let ctx = SubagentWorkerCtx {
-                    basalt: self.basalt.clone_handle(),
-                    effects: Arc::clone(&self.effects),
-                    plugins: Arc::clone(&self.plugins),
-                    hindsight: self.hindsight.clone(),
-                    redactor: Arc::clone(&self.redactor),
-                    config: self.config.clone(),
-                    data_dir: self.data_dir_path(),
-                    active_model: active_model.to_string(),
-                    active_thinking,
-                    active_scope,
-                    parent_session_id: session_id.to_string(),
-                    force_auto,
-                    tools: parent_tools.to_vec(),
+                let ctx = match self
+                    .build_subagent_worker_ctx(
+                        session_id,
+                        active_scope,
+                        Some(model_override.unwrap_or_else(|| active_model.to_string())),
+                        Some(thinking_override.unwrap_or(active_thinking)),
+                        allowed_tools,
+                        cwd_override,
+                        force_auto,
+                        Some(parent_tools),
+                    )
+                    .await
+                {
+                    Ok(c) => c,
+                    Err(e) => {
+                        return EffectOutcome {
+                            ok: false,
+                            status: "error".to_string(),
+                            output: format!("subagent spawn denied: {e}"),
+                            audit_id: Uuid::new_v4().to_string(),
+                        };
+                    }
                 };
 
+                let exec_timeout = timeout_secs.max(SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS);
                 match self
                     .subagents
-                    .spawn(0, role, persona, prompt, read_only, max_steps, ctx, tx.clone())
+                    .spawn(
+                        0,
+                        role,
+                        persona,
+                        prompt,
+                        read_only,
+                        max_steps,
+                        exec_timeout,
+                        ctx,
+                        Some(tx.clone()),
+                    )
                     .await
                 {
                     Ok((info, mut watch_rx)) => {
@@ -11525,8 +13666,8 @@ impl ModestyRuntime {
                                 ok: true,
                                 status: "ok".to_string(),
                                 output: format!(
-                                    "Spawned subagent {} (role={}, persona={}, read_only={}). Call subagent(action=\"wait\", ids=[\"{}\"]) to collect its result.",
-                                    info.id, info.role, info.persona, info.read_only, info.id
+                                    "Spawned subagent {} (role={}, persona={}, model={}, read_only={}, max_steps={}). Use subagent(action=\"wait\", ids=[\"{}\"]) to collect, or action=\"inspect\" / \"steer\" to track and redirect.",
+                                    info.id, info.role, info.persona, info.model, info.read_only, info.max_steps, info.id
                                 ),
                                 audit_id: Uuid::new_v4().to_string(),
                             };
@@ -11547,11 +13688,11 @@ impl ModestyRuntime {
                         .flatten();
                         match done {
                             Some(fin) => EffectOutcome {
-                                ok: fin.status == "done",
+                                ok: fin.status == "done" || fin.status == "stopped",
                                 status: fin.status.clone(),
                                 output: self.scrub(&format!(
-                                    "[subagent {} ({}) status={} tir_hops={} elapsed={}ms]\n{}",
-                                    fin.id, fin.role, fin.status, fin.tir_hops, fin.elapsed_ms, fin.summary
+                                    "[subagent {} ({}) status={} step={}/{} tir_hops={} tools={} elapsed={}ms]\n{}",
+                                    fin.id, fin.role, fin.status, fin.step, fin.max_steps, fin.tir_hops, fin.tool_calls, fin.elapsed_ms, fin.summary
                                 )),
                                 audit_id: Uuid::new_v4().to_string(),
                             },
@@ -11559,8 +13700,8 @@ impl ModestyRuntime {
                                 ok: false,
                                 status: "timeout".to_string(),
                                 output: format!(
-                                    "Subagent {} did not complete within {}s (still running in background).",
-                                    info.id, timeout_secs
+                                    "Subagent {} did not complete within {}s (still running in background). Call subagent(action=\"inspect\", id=\"{}\"), action=\"steer\", action=\"wait\", or action=\"kill\".",
+                                    info.id, timeout_secs, info.id
                                 ),
                                 audit_id: Uuid::new_v4().to_string(),
                             },
@@ -11587,41 +13728,84 @@ impl ModestyRuntime {
                     .get("timeout_secs")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(180);
-                let items = self.subagents.wait(ids, timeout_secs).await;
-                let output = if items.is_empty() {
-                    "No matching subagents to wait for.".to_string()
-                } else {
-                    self.scrub(
-                        &items
-                            .iter()
-                            .map(|fin| {
-                                format!(
-                                    "[subagent {} ({}) status={} tir_hops={} elapsed={}ms]\n{}",
-                                    fin.id, fin.role, fin.status, fin.tir_hops, fin.elapsed_ms, fin.summary
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n\n"),
-                    )
-                };
+                let items = self
+                    .subagents
+                    .wait_scoped(Some(session_id), ids, timeout_secs)
+                    .await;
+                if items.is_empty() {
+                    return EffectOutcome {
+                        ok: true,
+                        status: "ok".to_string(),
+                        output: "No matching subagents to wait for in this session.".to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    };
+                }
+                let all_clean = items
+                    .iter()
+                    .all(|fin| fin.status == "done" || fin.status == "stopped");
+                let any_running = items
+                    .iter()
+                    .any(|fin| subagent_is_active_status(&fin.status));
+                let output = self.scrub(
+                    &items
+                        .iter()
+                        .map(|fin| {
+                            let body = if fin.summary.trim().is_empty() {
+                                format!("(last activity: {})", fin.last_activity)
+                            } else {
+                                fin.summary.clone()
+                            };
+                            format!(
+                                "[subagent {} ({}) status={} step={}/{} tir_hops={} tools={} elapsed={}ms]\n{}",
+                                fin.id,
+                                fin.role,
+                                fin.status,
+                                fin.step,
+                                fin.max_steps,
+                                fin.tir_hops,
+                                fin.tool_calls,
+                                fin.elapsed_ms,
+                                body
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n\n"),
+                );
                 EffectOutcome {
-                    ok: true,
-                    status: "ok".to_string(),
+                    ok: all_clean,
+                    status: if all_clean {
+                        "ok".to_string()
+                    } else if any_running {
+                        "timeout".to_string()
+                    } else {
+                        "partial_error".to_string()
+                    },
                     output,
                     audit_id: Uuid::new_v4().to_string(),
                 }
             }
             "list" => {
-                let items = self.subagents.list().await;
+                let items = self.subagents.list_filtered(Some(session_id)).await;
                 let output = if items.is_empty() {
-                    "No subagents.".to_string()
+                    "No subagents in this session.".to_string()
                 } else {
                     items
                         .iter()
                         .map(|s| {
                             format!(
-                                "- {} ({}/{}) status={} read_only={} tir_hops={} elapsed={}ms",
-                                s.id, s.role, s.persona, s.status, s.read_only, s.tir_hops, s.elapsed_ms
+                                "- {} ({}/{}) status={} step={}/{} read_only={} tir_hops={} tools={} steers={} elapsed={}ms activity={}",
+                                s.id,
+                                s.role,
+                                s.persona,
+                                s.status,
+                                s.step,
+                                s.max_steps,
+                                s.read_only,
+                                s.tir_hops,
+                                s.tool_calls,
+                                s.steering_count,
+                                s.elapsed_ms,
+                                s.last_activity
                             )
                         })
                         .collect::<Vec<_>>()
@@ -11634,9 +13818,244 @@ impl ModestyRuntime {
                     audit_id: Uuid::new_v4().to_string(),
                 }
             }
+            "inspect" => {
+                let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if id.is_empty() {
+                    return EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: "subagent inspect requires id.".to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    };
+                }
+                let tail = args
+                    .get("tail_events")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(20) as usize;
+                match self
+                    .subagents
+                    .detail(id, Some(session_id), tail, false)
+                    .await
+                {
+                    Ok(detail) => {
+                        let s = &detail.info;
+                        let mut lines = vec![
+                            format!(
+                                "[subagent {} ({}/{}) status={} model={} read_only={} step={}/{} tir_hops={} tools={} steers={} elapsed={}ms]",
+                                s.id, s.role, s.persona, s.status, s.model, s.read_only, s.step, s.max_steps, s.tir_hops, s.tool_calls, s.steering_count, s.elapsed_ms
+                            ),
+                            format!("Prompt: {}", s.prompt_preview),
+                            format!("Last activity: {}", s.last_activity),
+                        ];
+                        if !detail.events.is_empty() {
+                            lines.push("Recent trace:".to_string());
+                            for ev in &detail.events {
+                                let detail_bit = if ev.detail.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" — {}", ev.detail.chars().take(120).collect::<String>())
+                                };
+                                lines.push(format!(
+                                    "  #{} [{} +{}ms] {}{}",
+                                    ev.seq, ev.kind, ev.elapsed_ms, ev.label, detail_bit
+                                ));
+                            }
+                        }
+                        if !s.summary.trim().is_empty() {
+                            lines.push(format!("Summary:\n{}", s.summary));
+                        }
+                        EffectOutcome {
+                            ok: true,
+                            status: "ok".to_string(),
+                            output: self.scrub(&lines.join("\n")),
+                            audit_id: Uuid::new_v4().to_string(),
+                        }
+                    }
+                    Err(e) => EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: e.to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    },
+                }
+            }
+            "steer" | "message" | "send" => {
+                let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let message = args
+                    .get("message")
+                    .or_else(|| args.get("prompt"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if id.is_empty() || message.is_empty() {
+                    return EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: "subagent steer requires both id and message.".to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    };
+                }
+                let interrupt = args
+                    .get("interrupt")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let should_wait = args.get("wait").and_then(|v| v.as_bool()).unwrap_or(false);
+                let extra_steps = args
+                    .get("max_steps")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize);
+                let timeout_secs = args
+                    .get("timeout_secs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(180);
+
+                let resume_ctx = self
+                    .build_subagent_worker_ctx(
+                        session_id,
+                        active_scope,
+                        Some(active_model.to_string()),
+                        Some(active_thinking),
+                        None,
+                        None,
+                        force_auto,
+                        Some(parent_tools),
+                    )
+                    .await
+                    .ok();
+
+                match self
+                    .subagents
+                    .steer_or_resume(
+                        id,
+                        Some(session_id),
+                        "agent",
+                        message,
+                        interrupt,
+                        extra_steps,
+                        resume_ctx,
+                        Some(tx.clone()),
+                    )
+                    .await
+                {
+                    Ok((resumed, info, watch_rx_opt)) => {
+                        if should_wait {
+                            if let Some(mut watch_rx) = watch_rx_opt {
+                                let deadline = Duration::from_secs(timeout_secs.clamp(5, 600));
+                                let done = tokio::time::timeout(deadline, async {
+                                    loop {
+                                        if let Some(fin) = watch_rx.borrow().clone() {
+                                            return Some(fin);
+                                        }
+                                        if watch_rx.changed().await.is_err() {
+                                            return None;
+                                        }
+                                    }
+                                })
+                                .await
+                                .ok()
+                                .flatten();
+                                if let Some(fin) = done {
+                                    return EffectOutcome {
+                                        ok: fin.status == "done" || fin.status == "stopped",
+                                        status: fin.status.clone(),
+                                        output: self.scrub(&format!(
+                                            "[subagent {} ({}) status={} step={}/{} tir_hops={} tools={} elapsed={}ms]\n{}",
+                                            fin.id, fin.role, fin.status, fin.step, fin.max_steps, fin.tir_hops, fin.tool_calls, fin.elapsed_ms, fin.summary
+                                        )),
+                                        audit_id: Uuid::new_v4().to_string(),
+                                    };
+                                }
+                            }
+                        }
+                        let verb = if resumed {
+                            "Resumed subagent with follow-up"
+                        } else if interrupt {
+                            "Interrupted & steered active subagent"
+                        } else {
+                            "Queued steering message for active subagent"
+                        };
+                        EffectOutcome {
+                            ok: true,
+                            status: "ok".to_string(),
+                            output: format!(
+                                "{verb} {} ({}, status={}, steers={}).",
+                                info.id, info.role, info.status, info.steering_count
+                            ),
+                            audit_id: Uuid::new_v4().to_string(),
+                        }
+                    }
+                    Err(e) => EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: e.to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    },
+                }
+            }
+            "pause" | "resume" | "stop" => {
+                let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if id.is_empty() {
+                    return EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: format!("subagent {action} requires id."),
+                        audit_id: Uuid::new_v4().to_string(),
+                    };
+                }
+                match self
+                    .subagents
+                    .control(id, Some(session_id), &action, Some(tx))
+                    .await
+                {
+                    Ok(info) => EffectOutcome {
+                        ok: true,
+                        status: "ok".to_string(),
+                        output: format!(
+                            "Subagent {} ({}) -> {} (status={}).",
+                            info.id, info.role, action, info.status
+                        ),
+                        audit_id: Uuid::new_v4().to_string(),
+                    },
+                    Err(e) => EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: e.to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    },
+                }
+            }
             "kill" => {
-                let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                match self.subagents.kill(id, Some(tx)).await {
+                let kill_all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+                if kill_all {
+                    let killed = self
+                        .subagents
+                        .kill_all_for_session(session_id, Some(tx))
+                        .await;
+                    return EffectOutcome {
+                        ok: true,
+                        status: "ok".to_string(),
+                        output: if killed.is_empty() {
+                            "No active subagents to kill in this session.".to_string()
+                        } else {
+                            format!(
+                                "Killed {} subagent(s): {}",
+                                killed.len(),
+                                killed
+                                    .iter()
+                                    .map(|k| format!("{} ({})", k.id, k.role))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        },
+                        audit_id: Uuid::new_v4().to_string(),
+                    };
+                }
+                let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                match self
+                    .subagents
+                    .kill_scoped(id, Some(session_id), Some(tx))
+                    .await
+                {
                     Ok(info) => EffectOutcome {
                         ok: true,
                         status: "ok".to_string(),
@@ -11654,7 +14073,7 @@ impl ModestyRuntime {
             _ => EffectOutcome {
                 ok: false,
                 status: "error".to_string(),
-                output: "subagent action must be one of: spawn, wait, list, kill.".to_string(),
+                output: "subagent action must be one of: spawn, wait, list, inspect, steer, pause, resume, stop, kill.".to_string(),
                 audit_id: Uuid::new_v4().to_string(),
             },
         }
@@ -14158,7 +16577,142 @@ no_rsi_export = true
             parent_session_id: "test-session".to_string(),
             force_auto: true,
             tools: vec![],
+            allowed_tools: None,
+            checkpoints: None,
         }
+    }
+
+    #[tokio::test]
+    async fn subagent_session_isolation_steer_pause_and_no_duplicate_done() {
+        let mgr = SubagentManager::new(2, 1);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+
+        // Spawn two long-lived subagents in different sessions
+        let (s1, _w1) = mgr
+            .spawn_future_scoped(
+                0,
+                "sess-a".into(),
+                Some("code".into()),
+                "research".into(),
+                "researcher".into(),
+                "test-model".into(),
+                "high".into(),
+                "inspect crate A".into(),
+                "inspect crate A".into(),
+                true,
+                8,
+                Some(tx.clone()),
+                |_id, mut steer_rx, _int_rx, mut ctrl_rx| {
+                    Box::pin(async move {
+                        let steered;
+                        loop {
+                            tokio::select! {
+                                Some(msg) = steer_rx.recv() => {
+                                    steered = msg.text;
+                                    break;
+                                }
+                                Ok(_) = ctrl_rx.changed() => {
+                                    if *ctrl_rx.borrow() == SubagentControl::StopGracefully {
+                                        return ("stopped".to_string(), 1, 0, "graceful".to_string(), Vec::new());
+                                    }
+                                }
+                            }
+                        }
+                        ("done".to_string(), 2, 1, format!("steered:{steered}"), Vec::new())
+                    })
+                },
+            )
+            .unwrap();
+
+        let (s2, _w2) = mgr
+            .spawn_future_scoped(
+                0,
+                "sess-b".into(),
+                Some("ops".into()),
+                "coder".into(),
+                "coder".into(),
+                "test-model".into(),
+                "high".into(),
+                "fix ops".into(),
+                "fix ops".into(),
+                false,
+                8,
+                Some(tx.clone()),
+                |_id, _srx, _irx, _crx| {
+                    Box::pin(async move {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        ("done".to_string(), 0, 0, "done".to_string(), Vec::new())
+                    })
+                },
+            )
+            .unwrap();
+
+        // Session isolation: sess-a sees only s1; sess-b sees only s2
+        let list_a = mgr.list_filtered(Some("sess-a")).await;
+        assert_eq!(list_a.len(), 1);
+        assert_eq!(list_a[0].id, s1.id);
+        assert!(mgr.kill_scoped(&s2.id, Some("sess-a"), Some(&tx)).await.is_err());
+
+        // Pause and resume s1
+        let paused = mgr.control(&s1.id, Some("sess-a"), "pause", Some(&tx)).await.unwrap();
+        assert_eq!(paused.status, "paused");
+        let resumed = mgr.control(&s1.id, Some("sess-a"), "resume", Some(&tx)).await.unwrap();
+        assert_eq!(resumed.status, "running");
+
+        // Steer s1 -> should complete with steered message
+        let (was_resumed, steered_info, _) = mgr
+            .steer_or_resume(&s1.id, Some("sess-a"), "human", "focus on tests", true, None, None, Some(tx.clone()))
+            .await
+            .unwrap();
+        assert!(!was_resumed);
+        assert_eq!(steered_info.steering_count, 1);
+
+        let waited = mgr.wait_scoped(Some("sess-a"), Some(vec![s1.id.clone()]), 5).await;
+        assert_eq!(waited.len(), 1);
+        assert_eq!(waited[0].status, "done");
+        assert_eq!(waited[0].summary, "steered:focus on tests");
+
+        // Kill s2 -> must emit exactly ONE SubagentDone for s2 (no duplicate from Drop!)
+        let killed = mgr.kill_scoped(&s2.id, Some("sess-b"), Some(&tx)).await.unwrap();
+        assert_eq!(killed.status, "killed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut s2_done_count = 0usize;
+        while let Ok(ev) = rx.try_recv() {
+            if let StreamEvent::SubagentDone { id, .. } = ev {
+                if id == s2.id {
+                    s2_done_count += 1;
+                }
+            }
+        }
+        assert_eq!(s2_done_count, 1, "kill must emit SubagentDone exactly once");
+    }
+
+    #[test]
+    fn filter_tools_for_subagent_excludes_unhandled_parent_tools_and_supports_allowlist() {
+        let all = ModestyRuntime::builtin_tool_specs_ref();
+        let rw = filter_tools_for_subagent(all, false);
+        let rw_names: Vec<&str> = rw
+            .iter()
+            .filter_map(|s| s.pointer("/function/name").and_then(|v| v.as_str()))
+            .collect();
+        for forbidden in ["subagent", "ask_user", "self_rebuild", "bg_task", "job", "plan_set", "goal_update", "memory_update"] {
+            assert!(!rw_names.contains(&forbidden), "non-RO subagent should not expose {forbidden}");
+        }
+        assert!(rw_names.contains(&"edit_file"));
+        assert!(rw_names.contains(&"terminal"));
+
+        let narrowed = filter_tools_for_subagent_with_allowlist(
+            all,
+            false,
+            Some(&["read_file".to_string(), "edit_file".to_string()]),
+        );
+        let narrowed_names: Vec<&str> = narrowed
+            .iter()
+            .filter_map(|s| s.pointer("/function/name").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(narrowed_names.len(), 2);
+        assert!(narrowed_names.contains(&"read_file"));
+        assert!(narrowed_names.contains(&"edit_file"));
     }
 
     #[tokio::test]
