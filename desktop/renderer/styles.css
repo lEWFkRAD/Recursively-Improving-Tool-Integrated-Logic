@@ -8811,9 +8811,29 @@ body.is-resizing-split iframe {
 .glassen-host {
   position: relative;
 }
+/* Surface canvases cropped tightly to their containers for high FPS */
+.composer-dock.goop-orb-surface > canvas {
+  top: -12px;
+  bottom: -8px;
+  height: calc(100% + 20px);
+}
+.bubble.glassen-hero.goop-orb-surface {
+  isolation: isolate;
+  overflow: visible !important;
+}
+.bubble.glassen-hero.goop-orb-surface > canvas {
+  left: -22px;
+  right: -22px;
+  top: -10px;
+  bottom: -10px;
+  width: calc(100% + 44px);
+  height: calc(100% + 20px);
+}
+/* Breathing-safe slots: expanded enough that inner icons, labels, and fields
+   stay comfortably inside the curved glass rim even at the inward breath dip. */
 .glassen-slot {
   position: absolute !important;
-  inset: -0.4% !important;
+  inset: -4px -6px !important;
   width: auto !important;
   height: auto !important;
   aspect-ratio: auto !important;
@@ -8828,11 +8848,21 @@ body.is-resizing-split iframe {
 .glassen-slot.glassen-interactive {
   pointer-events: auto;
 }
+#attach-btn > .glassen-slot,
+#send > .glassen-slot {
+  inset: -3px !important;
+}
 #composer-card > .glassen-slot {
-  left: -1.6% !important;
-  right: -1.6% !important;
-  top: -1px !important;
-  bottom: -1px !important;
+  left: -2.6% !important;
+  right: -2.6% !important;
+  top: -5px !important;
+  bottom: -5px !important;
+}
+.bubble.glassen-hero > .glassen-slot {
+  left: -2.4% !important;
+  right: -2.4% !important;
+  top: -4px !important;
+  bottom: -4px !important;
 }
 #composer-card.glassen-host > :not(.glassen-slot):not(.composer-hairline) {
   position: relative;
@@ -8856,6 +8886,7 @@ body.glassen-on #composer-card {
   -webkit-backdrop-filter: none;
   border-color: transparent;
   box-shadow: none;
+  padding: 13px 22px 12px;
 }
 body.glassen-on #composer-card:focus-within {
   border-color: transparent;
@@ -8870,12 +8901,12 @@ body.glassen-on #auto-exec-btn {
   background: transparent;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  border-color: color-mix(in srgb, var(--border-strong) 45%, transparent);
+  border-color: transparent;
   box-shadow: none;
 }
 body.glassen-on #send {
   background: transparent;
-  border: 1px solid color-mix(in srgb, var(--accent-border, var(--border-strong)) 65%, transparent);
+  border-color: transparent;
   color: var(--accent);
   box-shadow: none;
 }
@@ -8892,6 +8923,9 @@ body.glassen-on .bubble.glassen-hero {
   box-shadow: none !important;
 }
 body.glassen-on .msg-row.assistant .bubble.glassen-hero {
-  padding: 11px 18px;
+  padding: 13px 22px;
   border-radius: 14px;
+}
+body.glassen-on .msg-row.user .bubble.glassen-hero {
+  padding: 12px 20px;
 }
