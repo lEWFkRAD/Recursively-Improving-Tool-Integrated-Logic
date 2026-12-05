@@ -27,9 +27,10 @@
   const HERO_MAX_USER = 4;
   const HERO_MAX_HEIGHT = 420;
   const HERO_MAX_USER_HEIGHT = 600;
-  // Dampen glassen's idle breathing scale (slot 3.w) to 25% of core amplitude
-  // (~±0.8% instead of ±3.5%) for a subtle, calm breath without outer push.
-  const BREATH_DAMP = 0.25;
+  // Lock custom-shape scale to 1.0 (0% idle resize) so lenses sit rock-solid
+  // inside their machined metal bezels while keeping live specular glint and
+  // interactive drag-stretch intact.
+  const BREATH_DAMP = 0.0;
   const GLASS_STRIDE = 56;
   const GLASS_CANVAS = 1086;
   // Minimal transparent margin on the 512px SDF mask (~2px border) so custom
@@ -154,9 +155,9 @@
       const elevated = palette.elevated;
       const bg = palette.bg;
 
-      // Leave a clean transparent border on the source canvas so mipmap levels
-      // never bleed alpha and base.a stays 0 outside the gently breathing rim.
-      const inset = isWide ? 0.96 : 0.90;
+      // With locked 1.0x scale, the backing can fill ~99% of the lens so the
+      // top and side rims refract rich tonal glass instead of empty white/black.
+      const inset = isWide ? 0.988 : 0.96;
       const w = (spec.halfW / 100) * dim * inset;
       const h = (spec.halfH / 100) * dim * inset;
       const x = (dim - w) / 2;
@@ -332,29 +333,29 @@
     let refraction, dispersion, shadow, highlights;
     if (dark) {
       if (isWide) {
-        refraction = Math.round(Math.max(46, Math.min(145, 280 * aspect)));
-        dispersion = role === 'hero-user' ? 6.5 : 6.0;
-        shadow = 0.38;
-        highlights = role === 'hero-user' ? 0.90 : 0.78;
+        refraction = Math.round(Math.max(36, Math.min(120, 230 * aspect)));
+        dispersion = role === 'hero-user' ? 4.8 : 3.6;
+        shadow = 0.0;
+        highlights = role === 'hero-user' ? 0.72 : 0.58;
       } else {
-        refraction = 148;
-        dispersion = 6.5;
-        shadow = 0.65;
-        highlights = 0.98;
+        refraction = 128;
+        dispersion = 4.8;
+        shadow = 0.0;
+        highlights = 0.78;
       }
     } else {
-      // Light themes: shadow=0 eliminates the wide 270px Gaussian fog/box seam
-      // around cropped canvases while keeping crisp curved-rim refraction.
+      // Light themes: shadow=0 eliminates canvas-edge fog; restrained corner
+      // dispersion & highlights keep the top edge crisp inside its metal bezel.
       if (isWide) {
-        refraction = Math.round(Math.max(32, Math.min(96, 195 * aspect)));
-        dispersion = role === 'hero-user' ? 5.2 : 4.6;
+        refraction = Math.round(Math.max(26, Math.min(84, 170 * aspect)));
+        dispersion = role === 'hero-user' ? 3.8 : 2.8;
         shadow = 0.0;
-        highlights = role === 'hero-user' ? 0.48 : 0.36;
+        highlights = role === 'hero-user' ? 0.40 : 0.28;
       } else {
-        refraction = 104;
-        dispersion = 5.4;
+        refraction = 92;
+        dispersion = 4.2;
         shadow = 0.0;
-        highlights = 0.56;
+        highlights = 0.44;
       }
     }
 

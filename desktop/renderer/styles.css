@@ -9097,6 +9097,27 @@ body.is-resizing-split iframe {
 /* ── Glassen lenses (2026-12-05, renderer/modules/glassen-ui.js) ───────
    Rules bite only while body.glassen-on (added after a successful
    glassen init). With glass off or failed, the stock look is untouched. */
+body.glassen-on {
+  /* Dark-theme anodized titanium / gunmetal bezel tokens */
+  --gl-bezel-border: rgba(255, 255, 255, 0.22);
+  --gl-bezel-border-soft: rgba(255, 255, 255, 0.15);
+  --gl-bezel-hi: rgba(255, 255, 255, 0.24);
+  --gl-bezel-lo: rgba(0, 0, 0, 0.45);
+  --gl-bezel-groove: rgba(0, 0, 0, 0.52);
+  --gl-bezel-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
+}
+body.glassen-on[data-theme="instrument"],
+body.glassen-on[data-theme="daylight"],
+body.glassen-on[data-theme="nocturne-paper"],
+body.glassen-on[data-theme="glassos-light"] {
+  /* Light-theme CNC-milled silver aluminum bezel tokens */
+  --gl-bezel-border: rgba(22, 22, 20, 0.30);
+  --gl-bezel-border-soft: rgba(22, 22, 20, 0.22);
+  --gl-bezel-hi: rgba(255, 255, 255, 0.88);
+  --gl-bezel-lo: rgba(22, 22, 20, 0.14);
+  --gl-bezel-groove: rgba(255, 255, 255, 0.56);
+  --gl-bezel-shadow: 0 3px 10px rgba(20, 20, 18, 0.10);
+}
 .glassen-anchor {
   position: absolute !important;
   inset: 0;
@@ -9111,26 +9132,26 @@ body.is-resizing-split iframe {
 }
 /* Surface canvases cropped tightly to their containers for high FPS */
 .composer-dock.goop-orb-surface > canvas {
-  top: -12px;
-  bottom: -8px;
-  height: calc(100% + 20px);
+  top: -8px;
+  bottom: -6px;
+  height: calc(100% + 14px);
 }
 .bubble.glassen-hero.goop-orb-surface {
   isolation: isolate;
   overflow: visible !important;
 }
 .bubble.glassen-hero.goop-orb-surface > canvas {
-  left: -22px;
-  right: -22px;
-  top: -10px;
-  bottom: -10px;
-  width: calc(100% + 44px);
-  height: calc(100% + 20px);
+  left: -10px;
+  right: -10px;
+  top: -6px;
+  bottom: -6px;
+  width: calc(100% + 20px);
+  height: calc(100% + 12px);
 }
-/* Breathing-safe slots: subtle margin around gently breathing lenses */
+/* Flush 1.0x slots seated cleanly inside each element's machined metal bezel */
 .glassen-slot {
   position: absolute !important;
-  inset: -3px -5px !important;
+  inset: -1px !important;
   width: auto !important;
   height: auto !important;
   aspect-ratio: auto !important;
@@ -9145,27 +9166,12 @@ body.is-resizing-split iframe {
 .glassen-slot.glassen-interactive {
   pointer-events: auto;
 }
-#attach-btn > .glassen-slot,
-#send > .glassen-slot {
-  inset: -2px !important;
-}
-#composer-card > .glassen-slot {
-  left: -1.1% !important;
-  right: -1.1% !important;
-  top: -3px !important;
-  bottom: -3px !important;
-}
+#composer-card > .glassen-slot,
 .bubble.glassen-hero > .glassen-slot {
-  left: -1.0% !important;
-  right: -1.0% !important;
-  top: -3px !important;
-  bottom: -3px !important;
-}
-.msg-row.user .bubble.glassen-hero > .glassen-slot {
-  left: -4px !important;
-  right: -4px !important;
-  top: -3px !important;
-  bottom: -3px !important;
+  left: -0.4% !important;
+  right: -0.4% !important;
+  top: -1px !important;
+  bottom: -1px !important;
 }
 #composer-card.glassen-host > :not(.glassen-slot):not(.composer-hairline) {
   position: relative;
@@ -9180,6 +9186,38 @@ body.is-resizing-split iframe {
   outline: 2px solid var(--accent, #ff6b4a);
   outline-offset: 2px;
 }
+
+/* Carry rectangular hardware geometry across all themes while glassen is on */
+body.glassen-on .scope-pill,
+body.glassen-on .condition-pill,
+body.glassen-on .audit-seal-pill,
+body.glassen-on .chip-btn,
+body.glassen-on .scope-compartment-badge,
+body.glassen-on .attach-btn,
+body.glassen-on .send-btn,
+body.glassen-on .composer-effort-pill,
+body.glassen-on .composer-model-wrap,
+body.glassen-on .composer-pill,
+body.glassen-on .composer-toggle,
+body.glassen-on .composer-scope-chip,
+body.glassen-on .slash-trigger-btn,
+body.glassen-on .think-seg,
+body.glassen-on .spec-seg,
+body.glassen-on .tir-summary-pill,
+body.glassen-on .tir-chip,
+body.glassen-on .subagent-chip,
+body.glassen-on .scroll-latest-btn,
+body.glassen-on .nav-badge {
+  border-radius: 6px;
+}
+body.glassen-on .think-opt,
+body.glassen-on .spec-opt {
+  border-radius: 4px;
+}
+body.glassen-on .kv-tape-rail { border-radius: 4px; }
+body.glassen-on .kv-tape-seg { border-radius: 2px; }
+
+/* Composer deck: precision metal bezel, clean top edge, unified 28px control row */
 body.glassen-on .composer-dock {
   background: transparent;
 }
@@ -9187,14 +9225,46 @@ body.glassen-on #composer-card {
   background: transparent;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  border-color: transparent;
-  box-shadow: none;
-  padding: 13px 20px 12px;
+  border-radius: 9px;
+  border: 1.5px solid var(--gl-bezel-border);
+  box-shadow:
+    inset 0 1px 0 var(--gl-bezel-hi),
+    inset 0 -1px 0 var(--gl-bezel-lo),
+    0 0 0 1px var(--gl-bezel-groove),
+    var(--gl-bezel-shadow);
+  padding: 11px 14px 10px;
+  gap: 8px;
+}
+body.glassen-on #composer-card .composer-hairline {
+  display: none;
 }
 body.glassen-on #composer-card:focus-within {
-  border-color: transparent;
-  box-shadow: none;
+  border-color: var(--accent-border);
+  box-shadow:
+    0 0 0 2px var(--accent-dim),
+    inset 0 1px 0 var(--gl-bezel-hi),
+    inset 0 -1px 0 var(--gl-bezel-lo),
+    var(--gl-bezel-shadow);
 }
+body.glassen-on #composer-card textarea {
+  padding: 2px 3px 4px;
+}
+body.glassen-on #composer-card .composer-bar {
+  border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+  padding-top: 8px;
+}
+body.glassen-on #attach-btn,
+body.glassen-on .slash-trigger-btn,
+body.glassen-on .composer-model-wrap,
+body.glassen-on #composer-effort-pill {
+  height: 28px;
+  box-sizing: border-box;
+}
+body.glassen-on #attach-btn {
+  width: 28px;
+}
+
+/* Machined metal bezels around glass buttons & topbar indicator keys */
 body.glassen-on #attach-btn,
 body.glassen-on #composer-effort-pill,
 body.glassen-on #scope-pill,
@@ -9204,34 +9274,58 @@ body.glassen-on #auto-exec-btn {
   background: transparent;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  border-color: transparent;
-  box-shadow: none;
+  border: 1px solid var(--gl-bezel-border);
+  box-shadow:
+    inset 0 1px 0 var(--gl-bezel-hi),
+    inset 0 -1px 0 var(--gl-bezel-lo),
+    0 1px 2px rgba(0, 0, 0, 0.12);
+}
+body.glassen-on #scope-pill,
+body.glassen-on #auto-exec-btn.on {
+  border-color: color-mix(in srgb, var(--accent-border) 72%, var(--gl-bezel-border));
 }
 body.glassen-on #send {
+  width: 30px;
+  height: 30px;
   background: transparent;
-  border-color: transparent;
+  border: 1px solid color-mix(in srgb, var(--accent-border, var(--gl-bezel-border)) 82%, var(--gl-bezel-border));
   color: var(--accent);
-  box-shadow: none;
+  box-shadow:
+    inset 0 1px 0 var(--gl-bezel-hi),
+    inset 0 -1px 0 var(--gl-bezel-lo),
+    0 1px 3px rgba(0, 0, 0, 0.14);
 }
 body.glassen-on #send.streaming {
   background: var(--red);
   border-color: var(--red);
   color: #fff;
 }
+
+/* Machined metal bezels around glass conversation cards */
 body.glassen-on .bubble.glassen-hero {
   background: transparent !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-  border-color: transparent !important;
-  box-shadow: none !important;
 }
 body.glassen-on .msg-row.assistant .bubble.glassen-hero {
-  padding: 13px 20px;
-  border-radius: 14px;
+  padding: 12px 16px;
+  border-radius: 9px;
+  border: 1px solid var(--gl-bezel-border-soft) !important;
+  box-shadow:
+    inset 0 1px 0 var(--gl-bezel-hi),
+    inset 0 -1px 0 var(--gl-bezel-lo),
+    0 0 0 1px var(--gl-bezel-groove),
+    0 2px 8px rgba(0, 0, 0, 0.08) !important;
 }
 body.glassen-on .msg-row.user .bubble.glassen-hero {
-  padding: 11px 18px;
-  border-radius: 16px 16px 6px 16px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent-border) 68%, var(--gl-bezel-border)) !important;
+  box-shadow:
+    inset 0 1px 0 var(--gl-bezel-hi),
+    inset 0 -1px 0 var(--gl-bezel-lo),
+    0 0 0 1px var(--gl-bezel-groove),
+    0 2px 8px rgba(0, 0, 0, 0.08) !important;
 }
 body.glassen-on[data-theme="instrument"] .msg-row.user .bubble.glassen-hero {
   color: var(--text) !important;
