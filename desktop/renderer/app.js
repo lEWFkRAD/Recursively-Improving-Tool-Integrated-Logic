@@ -14,7 +14,7 @@ let busy = false;
 let activeAbort = null;
 let frameSeq = 0;
 
-const VALID_THEMES = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'oled', 'glassos', 'glassos-light', 'fireside', 'obsidian', 'matcha', 'twilight', 'daylight', 'synthwave'];
+const VALID_THEMES = ['rack', 'barbatos', 'tekkadan', 'nocturne', 'nocturne-paper', 'instrument', 'oled', 'glassos', 'glassos-light', 'fireside', 'obsidian', 'matcha', 'twilight', 'daylight', 'synthwave'];
 
 const VIEW_TITLES = {
   chat: 'Chat',

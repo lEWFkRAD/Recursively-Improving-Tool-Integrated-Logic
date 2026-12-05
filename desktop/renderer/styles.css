@@ -88,6 +88,15 @@
   border-radius: 6px;
   display: block;
 }
+.logo-mark .brand-icon-svg {
+  display: none;
+  width: 24px;
+  height: 24px;
+}
+body[data-theme="barbatos"] .logo-mark img.brand-icon,
+body[data-theme="tekkadan"] .logo-mark img.brand-icon { display: none; }
+body[data-theme="barbatos"] .logo-mark .brand-icon-barbatos { display: block; }
+body[data-theme="tekkadan"] .logo-mark .brand-icon-tekkadan { display: block; }
 
 .empty-wordmark {
   width: 300px;
@@ -97,6 +106,42 @@
   margin: 0 auto 12px;
 }
 .empty-wordmark.wm-light-bg { display: none; }
+.empty-wordmark-custom {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  margin: 0 auto 14px;
+}
+.empty-wordmark-custom .hero-emblem-svg {
+  flex: none;
+  filter: drop-shadow(0 6px 20px rgba(0, 0, 0, 0.45));
+}
+.hero-wordmark-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1;
+}
+.hero-wm-main {
+  font-family: var(--font-display);
+  font-size: 38px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text);
+}
+.hero-wm-tag {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  color: var(--accent);
+  margin-top: 5px;
+}
+body[data-theme="barbatos"] .empty-wordmark,
+body[data-theme="tekkadan"] .empty-wordmark { display: none !important; }
+body[data-theme="barbatos"] .empty-wordmark-barbatos { display: flex; }
+body[data-theme="tekkadan"] .empty-wordmark-tekkadan { display: flex; }
 body[data-theme="daylight"] .empty-wordmark.wm-dark-bg,
 body[data-theme="nocturne-paper"] .empty-wordmark.wm-dark-bg,
 body[data-theme="instrument"] .empty-wordmark.wm-dark-bg,
@@ -137,6 +182,118 @@ html[data-theme="rack"] {
   --red-dim: rgba(255, 101, 86, 0.16);
   --shadow: 0 18px 48px rgba(10, 10, 12, 0.55);
   --scroll-thumb: #45454b;
+}
+
+/* ── Theme: Barbatos (ASW-G-08 Gundam Frame · Titanium, Cobalt, Crimson & Ahab Gold) ── */
+body[data-theme="barbatos"],
+html[data-theme="barbatos"] {
+  color-scheme: dark;
+  --bg: #13161d;
+  --bg-sidebar: #0d1016;
+  --bg-card: #181c26;
+  --bg-elevated: #1b202b;
+  --bg-input: #222938;
+  --bg-hover: rgba(232, 185, 49, 0.08);
+  --bg-active: rgba(59, 130, 246, 0.16);
+  --user-bubble: #1e2c47;
+  --tool-bg: #171c26;
+  --code-bg: #0a0d12;
+  --border: rgba(226, 234, 248, 0.10);
+  --border-strong: rgba(232, 185, 49, 0.28);
+  --text: #f1f4fa;
+  --text-muted: #a4b0c6;
+  --text-dim: #7987a1;
+  --accent: #e8b931;
+  --accent-soft: rgba(232, 185, 49, 0.15);
+  --accent-ink: #0d1016;
+  --secondary: #3b82f6;
+  --tir: #2dd4bf;
+  --accent-fg: #0d1016;
+  --accent-dim: rgba(232, 185, 49, 0.15);
+  --accent-border: rgba(232, 185, 49, 0.45);
+  --green: #34d399;
+  --green-dim: rgba(52, 211, 153, 0.14);
+  --amber: #f59e0b;
+  --red: #e63946;
+  --red-dim: rgba(230, 57, 70, 0.16);
+  --shadow: 0 18px 48px rgba(4, 7, 14, 0.62), 0 0 0 1px rgba(232, 185, 49, 0.08);
+  --scroll-thumb: #333c4f;
+}
+
+body[data-theme="barbatos"] .logo-mark {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.22), rgba(230, 57, 70, 0.18));
+  border-color: rgba(232, 185, 49, 0.55);
+  box-shadow: 0 0 12px rgba(232, 185, 49, 0.22);
+}
+body[data-theme="barbatos"] .vram-fill {
+  background: linear-gradient(90deg, #3b82f6, #e8b931, #e63946);
+}
+body[data-theme="barbatos"] .composer-card:focus-within {
+  border-color: rgba(232, 185, 49, 0.52);
+  box-shadow: 0 0 0 1px rgba(232, 185, 49, 0.24), 0 12px 32px rgba(5, 9, 18, 0.55);
+}
+body[data-theme="barbatos"] .composer-hairline {
+  background: linear-gradient(90deg, #3b82f6, #e8b931 50%, #e63946);
+  opacity: 0.82;
+}
+body[data-theme="barbatos"] .empty-wordmark-barbatos .hero-emblem-svg {
+  filter: drop-shadow(0 0 18px rgba(232, 185, 49, 0.24)) drop-shadow(0 8px 20px rgba(0, 0, 0, 0.55));
+}
+
+/* ── Theme: Tekkadan (Iron-Blooded Orphans · Mars Rust Charcoal, Iron Flower Crimson & Brass) ── */
+body[data-theme="tekkadan"],
+html[data-theme="tekkadan"] {
+  color-scheme: dark;
+  --bg: #171211;
+  --bg-sidebar: #100c0b;
+  --bg-card: #1d1614;
+  --bg-elevated: #221a18;
+  --bg-input: #2d221f;
+  --bg-hover: rgba(220, 58, 43, 0.09);
+  --bg-active: rgba(220, 58, 43, 0.16);
+  --user-bubble: #3b1d1b;
+  --tool-bg: #1d1614;
+  --code-bg: #0e0a09;
+  --border: rgba(242, 231, 216, 0.10);
+  --border-strong: rgba(220, 58, 43, 0.34);
+  --text: #f2e7d8;
+  --text-muted: #bca897;
+  --text-dim: #927e6f;
+  --accent: #dc3a2b;
+  --accent-soft: rgba(220, 58, 43, 0.16);
+  --accent-ink: #fff7f2;
+  --secondary: #d4a13b;
+  --tir: #d4a13b;
+  --accent-fg: #fff7f2;
+  --accent-dim: rgba(220, 58, 43, 0.16);
+  --accent-border: rgba(220, 58, 43, 0.46);
+  --green: #6fa370;
+  --green-dim: rgba(111, 163, 112, 0.15);
+  --amber: #e59a38;
+  --red: #ef4444;
+  --red-dim: rgba(239, 68, 68, 0.18);
+  --shadow: 0 18px 48px rgba(8, 4, 3, 0.65), 0 0 0 1px rgba(220, 58, 43, 0.08);
+  --scroll-thumb: #463530;
+}
+
+body[data-theme="tekkadan"] .logo-mark {
+  background: linear-gradient(135deg, rgba(220, 58, 43, 0.24), rgba(212, 161, 59, 0.16));
+  border-color: rgba(220, 58, 43, 0.56);
+  box-shadow: 0 0 12px rgba(220, 58, 43, 0.24);
+}
+body[data-theme="tekkadan"] .vram-fill {
+  background: linear-gradient(90deg, #dc3a2b, #d4a13b);
+}
+body[data-theme="tekkadan"] .composer-card:focus-within {
+  border-color: rgba(220, 58, 43, 0.52);
+  box-shadow: 0 0 0 1px rgba(212, 161, 59, 0.22), 0 12px 32px rgba(10, 5, 4, 0.58);
+}
+body[data-theme="tekkadan"] .composer-hairline {
+  background: linear-gradient(90deg, #dc3a2b, #d4a13b 65%, #6fa370);
+  opacity: 0.85;
+}
+body[data-theme="tekkadan"] .empty-wordmark-tekkadan .hero-emblem-svg {
+  filter: drop-shadow(0 0 18px rgba(220, 58, 43, 0.26)) drop-shadow(0 8px 20px rgba(0, 0, 0, 0.55));
 }
 
 body[data-theme="synthwave"],
