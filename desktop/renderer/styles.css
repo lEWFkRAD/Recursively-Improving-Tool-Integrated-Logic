@@ -8806,10 +8806,40 @@ body.is-resizing-split iframe {
   height: 100%;
   aspect-ratio: auto;
   visibility: hidden;
+  pointer-events: none;
+}
+.glassen-host {
+  position: relative;
+}
+.glassen-slot {
+  position: absolute !important;
+  inset: -0.4% !important;
+  width: auto !important;
+  height: auto !important;
+  aspect-ratio: auto !important;
+  pointer-events: none;
+  z-index: 0;
+  border-radius: inherit;
+  background: transparent !important;
+  border: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+.glassen-slot.glassen-interactive {
+  pointer-events: auto;
+}
+#composer-card > .glassen-slot {
+  left: -1.6% !important;
+  right: -1.6% !important;
+  top: -1px !important;
+  bottom: -1px !important;
+}
+#composer-card.glassen-host > :not(.glassen-slot):not(.composer-hairline) {
+  position: relative;
+  z-index: 1;
 }
 .goop-orb.glassen-lens {
   aspect-ratio: auto;
-  color: inherit;
   user-select: auto;
   -webkit-user-select: auto;
 }
@@ -8817,11 +8847,18 @@ body.is-resizing-split iframe {
   outline: 2px solid var(--accent, #ff6b4a);
   outline-offset: 2px;
 }
-body.glassen-on .composer-dock { background: transparent; }
+body.glassen-on .composer-dock {
+  background: transparent;
+}
 body.glassen-on #composer-card {
   background: transparent;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  border-color: transparent;
+  box-shadow: none;
+}
+body.glassen-on #composer-card:focus-within {
+  border-color: transparent;
   box-shadow: none;
 }
 body.glassen-on #attach-btn,
@@ -8833,15 +8870,28 @@ body.glassen-on #auto-exec-btn {
   background: transparent;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  border-color: color-mix(in srgb, var(--border-strong) 45%, transparent);
+  box-shadow: none;
 }
 body.glassen-on #send {
   background: transparent;
-  border: 1px solid var(--border-strong);
+  border: 1px solid color-mix(in srgb, var(--accent-border, var(--border-strong)) 65%, transparent);
   color: var(--accent);
+  box-shadow: none;
 }
-body.glassen-on #send.streaming { background: var(--red); color: #fff; }
+body.glassen-on #send.streaming {
+  background: var(--red);
+  border-color: var(--red);
+  color: #fff;
+}
 body.glassen-on .bubble.glassen-hero {
   background: transparent !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+body.glassen-on .msg-row.assistant .bubble.glassen-hero {
+  padding: 11px 18px;
+  border-radius: 14px;
 }
