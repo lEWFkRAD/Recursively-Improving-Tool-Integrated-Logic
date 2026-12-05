@@ -84,6 +84,7 @@
           <div class="gpu-sub">
             <span id="vram-label">Connecting…</span>
             <span class="gpu-sub-chips">
+              <button type="button" class="bg-tasks-chip hidden" id="subagents-pill-btn" title="Subagent Fleet (Ctrl+Shift+A)">0 agents</button>
               <button type="button" class="bg-tasks-chip hidden" id="jobs-pill-btn" title="Durable long-running jobs (Ctrl+Shift+J)">0 jobs</button>
               <button type="button" class="bg-tasks-chip hidden" id="bg-tasks-btn" aria-haspopup="true" aria-expanded="false" title="Background tasks">0 bg</button>
               <span id="plugins-chip">0 MCP</span>
@@ -200,6 +201,9 @@
               </button>
               <!-- 4-Lane Speculative Ghost Tournament Strip (unfolds during Spec x4 runs) -->
               <div class="ghost-race-strip hidden" id="ghost-race-strip" aria-live="polite"></div>
+
+              <!-- Live Subagent Fleet Dock (unfolds when subagents exist in thread) -->
+              <div class="subagents-dock hidden" id="subagents-dock" aria-live="polite"></div>
 
               <!-- Live Task Checklist Strip (Harness Ergonomics) -->
               <div class="todo-strip hidden" id="todo-strip" aria-live="polite"></div>
@@ -985,6 +989,7 @@
   <script src="modules/morning-desk.js"></script>
   <script src="modules/omnibox.js"></script>
   <script src="modules/harness-ergonomics.js"></script>
+  <script src="modules/subagents-panel.js"></script>
   <script src="modules/jobs-panel.js"></script>
   <script src="modules/workbench-optics.js"></script>
   <script src="modules/split-chat.js"></script>

@@ -582,6 +582,12 @@
             } else if (kind === 'ask_user') {
               rpLabel.textContent = 'Waiting for your clarification…';
               window.StudioModules?.HarnessErgonomics?.handleAskUser?.(ev, col);
+            } else if (kind === 'subagent_start') {
+              window.StudioModules?.SubagentsPanel?.handleSubagentStart?.(ev);
+            } else if (kind === 'subagent_progress') {
+              window.StudioModules?.SubagentsPanel?.handleSubagentProgress?.(ev);
+            } else if (kind === 'subagent_done') {
+              window.StudioModules?.SubagentsPanel?.handleSubagentDone?.(ev);
             } else if (kind === 'error') {
               rawMd += `\n\n> **Error:** ${ev.message || 'unknown'}`;
               paint(false);

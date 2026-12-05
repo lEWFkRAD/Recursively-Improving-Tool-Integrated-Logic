@@ -936,6 +936,10 @@ document.addEventListener('keydown', (e) => {
       document.getElementById('composer-effort-pill')?.setAttribute('aria-expanded', 'false');
       return;
     }
+    if (window.StudioModules?.SubagentsPanel?.isOpen?.()) {
+      window.StudioModules.SubagentsPanel.close();
+      return;
+    }
     if (window.StudioModules?.JobsPanel?.isOpen?.()) {
       window.StudioModules.JobsPanel.close();
       return;
@@ -2566,15 +2570,28 @@ async function consumeSseStream(res, onToolExecuted) {
           subagentCount += 1;
           lastTurnSteps.push({
             index: lastTurnSteps.length + 1,
+            id: ev.id || null,
             kind: 'Subagent',
             tool: ev.role || ev.agent || ev.specialist || ev.name || 'specialist',
             ok: true,
             summary: ev.prompt_preview || ev.task || ev.goal || ev.summary || 'running…',
           });
           window.StudioModules?.HarnessErgonomics?.handleSubagentStart?.(reasoning, ev);
+          window.StudioModules?.SubagentsPanel?.handleSubagentStart?.(ev);
+        } else if (kind === 'subagent_progress') {
+          if (subagentCount === 0) subagentCount = 1;
+          window.StudioModules?.HarnessErgonomics?.handleSubagentProgress?.(reasoning, ev);
+          window.StudioModules?.SubagentsPanel?.handleSubagentProgress?.(ev);
         } else if (kind === 'subagent_done') {
           if (subagentCount === 0) subagentCount = 1;
+          const stepEntry = lastTurnSteps.find((s) => s.kind === 'Subagent' && ev.id && s.id === ev.id);
+          if (stepEntry) {
+            const st = String(ev.status || '').toLowerCase();
+            stepEntry.ok = st === 'done' || st === 'ok' || st === 'completed' || st === 'stopped';
+            stepEntry.summary = ev.summary || `${st} (${ev.tir_hops || 0} hops)`;
+          }
           window.StudioModules?.HarnessErgonomics?.handleSubagentDone?.(reasoning, ev);
+          window.StudioModules?.SubagentsPanel?.handleSubagentDone?.(ev);
         } else if (kind === 'checkpoint_created') {
           turnCheckpoint = ev;
           if (turnFooter) {
@@ -3471,6 +3488,7 @@ async function init() {
   window.StudioModules?.MorningDesk?.init?.(studioHost);
   window.StudioModules?.Omnibox?.init?.(studioHost);
   window.StudioModules?.HarnessErgonomics?.init?.(studioHost);
+  window.StudioModules?.SubagentsPanel?.init?.(studioHost);
   window.StudioModules?.JobsPanel?.init?.(studioHost);
   window.StudioModules?.WorkbenchOptics?.init?.(studioHost);
   window.StudioModules?.SplitChat?.init?.(studioHost);

@@ -821,20 +821,57 @@
 
       let rec = map.get(key);
       if (!rec) {
-        const chip = document.createElement('span');
-        chip.className = 'subagent-chip running';
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'subagent-chip running clickable';
+        chip.dataset.subagentId = key;
+        chip.onclick = () => window.StudioModules?.SubagentsPanel?.open?.(key, false);
         bar.appendChild(chip);
         rec = { el: chip, role, startedAt: performance.now() };
         map.set(key, rec);
       } else {
-        rec.el.className = 'subagent-chip running';
+        rec.el.className = 'subagent-chip running clickable';
         rec.role = role;
         rec.startedAt = performance.now();
       }
 
-      rec.el.title = goal ? `${role}: ${goal}` : `${role} specialist running`;
+      rec.el.title = goal ? `${role}: ${goal} (click to inspect & steer)` : `${role} specialist running (click to inspect & steer)`;
       rec.el.innerHTML = `<span class="subagent-dot" aria-hidden="true"></span><span class="subagent-ico">⚡</span><span class="subagent-name">${esc(role)}</span><span class="subagent-meta">· running…</span>`;
       host?.scrollChat?.();
+    }
+
+    function handleSubagentProgress(reasoningPanel, ev) {
+      const bar = ensureSubagentBar(reasoningPanel);
+      if (!bar || !ev) return;
+
+      const panelEl = reasoningPanel.el;
+      let map = panelSubagents.get(panelEl);
+      if (!map) {
+        map = new Map();
+        panelSubagents.set(panelEl, map);
+      }
+
+      const key = getSubagentKey(ev);
+      const role = getSubagentRole(ev);
+      let rec = map.get(key);
+      if (!rec) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'subagent-chip running clickable';
+        chip.dataset.subagentId = key;
+        chip.onclick = () => window.StudioModules?.SubagentsPanel?.open?.(key, false);
+        bar.appendChild(chip);
+        rec = { el: chip, role, startedAt: performance.now() };
+        map.set(key, rec);
+      }
+
+      const paused = String(ev.status || '').toLowerCase() === 'paused';
+      const stepPart = ev.max_steps ? `${ev.step || 0}/${ev.max_steps}` : '';
+      const act = String(ev.activity || (paused ? 'paused' : 'running…')).slice(0, 42);
+      const meta = [stepPart, ev.tir_hops ? `${ev.tir_hops}h` : '', act].filter(Boolean).join(' · ');
+      rec.el.className = `subagent-chip ${paused ? 'warn' : 'running'} clickable`;
+      rec.el.title = `${role}: ${ev.activity || ev.status || 'running'} (click to inspect & steer)`;
+      rec.el.innerHTML = `<span class="subagent-dot" aria-hidden="true"></span><span class="subagent-ico">${paused ? '⏸' : '⚡'}</span><span class="subagent-name">${esc(role)}</span><span class="subagent-meta">· ${esc(meta)}</span>`;
     }
 
     function handleSubagentDone(reasoningPanel, ev) {
@@ -852,7 +889,10 @@
       const role = getSubagentRole(ev);
       let rec = map.get(key);
       if (!rec) {
-        const chip = document.createElement('span');
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.dataset.subagentId = key;
+        chip.onclick = () => window.StudioModules?.SubagentsPanel?.open?.(key, false);
         bar.appendChild(chip);
         rec = { el: chip, role, startedAt: performance.now() };
         map.set(key, rec);
@@ -886,8 +926,8 @@
       if (elapsedStr) metaParts.push(elapsedStr);
 
       const summary = String(ev.summary || ev.error || '').trim();
-      rec.el.className = `subagent-chip ${chipState}`;
-      rec.el.title = summary ? `${role}: ${summary}` : `${role} (${metaParts.join(' · ')})`;
+      rec.el.className = `subagent-chip ${chipState} clickable`;
+      rec.el.title = summary ? `${role}: ${summary} (click to inspect or follow up)` : `${role} (${metaParts.join(' · ')}) — click to inspect`;
       rec.el.innerHTML = `<span class="subagent-ico">${chipIcon}</span><span class="subagent-name">${esc(role)}</span>${metaParts.length ? `<span class="subagent-meta">· ${esc(metaParts.join(' · '))}</span>` : ''}`;
       host?.scrollChat?.();
     }
@@ -1035,6 +1075,7 @@
       handleTodoUpdated,
       handleAskUser,
       handleSubagentStart,
+      handleSubagentProgress,
       handleSubagentDone,
       attachUndoCheckpointButton,
       pollTasks,
