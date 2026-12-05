@@ -42,7 +42,8 @@ use tokio::task::JoinHandle;
 use modesty_core::{
     BackgroundTaskInfo, BackgroundTaskOutput, BasaltStatus, ModestyConfig, ModestyRuntime,
     ModelInfo, MorningDeskSnapshot, ScopeDefinition, SentinelCase, SessionSummary, SpeculateEvent,
-    SpeculateLaneResult, StreamEvent, ThinkingLevel, TodoItem,
+    SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo, SubagentSpawnRequest,
+    ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
 };
 use modesty_effects::{AuditVerifyReport, PendingApproval};
 use modesty_rsi::RsiStore;
@@ -597,6 +598,9 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/goal", "Set or show the standing goal (/goal <text>, /goal done)"),
     ("/plan", "Plan a task (/plan <task>, /plan go, /plan step)"),
     ("/tasks", "Open Background Tasks modal (tail output or kill)"),
+    ("/agents", "Open Subagent Fleet cockpit — track, inspect & steer (or Ctrl+F)"),
+    ("/spawn", "Spawn a specialist subagent (/spawn <role> <prompt>)"),
+    ("/steer", "Steer or follow up with a subagent (/steer <id|role> [!now] <msg>)"),
     ("/undo", "Restore latest workspace checkpoint (/undo [list|<turn_id>])"),
     ("/thinking", "Toggle expanded reasoning & effect trace"),
     ("/rsi", "Show Active RSI telemetry scorecard"),
@@ -641,6 +645,10 @@ struct SubagentChip {
     prompt_preview: String,
     running: bool,
     status: String,
+    step: usize,
+    max_steps: usize,
+    tool_calls: usize,
+    activity: String,
     elapsed_ms: u64,
     tir_hops: usize,
     summary: String,
@@ -904,6 +912,24 @@ enum ActiveModal {
         output_preview: Option<BackgroundTaskOutput>,
         output_scroll: usize,
     },
+    Subagents {
+        items: Vec<SubagentInfo>,
+        selected: usize,
+        scope_all: bool,
+        detail: Option<SubagentDetail>,
+        tab: u8, // 0 = Live Trace, 1 = Summary, 2 = Transcript
+        scroll: usize,
+        input_mode: SubagentModalInput,
+        input_buf: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SubagentModalInput {
+    None,
+    Steer { interrupt: bool },
+    SpawnRole,
+    SpawnPrompt { role: String },
 }
 
 struct AppState {
@@ -929,6 +955,7 @@ struct AppState {
     ghost_race: Option<GhostRaceState>,
     melange: MelangeState,
     active_todos: Vec<TodoItem>,
+    session_subagents: Vec<SubagentInfo>,
     latest_checkpoint: Option<LatestCheckpoint>,
     pending: Option<PendingApproval>,
     modal: Option<ActiveModal>,
@@ -980,6 +1007,7 @@ impl Default for AppState {
             ghost_race: None,
             melange: MelangeState::default(),
             active_todos: Vec::new(),
+            session_subagents: Vec::new(),
             latest_checkpoint: None,
             pending: None,
             modal: None,
@@ -1382,6 +1410,7 @@ impl AppState {
                     existing.prompt_preview = prompt_preview.clone();
                     existing.running = true;
                     existing.status = "running".to_string();
+                    existing.activity = "running…".to_string();
                 } else {
                     m.subagents.push(SubagentChip {
                         id: id.clone(),
@@ -1390,10 +1419,64 @@ impl AppState {
                         prompt_preview: prompt_preview.clone(),
                         running: true,
                         status: "running".to_string(),
+                        step: 0,
+                        max_steps: 8,
+                        tool_calls: 0,
+                        activity: "running…".to_string(),
                         elapsed_ms: 0,
                         tir_hops: 0,
                         summary: String::new(),
                     });
+                }
+            }
+            StreamEvent::SubagentProgress {
+                id,
+                role,
+                status,
+                step,
+                max_steps,
+                tir_hops,
+                tool_calls,
+                elapsed_ms,
+                activity,
+                ..
+            } => {
+                let is_active = status == "running" || status == "paused";
+                let updated = SubagentChip {
+                    id: id.clone(),
+                    role: role.clone(),
+                    persona: String::new(),
+                    prompt_preview: String::new(),
+                    running: is_active,
+                    status: status.clone(),
+                    step: *step,
+                    max_steps: *max_steps,
+                    tool_calls: *tool_calls,
+                    activity: activity.clone(),
+                    elapsed_ms: *elapsed_ms,
+                    tir_hops: *tir_hops,
+                    summary: String::new(),
+                };
+                self.live_status = Some(format_subagent_chip(&updated));
+                let mut found = false;
+                for msg in self.messages.iter_mut().rev() {
+                    if let Some(existing) = msg.subagents.iter_mut().find(|c| c.id == *id) {
+                        existing.role = role.clone();
+                        existing.running = is_active;
+                        existing.status = status.clone();
+                        existing.step = *step;
+                        existing.max_steps = *max_steps;
+                        existing.tir_hops = *tir_hops;
+                        existing.tool_calls = *tool_calls;
+                        existing.elapsed_ms = *elapsed_ms;
+                        existing.activity = activity.clone();
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    let m = self.ensure_assistant();
+                    m.subagents.push(updated);
                 }
             }
             StreamEvent::SubagentDone {
@@ -1411,6 +1494,10 @@ impl AppState {
                     prompt_preview: String::new(),
                     running: false,
                     status: status.clone(),
+                    step: 0,
+                    max_steps: 0,
+                    tool_calls: 0,
+                    activity: status.clone(),
                     elapsed_ms: *elapsed_ms,
                     tir_hops: *tir_hops,
                     summary: summary.clone(),
@@ -1424,6 +1511,7 @@ impl AppState {
                         existing.status = status.clone();
                         existing.elapsed_ms = *elapsed_ms;
                         existing.tir_hops = *tir_hops;
+                        existing.activity = status.clone();
                         existing.summary = summary.clone();
                         found = true;
                         break;
@@ -1652,6 +1740,7 @@ async fn load_session_into_state(
         .get_session_todos(session_id)
         .await
         .unwrap_or_default();
+    state.session_subagents = runtime.list_subagents(Some(session_id)).await;
     state.latest_checkpoint = runtime
         .list_checkpoints(session_id)
         .ok()
@@ -2239,6 +2328,9 @@ pub async fn run_tui(
     let mut basalt_tick = tokio::time::interval(Duration::from_secs(4));
     basalt_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+    let mut subagent_tick = tokio::time::interval(Duration::from_millis(1200));
+    subagent_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
     let mut fast_tick = tokio::time::interval(Duration::from_millis(16));
     fast_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -2327,9 +2419,44 @@ pub async fn run_tui(
             _ = idle_tick.tick(), if welcome_breathe => {
                 state.frame_tick = state.frame_tick.wrapping_add(1);
             }
+            _ = subagent_tick.tick() => {
+                let modal_open = matches!(state.modal, Some(ActiveModal::Subagents { .. }));
+                let any_active = state
+                    .session_subagents
+                    .iter()
+                    .any(|s| s.status == "running" || s.status == "paused")
+                    || runtime.subagents.active_count().await > 0;
+                if modal_open || any_active {
+                    let sid = state.session_id.as_deref();
+                    state.session_subagents = runtime.list_subagents(sid).await;
+                    if let Some(ActiveModal::Subagents {
+                        ref mut items,
+                        ref mut selected,
+                        scope_all,
+                        ref mut detail,
+                        ..
+                    }) = state.modal
+                    {
+                        let filter = if scope_all { None } else { sid };
+                        *items = runtime.list_subagents(filter).await;
+                        if items.is_empty() {
+                            *selected = 0;
+                            *detail = None;
+                        } else {
+                            if *selected >= items.len() {
+                                *selected = items.len() - 1;
+                            }
+                            if let Some(sel) = items.get(*selected) {
+                                *detail = runtime.inspect_subagent(&sel.id, 120, true).await.ok();
+                            }
+                        }
+                    }
+                }
+            }
             _ = basalt_tick.tick() => {
                 state.basalt = Some(runtime.basalt.fetch_status().await);
                 state.audit_report = runtime.effects.audit_verify().ok();
+                state.session_subagents = runtime.list_subagents(state.session_id.as_deref()).await;
             }
         }
     };
@@ -2759,6 +2886,351 @@ async fn handle_key(
                     return;
                 }
             },
+            ActiveModal::Subagents {
+                items,
+                selected,
+                scope_all,
+                detail,
+                tab,
+                scroll,
+                input_mode,
+                input_buf,
+            } => {
+                // Input capture mode (steer / quick spawn)
+                if !matches!(input_mode, SubagentModalInput::None) {
+                    match key.code {
+                        KeyCode::Esc => {
+                            *input_mode = SubagentModalInput::None;
+                            input_buf.clear();
+                        }
+                        KeyCode::Backspace => {
+                            input_buf.pop();
+                        }
+                        KeyCode::Enter => {
+                            let val = std::mem::take(input_buf);
+                            let trimmed = val.trim().to_string();
+                            let mode_taken = std::mem::replace(input_mode, SubagentModalInput::None);
+                            match mode_taken {
+                                SubagentModalInput::Steer { interrupt } => {
+                                    if !trimmed.is_empty() {
+                                        let (force_int, clean_msg) =
+                                            if let Some(rest) = trimmed.strip_prefix('!') {
+                                                (true, rest.trim().to_string())
+                                            } else {
+                                                (interrupt, trimmed)
+                                            };
+                                        if let Some(target) = items.get(*selected).cloned() {
+                                            match runtime
+                                                .steer_subagent(
+                                                    &target.id,
+                                                    "human",
+                                                    &clean_msg,
+                                                    force_int,
+                                                    None,
+                                                    Some(ev_tx.clone()),
+                                                )
+                                                .await
+                                            {
+                                                Ok((resumed, info)) => {
+                                                    let verb = if resumed {
+                                                        "Resumed"
+                                                    } else if force_int {
+                                                        "Interrupted & steered"
+                                                    } else {
+                                                        "Steered"
+                                                    };
+                                                    state.push_system(format!(
+                                                        "↗ {verb} {} ({})",
+                                                        info.role, info.id
+                                                    ));
+                                                    let filter = if *scope_all {
+                                                        None
+                                                    } else {
+                                                        state.session_id.as_deref()
+                                                    };
+                                                    *items = runtime.list_subagents(filter).await;
+                                                    *detail = runtime
+                                                        .inspect_subagent(&target.id, 120, true)
+                                                        .await
+                                                        .ok();
+                                                    state.session_subagents = runtime
+                                                        .list_subagents(state.session_id.as_deref())
+                                                        .await;
+                                                }
+                                                Err(e) => {
+                                                    state.push_system(format!(
+                                                        "⚠ Steer failed: {e}"
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                SubagentModalInput::SpawnRole => {
+                                    let role = if trimmed.is_empty() {
+                                        "research".to_string()
+                                    } else {
+                                        trimmed
+                                    };
+                                    *input_mode = SubagentModalInput::SpawnPrompt { role };
+                                }
+                                SubagentModalInput::SpawnPrompt { role } => {
+                                    if !trimmed.is_empty() {
+                                        let sid = state.session_id.clone().unwrap_or_default();
+                                        let req = SubagentSpawnRequest {
+                                            parent_session_id: sid,
+                                            role: role.clone(),
+                                            persona: role.clone(),
+                                            prompt: trimmed,
+                                            context: None,
+                                            read_only: None,
+                                            max_steps: 8,
+                                            execution_timeout_secs: 300,
+                                            model: None,
+                                            thinking_level: None,
+                                            allowed_tools: None,
+                                            cwd: None,
+                                        };
+                                        match runtime
+                                            .spawn_subagent_direct(req, Some(ev_tx.clone()))
+                                            .await
+                                        {
+                                            Ok(info) => {
+                                                state.push_system(format!(
+                                                    "⚡ Spawned subagent {} ({})",
+                                                    info.role, info.id
+                                                ));
+                                                let filter = if *scope_all {
+                                                    None
+                                                } else {
+                                                    state.session_id.as_deref()
+                                                };
+                                                *items = runtime.list_subagents(filter).await;
+                                                *selected = items
+                                                    .iter()
+                                                    .position(|i| i.id == info.id)
+                                                    .unwrap_or(0);
+                                                *detail = runtime
+                                                    .inspect_subagent(&info.id, 120, true)
+                                                    .await
+                                                    .ok();
+                                                state.session_subagents = runtime
+                                                    .list_subagents(state.session_id.as_deref())
+                                                    .await;
+                                            }
+                                            Err(e) => {
+                                                state.push_system(format!(
+                                                    "⚠ Spawn failed: {e}"
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                                SubagentModalInput::None => {}
+                            }
+                        }
+                        KeyCode::Char(c) => {
+                            input_buf.push(c);
+                        }
+                        _ => {}
+                    }
+                    state.modal = Some(modal);
+                    return;
+                }
+
+                match key.code {
+                    KeyCode::Esc => return,
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        if *selected > 0 {
+                            *selected -= 1;
+                            *scroll = 0;
+                            if let Some(sel) = items.get(*selected) {
+                                *detail = runtime.inspect_subagent(&sel.id, 120, true).await.ok();
+                            }
+                        }
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if *selected + 1 < items.len() {
+                            *selected += 1;
+                            *scroll = 0;
+                            if let Some(sel) = items.get(*selected) {
+                                *detail = runtime.inspect_subagent(&sel.id, 120, true).await.ok();
+                            }
+                        }
+                    }
+                    KeyCode::Char('1') => {
+                        *tab = 0;
+                        *scroll = 0;
+                    }
+                    KeyCode::Char('2') => {
+                        *tab = 1;
+                        *scroll = 0;
+                    }
+                    KeyCode::Char('3') => {
+                        *tab = 2;
+                        *scroll = 0;
+                    }
+                    KeyCode::Tab => {
+                        *tab = (*tab + 1) % 3;
+                        *scroll = 0;
+                    }
+                    KeyCode::PageUp => {
+                        *scroll = scroll.saturating_sub(8);
+                    }
+                    KeyCode::PageDown => {
+                        *scroll = scroll.saturating_add(8);
+                    }
+                    KeyCode::Char('s') | KeyCode::Enter => {
+                        if !items.is_empty() {
+                            *input_mode = SubagentModalInput::Steer { interrupt: false };
+                            input_buf.clear();
+                        }
+                    }
+                    KeyCode::Char('i') | KeyCode::Char('I') => {
+                        if !items.is_empty() {
+                            *input_mode = SubagentModalInput::Steer { interrupt: true };
+                            input_buf.clear();
+                        }
+                    }
+                    KeyCode::Char('n') | KeyCode::Char('N') => {
+                        *input_mode = SubagentModalInput::SpawnRole;
+                        input_buf.clear();
+                    }
+                    KeyCode::Char('p') | KeyCode::Char('P') => {
+                        if let Some(target) = items.get(*selected).cloned() {
+                            let ctrl = if target.status == "paused" {
+                                "resume"
+                            } else {
+                                "pause"
+                            };
+                            match runtime
+                                .control_subagent(&target.id, ctrl, Some(ev_tx))
+                                .await
+                            {
+                                Ok(info) => {
+                                    state.push_system(format!(
+                                        "◈ Subagent {} ({}) → {}",
+                                        info.role, info.id, info.status
+                                    ));
+                                }
+                                Err(e) => {
+                                    state.push_system(format!("⚠ {e}"));
+                                }
+                            }
+                            let filter = if *scope_all {
+                                None
+                            } else {
+                                state.session_id.as_deref()
+                            };
+                            *items = runtime.list_subagents(filter).await;
+                            *detail = runtime.inspect_subagent(&target.id, 120, true).await.ok();
+                            state.session_subagents =
+                                runtime.list_subagents(state.session_id.as_deref()).await;
+                        }
+                    }
+                    KeyCode::Char('x') | KeyCode::Char('X') => {
+                        if let Some(target) = items.get(*selected).cloned() {
+                            match runtime
+                                .control_subagent(&target.id, "stop", Some(ev_tx))
+                                .await
+                            {
+                                Ok(info) => {
+                                    state.push_system(format!(
+                                        "■ Graceful stop requested for {} ({})",
+                                        info.role, info.id
+                                    ));
+                                }
+                                Err(e) => {
+                                    state.push_system(format!("⚠ {e}"));
+                                }
+                            }
+                            let filter = if *scope_all {
+                                None
+                            } else {
+                                state.session_id.as_deref()
+                            };
+                            *items = runtime.list_subagents(filter).await;
+                            *detail = runtime.inspect_subagent(&target.id, 120, true).await.ok();
+                        }
+                    }
+                    KeyCode::Char('K') | KeyCode::Delete => {
+                        if let Some(target) = items.get(*selected).cloned() {
+                            match runtime
+                                .control_subagent(&target.id, "kill", Some(ev_tx))
+                                .await
+                            {
+                                Ok(info) => {
+                                    state.push_system(format!(
+                                        "✗ Killed subagent {} ({})",
+                                        info.role, info.id
+                                    ));
+                                }
+                                Err(e) => {
+                                    state.push_system(format!("⚠ {e}"));
+                                }
+                            }
+                            let filter = if *scope_all {
+                                None
+                            } else {
+                                state.session_id.as_deref()
+                            };
+                            *items = runtime.list_subagents(filter).await;
+                            if items.is_empty() {
+                                *selected = 0;
+                                *detail = None;
+                            } else {
+                                if *selected >= items.len() {
+                                    *selected = items.len() - 1;
+                                }
+                                if let Some(sel) = items.get(*selected) {
+                                    *detail =
+                                        runtime.inspect_subagent(&sel.id, 120, true).await.ok();
+                                }
+                            }
+                            state.session_subagents =
+                                runtime.list_subagents(state.session_id.as_deref()).await;
+                        }
+                    }
+                    KeyCode::Char('f') | KeyCode::Char('F') => {
+                        *scope_all = !*scope_all;
+                        *selected = 0;
+                        *scroll = 0;
+                        let filter = if *scope_all {
+                            None
+                        } else {
+                            state.session_id.as_deref()
+                        };
+                        *items = runtime.list_subagents(filter).await;
+                        *detail = if let Some(sel) = items.first() {
+                            runtime.inspect_subagent(&sel.id, 120, true).await.ok()
+                        } else {
+                            None
+                        };
+                    }
+                    KeyCode::Char('r') | KeyCode::Char('R') => {
+                        let filter = if *scope_all {
+                            None
+                        } else {
+                            state.session_id.as_deref()
+                        };
+                        *items = runtime.list_subagents(filter).await;
+                        if items.is_empty() {
+                            *selected = 0;
+                            *detail = None;
+                        } else {
+                            if *selected >= items.len() {
+                                *selected = items.len() - 1;
+                            }
+                            if let Some(sel) = items.get(*selected) {
+                                *detail = runtime.inspect_subagent(&sel.id, 120, true).await.ok();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                state.modal = Some(modal);
+                return;
+            }
             _ => {}
         }
 
@@ -2905,6 +3377,10 @@ async fn handle_key(
             }
             KeyCode::Char('d') | KeyCode::Char('D') => {
                 open_morning_desk(state, runtime);
+                return;
+            }
+            KeyCode::Char('f') | KeyCode::Char('F') => {
+                open_subagents_modal(state, runtime, false).await;
                 return;
             }
             KeyCode::Char('b') => {
@@ -3402,6 +3878,42 @@ async fn open_bg_tasks_modal(state: &mut AppState, runtime: &Arc<ModestyRuntime>
     });
 }
 
+async fn open_subagents_modal(
+    state: &mut AppState,
+    runtime: &Arc<ModestyRuntime>,
+    scope_all: bool,
+) {
+    let filter = if scope_all {
+        None
+    } else {
+        state.session_id.as_deref()
+    };
+    let mut items = runtime.list_subagents(filter).await;
+    let mut effective_all = scope_all;
+    if items.is_empty() && !scope_all {
+        let all_items = runtime.list_subagents(None).await;
+        if !all_items.is_empty() {
+            items = all_items;
+            effective_all = true;
+        }
+    }
+    let detail = if let Some(first) = items.first() {
+        runtime.inspect_subagent(&first.id, 120, true).await.ok()
+    } else {
+        None
+    };
+    state.modal = Some(ActiveModal::Subagents {
+        items,
+        selected: 0,
+        scope_all: effective_all,
+        detail,
+        tab: 0,
+        scroll: 0,
+        input_mode: SubagentModalInput::None,
+        input_buf: String::new(),
+    });
+}
+
 fn build_ask_user_submission(
     options: &[String],
     multi_select: bool,
@@ -3553,6 +4065,94 @@ async fn handle_command(
             state.push_system(format!("── New session {} ──", short_id(&id)));
         }
         "/tasks" | "/bg" => open_bg_tasks_modal(state, runtime).await,
+        "/agents" | "/subagents" | "/fleet" => open_subagents_modal(state, runtime, false).await,
+        "/spawn" => {
+            let arg = parts.get(1).map(|s| s.trim()).unwrap_or("");
+            if arg.is_empty() {
+                open_subagents_modal(state, runtime, false).await;
+            } else {
+                let mut sp = arg.splitn(2, ' ');
+                let role = sp.next().unwrap_or("research").trim().to_string();
+                let prompt = sp.next().unwrap_or("").trim().to_string();
+                if prompt.is_empty() {
+                    state.push_system("Usage: /spawn <role> <prompt> (e.g. /spawn research inspect crates/modesty-core)");
+                } else {
+                    let sid = state.session_id.clone().unwrap_or_default();
+                    let req = SubagentSpawnRequest {
+                        parent_session_id: sid,
+                        role: role.clone(),
+                        persona: role,
+                        prompt,
+                        context: None,
+                        read_only: None,
+                        max_steps: 8,
+                        execution_timeout_secs: 300,
+                        model: None,
+                        thinking_level: None,
+                        allowed_tools: None,
+                        cwd: None,
+                    };
+                    match runtime.spawn_subagent_direct(req, Some(ev_tx.clone())).await {
+                        Ok(info) => {
+                            state.session_subagents =
+                                runtime.list_subagents(state.session_id.as_deref()).await;
+                            state.push_system(format!(
+                                "⚡ Spawned subagent {} ({}) — press Ctrl+F to watch & steer live",
+                                info.role, info.id
+                            ));
+                        }
+                        Err(e) => state.push_system(format!("⚠ Spawn failed: {e}")),
+                    }
+                }
+            }
+        }
+        "/steer" => {
+            let arg = parts.get(1).map(|s| s.trim()).unwrap_or("");
+            let mut sp = arg.splitn(2, ' ');
+            let target_key = sp.next().unwrap_or("").trim();
+            let raw_msg = sp.next().unwrap_or("").trim();
+            if target_key.is_empty() || raw_msg.is_empty() {
+                state.push_system(
+                    "Usage: /steer <id-or-role> [!now] <instruction>  (or press Ctrl+F for interactive steering)",
+                );
+            } else {
+                let (interrupt, msg) = if let Some(rest) = raw_msg.strip_prefix("!now ") {
+                    (true, rest.trim())
+                } else if let Some(rest) = raw_msg.strip_prefix('!') {
+                    (true, rest.trim())
+                } else {
+                    (false, raw_msg)
+                };
+                let all = runtime.list_subagents(state.session_id.as_deref()).await;
+                let resolved_id = all
+                    .iter()
+                    .find(|s| {
+                        s.id.eq_ignore_ascii_case(target_key)
+                            || s.id.starts_with(target_key)
+                            || s.role.eq_ignore_ascii_case(target_key)
+                    })
+                    .map(|s| s.id.clone())
+                    .unwrap_or_else(|| target_key.to_string());
+                match runtime
+                    .steer_subagent(&resolved_id, "human", msg, interrupt, None, Some(ev_tx.clone()))
+                    .await
+                {
+                    Ok((resumed, info)) => {
+                        state.session_subagents =
+                            runtime.list_subagents(state.session_id.as_deref()).await;
+                        let verb = if resumed {
+                            "Resumed"
+                        } else if interrupt {
+                            "Interrupted & steered"
+                        } else {
+                            "Steered"
+                        };
+                        state.push_system(format!("↗ {verb} {} ({})", info.role, info.id));
+                    }
+                    Err(e) => state.push_system(format!("⚠ Steer failed: {e}")),
+                }
+            }
+        }
         "/undo" => handle_undo_command(state, parts.get(1).copied(), runtime),
         "/sessions" => open_session_picker(state, runtime).await,
         "/scope" => {
@@ -3991,11 +4591,28 @@ fn sanitize_effect_line(raw: &str) -> String {
 
 fn format_subagent_chip(chip: &SubagentChip) -> String {
     if chip.running {
-        format!("⚡ {} · running…", chip.role)
+        let icon = if chip.status == "paused" { "⏸" } else { "⚡" };
+        let step_part = if chip.max_steps > 0 && chip.step > 0 {
+            format!(" · {}/{}", chip.step, chip.max_steps)
+        } else {
+            String::new()
+        };
+        let hops_part = if chip.tir_hops > 0 {
+            format!(" · {}h", chip.tir_hops)
+        } else {
+            String::new()
+        };
+        let act = if chip.activity.trim().is_empty() {
+            "running…".to_string()
+        } else {
+            chip.activity.chars().take(48).collect::<String>()
+        };
+        format!("{icon} {}{step_part}{hops_part} · {act}", chip.role)
     } else {
         let is_ok = chip.status.eq_ignore_ascii_case("ok")
             || chip.status.eq_ignore_ascii_case("completed")
-            || chip.status.eq_ignore_ascii_case("done");
+            || chip.status.eq_ignore_ascii_case("done")
+            || chip.status.eq_ignore_ascii_case("stopped");
         let mark = if is_ok { "✓" } else { "⚠" };
         let hops = if chip.tir_hops == 1 {
             "1 hop".to_string()
@@ -4780,6 +5397,42 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
         ));
     }
 
+    // 4b. Active Subagent Fleet badge (Ctrl+F)
+    let active_subs = state
+        .session_subagents
+        .iter()
+        .filter(|s| s.status == "running" || s.status == "paused")
+        .count();
+    let paused_subs = state
+        .session_subagents
+        .iter()
+        .filter(|s| s.status == "paused")
+        .count();
+    if active_subs > 0 {
+        left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
+        let badge_txt = if paused_subs > 0 && paused_subs == active_subs {
+            format!("⏸ {paused_subs} paused (^f)")
+        } else {
+            format!("⚡ {active_subs}/{SUBAGENT_MAX_CONCURRENT} agents (^f)")
+        };
+        left_spans.push(Span::styled(
+            badge_txt,
+            Style::default()
+                .fg(if paused_subs > 0 && paused_subs == active_subs {
+                    pal.warn
+                } else {
+                    pal.accent
+                })
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else if !state.session_subagents.is_empty() {
+        left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
+        left_spans.push(Span::styled(
+            format!("◈ {} agents (^f)", state.session_subagents.len()),
+            Style::default().fg(pal.ok),
+        ));
+    }
+
     let total_w = area.width as usize;
     let cur_w: usize = left_spans.iter().map(|s| s.width()).sum();
 
@@ -5492,6 +6145,52 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
         }
     }
 
+    if !state.session_subagents.is_empty() {
+        items.push(ListItem::from(Line::from("")));
+        items.push(ListItem::from(Line::from(Span::styled(
+            if is_instrument {
+                "SUBAGENTS (^f)"
+            } else {
+                "subagents (^f)"
+            },
+            if is_instrument {
+                Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
+            },
+        ))));
+        for sa in state.session_subagents.iter().take(5) {
+            let (glyph, col) = match sa.status.as_str() {
+                "running" => ("●", pal.accent),
+                "paused" => ("⏸", pal.warn),
+                "done" | "stopped" => ("✓", pal.ok),
+                _ => ("✗", pal.err),
+            };
+            let step_str = if sa.max_steps > 0 {
+                format!(" {}/{}", sa.step, sa.max_steps)
+            } else {
+                String::new()
+            };
+            items.push(ListItem::from(Line::from(vec![
+                Span::styled(format!("  {glyph} "), Style::default().fg(col)),
+                Span::styled(
+                    sa.role.chars().take(12).collect::<String>(),
+                    Style::default().fg(pal.text),
+                ),
+                Span::styled(step_str, Style::default().fg(pal.dim)),
+            ])));
+            if !sa.last_activity.trim().is_empty() {
+                items.push(ListItem::from(Line::from(Span::styled(
+                    format!(
+                        "    {}",
+                        sa.last_activity.chars().take(22).collect::<String>()
+                    ),
+                    Style::default().fg(pal.dim),
+                ))));
+            }
+        }
+    }
+
     if let Some(cp) = &state.latest_checkpoint {
         let short_tree: String = cp.tree_hash.chars().take(8).collect();
         let label_preview: String = cp.label.chars().take(14).collect();
@@ -5518,6 +6217,7 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
     ))));
     for (k, d) in [
         ("^g", "scope"),
+        ("^f", "subagents"),
         ("^S", "spec ×4"),
         ("^r", "melange"),
         ("^e", "sentinels"),
@@ -5885,6 +6585,30 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &ActiveModal, state: &AppState
                 *selected,
                 output_preview.as_ref(),
                 *output_scroll,
+                state.theme.palette(),
+            );
+        }
+        ActiveModal::Subagents {
+            items,
+            selected,
+            scope_all,
+            detail,
+            tab,
+            scroll,
+            input_mode,
+            input_buf,
+        } => {
+            render_subagents_modal(
+                f,
+                area,
+                items,
+                *selected,
+                *scope_all,
+                detail.as_ref(),
+                *tab,
+                *scroll,
+                input_mode,
+                input_buf,
                 state.theme.palette(),
             );
         }
@@ -6849,9 +7573,404 @@ fn render_bg_tasks_modal(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+#[allow(clippy::too_many_arguments)]
+fn render_subagents_modal(
+    f: &mut Frame,
+    area: Rect,
+    items: &[SubagentInfo],
+    selected: usize,
+    scope_all: bool,
+    detail: Option<&SubagentDetail>,
+    tab: u8,
+    scroll: usize,
+    input_mode: &SubagentModalInput,
+    input_buf: &str,
+    pal: Palette,
+) {
+    let w = (area.width * 92 / 100)
+        .clamp(68, 128)
+        .min(area.width.saturating_sub(2))
+        .max(1);
+    let h = (area.height * 86 / 100)
+        .clamp(18, 42)
+        .min(area.height.saturating_sub(2))
+        .max(1);
+    let x = area.x + (area.width.saturating_sub(w)) / 2;
+    let y = area.y + (area.height.saturating_sub(h)) / 2;
+    let modal_area = Rect::new(x, y, w, h);
+
+    f.render_widget(Clear, modal_area);
+
+    let active_n = items
+        .iter()
+        .filter(|s| s.status == "running" || s.status == "paused")
+        .count();
+    let scope_label = if scope_all { "All Sessions" } else { "This Session" };
+    let title = format!(
+        " Subagent Fleet ({active_n}/{SUBAGENT_MAX_CONCURRENT} active · {} total · {scope_label}) ",
+        items.len()
+    );
+
+    let block = Block::default()
+        .title(Span::styled(
+            title,
+            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(pal.accent))
+        .style(Style::default().bg(pal.bg));
+    let inner = block.inner(modal_area);
+    f.render_widget(block, modal_area);
+
+    let footer_h = if matches!(input_mode, SubagentModalInput::None) {
+        2
+    } else {
+        3
+    };
+    let rows = Layout::vertical([Constraint::Min(8), Constraint::Length(footer_h)]).split(inner);
+    let cols = Layout::horizontal([Constraint::Percentage(34), Constraint::Percentage(66)])
+        .split(rows[0]);
+
+    // Left pane: subagent fleet list
+    let list_block = Block::default()
+        .title(Span::styled(" Agents ", Style::default().fg(pal.muted)))
+        .borders(Borders::RIGHT)
+        .border_style(Style::default().fg(pal.border));
+    let list_inner = list_block.inner(cols[0]);
+    f.render_widget(list_block, cols[0]);
+
+    if items.is_empty() {
+        let empty = Paragraph::new(vec![
+            Line::from(""),
+            Line::from(Span::styled(
+                " No subagents yet.",
+                Style::default().fg(pal.dim),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                " Press `n` to spawn one,",
+                Style::default().fg(pal.muted),
+            )),
+            Line::from(Span::styled(
+                " or `f` to view all sessions.",
+                Style::default().fg(pal.muted),
+            )),
+        ]);
+        f.render_widget(empty, list_inner);
+    } else {
+        let list_items: Vec<ListItem> = items
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let is_sel = i == selected;
+                let (glyph, col) = match s.status.as_str() {
+                    "running" => ("●", pal.accent),
+                    "paused" => ("⏸", pal.warn),
+                    "done" | "stopped" => ("✓", pal.ok),
+                    _ => ("✗", pal.err),
+                };
+                let secs = format!("{:.1}s", s.elapsed_ms as f64 / 1000.0);
+                let step_txt = if s.max_steps > 0 {
+                    format!("{}/{}", s.step, s.max_steps)
+                } else {
+                    String::new()
+                };
+                let ro = if s.read_only { " RO" } else { "" };
+                let row_bg = if is_sel { pal.code_bg } else { pal.bg };
+                let act: String = s.last_activity.chars().take(28).collect();
+                ListItem::new(vec![
+                    Line::from(vec![
+                        Span::styled(format!(" {glyph} "), Style::default().fg(col)),
+                        Span::styled(
+                            s.role.clone(),
+                            Style::default()
+                                .fg(if is_sel { pal.accent } else { pal.text })
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(ro, Style::default().fg(pal.tir)),
+                        Span::styled(format!("  {step_txt} {secs}"), Style::default().fg(pal.dim)),
+                    ]),
+                    Line::from(vec![
+                        Span::raw("   "),
+                        Span::styled(act, Style::default().fg(pal.muted)),
+                    ]),
+                ])
+                .style(Style::default().bg(row_bg))
+            })
+            .collect();
+        f.render_widget(List::new(list_items), list_inner);
+    }
+
+    // Right pane: header + tabs + scrollable live detail
+    let right_rows = Layout::vertical([
+        Constraint::Length(4),
+        Constraint::Length(1),
+        Constraint::Min(4),
+    ])
+    .split(cols[1]);
+
+    if let Some(sel) = detail.map(|d| &d.info).or_else(|| items.get(selected)) {
+        let status_col = match sel.status.as_str() {
+            "running" => pal.accent,
+            "paused" => pal.warn,
+            "done" | "stopped" => pal.ok,
+            _ => pal.err,
+        };
+        let secs = format!("{:.1}s", sel.elapsed_ms as f64 / 1000.0);
+        let hdr = vec![
+            Line::from(vec![
+                Span::raw(" "),
+                Span::styled(
+                    sel.role.clone(),
+                    Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!(" ({}) ", sel.id), Style::default().fg(pal.dim)),
+                Span::styled(
+                    format!("[{}]", sel.status.to_uppercase()),
+                    Style::default().fg(status_col).add_modifier(Modifier::BOLD),
+                ),
+                if sel.read_only {
+                    Span::styled(" · READ-ONLY", Style::default().fg(pal.tir))
+                } else {
+                    Span::styled(" · WRITE", Style::default().fg(pal.warn))
+                },
+            ]),
+            Line::from(vec![
+                Span::styled(
+                    format!(
+                        " step {}/{} · {} TIR hops · {} tools · {} steers · {secs}",
+                        sel.step, sel.max_steps, sel.tir_hops, sel.tool_calls, sel.steering_count
+                    ),
+                    Style::default().fg(pal.muted),
+                ),
+                if !sel.model.is_empty() {
+                    Span::styled(format!(" · {}", sel.model), Style::default().fg(pal.dim))
+                } else {
+                    Span::raw("")
+                },
+            ]),
+            Line::from(vec![
+                Span::styled(" task: ", Style::default().fg(pal.dim)),
+                Span::styled(
+                    sanitize_effect_line(&sel.prompt_preview),
+                    Style::default().fg(pal.text),
+                ),
+            ]),
+        ];
+        f.render_widget(Paragraph::new(hdr), right_rows[0]);
+
+        // Tab strip
+        let tab_style = |idx: u8| {
+            if tab == idx {
+                Style::default()
+                    .fg(pal.accent)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                Style::default().fg(pal.dim)
+            }
+        };
+        let tabs_line = Line::from(vec![
+            Span::raw(" "),
+            Span::styled("[1] Live Trace", tab_style(0)),
+            Span::raw("   "),
+            Span::styled("[2] Summary", tab_style(1)),
+            Span::raw("   "),
+            Span::styled("[3] Transcript", tab_style(2)),
+        ]);
+        f.render_widget(Paragraph::new(tabs_line), right_rows[1]);
+
+        // Body lines
+        let mut body: Vec<Line<'static>> = Vec::new();
+        match tab {
+            0 => {
+                if let Some(d) = detail {
+                    if d.events.is_empty() {
+                        body.push(Line::from(Span::styled(
+                            " Waiting for trace events…",
+                            Style::default().fg(pal.dim),
+                        )));
+                    } else {
+                        for ev in &d.events {
+                            let badge_col = match ev.kind.as_str() {
+                                "steer" => pal.secondary,
+                                "tir_hop" => pal.tir,
+                                "tool" | "tool_done" => {
+                                    if ev.ok == Some(false) {
+                                        pal.err
+                                    } else {
+                                        pal.ok
+                                    }
+                                }
+                                "pause" | "stop" => pal.warn,
+                                "error" | "killed" => pal.err,
+                                "done" => pal.ok,
+                                _ => pal.muted,
+                            };
+                            let ts_s = format!("+{:.1}s", ev.elapsed_ms as f64 / 1000.0);
+                            body.push(Line::from(vec![
+                                Span::styled(format!(" {ts_s:>6} "), Style::default().fg(pal.dim)),
+                                Span::styled(
+                                    format!("[{:<9}] ", ev.kind),
+                                    Style::default().fg(badge_col),
+                                ),
+                                Span::styled(
+                                    sanitize_effect_line(&ev.label),
+                                    Style::default().fg(pal.text),
+                                ),
+                            ]));
+                            if !ev.detail.trim().is_empty() {
+                                body.push(Line::from(vec![
+                                    Span::raw("                  "),
+                                    Span::styled(
+                                        sanitize_effect_line(&ev.detail),
+                                        Style::default().fg(pal.dim),
+                                    ),
+                                ]));
+                            }
+                        }
+                    }
+                }
+            }
+            1 => {
+                let text = if sel.summary.trim().is_empty() {
+                    "(No summary yet — subagent is still working.)".to_string()
+                } else {
+                    sel.summary.clone()
+                };
+                for line in text.lines() {
+                    body.push(Line::from(Span::styled(
+                        format!(" {line}"),
+                        Style::default().fg(pal.text),
+                    )));
+                }
+            }
+            _ => {
+                if let Some(d) = detail {
+                    for msg in &d.messages {
+                        if msg.role == "system" {
+                            continue;
+                        }
+                        let role_col = match msg.role.as_str() {
+                            "user" => pal.secondary,
+                            "assistant" => pal.accent,
+                            "tool" => pal.tir,
+                            _ => pal.dim,
+                        };
+                        let label = match msg.name.as_deref() {
+                            Some(n) => format!("{} ({n})", msg.role),
+                            None => msg.role.clone(),
+                        };
+                        body.push(Line::from(Span::styled(
+                            format!(" ── {label} ──"),
+                            Style::default().fg(role_col).add_modifier(Modifier::BOLD),
+                        )));
+                        for l in msg.content.lines().take(24) {
+                            body.push(Line::from(Span::styled(
+                                format!(" {l}"),
+                                Style::default().fg(pal.text),
+                            )));
+                        }
+                        body.push(Line::from(""));
+                    }
+                }
+            }
+        }
+        let content_block = Block::default()
+            .borders(Borders::TOP)
+            .border_style(Style::default().fg(pal.border));
+        f.render_widget(
+            Paragraph::new(body)
+                .block(content_block)
+                .wrap(Wrap { trim: false })
+                .scroll((scroll.min(u16::MAX as usize) as u16, 0)),
+            right_rows[2],
+        );
+    }
+
+    // Bottom steering / key legend bar
+    let footer_block = Block::default()
+        .borders(Borders::TOP)
+        .border_style(Style::default().fg(pal.border));
+    let footer_inner = footer_block.inner(rows[1]);
+    f.render_widget(footer_block, rows[1]);
+
+    match input_mode {
+        SubagentModalInput::None => {
+            let legend = Line::from(vec![
+                Span::styled(" s/Enter", Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
+                Span::styled(" steer/follow-up  ", Style::default().fg(pal.dim)),
+                Span::styled("i", Style::default().fg(pal.warn).add_modifier(Modifier::BOLD)),
+                Span::styled(" interrupt&steer  ", Style::default().fg(pal.dim)),
+                Span::styled("p", Style::default().fg(pal.text)),
+                Span::styled(" pause/resume  ", Style::default().fg(pal.dim)),
+                Span::styled("x", Style::default().fg(pal.text)),
+                Span::styled(" stop  ", Style::default().fg(pal.dim)),
+                Span::styled("K", Style::default().fg(pal.err)),
+                Span::styled(" kill  ", Style::default().fg(pal.dim)),
+                Span::styled("n", Style::default().fg(pal.ok)),
+                Span::styled(" spawn  ", Style::default().fg(pal.dim)),
+                Span::styled("f", Style::default().fg(pal.text)),
+                Span::styled(" scope  ", Style::default().fg(pal.dim)),
+                Span::styled("Esc", Style::default().fg(pal.dim)),
+                Span::styled(" close", Style::default().fg(pal.dim)),
+            ]);
+            f.render_widget(Paragraph::new(legend), footer_inner);
+        }
+        SubagentModalInput::Steer { interrupt } => {
+            let prompt_lbl = if *interrupt {
+                " ⚡ INTERRUPT & STEER > "
+            } else {
+                " ↗ STEER / FOLLOW-UP > "
+            };
+            let line = Line::from(vec![
+                Span::styled(
+                    prompt_lbl,
+                    Style::default()
+                        .fg(if *interrupt { pal.warn } else { pal.accent })
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(input_buf.to_string(), Style::default().fg(pal.text)),
+                Span::styled("█", Style::default().fg(pal.accent)),
+            ]);
+            let hint = Line::from(Span::styled(
+                " Enter to send (prefix `!` to interrupt immediately) · Esc to cancel",
+                Style::default().fg(pal.dim),
+            ));
+            f.render_widget(Paragraph::new(vec![line, hint]), footer_inner);
+        }
+        SubagentModalInput::SpawnRole => {
+            let line = Line::from(vec![
+                Span::styled(
+                    " ⚡ SPAWN ROLE (research/coder/reviewer/accountant) > ",
+                    Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(input_buf.to_string(), Style::default().fg(pal.text)),
+                Span::styled("█", Style::default().fg(pal.ok)),
+            ]);
+            let hint = Line::from(Span::styled(
+                " Enter to set task prompt (default: research) · Esc to cancel",
+                Style::default().fg(pal.dim),
+            ));
+            f.render_widget(Paragraph::new(vec![line, hint]), footer_inner);
+        }
+        SubagentModalInput::SpawnPrompt { role } => {
+            let line = Line::from(vec![
+                Span::styled(
+                    format!(" ⚡ TASK FOR [{role}] > "),
+                    Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(input_buf.to_string(), Style::default().fg(pal.text)),
+                Span::styled("█", Style::default().fg(pal.ok)),
+            ]);
+            let hint = Line::from(Span::styled(
+                " Enter to launch specialist subagent · Esc to cancel",
+                Style::default().fg(pal.dim),
+            ));
+            f.render_widget(Paragraph::new(vec![line, hint]), footer_inner);
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -7737,6 +8856,82 @@ mod tests {
                 .any(|l| l.contains("Found 8 workspace crates cleanly wired.")),
             "got: {expanded:?}"
         );
+    }
+
+    #[test]
+    fn subagents_modal_and_progress_render_cleanly() {
+        let mut state = AppState::default();
+        state.apply_event(&StreamEvent::SubagentStart {
+            id: "sub-42".into(),
+            role: "coder".into(),
+            persona: "coder".into(),
+            prompt_preview: "Add steering bar".into(),
+        });
+        state.apply_event(&StreamEvent::SubagentProgress {
+            id: "sub-42".into(),
+            role: "coder".into(),
+            status: "running".into(),
+            step: 3,
+            max_steps: 8,
+            tir_hops: 5,
+            tool_calls: 2,
+            elapsed_ms: 4100,
+            activity: "edit_file src/lib.rs".into(),
+            kind: Some("tool".into()),
+        });
+        assert!(
+            state
+                .live_status
+                .as_deref()
+                .unwrap_or("")
+                .contains("3/8"),
+            "got: {:?}",
+            state.live_status
+        );
+        let info = SubagentInfo {
+            id: "sub-42".into(),
+            parent_session_id: "sess-1".into(),
+            scope: Some("code".into()),
+            role: "coder".into(),
+            persona: "coder".into(),
+            model: "inkling2-mini".into(),
+            thinking_level: "high".into(),
+            read_only: false,
+            status: "running".into(),
+            step: 3,
+            max_steps: 8,
+            elapsed_ms: 4100,
+            tir_hops: 5,
+            tool_calls: 2,
+            last_activity: "edit_file src/lib.rs".into(),
+            prompt: "Add steering bar".into(),
+            prompt_preview: "Add steering bar".into(),
+            summary: String::new(),
+            steering_count: 1,
+            created_at: "2026-12-04T00:00:00Z".into(),
+            updated_at: "2026-12-04T00:00:04Z".into(),
+        };
+        state.session_subagents = vec![info.clone()];
+        state.modal = Some(ActiveModal::Subagents {
+            items: vec![info.clone()],
+            selected: 0,
+            scope_all: false,
+            detail: Some(SubagentDetail {
+                info,
+                events: vec![],
+                messages: vec![],
+            }),
+            tab: 0,
+            scroll: 0,
+            input_mode: SubagentModalInput::Steer { interrupt: true },
+            input_buf: "focus on tests".into(),
+        });
+        let backend = ratatui::backend::TestBackend::new(110, 32);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| render(f, &mut state)).unwrap();
+        let rendered = format!("{:?}", terminal.backend().buffer());
+        assert!(rendered.contains("Subagent Fleet"));
+        assert!(rendered.contains("INTERRUPT & STEER"));
     }
 
     #[test]

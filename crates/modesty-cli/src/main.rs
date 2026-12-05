@@ -785,6 +785,21 @@ async fn cmd_ask(
                     te_ansi::dim(&format!("{} tok", kv_tok))
                 );
             }
+            StreamEvent::SubagentProgress {
+                id,
+                role,
+                step,
+                max_steps,
+                activity,
+                ..
+            } => {
+                eprintln!(
+                    "\n{} {} {}",
+                    te_ansi::orange("▸ SUBAGENT"),
+                    te_ansi::dim(&format!("{role} ({id}) {step}/{max_steps}")),
+                    te_ansi::dim(&activity)
+                );
+            }
             StreamEvent::Error { message } => {
                 eprintln!("\n{} {message}", te_ansi::red("✕ ERROR"));
             }
@@ -918,6 +933,16 @@ async fn cmd_ask(
                             trace.kv_rollbacks,
                             trace.decode_tok_s
                         );
+                    }
+                    StreamEvent::SubagentProgress {
+                        id,
+                        role,
+                        step,
+                        max_steps,
+                        activity,
+                        ..
+                    } => {
+                        eprintln!("\n[SUBAGENT] {role} ({id}) {step}/{max_steps} · {activity}");
                     }
                     StreamEvent::Error { message } => {
                         eprintln!("\n[ERROR] {message}");

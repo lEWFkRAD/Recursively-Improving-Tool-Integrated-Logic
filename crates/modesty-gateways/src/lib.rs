@@ -2506,6 +2506,8 @@ async function send() {
       renderTodos(ev.items);
     } else if (kind === 'subagent_start') {
       upsertSubagentBadge(assistantDiv, ev, false);
+    } else if (kind === 'subagent_progress') {
+      upsertSubagentBadge(assistantDiv, ev, false);
     } else if (kind === 'subagent_done') {
       upsertSubagentBadge(assistantDiv, ev, true);
     } else if (kind === 'checkpoint_created') {
@@ -2677,7 +2679,7 @@ struct SessionCreated {
 }
 
 const PWA_ICON_PNG: &[u8] = include_bytes!("../../../desktop/icon.png");
-const PWA_ICON_SVG: &[u8] = include_bytes!("../../../desktop/icon.svg");
+const PWA_ICON_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1b1b1f"/><rect x="6" y="6" width="52" height="52" rx="10" fill="#26262a" stroke="#ff6556" stroke-width="2"/><path d="M18 44V20h6l8 12 8-12h6v24h-6V30l-8 11-8-11v14z" fill="#e9e6dd"/><circle cx="50" cy="14" r="3" fill="#3fbdb6"/></svg>"##;
 
 const PWA_MANIFEST_JSON: &str = r##"{
   "name": "Modesty",
@@ -3399,6 +3401,7 @@ async fn api_status(
         Some(sid) => rt.sessions.get_session_message_count(sid).await.ok(),
         None => None,
     };
+    let subagent_summary = rt.subagent_summary(None).await;
     Json(json!({
         "basalt": basalt,
         "active_model": active_model,
@@ -3410,6 +3413,8 @@ async fn api_status(
         "auto_approve": auto_approve,
         "persona": rt.config.persona,
         "session_message_count": session_message_count,
+        "active_subagents": subagent_summary.running + subagent_summary.paused,
+        "subagents": subagent_summary,
     }))
 }
 
@@ -7258,6 +7263,304 @@ async fn api_task_kill(
 }
 
 #[derive(Deserialize)]
+struct TaskSendBody {
+    input: String,
+}
+
+async fn api_task_send(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(body): Json<TaskSendBody>,
+) -> impl IntoResponse {
+    match rt.send_bg_task_input(&id, &body.input).await {
+        Ok(msg) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "id": id, "message": msg })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct SubagentsListQuery {
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct SubagentDetailQuery {
+    #[serde(default)]
+    events_limit: Option<usize>,
+    #[serde(default)]
+    include_messages: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct SubagentSpawnBody {
+    #[serde(default)]
+    session_id: String,
+    #[serde(default)]
+    role: String,
+    #[serde(default)]
+    persona: String,
+    prompt: String,
+    #[serde(default)]
+    context: Option<String>,
+    #[serde(default)]
+    read_only: Option<bool>,
+    #[serde(default)]
+    max_steps: Option<usize>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    thinking_level: Option<String>,
+    #[serde(default)]
+    tools: Option<Vec<String>>,
+    #[serde(default)]
+    cwd: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SubagentSteerBody {
+    message: String,
+    #[serde(default)]
+    interrupt: bool,
+    #[serde(default)]
+    max_steps: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct SubagentControlBody {
+    control: String,
+}
+
+async fn api_subagents_list(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Query(q): Query<SubagentsListQuery>,
+) -> Json<Value> {
+    let sid = q
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut items = rt.list_subagents(sid).await;
+    let summary = rt.subagent_summary(sid).await;
+    if let Some(st_filter) = q.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if st_filter.eq_ignore_ascii_case("active") {
+            items.retain(|s| s.status == "running" || s.status == "paused");
+        } else {
+            items.retain(|s| s.status.eq_ignore_ascii_case(st_filter));
+        }
+    }
+    Json(json!({
+        "ok": true,
+        "subagents": items,
+        "summary": summary,
+    }))
+}
+
+async fn api_subagents_spawn(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(body): Json<SubagentSpawnBody>,
+) -> impl IntoResponse {
+    let req = modesty_core::SubagentSpawnRequest {
+        parent_session_id: body.session_id.trim().to_string(),
+        role: body.role,
+        persona: body.persona,
+        prompt: body.prompt,
+        context: body.context,
+        read_only: body.read_only,
+        max_steps: body.max_steps.unwrap_or(8),
+        execution_timeout_secs: body.timeout_secs.unwrap_or(300),
+        model: body.model,
+        thinking_level: body
+            .thinking_level
+            .as_deref()
+            .and_then(modesty_core::ThinkingLevel::parse_str),
+        allowed_tools: body.tools,
+        cwd: body.cwd,
+    };
+    match rt.spawn_subagent_direct(req, None).await {
+        Ok(info) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "subagent": info })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_subagent_detail(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Query(q): Query<SubagentDetailQuery>,
+) -> impl IntoResponse {
+    let limit = q.events_limit.unwrap_or(120).clamp(1, 200);
+    let include_messages = q.include_messages.unwrap_or(true);
+    match rt.inspect_subagent(&id, limit, include_messages).await {
+        Ok(detail) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "subagent": detail.info,
+                "events": detail.events,
+                "messages": detail.messages,
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_subagent_steer(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(body): Json<SubagentSteerBody>,
+) -> impl IntoResponse {
+    match rt
+        .steer_subagent(
+            &id,
+            "human",
+            &body.message,
+            body.interrupt,
+            body.max_steps,
+            None,
+        )
+        .await
+    {
+        Ok((resumed, info)) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "resumed": resumed,
+                "subagent": info,
+            })),
+        )
+            .into_response(),
+        Err(e) => {
+            let msg = e.to_string();
+            let code = if msg.contains("not found") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (code, Json(json!({ "ok": false, "error": msg }))).into_response()
+        }
+    }
+}
+
+async fn api_subagent_control(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(body): Json<SubagentControlBody>,
+) -> impl IntoResponse {
+    match rt.control_subagent(&id, &body.control, None).await {
+        Ok(info) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "control": body.control,
+                "subagent": info,
+            })),
+        )
+            .into_response(),
+        Err(e) => {
+            let msg = e.to_string();
+            let code = if msg.contains("not found") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (code, Json(json!({ "ok": false, "error": msg }))).into_response()
+        }
+    }
+}
+
+async fn api_subagent_stream(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let sub = match rt.subscribe_subagent(&id).await {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let (detail, rx_opt) = sub;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    // Push initial snapshot immediately
+    let snap = json!({
+        "event": "snapshot",
+        "subagent": detail.info,
+        "events": detail.events,
+        "messages": detail.messages,
+    });
+    let _ = tx.send(snap.to_string());
+
+    if let Some(mut bcast) = rx_opt {
+        let is_active = detail.info.status == "running" || detail.info.status == "paused";
+        if is_active {
+            tokio::spawn(async move {
+                loop {
+                    match bcast.recv().await {
+                        Ok(ev) => {
+                            let is_done =
+                                matches!(ev, modesty_core::SubagentLiveEvent::Done { .. });
+                            if let Ok(s) = serde_json::to_string(&ev) {
+                                if tx.send(s).is_err() {
+                                    break;
+                                }
+                            }
+                            if is_done {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+        }
+    }
+
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|data| {
+            (
+                Ok::<Event, Infallible>(Event::default().event("stream").data(data)),
+                rx,
+            )
+        })
+    });
+    let sse = Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keepalive"),
+    );
+    (sse_response_headers(), sse).into_response()
+}
+
+#[derive(Deserialize)]
 struct JobControlBody {
     control: String,
 }
@@ -8014,7 +8317,14 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/chat-stream", post(api_chat))
         .route("/api/tasks", get(api_tasks_list))
         .route("/api/tasks/:id/output", get(api_task_output))
+        .route("/api/tasks/:id/send", post(api_task_send))
         .route("/api/tasks/:id/kill", post(api_task_kill))
+        .route("/api/subagents", get(api_subagents_list))
+        .route("/api/subagents/spawn", post(api_subagents_spawn))
+        .route("/api/subagents/:id", get(api_subagent_detail))
+        .route("/api/subagents/:id/stream", get(api_subagent_stream))
+        .route("/api/subagents/:id/steer", post(api_subagent_steer))
+        .route("/api/subagents/:id/control", post(api_subagent_control))
         .route("/api/jobs", get(api_jobs_list))
         .route("/api/jobs/:id", get(api_job_detail))
         .route("/api/jobs/:id/control", post(api_job_control))
@@ -10121,6 +10431,127 @@ mod tests {
             .unwrap()
             .iter()
             .any(|v| v == "step_verify"));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn subagents_api_endpoints_work_end_to_end() {
+        let tmp = std::env::temp_dir()
+            .join(format!("modesty-subagents-gw-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut cfg = ModestyConfig::default();
+        cfg.data_dir = tmp.to_string_lossy().to_string();
+        cfg.cwd = tmp.to_string_lossy().to_string();
+        cfg.base_url = "http://127.0.0.1:1".to_string();
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&tmp, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+
+        // Seed a persisted subagent run into sessions.db so we can exercise list, detail, 404, and status
+        let seeded = modesty_core::SubagentInfo {
+            id: "sub-seed0001".to_string(),
+            parent_session_id: "sess-xyz".to_string(),
+            scope: Some("code".to_string()),
+            role: "researcher".to_string(),
+            persona: "researcher".to_string(),
+            model: "inkling2-mini".to_string(),
+            thinking_level: "high".to_string(),
+            read_only: true,
+            status: "done".to_string(),
+            step: 3,
+            max_steps: 8,
+            elapsed_ms: 2100,
+            tir_hops: 5,
+            tool_calls: 2,
+            last_activity: "completed".to_string(),
+            prompt: "Audit subagent API".to_string(),
+            prompt_preview: "Audit subagent API".to_string(),
+            summary: "All endpoints verified.".to_string(),
+            steering_count: 1,
+            created_at: "2026-12-04T00:00:00Z".to_string(),
+            updated_at: "2026-12-04T00:00:02Z".to_string(),
+        };
+        let ev = modesty_core::SubagentTraceEvent {
+            seq: 1,
+            ts: "2026-12-04T00:00:01Z".to_string(),
+            kind: "steer".to_string(),
+            label: "Steered by human".to_string(),
+            detail: "focus on routes".to_string(),
+            ok: Some(true),
+            elapsed_ms: 800,
+        };
+        rt.sessions
+            .save_subagent_run(&seeded, &[ev], &[])
+            .await
+            .unwrap();
+
+        let app = build_router(rt.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. GET /api/subagents?session_id=sess-xyz
+        let list: Value = client
+            .get(format!("{base}/api/subagents?session_id=sess-xyz"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(list["ok"], true);
+        assert_eq!(list["subagents"].as_array().unwrap().len(), 1);
+        assert_eq!(list["subagents"][0]["id"], "sub-seed0001");
+        assert_eq!(list["summary"]["done"], 1);
+
+        // 2. GET /api/subagents/sub-seed0001
+        let detail: Value = client
+            .get(format!("{base}/api/subagents/sub-seed0001"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(detail["ok"], true);
+        assert_eq!(detail["subagent"]["summary"], "All endpoints verified.");
+        assert_eq!(detail["events"].as_array().unwrap().len(), 1);
+        assert_eq!(detail["events"][0]["kind"], "steer");
+
+        // 3. GET /api/subagents/missing -> 404
+        let missing = client
+            .get(format!("{base}/api/subagents/sub-missing"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        // 4. POST /api/subagents/spawn rejects empty prompt with 400
+        let bad_spawn = client
+            .post(format!("{base}/api/subagents/spawn"))
+            .json(&json!({ "session_id": "sess-xyz", "role": "coder", "prompt": "   " }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_spawn.status(), StatusCode::BAD_REQUEST);
+
+        // 5. GET /api/status includes subagent counts
+        let status: Value = client
+            .get(format!("{base}/api/status"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(status.get("active_subagents").is_some());
+        assert_eq!(status["subagents"]["total"], 1);
 
         server.abort();
         let _ = std::fs::remove_dir_all(&tmp);
