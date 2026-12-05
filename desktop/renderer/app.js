@@ -138,6 +138,8 @@ function renderSplitCanvas() {
   const body = $('#split-inspector-body');
   if (!body) return;
 
+  body.classList.toggle('split-body--flush', splitState.tab === 'build-watch');
+
   if (splitState.tab === 'screen') {
     if (splitState.kind === 'diff' && splitState.diff) {
       body.innerHTML = `
@@ -371,7 +373,60 @@ function toggleSplitCanvas() {
 
 function setSplitTab(tab) {
   splitState.tab = tab;
+  if (tab === 'build-watch') {
+    splitState.title = 'Preview Pane';
+    splitState.subtitle = 'Live preview, code & diffs';
+  }
   renderSplitCanvas();
+  studioEmit('split:tab', tab);
+}
+
+function initSplitInspectorResizer() {
+  const resizer = $('#split-inspector-resizer');
+  const pane = $('#split-inspector');
+  const stage = $('#chat-stage');
+  if (!resizer || !pane || !stage || resizer.dataset.wired === '1') return;
+  resizer.dataset.wired = '1';
+
+  const saved = Number(localStorage.getItem('modesty_inspector_width_pct'));
+  if (Number.isFinite(saved) && saved >= 24 && saved <= 78) {
+    pane.style.width = `${saved}%`;
+  }
+
+  let drag = null;
+  resizer.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const rect = stage.getBoundingClientRect();
+    drag = { stageRight: rect.right, stageW: rect.width };
+    resizer.classList.add('dragging');
+    document.body.classList.add('is-resizing-split');
+    resizer.setPointerCapture?.(e.pointerId);
+  });
+
+  resizer.addEventListener('pointermove', (e) => {
+    if (!drag || !drag.stageW) return;
+    const px = drag.stageRight - e.clientX;
+    const pct = Math.max(24, Math.min(78, (px / drag.stageW) * 100));
+    pane.style.width = `${pct.toFixed(2)}%`;
+  });
+
+  const endDrag = () => {
+    if (!drag) return;
+    drag = null;
+    resizer.classList.remove('dragging');
+    document.body.classList.remove('is-resizing-split');
+    const cur = parseFloat(pane.style.width);
+    if (Number.isFinite(cur)) {
+      try { localStorage.setItem('modesty_inspector_width_pct', cur.toFixed(2)); } catch {}
+    }
+  };
+  resizer.addEventListener('pointerup', endDrag);
+  resizer.addEventListener('pointercancel', endDrag);
+  resizer.addEventListener('dblclick', () => {
+    pane.style.width = '50%';
+    try { localStorage.removeItem('modesty_inspector_width_pct'); } catch {}
+  });
 }
 
 function getSplitState() {
@@ -1213,6 +1268,7 @@ function applyTheme(name) {
   document.documentElement.dataset.theme = t;
   document.body.dataset.theme = t;
   $$('[data-pick-theme]').forEach((el) => el.classList.toggle('active', el.dataset.pickTheme === t));
+  studioEmit('theme:changed', t);
 }
 
 function applyReadingPrefs(fontSize, colWidth, liveTir, defaultTrace) {
@@ -2411,6 +2467,24 @@ async function consumeSseStream(res, onToolExecuted) {
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
+  let bwToolHtmlActive = false;
+  let bwInlineHtmlActive = false;
+  let bwLastInlinePush = 0;
+
+  const extractStreamingHtmlFence = (md) => {
+    const openRe = /```(html?|svg)[ \t]*\n/gi;
+    let m;
+    let last = null;
+    while ((m = openRe.exec(md)) !== null) {
+      last = { lang: (m[1] || 'html').toLowerCase(), start: m.index + m[0].length };
+    }
+    if (!last) return null;
+    const rest = md.slice(last.start);
+    const closeIdx = rest.indexOf('\n```');
+    const html = closeIdx === -1 ? rest : rest.slice(0, closeIdx);
+    if (html.trim().length < 32) return null;
+    return { lang: last.lang, html, closed: closeIdx !== -1 };
+  };
 
   try {
     while (true) {
@@ -2444,10 +2518,41 @@ async function consumeSseStream(res, onToolExecuted) {
             }
             rawMarkdown += chunk;
             scheduleMarkdownRender();
+            if (!bwToolHtmlActive) {
+              const nowMs = performance.now();
+              if (nowMs - bwLastInlinePush >= 260) {
+                const fence = extractStreamingHtmlFence(rawMarkdown);
+                if (fence) {
+                  bwLastInlinePush = nowMs;
+                  bwInlineHtmlActive = true;
+                  window.StudioModules?.BuildWatchPanel?.pushLiveHtml?.({
+                    session: currentSession,
+                    path: fence.lang === 'svg' ? 'chat-preview.svg' : 'chat-preview.html',
+                    html: fence.html,
+                    bytes: fence.html.length,
+                    tool: 'chat',
+                    streaming: !fence.closed,
+                    keepAfterDone: true,
+                  });
+                }
+              }
+            }
           }
         } else if (kind === 'tool_call_progress') {
           const kb = (Number(ev.bytes || 0) / 1024).toFixed(1);
           reasoning.setLabel(`Drafting ${ev.tool || 'tool'} (${kb} KB)…`);
+          if (typeof ev.preview_html === 'string' && ev.preview_html.length >= 48) {
+            bwToolHtmlActive = true;
+            window.StudioModules?.BuildWatchPanel?.pushLiveHtml?.({
+              session: currentSession,
+              path: ev.preview_path || 'live-preview.html',
+              html: ev.preview_html,
+              bytes: Number(ev.bytes || ev.preview_html.length),
+              tool: ev.tool || 'write_file',
+              streaming: true,
+              keepAfterDone: false,
+            });
+          }
         } else if (kind === 'tir_hop') {
           hopCount += 1;
           const ms = Number(ev.latency_ms || 0);
@@ -2561,6 +2666,14 @@ async function consumeSseStream(res, onToolExecuted) {
             status: ev.outcome.status || (ev.outcome.ok ? 'applied' : 'failed'),
             output: ev.outcome.output || '',
           });
+          if (/^(write_file|edit_file|create_file|patch|write|edit|apply_verified_diff|apply_patch)$/i.test(String(ev.tool || ''))) {
+            if (bwToolHtmlActive) {
+              bwToolHtmlActive = false;
+              window.StudioModules?.BuildWatchPanel?.clearLiveHtml?.(currentSession, { keepAfterDone: false });
+            }
+            window.StudioModules?.BuildWatchPanel?.pollNow?.();
+            setTimeout(() => window.StudioModules?.BuildWatchPanel?.pollNow?.(), 800);
+          }
         } else if (kind === 'tool_call_pending' && ev.approval) {
           reasoning.setLabel(`Waiting for approval (${ev.approval.request?.kind || 'effect'})`);
           makeApprovalCard(ev.approval, $('#chat'));
@@ -2611,6 +2724,27 @@ async function consumeSseStream(res, onToolExecuted) {
           }
           if (rawMarkdown) {
             flushMarkdown(false);
+            if (!bwToolHtmlActive) {
+              const fence = extractStreamingHtmlFence(rawMarkdown);
+              if (fence) {
+                window.StudioModules?.BuildWatchPanel?.pushLiveHtml?.({
+                  session: currentSession,
+                  path: fence.lang === 'svg' ? 'chat-preview.svg' : 'chat-preview.html',
+                  html: fence.html,
+                  bytes: fence.html.length,
+                  tool: 'chat',
+                  streaming: false,
+                  keepAfterDone: true,
+                });
+              }
+            }
+          }
+          if (bwToolHtmlActive) {
+            bwToolHtmlActive = false;
+            window.StudioModules?.BuildWatchPanel?.clearLiveHtml?.(currentSession, { keepAfterDone: false });
+            window.StudioModules?.BuildWatchPanel?.pollNow?.();
+          } else if (bwInlineHtmlActive) {
+            bwInlineHtmlActive = false;
           }
           triggerHairlineDone();
           const trPrompt = Number(ev.trace.prompt_tokens || 0);
@@ -3491,6 +3625,7 @@ async function init() {
   window.StudioModules?.HarnessErgonomics?.init?.(studioHost);
   window.StudioModules?.SubagentsPanel?.init?.(studioHost);
   window.StudioModules?.BuildWatchPanel?.init?.(studioHost);
+  initSplitInspectorResizer();
   window.StudioModules?.JobsPanel?.init?.(studioHost);
   window.StudioModules?.WorkbenchOptics?.init?.(studioHost);
   window.StudioModules?.SplitChat?.init?.(studioHost);

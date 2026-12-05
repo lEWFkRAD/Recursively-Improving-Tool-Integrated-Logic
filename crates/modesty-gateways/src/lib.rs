@@ -7833,7 +7833,11 @@ async fn proxy_build_watch_inner(
             if let Ok(v) = HeaderValue::from_str(&ct) {
                 headers.insert(header::CONTENT_TYPE, v);
             }
-            if clean_rel.starts_with("api/") || clean_rel.starts_with("p/") {
+            if clean_rel.starts_with("api/")
+                || clean_rel.starts_with("p/")
+                || clean_rel.starts_with("view/")
+                || clean_rel.starts_with("rewind/")
+            {
                 headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             }
             (status, headers, bytes).into_response()

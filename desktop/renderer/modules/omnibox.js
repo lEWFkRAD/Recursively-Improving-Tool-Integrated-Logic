@@ -96,20 +96,11 @@
         {
           group: 'Actions',
           icon: '◈',
-          title: 'Open Build Watch Preview Panel',
-          sub: 'Live Promarchus web preview, diffs, rewind, Model Lab, Fleet & VMs',
+          title: 'Open Preview Pane',
+          sub: 'Live preview, code & diffs side-by-side with chat',
           shortcut: 'Ctrl+Shift+W',
-          search: 'open promarchus build watch preview panel live diffs rewind model lab fleet vms',
+          search: 'open preview pane live diffs code build watch',
           run: () => window.StudioModules.BuildWatchPanel?.open?.('build'),
-        },
-        {
-          group: 'Actions',
-          icon: '✦',
-          title: 'Build Watch: 3D Command Deck',
-          sub: 'Open the live 3D neon Command Deck highway inside the preview panel',
-          shortcut: '',
-          search: 'build watch command deck 3d neon synthwave highway',
-          run: () => window.StudioModules.BuildWatchPanel?.open?.('command-deck'),
         },
         {
           group: 'Actions',
