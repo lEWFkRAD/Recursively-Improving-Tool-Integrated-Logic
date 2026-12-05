@@ -4627,6 +4627,7 @@ async fn api_chat(
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
     let rt_clone = rt.clone();
+    let stream_sid = sid.clone();
     tokio::spawn(async move {
         match rt_clone
             .run_turn_with_images(&sid, &full_msg, images_opt, tx.clone())
@@ -4646,10 +4647,14 @@ async fn api_chat(
             }
         }
     });
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+    let stream = futures_util::stream::unfold((rx, stream_sid), |(mut rx, stream_sid)| async move {
         rx.recv().await.map(|ev| {
+            forward_build_watch_draft(&stream_sid, &ev);
             let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
-            (Ok::<Event, Infallible>(Event::default().event("stream").data(data)), rx)
+            (
+                Ok::<Event, Infallible>(Event::default().event("stream").data(data)),
+                (rx, stream_sid),
+            )
         })
     });
     let sse = Sse::new(stream).keep_alive(
@@ -7550,6 +7555,48 @@ fn build_watch_upstream_base() -> String {
         .and_then(|s| s.trim().parse::<u16>().ok())
         .unwrap_or(8777);
     format!("http://127.0.0.1:{port}")
+}
+
+/// Forward live streaming HTML drafts from `write_file` tool progress to local Build Watch
+/// (`POST /api/draft`) so iOS, iPad, Desktop, and standalone browsers all show live HTML builds.
+fn forward_build_watch_draft(sid: &str, ev: &StreamEvent) {
+    let payload = match ev {
+        StreamEvent::ToolCallProgress {
+            tool,
+            bytes,
+            preview_path,
+            preview_html: Some(html),
+        } => json!({
+            "session": sid,
+            "path": preview_path.as_deref().unwrap_or("live-preview.html"),
+            "html": html,
+            "bytes": bytes,
+            "tool": tool,
+            "streaming": true,
+        }),
+        StreamEvent::ToolExecuted { tool, .. }
+            if matches!(tool.as_str(), "write_file" | "create_file" | "write") =>
+        {
+            json!({
+                "session": sid,
+                "streaming": false,
+            })
+        }
+        StreamEvent::Done { .. } | StreamEvent::Error { .. } => json!({
+            "session": sid,
+            "streaming": false,
+        }),
+        _ => return,
+    };
+    let url = format!("{}/api/draft", build_watch_upstream_base());
+    tokio::spawn(async move {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(600))
+            .build();
+        if let Ok(c) = client {
+            let _ = c.post(&url).json(&payload).send().await;
+        }
+    });
 }
 
 fn build_watch_server_path() -> Option<PathBuf> {
