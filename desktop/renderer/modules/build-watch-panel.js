@@ -23,6 +23,12 @@
       '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.42" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/><path d="M13 2.8v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     popout:
       '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 7.8 8.2M6.5 3.5H3.8A1.3 1.3 0 0 0 2.5 4.8v7.4a1.3 1.3 0 0 0 1.3 1.3h7.4a1.3 1.3 0 0 0 1.3-1.3V9.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    vpFull:
+      '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="1.8" y="2.8" width="12.4" height="8.6" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M5.5 13.4h5M8 11.4v2" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>',
+    vpTablet:
+      '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="3.2" y="2" width="9.6" height="12" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="8" cy="11.8" r="0.65" fill="currentColor"/></svg>',
+    vpMobile:
+      '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="4.5" y="1.8" width="7" height="12.4" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M7 12h2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>',
   };
 
   function readHostTheme() {
@@ -112,14 +118,28 @@
       starting: false,
       loaded: false,
       activeView: 'build',
+      activeTab: 'preview',
+      viewport: localStorage.getItem('modesty_preview_vp') || 'full',
       syncThread: true,
-      showFiles: localStorage.getItem('modesty_preview_files') !== '0',
+      showFiles: localStorage.getItem('modesty_preview_files') === '1',
       showTimeline: localStorage.getItem('modesty_preview_timeline') === '1',
       panelUrl: '/api/build-watch/',
       mountedEl: null,
       iframeEl: null,
       loadedUrl: '',
       liveDraft: null,
+      status: {
+        file: '',
+        fileName: '',
+        fileCount: 0,
+        tab: 'preview',
+        errors: 0,
+        popUrl: '',
+        streaming: false,
+        streamingLabel: '',
+        hasFile: false,
+        canPreview: false,
+      },
     };
 
     function currentSessionId() {
@@ -236,17 +256,73 @@
       if (state.liveDraft && (!sid || sid === 'auto' || !state.liveDraft.session || state.liveDraft.session === sid)) {
         postLiveDraftToIframe(state.liveDraft);
       }
+      postToIframe({ type: 'bw:tab', tab: state.activeTab });
+      postToIframe({ type: 'bw:viewport', mode: state.viewport });
+    }
+
+    function postToIframe(msg) {
+      if (!state.iframeEl || !state.iframeEl.contentWindow) return;
+      try { state.iframeEl.contentWindow.postMessage(msg, '*'); } catch {}
     }
 
     function syncToolbarActive(container) {
       const root = container || state.mountedEl;
       if (!root) return;
+      const st = state.status || {};
       const filesBtn = root.querySelector('[data-bw-act="toggle-files"]');
       if (filesBtn) filesBtn.classList.toggle('active', state.showFiles);
       const tlBtn = root.querySelector('[data-bw-act="toggle-tl"]');
       if (tlBtn) tlBtn.classList.toggle('active', state.showTimeline);
       const syncBtn = root.querySelector('[data-bw-act="toggle-sync"]');
       if (syncBtn) syncBtn.classList.toggle('active', state.syncThread);
+
+      const dot = root.querySelector('[data-bw-dot]');
+      if (dot) {
+        dot.classList.toggle('building', Boolean(st.streaming));
+        dot.classList.toggle('online', state.online && !st.streaming);
+      }
+
+      const fileNameEl = root.querySelector('[data-bw-filename]');
+      if (fileNameEl) {
+        fileNameEl.textContent = st.fileName || 'Waiting for build…';
+        fileNameEl.classList.toggle('is-empty', !st.fileName);
+      }
+      if (filesBtn) {
+        filesBtn.title = st.file
+          ? `${st.file} — click to ${state.showFiles ? 'hide' : 'show'} files`
+          : `Click to ${state.showFiles ? 'hide' : 'show'} files`;
+      }
+      const countEl = root.querySelector('[data-bw-filecount]');
+      if (countEl) {
+        const n = Number(st.fileCount || 0);
+        countEl.textContent = n > 0 ? String(n) : '';
+        countEl.hidden = n <= 1;
+      }
+
+      const liveBadge = root.querySelector('[data-bw-live]');
+      if (liveBadge) {
+        liveBadge.hidden = !st.streaming;
+        const txt = liveBadge.querySelector('[data-bw-live-txt]');
+        if (txt) txt.textContent = st.streamingLabel || 'Building…';
+      }
+
+      root.querySelectorAll('[data-bw-tab]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.bwTab === state.activeTab);
+      });
+      const errBadge = root.querySelector('[data-bw-errs]');
+      if (errBadge) {
+        const ec = Number(st.errors || 0);
+        errBadge.hidden = ec <= 0;
+        errBadge.textContent = ec > 0 ? String(ec) : '';
+      }
+
+      const vpGroup = root.querySelector('[data-bw-vp-group]');
+      if (vpGroup) {
+        vpGroup.hidden = state.activeTab !== 'preview';
+        vpGroup.querySelectorAll('[data-bw-vp]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.bwVp === state.viewport);
+        });
+      }
     }
 
     async function probe() {
@@ -368,15 +444,30 @@
           <div class="bw-panel-wrap" data-bw-live="1">
             <div class="bw-toolbar">
               <div class="bw-toolbar-left">
-                <span class="bw-dot online" title="Preview live" aria-hidden="true"></span>
-                <button type="button" class="bw-pill-btn ${state.showFiles ? 'active' : ''}" data-bw-act="toggle-files" title="Show or hide files sidebar">${ICONS.files}<span>Files</span></button>
-                <button type="button" class="bw-pill-btn ${state.showTimeline ? 'active' : ''}" data-bw-act="toggle-tl" title="Show or hide event timeline">${ICONS.timeline}<span>Timeline</span></button>
+                <button type="button" class="bw-file-chip ${state.showFiles ? 'active' : ''}" data-bw-act="toggle-files" title="Toggle files drawer">
+                  <span class="bw-dot online" data-bw-dot aria-hidden="true"></span>
+                  ${ICONS.files}
+                  <span class="bw-file-name is-empty" data-bw-filename>Waiting for build…</span>
+                  <span class="bw-file-count" data-bw-filecount hidden></span>
+                </button>
+                <span class="bw-live-badge" data-bw-live hidden><i aria-hidden="true"></i><span data-bw-live-txt>Building…</span></span>
               </div>
               <div class="bw-toolbar-right">
-                <button type="button" class="bw-pill-btn ${state.syncThread ? 'active' : ''}" data-bw-act="toggle-sync" title="Follow active Modesty thread">${ICONS.sync}<span>Sync</span></button>
+                <div class="bw-seg" role="tablist" aria-label="Preview mode">
+                  <button type="button" class="${state.activeTab === 'preview' ? 'active' : ''}" data-bw-tab="preview" role="tab">Preview<span class="bw-err-badge" data-bw-errs hidden></span></button>
+                  <button type="button" class="${state.activeTab === 'code' ? 'active' : ''}" data-bw-tab="code" role="tab">Code</button>
+                  <button type="button" class="${state.activeTab === 'diff' ? 'active' : ''}" data-bw-tab="diff" role="tab">Diff</button>
+                </div>
+                <div class="bw-vp-group" data-bw-vp-group ${state.activeTab !== 'preview' ? 'hidden' : ''} aria-label="Viewport size">
+                  <button type="button" class="bw-icon-btn ${state.viewport === 'full' ? 'active' : ''}" data-bw-vp="full" title="Full width">${ICONS.vpFull}</button>
+                  <button type="button" class="bw-icon-btn ${state.viewport === 'tablet' ? 'active' : ''}" data-bw-vp="tablet" title="Tablet (768px)">${ICONS.vpTablet}</button>
+                  <button type="button" class="bw-icon-btn ${state.viewport === 'mobile' ? 'active' : ''}" data-bw-vp="mobile" title="Mobile (390px)">${ICONS.vpMobile}</button>
+                </div>
                 <span class="bw-sep" aria-hidden="true"></span>
+                <button type="button" class="bw-icon-btn ${state.showTimeline ? 'active' : ''}" data-bw-act="toggle-tl" title="Toggle event timeline" aria-label="Toggle event timeline">${ICONS.timeline}</button>
+                <button type="button" class="bw-icon-btn ${state.syncThread ? 'active' : ''}" data-bw-act="toggle-sync" title="Follow active chat" aria-label="Follow active chat">${ICONS.sync}</button>
                 <button type="button" class="bw-icon-btn" data-bw-act="reload" title="Reload preview" aria-label="Reload preview">${ICONS.reload}</button>
-                <button type="button" class="bw-icon-btn" data-bw-act="popout" title="Open in browser" aria-label="Open in browser">${ICONS.popout}</button>
+                <button type="button" class="bw-icon-btn" data-bw-act="popout" title="Open page in browser" aria-label="Open page in browser">${ICONS.popout}</button>
               </div>
             </div>
             <iframe class="bw-frame" id="bw-preview-iframe" allow="clipboard-write; fullscreen"></iframe>
@@ -393,6 +484,7 @@
         const url = buildFrameUrl(state.activeView);
         state.loadedUrl = url;
         state.iframeEl.src = url;
+        syncToolbarActive(wrap);
       } else {
         state.iframeEl = wrap.querySelector('#bw-preview-iframe');
         syncToolbarActive(wrap);
@@ -404,6 +496,27 @@
       if (!container || container.dataset.bwWired === '1') return;
       container.dataset.bwWired = '1';
       container.addEventListener('click', async (e) => {
+        const errBtn = e.target.closest('[data-bw-errs]');
+        if (errBtn) {
+          e.stopPropagation();
+          postToIframe({ type: 'bw:toggle-errors' });
+          return;
+        }
+        const tabBtn = e.target.closest('[data-bw-tab]');
+        if (tabBtn) {
+          state.activeTab = tabBtn.dataset.bwTab;
+          syncToolbarActive(container);
+          postToIframe({ type: 'bw:tab', tab: state.activeTab });
+          return;
+        }
+        const vpBtn = e.target.closest('[data-bw-vp]');
+        if (vpBtn) {
+          state.viewport = vpBtn.dataset.bwVp;
+          try { localStorage.setItem('modesty_preview_vp', state.viewport); } catch {}
+          syncToolbarActive(container);
+          postToIframe({ type: 'bw:viewport', mode: state.viewport });
+          return;
+        }
         const actBtn = e.target.closest('[data-bw-act]');
         if (!actBtn) return;
         const act = actBtn.dataset.bwAct;
@@ -416,26 +529,33 @@
           state.showFiles = !state.showFiles;
           try { localStorage.setItem('modesty_preview_files', state.showFiles ? '1' : '0'); } catch {}
           syncToolbarActive(container);
-          syncIframe();
+          postToIframe({ type: 'bw:sync', files: state.showFiles });
         } else if (act === 'toggle-tl') {
           state.showTimeline = !state.showTimeline;
           try { localStorage.setItem('modesty_preview_timeline', state.showTimeline ? '1' : '0'); } catch {}
           syncToolbarActive(container);
-          syncIframe();
+          postToIframe({ type: 'bw:sync', timeline: state.showTimeline });
         } else if (act === 'toggle-sync') {
           state.syncThread = !state.syncThread;
           syncToolbarActive(container);
           syncIframe();
         } else if (act === 'reload') {
-          if (state.iframeEl) {
-            state.iframeEl.src = buildFrameUrl(state.activeView);
-          }
+          postToIframe({ type: 'bw:reload' });
+          pollNow();
         } else if (act === 'popout') {
-          const clean = buildFrameUrl(state.activeView)
-            .replace(/(?:^|[#&])(embed|host|theme|scheme|tl|files)=[^&]*/g, '')
-            .replace(/#&+/, '#')
-            .replace(/#$/, '');
-          window.open(clean, '_blank');
+          const apiBase = (host.getApi?.() || '').replace(/\/+$/, '');
+          if (state.status?.popUrl) {
+            const target = /^https?:\/\//i.test(state.status.popUrl)
+              ? state.status.popUrl
+              : apiBase + state.status.popUrl;
+            window.open(target, '_blank');
+          } else {
+            const clean = buildFrameUrl(state.activeView)
+              .replace(/(?:^|[#&])(embed|host|theme|scheme|tl|files)=[^&]*/g, '')
+              .replace(/#&+/, '#')
+              .replace(/#$/, '');
+            window.open(clean, '_blank');
+          }
         }
       });
     }
@@ -482,6 +602,23 @@
       if (d.type === 'bw:ready') {
         pushThemeToIframe();
         syncIframe();
+      } else if (d.type === 'bw:status') {
+        state.status = {
+          file: d.file || '',
+          fileName: d.fileName || '',
+          fileCount: Number(d.fileCount || 0),
+          tab: d.tab || state.activeTab,
+          errors: Number(d.errors || 0),
+          popUrl: d.popUrl || '',
+          streaming: Boolean(d.streaming),
+          streamingLabel: d.streamingLabel || '',
+          hasFile: Boolean(d.hasFile),
+          canPreview: Boolean(d.canPreview),
+        };
+        if (d.tab && ['preview', 'code', 'diff'].includes(d.tab)) {
+          state.activeTab = d.tab;
+        }
+        syncToolbarActive();
       } else if (d.type === 'bw:timeline-toggled' && typeof d.show === 'boolean') {
         state.showTimeline = d.show;
         syncToolbarActive();

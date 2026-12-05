@@ -139,6 +139,7 @@ function renderSplitCanvas() {
   if (!body) return;
 
   body.classList.toggle('split-body--flush', splitState.tab === 'build-watch');
+  pane.classList.toggle('split-mode-preview', splitState.tab === 'build-watch');
 
   if (splitState.tab === 'screen') {
     if (splitState.kind === 'diff' && splitState.diff) {
@@ -3574,6 +3575,7 @@ async function init() {
   // Split-Canvas controls
   $('#split-toggle-btn')?.addEventListener('click', toggleSplitCanvas);
   $('#split-close-btn')?.addEventListener('click', closeSplitCanvas);
+  $('#split-tabs-close-btn')?.addEventListener('click', closeSplitCanvas);
   $$('#split-tabs .split-tab').forEach((btn) => {
     btn.addEventListener('click', () => setSplitTab(btn.dataset.splitTab));
   });
