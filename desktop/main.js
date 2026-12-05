@@ -192,6 +192,11 @@ if (!API_TOKEN && SAVED_PREFS.gatewayToken) {
 const ACTIVE_GLASS_WINDOW =
   process.env.MODESTY_GLASS_WINDOW === '1' || Boolean(loadDesktopPrefs().glassWindow);
 
+// Glassen elastic-glass chrome (renderer/modules/glassen-ui.js):
+// on unless MODESTY_GLASS=0 or the glassenUi desktop pref is false.
+const ACTIVE_GLASSEN_UI =
+  process.env.MODESTY_GLASS !== '0' && loadDesktopPrefs().glassenUi !== false;
+
 if (ACTIVE_GLASS_WINDOW) {
   app.commandLine.appendSwitch('enable-transparent-visuals');
 }
@@ -290,6 +295,8 @@ ipcMain.handle('modesty:get-config', () => ({
   homeDir: os.homedir(),
   glassWindow: ACTIVE_GLASS_WINDOW,
   glassWindowSaved: Boolean(loadDesktopPrefs().glassWindow),
+  glassenUi: ACTIVE_GLASSEN_UI,
+  glassenUiSaved: loadDesktopPrefs().glassenUi !== false,
   uiScale: normalizeUiScale(loadDesktopPrefs().uiScale),
 }));
 
@@ -300,6 +307,11 @@ ipcMain.handle('modesty:set-glass-window', (_event, enabled) => {
     glassWindowSaved: Boolean(saved.glassWindow),
     needsRelaunch: Boolean(saved.glassWindow) !== ACTIVE_GLASS_WINDOW,
   };
+});
+
+ipcMain.handle('modesty:set-glassen-ui', (_event, enabled) => {
+  const saved = saveDesktopPrefs({ glassenUi: Boolean(enabled) });
+  return { ok: true, glassenUiSaved: saved.glassenUi !== false };
 });
 
 function normalizeUiScale(raw) {

@@ -5,9 +5,14 @@
   "main": "main.js",
   "scripts": {
     "start": "electron --no-sandbox .",
-    "check": "node --check main.js && node --check preload.js && node --check renderer/app.js && for f in renderer/modules/*.js; do node --check \"$f\" || exit 1; done"
+    "check": "node --check main.js && node --check preload.js && node --check renderer/app.js && for f in renderer/modules/*.js; do node --check \"$f\" || exit 1; done",
+    "build:glassen": "esbuild glassen-entry.js --bundle --format=iife --platform=browser --target=chrome120 --loader:.wasm=binary --outfile=renderer/glassen-bundle.js && cp node_modules/glassen/dist/style.css renderer/glassen.css"
   },
   "devDependencies": {
-    "electron": "^35.7.5"
+    "electron": "^35.7.5",
+    "esbuild": "^0.27.0"
+  },
+  "dependencies": {
+    "glassen": "^0.1.0"
   }
 }

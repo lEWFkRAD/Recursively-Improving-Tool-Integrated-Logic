@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('modestyDesktop', {
   readHtmlFile: (p) => ipcRenderer.invoke('modesty:read-html-file', p),
   openPath: (p) => ipcRenderer.invoke('modesty:open-path', p),
   setGlassWindow: (enabled) => ipcRenderer.invoke('modesty:set-glass-window', Boolean(enabled)),
+  setGlassenUi: (enabled) => ipcRenderer.invoke('modesty:set-glassen-ui', Boolean(enabled)),
   setUiScale: (scale) => ipcRenderer.invoke('modesty:set-ui-scale', Number(scale)),
   relaunch: () => ipcRenderer.invoke('modesty:relaunch'),
 });
