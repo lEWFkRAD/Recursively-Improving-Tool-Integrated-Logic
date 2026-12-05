@@ -261,6 +261,11 @@ pub struct ModestyConfig {
     /// and the `mcp_plugin` tool to keep base prompt tokens low. Set to `["*"]` to load all eagerly.
     #[serde(default = "default_eager_plugins")]
     pub eager_plugins: Vec<String>,
+    /// Model IDs kept routable but hidden from the model listings
+    /// (/api/models, /v1/models). Used to declutter the picker of
+    /// experimental door models without touching the door itself.
+    #[serde(default)]
+    pub hidden_models: Vec<String>,
 }
 
 impl Default for ModestyConfig {
@@ -289,11 +294,18 @@ impl Default for ModestyConfig {
             max_tokens: default_max_tokens(),
             reasoning_budget_tokens: default_reasoning_budget_tokens(),
             eager_plugins: default_eager_plugins(),
+            hidden_models: Vec::new(),
         }
     }
 }
 
 impl ModestyConfig {
+    pub fn is_model_hidden(&self, id: &str) -> bool {
+        self.hidden_models
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(id))
+    }
+
     pub fn expand_path(raw: &str) -> PathBuf {
         if let Some(rest) = raw.strip_prefix("~/") {
             if let Some(home) = dirs::home_dir() {
@@ -10129,8 +10141,12 @@ impl ModestyRuntime {
     pub async fn list_models(&self) -> Vec<ModelInfo> {
         let cur = self.active_model().await;
         let mut models = self.basalt.fetch_models(&cur).await;
+        models.retain(|m| !self.config.is_model_hidden(&m.id));
         // Ensure any starred favorite model is always present in the list
         for fav in self.favorite_models() {
+            if self.config.is_model_hidden(&fav) {
+                continue;
+            }
             if !models.iter().any(|m| m.id.eq_ignore_ascii_case(&fav)) {
                 let lower = fav.to_ascii_lowercase();
                 let (provider, owned_by, note) = if lower.starts_with("nous/") {
@@ -10158,8 +10174,12 @@ impl ModestyRuntime {
     pub async fn list_catalog_models(&self, query: Option<&str>) -> Vec<ModelInfo> {
         let cur = self.active_model().await;
         let mut models = self.basalt.fetch_catalog_models(&cur, query).await;
+        models.retain(|m| !self.config.is_model_hidden(&m.id));
         if query.map(str::trim).unwrap_or("").is_empty() {
             for fav in self.favorite_models() {
+                if self.config.is_model_hidden(&fav) {
+                    continue;
+                }
                 if !models.iter().any(|m| m.id.eq_ignore_ascii_case(&fav)) {
                     let lower = fav.to_ascii_lowercase();
                     let provider = if lower.starts_with("nous/") {
