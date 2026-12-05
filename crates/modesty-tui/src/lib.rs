@@ -1,7 +1,10 @@
 //! Fast, modern native Rust TUI cockpit for Modesty.
 //!
 //! Features:
-//! - Sleek rounded true-color themes (Fireside, Obsidian, Matcha, Twilight)
+//! - Sleek rounded true-color themes; default is the Variation 6 brand theme
+//!   (Charcoal N-01 / Steel Gray S-02 / Off-White W-03 / Coral Orange C-04 /
+//!   LED Teal T-05), with legacy themes (Fireside, Obsidian, Matcha, Twilight,
+//!   Instrument, Synthwave) still available via `/theme`
 //! - Interactive Model Picker (`Ctrl+M`), Thinking Level cycler (`Ctrl+T`),
 //!   Session Switcher (`Ctrl+S`), and Collapsible Telemetry Sidebar (`Ctrl+B`)
 //! - Full cursor-aware multiline input editor with history & slash hints
@@ -50,7 +53,9 @@ use modesty_rsi::RsiStore;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum TuiTheme {
+    /// Variation 6 brand theme (default since the 2026-12-04 rebrand).
     #[default]
+    Brand,
     Instrument,
     Synthwave,
     Fireside,
@@ -59,8 +64,21 @@ enum TuiTheme {
     Twilight,
 }
 
+// Variation 6 brand palette, sampled from Jeff's brand sheet swatches
+// (bottom-right of the sheet; notes.md records the sheet hexes as close
+// visual matches, not lab-measured vector values):
+const BRAND_CHARCOAL: Color = Color::Rgb(65, 61, 58); // Charcoal N-01  #413D3A
+const BRAND_CHARCOAL_BG: Color = Color::Rgb(34, 32, 30); // N-01 darkened: terminal base
+const BRAND_STEEL: Color = Color::Rgb(131, 130, 126); // Steel Gray S-02 #83827E
+const BRAND_OFF_WHITE: Color = Color::Rgb(221, 217, 205); // Off-White W-03 #DDD9CD
+const BRAND_CORAL: Color = Color::Rgb(254, 104, 80); // Coral Orange C-04 #FE6850
+const BRAND_TEAL: Color = Color::Rgb(64, 180, 174); // LED Teal T-05     #40B4AE
+
 #[derive(Debug, Clone, Copy)]
 struct Palette {
+    /// Terminal base/background. `Color::Reset` (all legacy themes) leaves the
+    /// terminal's own background alone; Brand paints Charcoal N-01.
+    bg: Color,
     accent: Color,
     secondary: Color,
     accent_fg: Color,
@@ -81,6 +99,7 @@ struct Palette {
 impl TuiTheme {
     fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "brand" | "variation-6" | "variation6" | "v6" | "modesty" => Some(Self::Brand),
             "instrument" | "te" | "braun" | "teenage" | "orange" => Some(Self::Instrument),
             "synthwave" | "synth" | "neon" | "outrun" | "cyber" => Some(Self::Synthwave),
             "fireside" | "warm" => Some(Self::Fireside),
@@ -93,6 +112,7 @@ impl TuiTheme {
 
     fn as_str(self) -> &'static str {
         match self {
+            Self::Brand => "brand",
             Self::Instrument => "instrument",
             Self::Synthwave => "synthwave",
             Self::Fireside => "fireside",
@@ -104,18 +124,43 @@ impl TuiTheme {
 
     fn next(self) -> Self {
         match self {
+            Self::Brand => Self::Instrument,
             Self::Instrument => Self::Synthwave,
             Self::Synthwave => Self::Twilight,
             Self::Twilight => Self::Fireside,
             Self::Fireside => Self::Matcha,
             Self::Matcha => Self::Obsidian,
-            Self::Obsidian => Self::Instrument,
+            Self::Obsidian => Self::Brand,
         }
     }
 
     fn palette(self) -> Palette {
         match self {
+            // Variation 6: charcoal base, Off-White text, Coral + LED Teal
+            // as the accent pair. Truecolor (ratatui Color::Rgb / crossterm
+            // 24-bit); terminals without truecolor downsample to their
+            // nearest 256/ANSI colour, and every legacy theme stays one
+            // `/theme` command away as a fallback.
+            Self::Brand => Palette {
+                bg: BRAND_CHARCOAL_BG,
+                accent: BRAND_CORAL,       // Coral Orange C-04
+                secondary: BRAND_TEAL,     // LED Teal T-05
+                accent_fg: BRAND_CHARCOAL_BG, // dark ink on coral/teal fills
+                text: BRAND_OFF_WHITE,     // Off-White W-03
+                muted: BRAND_STEEL,        // Steel Gray S-02
+                dim: Color::Rgb(105, 103, 99), // S-02 darkened
+                border: BRAND_CHARCOAL,    // Charcoal N-01 seam
+                user_tag: BRAND_TEAL,
+                asst_tag: BRAND_CORAL,
+                code_fg: BRAND_TEAL,
+                code_bg: BRAND_CHARCOAL_BG,
+                ok: BRAND_TEAL,
+                warn: Color::Rgb(240, 180, 84), // coral-amber derivative (semantic only)
+                err: Color::Rgb(224, 72, 52),   // C-04 deepened (semantic only)
+                tir: BRAND_TEAL,           // TIR = the LED lane
+            },
             Self::Instrument => Palette {
+                bg: Color::Reset,
                 accent: Color::Rgb(240, 84, 40),      // TE Signal Orange (#F05428)
                 secondary: Color::Rgb(236, 234, 227), // Bead-Blasted Stone (#ECEAE3)
                 accent_fg: Color::Rgb(20, 20, 18),    // Matte Charcoal Ink
@@ -133,6 +178,7 @@ impl TuiTheme {
                 tir: Color::Rgb(64, 134, 245),        // Encoder Cobalt (#4086F5)
             },
             Self::Synthwave => Palette {
+                bg: Color::Reset,
                 accent: Color::Rgb(56, 242, 255),     // electric neon cyan
                 secondary: Color::Rgb(255, 62, 165),  // hot laser magenta
                 accent_fg: Color::Rgb(14, 10, 26),
@@ -150,6 +196,7 @@ impl TuiTheme {
                 tir: Color::Rgb(178, 120, 255),       // ultraviolet glow
             },
             Self::Fireside => Palette {
+                bg: Color::Reset,
                 accent: Color::Rgb(224, 155, 82),
                 secondary: Color::Rgb(235, 118, 92),
                 accent_fg: Color::Rgb(25, 20, 17),
@@ -167,6 +214,7 @@ impl TuiTheme {
                 tir: Color::Rgb(138, 188, 230),
             },
             Self::Obsidian => Palette {
+                bg: Color::Reset,
                 accent: Color::Rgb(244, 244, 245),
                 secondary: Color::Rgb(147, 197, 253),
                 accent_fg: Color::Rgb(10, 11, 13),
@@ -184,6 +232,7 @@ impl TuiTheme {
                 tir: Color::Rgb(147, 197, 253),
             },
             Self::Matcha => Palette {
+                bg: Color::Reset,
                 accent: Color::Rgb(140, 194, 155),
                 secondary: Color::Rgb(223, 192, 116),
                 accent_fg: Color::Rgb(18, 23, 20),
@@ -201,6 +250,7 @@ impl TuiTheme {
                 tir: Color::Rgb(138, 201, 198),
             },
             Self::Twilight => Palette {
+                bg: Color::Reset,
                 accent: Color::Rgb(166, 153, 237),
                 secondary: Color::Rgb(236, 130, 196),
                 accent_fg: Color::Rgb(19, 18, 28),
@@ -263,6 +313,69 @@ const EMBLEM_ART: &[&str] = &[
     "  ╔╩═╩╗   ╰──══  · ✦ ·  ══──╯   ╔╩═╩╗  ",
     "══╩═══╩═══╗╔═══════════════╗╔═══╩═══╩══",
 ];
+
+/// Variation 6 crowned mouse-head emblem, terminal form: coral crown,
+/// Off-White faceted head outline, LED Teal eyes (the sheet's glowing eyes),
+/// and the sheet's PRIV GATEWAY label language under the wordmark.
+fn render_brand_emblem_lines(pulse: f32) -> Vec<Line<'static>> {
+    let coral = brighten_rgb(BRAND_CORAL, pulse * 0.16);
+    let white = BRAND_OFF_WHITE;
+    let dim = Color::Rgb(105, 103, 99);
+    let teal = brighten_rgb(BRAND_TEAL, pulse * 0.14);
+
+    let s_coral = Style::default().fg(coral).add_modifier(Modifier::BOLD);
+    let s_white = Style::default().fg(white).add_modifier(Modifier::BOLD);
+    let s_dim = Style::default().fg(dim);
+    let s_teal = Style::default().fg(teal).add_modifier(Modifier::BOLD);
+
+    vec![
+        Line::from(vec![
+            Span::raw("         "),
+            Span::styled("\u{25b2}  \u{25b2}  \u{25b2}", s_coral),
+            Span::raw("         "),
+        ]),
+        Line::from(vec![
+            Span::raw("      "),
+            Span::styled("\u{256d}\u{2500}\u{2500}\u{256e} ", s_white),
+            Span::styled("\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}", s_coral),
+            Span::styled(" \u{256d}\u{2500}\u{2500}\u{256e}", s_white),
+            Span::raw("      "),
+        ]),
+        Line::from(vec![
+            Span::raw("     "),
+            Span::styled("\u{256d}\u{256f}  \u{2570}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{256f}  \u{2570}\u{256e}", s_white),
+            Span::raw("     "),
+        ]),
+        Line::from(vec![
+            Span::raw("     "),
+            Span::styled("\u{2570}\u{2500}\u{256e}  ", s_white),
+            Span::styled("\u{25cf}", s_teal),
+            Span::raw("     "),
+            Span::styled("\u{25cf}", s_teal),
+            Span::styled("  \u{256d}\u{2500}\u{256f}", s_white),
+            Span::raw("     "),
+        ]),
+        Line::from(vec![
+            Span::raw("       "),
+            Span::styled("\u{2502}    ", s_white),
+            Span::styled("\u{25be}", s_coral),
+            Span::styled("    \u{2502}", s_white),
+            Span::raw("       "),
+        ]),
+        Line::from(vec![
+            Span::raw("       "),
+            Span::styled("\u{2570}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{256f}", s_white),
+            Span::raw("       "),
+        ]),
+        Line::from(vec![
+            Span::styled("   \u{2500}\u{2500} ", s_dim),
+            Span::styled("MODESTY", s_white),
+            Span::styled(" \u{b7} ", s_dim),
+            Span::styled("PRIV GATEWAY", s_teal),
+            Span::styled(" \u{2500}\u{2500}   ", s_dim),
+        ]),
+    ]
+}
 
 /// Sleek minimalist Teenage Engineering / Braun geometric crowned-mouse emblem.
 fn render_instrument_emblem_lines(pulse: f32) -> Vec<Line<'static>> {
@@ -477,7 +590,7 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/verify", "Verify SHA-256 audit log chain integrity"),
     ("/audit", "Verify SHA-256 chain & show recent audit entries"),
     ("/sessions", "Open session switcher modal"),
-    ("/theme", "Switch theme (synthwave|twilight|fireside|matcha|obsidian)"),
+    ("/theme", "Switch theme (brand|instrument|synthwave|twilight|fireside|matcha|obsidian)"),
     ("/motion", "Toggle liquid-ink & reactive hairline motion"),
     ("/auto", "Toggle auto-approval mode (hard-deny always active)"),
     ("/new", "Start a new conversation session"),
@@ -857,7 +970,7 @@ impl Default for AppState {
             sidebar_visible: false,
             motion_enabled: true,
             smooth_reveal: false,
-            theme: TuiTheme::Instrument,
+            theme: TuiTheme::Brand,
             active_model: "inkling2-mini".to_string(),
             thinking_level: ThinkingLevel::High,
             active_scope: None,
@@ -4426,6 +4539,12 @@ fn scope_accent_color(scope: Option<&ScopeDefinition>, pal: Palette) -> Color {
 
 fn render(f: &mut Frame, state: &mut AppState) {
     let area = f.area();
+    // Paint the theme base first (Brand: Charcoal N-01; legacy themes use
+    // Color::Reset and keep the terminal's own background).
+    let pal = state.theme.palette();
+    if pal.bg != Color::Reset {
+        f.render_widget(Block::default().style(Style::default().bg(pal.bg)), area);
+    }
     let input_lines = state.input.split('\n').count().clamp(1, 5) as u16;
     let input_height = (input_lines + 2).min(7);
     let seal_broken = state.audit_report.as_ref().is_some_and(|r| !r.ok);
@@ -5064,13 +5183,15 @@ fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppState) {
         let show_emblem = inner.width >= 40 && inner.height >= 18;
         let mut content: Vec<Line<'static>> = Vec::new();
         if show_emblem {
-            if state.theme == TuiTheme::Instrument {
+            if state.theme == TuiTheme::Brand {
+                content.extend(render_brand_emblem_lines(breathe));
+            } else if state.theme == TuiTheme::Instrument {
                 content.extend(render_instrument_emblem_lines(breathe));
             } else {
                 content.extend(render_mouse_emblem_lines(breathe));
             }
             content.push(Line::from(""));
-        } else if state.theme == TuiTheme::Instrument {
+        } else if matches!(state.theme, TuiTheme::Instrument | TuiTheme::Brand) {
             content.push(Line::from(vec![
                 Span::styled("▲ ", Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
                 Span::styled("(", Style::default().fg(pal.secondary).add_modifier(Modifier::BOLD)),
@@ -5295,7 +5416,7 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
     let kv_pct = (state.kv_used * 100).checked_div(kv_total).unwrap_or(0) as u32;
     let bar_w = inner.width.clamp(8, 22) as usize;
 
-    let is_instrument = state.theme == TuiTheme::Instrument;
+    let is_instrument = matches!(state.theme, TuiTheme::Instrument | TuiTheme::Brand);
     let kv_led_color = if kv_pct >= 90 {
         pal.err
     } else if kv_pct >= 75 {
@@ -6960,6 +7081,27 @@ mod tests {
             s.messages.last().unwrap().revealed_chars,
             "Liquid ink flows softly into settled typography.".chars().count()
         );
+    }
+
+    #[test]
+    fn brand_theme_is_default_with_variation6_palette() {
+        assert_eq!(TuiTheme::default(), TuiTheme::Brand);
+        assert_eq!(TuiTheme::parse("brand"), Some(TuiTheme::Brand));
+        assert_eq!(TuiTheme::parse("variation-6"), Some(TuiTheme::Brand));
+        let pal = TuiTheme::Brand.palette();
+        assert_eq!(pal.accent, BRAND_CORAL); // Coral Orange C-04 #FE6850
+        assert_eq!(pal.secondary, BRAND_TEAL); // LED Teal T-05 #40B4AE
+        assert_eq!(pal.tir, BRAND_TEAL);
+        assert_eq!(pal.text, BRAND_OFF_WHITE); // Off-White W-03 #DDD9CD
+        assert_eq!(pal.muted, BRAND_STEEL); // Steel Gray S-02 #83827E
+        assert_eq!(pal.border, BRAND_CHARCOAL); // Charcoal N-01 #413D3A
+        assert_eq!(pal.bg, BRAND_CHARCOAL_BG);
+        // Legacy themes keep the terminal background (no forced paint).
+        assert_eq!(TuiTheme::Instrument.palette().bg, Color::Reset);
+        let lines = render_brand_emblem_lines(0.5);
+        assert_eq!(lines.len(), 7);
+        assert!(lines.iter().any(|l| l.to_string().contains("MODESTY")));
+        assert!(lines.iter().any(|l| l.to_string().contains("PRIV GATEWAY")));
     }
 
     #[test]
