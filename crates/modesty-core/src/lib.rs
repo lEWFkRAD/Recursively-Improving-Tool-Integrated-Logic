@@ -3813,6 +3813,7 @@ impl BasaltClient {
         let mut kiln_overlay_id: Option<u32> = None;
         let mut kiln_loop_mode: Option<String> = None;
         let mut tc_acc: std::collections::BTreeMap<usize, ToolCall> = std::collections::BTreeMap::new();
+        let mut content_gate = tool_adapt::ContentGate::new();
         let mut tc_last_progress: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
         // Buffer raw bytes across TCP chunks before decoding UTF-8 lines so split multi-byte
         // UTF-8 sequences (em-dashes, emoji, CJK) are never corrupted with U+FFFD.
@@ -3887,9 +3888,16 @@ impl BasaltClient {
                     if let Some(c) = d.content {
                         if !c.is_empty() {
                             content.push_str(&c);
-                            let _ = tx.send(StreamEvent::ContentDelta {
-                                text: c.into_owned(),
-                            });
+                            // Stream-time suppression (2026-12-05): once a
+                            // text <tool_call> opener appears, forward no
+                            // further content this turn; end-of-turn
+                            // extraction (or the flush below) settles it.
+                            let fwd = content_gate.next_forward(&content);
+                            if !fwd.is_empty() {
+                                let _ = tx.send(StreamEvent::ContentDelta {
+                                    text: fwd.to_string(),
+                                });
+                            }
                         }
                     }
                     if let Some(arr) = d.tool_calls {
@@ -4038,6 +4046,19 @@ impl BasaltClient {
         } else {
             (content, tool_calls)
         };
+
+        // Stream-gate flush (2026-12-05): if the gate closed mid-stream but
+        // the turn produced no tool calls, the withheld tail was prose that
+        // merely mentions the tag — release it as one final delta so the
+        // live view matches the stored message.
+        if content_gate.is_closed() && tool_calls.is_empty() {
+            let withheld = content_gate.withheld(&content);
+            if !withheld.is_empty() {
+                let _ = tx.send(StreamEvent::ContentDelta {
+                    text: withheld.to_string(),
+                });
+            }
+        }
         let elapsed_s = t_start.elapsed().as_secs_f64().max(0.001);
         let decode_tok_s = if completion_tokens > 0 {
             completion_tokens as f64 / elapsed_s
