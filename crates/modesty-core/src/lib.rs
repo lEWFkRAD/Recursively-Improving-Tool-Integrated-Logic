@@ -4011,6 +4011,33 @@ impl BasaltClient {
                 tc
             })
             .collect();
+
+        // Text-channel fallback (2026-12-05): when the provider delivered no
+        // structured tool calls, some models leave Hermes-style <tool_call>
+        // markup in the content. Convert well-formed blocks into real calls
+        // so they execute instead of being stored as raw markup.
+        let (content, tool_calls) = if tool_calls.is_empty() {
+            match tool_adapt::extract_text_tool_calls(&content) {
+                Some((cleaned, calls)) => {
+                    let calls: Vec<ToolCall> = calls
+                        .into_iter()
+                        .map(|mut tc| {
+                            tc.id = format!(
+                                "call_{}",
+                                &Uuid::new_v4().simple().to_string()[..12]
+                            );
+                            tc.arguments =
+                                tool_adapt::normalize_arguments_string(&tc.arguments);
+                            tc
+                        })
+                        .collect();
+                    (cleaned, calls)
+                }
+                None => (content, tool_calls),
+            }
+        } else {
+            (content, tool_calls)
+        };
         let elapsed_s = t_start.elapsed().as_secs_f64().max(0.001);
         let decode_tok_s = if completion_tokens > 0 {
             completion_tokens as f64 / elapsed_s

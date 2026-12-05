@@ -1396,3 +1396,215 @@ mod tests {
         assert!(out_hidden.contains(".hidden"));
     }
 }
+
+// ---------------------------------------------------------------------------
+// Text-channel tool-call fallback (2026-12-05)
+//
+// Some models (notably Qwen-family locals served without template tool
+// parsing) emit Hermes-style tool calls as plain text instead of structured
+// `tool_calls`:
+//
+//   <tool_call>
+//   <function=terminal>
+//   <parameter=command>
+//   ls -la
+//   </parameter>
+//   </function>
+//   </tool_call>
+//
+// or the JSON form:
+//
+//   <tool_call>{"name": "terminal", "arguments": {"command": "ls"}}</tool_call>
+//
+// Without this fallback the raw markup is stored as an ordinary assistant
+// message and the tool never runs. `extract_text_tool_calls` converts every
+// well-formed block into a real `ToolCall` and returns the remaining prose.
+// Malformed or unterminated blocks are left untouched as text.
+
+/// Parse one `<tool_call>...</tool_call>` body into a `ToolCall`.
+fn parse_tool_call_body(body: &str) -> Option<ToolCall> {
+    let body = body.trim();
+    if body.is_empty() {
+        return None;
+    }
+    if body.starts_with('{') {
+        let v: Value = serde_json::from_str(body).ok()?;
+        let name = v.get("name")?.as_str()?.trim().to_string();
+        if name.is_empty() {
+            return None;
+        }
+        let arguments = match v.get("arguments") {
+            Some(Value::String(s)) => s.clone(),
+            Some(other) => other.to_string(),
+            None => "{}".to_string(),
+        };
+        return Some(ToolCall {
+            id: String::new(),
+            name,
+            arguments,
+            extra_content: None,
+        });
+    }
+    // Hermes XML form.
+    let fn_start = body.find("<function=")?;
+    let after = &body[fn_start + "<function=".len()..];
+    let name_end = after.find('>')?;
+    let name = after[..name_end].trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let fn_body = &after[name_end + 1..];
+    let fn_body = match fn_body.find("</function>") {
+        Some(e) => &fn_body[..e],
+        None => fn_body,
+    };
+    let mut args = Map::new();
+    let mut rest = fn_body;
+    while let Some(p) = rest.find("<parameter=") {
+        let pafter = &rest[p + "<parameter=".len()..];
+        let Some(kend) = pafter.find('>') else { break };
+        let key = pafter[..kend].trim().to_string();
+        let vstart = &pafter[kend + 1..];
+        let Some(vend) = vstart.find("</parameter>") else { break };
+        let raw = &vstart[..vend];
+        if !key.is_empty() {
+            args.insert(key, hermes_param_value(raw));
+        }
+        rest = &vstart[vend + "</parameter>".len()..];
+    }
+    Some(ToolCall {
+        id: String::new(),
+        name,
+        arguments: Value::Object(args).to_string(),
+        extra_content: None,
+    })
+}
+
+/// A Hermes parameter value: newline-wrapped raw text, typed as JSON when it
+/// plainly is a JSON scalar or structure, otherwise a plain string.
+fn hermes_param_value(raw: &str) -> Value {
+    let v = raw
+        .trim_start_matches(['\r', '\n'])
+        .trim_end_matches(['\r', '\n']);
+    let t = v.trim();
+    if t.starts_with('{')
+        || t.starts_with('[')
+        || t.starts_with('"')
+        || t == "true"
+        || t == "false"
+        || t == "null"
+        || t.parse::<f64>().is_ok()
+    {
+        if let Ok(parsed) = serde_json::from_str::<Value>(t) {
+            return parsed;
+        }
+    }
+    Value::String(v.to_string())
+}
+
+/// Extract every well-formed `<tool_call>` block from `content`.
+/// Returns the cleaned prose plus the calls, or `None` when no complete
+/// block parses (content is then left exactly as it was).
+pub fn extract_text_tool_calls(content: &str) -> Option<(String, Vec<ToolCall>)> {
+    if !content.contains("<tool_call>") {
+        return None;
+    }
+    let mut calls: Vec<ToolCall> = Vec::new();
+    let mut cleaned = String::with_capacity(content.len());
+    let mut rest = content;
+    loop {
+        let Some(start) = rest.find("<tool_call>") else {
+            cleaned.push_str(rest);
+            break;
+        };
+        let after_open = &rest[start + "<tool_call>".len()..];
+        let Some(end) = after_open.find("</tool_call>") else {
+            // Unterminated block: leave the remainder as prose.
+            cleaned.push_str(rest);
+            break;
+        };
+        let body = &after_open[..end];
+        match parse_tool_call_body(body) {
+            Some(tc) => {
+                cleaned.push_str(&rest[..start]);
+                calls.push(tc);
+                rest = &after_open[end + "</tool_call>".len()..];
+            }
+            None => {
+                // Not a parseable call; keep the block as prose and move on.
+                let upto = start + "<tool_call>".len() + end + "</tool_call>".len();
+                cleaned.push_str(&rest[..upto]);
+                rest = &rest[upto..];
+            }
+        }
+    }
+    if calls.is_empty() {
+        return None;
+    }
+    if cleaned.trim().is_empty() {
+        cleaned.clear();
+    }
+    Some((cleaned, calls))
+}
+
+#[cfg(test)]
+mod text_tool_call_tests {
+    use super::*;
+
+    #[test]
+    fn hermes_xml_single_call_like_the_wild_leak() {
+        let content = "<tool_call>\n<function=terminal>\n<parameter=command>\necho \"=== uploads dir ===\"; ls -la /home/jeffrey-watts/.modesty/uploads/\n</parameter>\n</function>\n</tool_call>";
+        let (cleaned, calls) = extract_text_tool_calls(content).expect("should parse");
+        assert_eq!(cleaned, "");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "terminal");
+        let args: Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        assert_eq!(
+            args["command"],
+            "echo \"=== uploads dir ===\"; ls -la /home/jeffrey-watts/.modesty/uploads/"
+        );
+    }
+
+    #[test]
+    fn prose_around_a_call_is_preserved() {
+        let content = "Let me check that.\n<tool_call>\n<function=terminal>\n<parameter=command>pwd</parameter>\n</function>\n</tool_call>\nDone.";
+        let (cleaned, calls) = extract_text_tool_calls(content).expect("should parse");
+        assert_eq!(calls.len(), 1);
+        assert!(cleaned.contains("Let me check that."));
+        assert!(cleaned.contains("Done."));
+        assert!(!cleaned.contains("<tool_call>"));
+    }
+
+    #[test]
+    fn json_form_parses() {
+        let content = "<tool_call>{\"name\": \"terminal\", \"arguments\": {\"command\": \"ls\"}}</tool_call>";
+        let (cleaned, calls) = extract_text_tool_calls(content).expect("should parse");
+        assert_eq!(cleaned, "");
+        assert_eq!(calls[0].name, "terminal");
+        let args: Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        assert_eq!(args["command"], "ls");
+    }
+
+    #[test]
+    fn multiple_blocks_and_typed_params() {
+        let content = "<tool_call><function=read_file><parameter=path>/tmp/a.txt</parameter><parameter=lines>25</parameter></function></tool_call> and <tool_call><function=terminal><parameter=command>ls</parameter></function></tool_call>";
+        let (_cleaned, calls) = extract_text_tool_calls(content).expect("should parse");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].name, "read_file");
+        let a0: Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        assert_eq!(a0["path"], "/tmp/a.txt");
+        assert_eq!(a0["lines"], 25);
+        assert_eq!(calls[1].name, "terminal");
+    }
+
+    #[test]
+    fn unterminated_block_is_left_alone() {
+        let content = "<tool_call>\n<function=terminal>\n<parameter=command>ls";
+        assert!(extract_text_tool_calls(content).is_none());
+    }
+
+    #[test]
+    fn plain_text_is_untouched() {
+        assert!(extract_text_tool_calls("just a normal reply").is_none());
+    }
+}
