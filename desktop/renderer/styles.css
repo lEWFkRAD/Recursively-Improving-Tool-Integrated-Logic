@@ -1707,6 +1707,7 @@ body[data-sys-state="alert"] .condition-pill {
 
 .form-grid input,
 .form-grid select,
+#set-ui-scale,
 .settings-textarea {
   width: 100%;
   padding: 8px 11px;
@@ -1719,12 +1720,12 @@ body[data-sys-state="alert"] .condition-pill {
   outline: none;
 }
 .settings-textarea { font-family: var(--font-mono); font-size: 12px; line-height: 1.5; resize: vertical; }
-.form-grid input:focus, .form-grid select:focus, .settings-textarea:focus { border-color: var(--accent-border); }
+.form-grid input:focus, .form-grid select:focus, #set-ui-scale:focus, .settings-textarea:focus { border-color: var(--accent-border); }
 
 .card-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .inline-msg { font-size: 12px; color: var(--text-muted); }
 
-.btn-primary, .btn-ghost, .btn-approve, .btn-deny {
+.btn-primary, .btn-ghost, .btn-secondary, .btn-approve, .btn-deny {
   padding: 7px 14px;
   border-radius: 9px;
   font: inherit;
@@ -1732,12 +1733,13 @@ body[data-sys-state="alert"] .condition-pill {
   font-weight: 550;
   cursor: pointer;
   border: 1px solid transparent;
-  transition: opacity 0.12s ease, background 0.12s ease;
+  transition: opacity 0.12s ease, background 0.12s ease, border-color 0.12s ease;
 }
+.btn-secondary.small { padding: 4px 10px; font-size: 12px; }
 .btn-primary { background: var(--accent); color: var(--accent-fg); }
 .btn-primary:hover { opacity: 0.9; }
-.btn-ghost { background: transparent; border-color: var(--border); color: var(--text); }
-.btn-ghost:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+.btn-ghost, .btn-secondary { background: transparent; border-color: var(--border); color: var(--text); }
+.btn-ghost:hover, .btn-secondary:hover { background: var(--bg-hover); border-color: var(--border-strong); }
 .btn-approve { background: var(--green); color: #0c140e; }
 .btn-deny { background: var(--red-dim); border-color: var(--red); color: var(--red); }
 
@@ -6610,6 +6612,144 @@ body.glassen-on[data-theme="instrument"] .msg-row.user .bubble.glassen-hero {
   border-radius: 8px;
 }
 
+/* Complete Instrument hardware styling for Settings, Menus, Popovers & Modals */
+body[data-theme="instrument"] .page-scroll {
+  background-color: var(--bg);
+  background-image:
+    var(--al-grain),
+    linear-gradient(155deg, #e7e6e1 0%, #dfded9 48%, #d5d4ce 100%);
+  background-size: 120px 120px, 100% 100%;
+}
+body[data-theme="instrument"] .subnav-tab,
+body[data-theme="instrument"] .nocturne-chip,
+body[data-theme="instrument"] .nocturne-mini-btn,
+body[data-theme="instrument"] .nocturne-cmd-cat,
+body[data-theme="instrument"] .nocturne-art-badge,
+body[data-theme="instrument"] .jobs-pill,
+body[data-theme="instrument"] .sa-switcher-pill,
+body[data-theme="instrument"] .sa-status-pill,
+body[data-theme="instrument"] .triage-chip,
+body[data-theme="instrument"] .triage-count,
+body[data-theme="instrument"] .nm-badge,
+body[data-theme="instrument"] .nm-active-pill,
+body[data-theme="instrument"] .optics-count,
+body[data-theme="instrument"] .membrane-seal {
+  border-radius: 6px;
+}
+body[data-theme="instrument"] .btn-secondary,
+body[data-theme="instrument"] .nocturne-mini-btn,
+body[data-theme="instrument"] .nocturne-chip,
+body[data-theme="instrument"] .omnibox-hint-btn,
+body[data-theme="instrument"] .omnibox-esc,
+body[data-theme="instrument"] .omnibox-kbd,
+body[data-theme="instrument"] .sa-filter-btn.active {
+  background: linear-gradient(180deg, #f3f2ed 0%, #e4e3dd 100%);
+  border: 1px solid rgba(20, 20, 18, 0.24);
+  border-radius: 6px;
+  color: #161614;
+  box-shadow: 0 1px 0 rgba(20, 20, 18, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.84);
+}
+body[data-theme="instrument"] .btn-secondary:hover,
+body[data-theme="instrument"] .nocturne-chip:hover,
+body[data-theme="instrument"] .omnibox-hint-btn:hover {
+  border-color: rgba(20, 20, 18, 0.42);
+  background: linear-gradient(180deg, #f8f7f3 0%, #eae9e3 100%);
+}
+body[data-theme="instrument"] .nocturne-chip.active {
+  background: linear-gradient(180deg, #f46237 0%, #e6491e 100%);
+  border-color: #bd3914;
+  color: #faf9f5;
+  box-shadow: 0 1px 0 #a33010, inset 0 1px 0 rgba(255, 255, 255, 0.30);
+}
+body[data-theme="instrument"] .form-grid input,
+body[data-theme="instrument"] .form-grid select,
+body[data-theme="instrument"] #set-ui-scale,
+body[data-theme="instrument"] .settings-textarea,
+body[data-theme="instrument"] .nocturne-search,
+body[data-theme="instrument"] .nocturne-custom-box input,
+body[data-theme="instrument"] .nocturne-custom-box textarea {
+  background: linear-gradient(180deg, #cfcec8 0%, #d9d8d2 100%);
+  border: 1px solid rgba(20, 20, 18, 0.24);
+  border-radius: 7px;
+  box-shadow: inset 0 1.5px 3px rgba(20, 20, 18, 0.13), 0 1px 0 rgba(255, 255, 255, 0.62);
+  color: #161614;
+}
+body[data-theme="instrument"] .form-grid input:focus,
+body[data-theme="instrument"] .form-grid select:focus,
+body[data-theme="instrument"] #set-ui-scale:focus,
+body[data-theme="instrument"] .settings-textarea:focus,
+body[data-theme="instrument"] .nocturne-search:focus {
+  border-color: #f05428;
+  box-shadow: 0 0 0 2px rgba(240, 84, 40, 0.16), inset 0 1.5px 3px rgba(20, 20, 18, 0.10);
+}
+body[data-theme="instrument"] .toggle-row,
+body[data-theme="instrument"] .audit-row,
+body[data-theme="instrument"] .secret-row,
+body[data-theme="instrument"] .triage-item {
+  background: linear-gradient(180deg, #d7d6d0 0%, #dfded8 100%);
+  border: 1px solid rgba(20, 20, 18, 0.18);
+  border-radius: 8px;
+  box-shadow: inset 0 1px 2px rgba(20, 20, 18, 0.08), 0 1px 0 rgba(255, 255, 255, 0.62);
+}
+body[data-theme="instrument"] .theme-card {
+  background: linear-gradient(180deg, #f2f1ec 0%, #e4e3dd 100%);
+  border: 1px solid rgba(20, 20, 18, 0.22);
+  border-radius: 7px;
+  box-shadow: 0 1px 0 rgba(20, 20, 18, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.84);
+}
+body[data-theme="instrument"] .theme-card.active {
+  border-color: #f05428;
+  box-shadow: 0 0 0 2px rgba(240, 84, 40, 0.18), 0 1px 0 rgba(20, 20, 18, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+}
+body[data-theme="instrument"] .theme-swatch span {
+  border-radius: 3px;
+}
+body[data-theme="instrument"] .stat-card,
+body[data-theme="instrument"] .gate-card,
+body[data-theme="instrument"] .triage-lane,
+body[data-theme="instrument"] .nocturne-cmd-card,
+body[data-theme="instrument"] .nocturne-art-card {
+  background: linear-gradient(180deg, #ecebe5 0%, #dfded8 100%);
+  border: 1px solid rgba(20, 20, 18, 0.22);
+  border-radius: 8px;
+  box-shadow: 0 1.5px 0 rgba(20, 20, 18, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.80);
+}
+body[data-theme="instrument"] .nocturne-cmd-card:hover,
+body[data-theme="instrument"] .nocturne-art-card:hover {
+  border-color: rgba(240, 84, 40, 0.55);
+  background: linear-gradient(180deg, #f3f2ed 0%, #e6e5df 100%);
+}
+body[data-theme="instrument"] .omnibox-modal,
+body[data-theme="instrument"] .bg-tasks-popover {
+  border-radius: 10px;
+  border: 1px solid rgba(20, 20, 18, 0.28);
+  background: linear-gradient(180deg, #efeee9 0%, #e1e0da 100%);
+  box-shadow: 0 16px 40px rgba(20, 20, 18, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.86);
+}
+body[data-theme="instrument"] .omnibox-item.active,
+body[data-theme="instrument"] .scope-option.active,
+body[data-theme="instrument"] .effort-menu-item.active,
+body[data-theme="instrument"] .sa-list-row.selected {
+  background: linear-gradient(180deg, #f5f4ef 0%, #e7e6e0 100%);
+  border-color: rgba(240, 84, 40, 0.52);
+  box-shadow: 0 1px 0 rgba(20, 20, 18, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+body[data-theme="instrument"] .state-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  border: 1px solid rgba(20, 20, 18, 0.16);
+}
+body[data-theme="instrument"] .subagents-modal-list,
+body[data-theme="instrument"] .sa-switcher-bar {
+  background: linear-gradient(180deg, #d7d6d0 0%, #cfcec8 100%);
+}
+body[data-theme="instrument"] .optics-action-btn {
+  background: linear-gradient(180deg, #f2f1ec 0%, #e3e2dc 100%);
+  border: 1px solid rgba(20, 20, 18, 0.22);
+  border-radius: 6px;
+  box-shadow: 0 1px 0 rgba(20, 20, 18, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+
 body[data-theme="oled"],
 html[data-theme="oled"] {
   color-scheme: dark;
@@ -9130,7 +9270,14 @@ body.glassen-on[data-theme="glassos-light"] {
 .glassen-host {
   position: relative;
 }
-/* Surface canvases cropped tightly to their containers for high FPS */
+/* Surface canvases cropped tightly to their containers for high FPS.
+   Explicit z-index keeps topbar & composer popovers above chat bubbles! */
+.topbar.goop-orb-surface {
+  z-index: 40;
+}
+.composer-dock.goop-orb-surface {
+  z-index: 25;
+}
 .composer-dock.goop-orb-surface > canvas {
   top: -8px;
   bottom: -6px;
@@ -9187,7 +9334,7 @@ body.glassen-on[data-theme="glassos-light"] {
   outline-offset: 2px;
 }
 
-/* Carry rectangular hardware geometry across all themes while glassen is on */
+/* Carry rectangular hardware geometry & machined bezels across all themes while glassen is on */
 body.glassen-on .scope-pill,
 body.glassen-on .condition-pill,
 body.glassen-on .audit-seal-pill,
@@ -9207,15 +9354,55 @@ body.glassen-on .tir-summary-pill,
 body.glassen-on .tir-chip,
 body.glassen-on .subagent-chip,
 body.glassen-on .scroll-latest-btn,
-body.glassen-on .nav-badge {
+body.glassen-on .nav-badge,
+body.glassen-on .subnav-tab,
+body.glassen-on .nocturne-chip,
+body.glassen-on .nocturne-mini-btn,
+body.glassen-on .nocturne-cmd-cat,
+body.glassen-on .nocturne-art-badge,
+body.glassen-on .state-pill,
+body.glassen-on .jobs-pill,
+body.glassen-on .sa-switcher-pill,
+body.glassen-on .sa-status-pill,
+body.glassen-on .triage-chip,
+body.glassen-on .triage-count,
+body.glassen-on .nm-badge,
+body.glassen-on .nm-active-pill,
+body.glassen-on .optics-count,
+body.glassen-on .membrane-seal,
+body.glassen-on .btn-primary,
+body.glassen-on .btn-ghost,
+body.glassen-on .btn-secondary,
+body.glassen-on .btn-approve,
+body.glassen-on .btn-deny,
+body.glassen-on .toggle-row input[type="checkbox"] {
   border-radius: 6px;
+}
+body.glassen-on .toggle-row input[type="checkbox"]::after {
+  border-radius: 4px;
 }
 body.glassen-on .think-opt,
 body.glassen-on .spec-opt {
   border-radius: 4px;
 }
+body.glassen-on .theme-card { border-radius: 7px; }
+body.glassen-on .theme-swatch span { border-radius: 3px; }
 body.glassen-on .kv-tape-rail { border-radius: 4px; }
 body.glassen-on .kv-tape-seg { border-radius: 2px; }
+body.glassen-on .studio-popover,
+body.glassen-on .optics-menu,
+body.glassen-on .composer-effort-popover,
+body.glassen-on .bg-tasks-popover,
+body.glassen-on .slash-tray,
+body.glassen-on .omnibox-modal,
+body.glassen-on .nocturne-modal,
+body.glassen-on .split-ctx-menu {
+  border-radius: 9px;
+  border-color: var(--gl-bezel-border);
+  box-shadow:
+    inset 0 1px 0 var(--gl-bezel-hi),
+    0 14px 36px rgba(0, 0, 0, 0.28);
+}
 
 /* Composer deck: precision metal bezel, clean top edge, unified 28px control row */
 body.glassen-on .composer-dock {
