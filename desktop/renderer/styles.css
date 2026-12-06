@@ -519,7 +519,7 @@ html, body {
   background: var(--bg-sidebar);
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--ui-font-size, calc(var(--chat-font-size, 15px) - 1px));
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -1553,8 +1553,8 @@ body[data-sys-state="alert"] .condition-pill {
 }
 
 .composer-card:focus-within {
-  border-color: var(--accent-border);
-  box-shadow: 0 0 0 3px var(--accent-dim), var(--shadow);
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), var(--shadow);
 }
 
 .composer-card textarea {
@@ -1563,7 +1563,7 @@ body[data-sys-state="alert"] .condition-pill {
   background: transparent;
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 14.5px;
+  font-size: var(--chat-font-size, 15px);
   line-height: 1.5;
   resize: none;
   outline: none;
@@ -1572,9 +1572,22 @@ body[data-sys-state="alert"] .condition-pill {
 }
 .composer-card textarea::placeholder { color: var(--text-dim); }
 
-/* The composer card's focus-within ring is the focus cue. Suppress the
-   global accent outline so it doesn't draw a red box around the text. */
-.composer-card textarea:focus-visible {
+/* The composer card's focus-within ring is the focus cue. Suppress any
+   outline around textareas/search inputs so no red box draws around text. */
+.composer-card textarea:focus,
+.composer-card textarea:focus-visible,
+#msg:focus,
+#msg:focus-visible,
+.split-pane-composer textarea:focus,
+.split-pane-composer textarea:focus-visible,
+.omnibox-input:focus,
+.omnibox-input:focus-visible,
+.nocturne-search:focus,
+.nocturne-search:focus-visible,
+.session-search:focus,
+.session-search:focus-visible,
+.sa-steer-input:focus,
+.sa-steer-input:focus-visible {
   outline: none !important;
 }
 
@@ -2120,8 +2133,8 @@ body[data-theme="synthwave"] .reasoning-panel {
   transition: border-color 0.18s ease, box-shadow 0.2s ease;
 }
 .composer-card:focus-within {
-  border-color: var(--accent-border);
-  box-shadow: 0 0 0 2px var(--accent-dim), var(--shadow);
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), var(--shadow);
 }
 body[data-theme="synthwave"] .composer-card {
   backdrop-filter: blur(20px);
@@ -10306,8 +10319,7 @@ body[data-theme="nocturne"]:not([data-active-view="chat"]) .workspace {
   -webkit-user-select: auto;
 }
 .goop-orb.glassen-lens:focus-visible {
-  outline: 2px solid var(--accent, #ff6b4a);
-  outline-offset: 2px;
+  outline: none !important;
 }
 body.glassen-on .composer-dock {
   background: transparent;
@@ -10346,8 +10358,6 @@ body.glassen-on[data-theme="nocturne"] #composer-card:focus-within {
 
 button:focus-visible,
 a:focus-visible,
-input:focus-visible,
-textarea:focus-visible,
 select:focus-visible,
 [role="button"]:focus-visible,
 [role="tab"]:focus-visible,
@@ -10362,13 +10372,51 @@ select:focus-visible,
 .subnav-tab:focus-visible,
 .nocturne-chip:focus-visible,
 .nocturne-mini-btn:focus-visible,
-.nocturne-search:focus-visible,
 .omnibox-item:focus-visible,
-.omnibox-input:focus-visible,
 .session-item:focus-visible,
 .theme-card:focus-visible {
   outline: 2px solid var(--accent) !important;
   outline-offset: 2px;
+}
+
+/* Live text-size propagation across Settings, split panes, and composer */
+.settings-card,
+.page-intro,
+.toggle-title,
+.split-pane-messages .bubble,
+.split-pane-composer textarea {
+  font-size: var(--chat-font-size, 15px);
+}
+.form-grid input,
+.form-grid select,
+#set-ui-scale {
+  font-size: calc(var(--chat-font-size, 15px) - 1.5px);
+}
+
+/* Live Shift + Scroll UI/Text scale HUD pill */
+.scale-hud-pill {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%) translateY(8px);
+  z-index: var(--z-toast, 1100);
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.scale-hud-pill.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
 }
 
 @media (prefers-reduced-motion: reduce) {

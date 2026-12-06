@@ -78,6 +78,11 @@ test('Renderer HTML CSP, Build Watch sandbox, Split-Chat scope, and Glassen orth
   const gl = read('renderer/glassen-bundle.js');
   assert.match(gl, /vec2\(-normal\.y,normal\.x\)\*fringe/, 'Glassen dispersion must use orthogonal 90° tangent');
   assert.doesNotMatch(gl, /vec2\(normal\.y,normal\.x\)\*fringe/, 'Must not use broken y=x reflection');
+
+  const app = read('renderer/app.js');
+  assert.match(app, /e\.deltaY\s*!==\s*0\s*\?\s*e\.deltaY\s*:\s*e\.deltaX/, 'Shift+scroll must support both deltaY and Shift-remapped deltaX');
+  assert.match(app, /commitUiScale\(activeUiScale/, 'Shift+scroll must live-scale UI');
+  assert.match(app, /commitFontPx\(activeFontPx/, 'Shift+scroll must live-scale text size');
 });
 
 test('No Ctrl+Shift+A collision between Subagents and Artifacts', () => {

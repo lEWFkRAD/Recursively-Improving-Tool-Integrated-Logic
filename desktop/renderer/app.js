@@ -1363,7 +1363,13 @@ function applyTheme(name) {
 }
 
 function applyReadingPrefs(fontSize, colWidth, liveTir, defaultTrace) {
-  document.documentElement.style.setProperty('--chat-font-size', fontSize || '15px');
+  const pxNum = Math.min(22, Math.max(12, parseFloat(fontSize) || 15));
+  const pxStr = `${Number(pxNum.toFixed(1))}px`;
+  const uiPxStr = `${Number(Math.max(11, pxNum - 1).toFixed(1))}px`;
+  document.documentElement.style.setProperty('--chat-font-size', pxStr);
+  document.documentElement.style.setProperty('--ui-font-size', uiPxStr);
+  document.body.style.setProperty('--chat-font-size', pxStr);
+  document.body.style.setProperty('--ui-font-size', uiPxStr);
   document.documentElement.style.setProperty('--chat-max-width', colWidth || '820px');
   liveTirEnabled = liveTir !== false;
   if ($('#show-thinking')) $('#show-thinking').checked = Boolean(defaultTrace);
@@ -4097,44 +4103,135 @@ async function init() {
   }
 
   // Reading preferences
-  const savedFont = localStorage.getItem('modesty_font_size') || '15px';
+  const fontSelect = $('#set-font-size');
+  const colWidthSelect = $('#set-col-width');
+  const liveTirCheck = $('#set-live-tir');
+  const defTraceCheck = $('#set-default-trace');
+  const uiScaleSelect = $('#set-ui-scale');
+
+  const syncSelectOption = (sel, val, label) => {
+    if (!sel) return;
+    const strVal = String(val);
+    let existing = Array.from(sel.options).find((o) => o.value === strVal);
+    if (!existing) {
+      let custom = sel.querySelector('option[data-custom-scale="1"]');
+      if (!custom) {
+        custom = document.createElement('option');
+        custom.dataset.customScale = '1';
+        sel.appendChild(custom);
+      }
+      custom.value = strVal;
+      custom.textContent = label;
+      existing = custom;
+    }
+    sel.value = existing.value;
+  };
+
+  let scaleHudTimer = null;
+  const showScaleHud = (scale, fontPx) => {
+    let pill = $('#scale-hud-pill');
+    if (!pill) {
+      pill = document.createElement('div');
+      pill.id = 'scale-hud-pill';
+      pill.className = 'scale-hud-pill';
+      pill.setAttribute('role', 'status');
+      pill.setAttribute('aria-live', 'polite');
+      document.body.appendChild(pill);
+    }
+    pill.textContent = `UI ${Math.round(scale * 100)}% · Text ${Number(fontPx.toFixed(1))}px`;
+    pill.classList.add('show');
+    if (scaleHudTimer) clearTimeout(scaleHudTimer);
+    scaleHudTimer = setTimeout(() => {
+      pill.classList.remove('show');
+    }, 1150);
+  };
+
+  let activeFontPx = Math.min(22, Math.max(12, parseFloat(localStorage.getItem('modesty_font_size')) || 15));
+  let activeUiScale = Math.min(1.6, Math.max(0.8, Number(cfgUiScale) || Number(localStorage.getItem('modesty_ui_scale')) || 1));
   const savedWidth = localStorage.getItem('modesty_col_width') || '820px';
   const savedLiveTir = localStorage.getItem('modesty_live_tir') !== '0';
   const savedDefTrace = localStorage.getItem('modesty_default_trace') !== '0';
-  applyReadingPrefs(savedFont, savedWidth, savedLiveTir, savedDefTrace);
 
-  $('#set-font-size').value = savedFont;
-  $('#set-col-width').value = savedWidth;
-  $('#set-live-tir').checked = savedLiveTir;
-  $('#set-default-trace').checked = savedDefTrace;
-
-  $('#set-font-size').onchange = () => {
-    localStorage.setItem('modesty_font_size', $('#set-font-size').value);
-    applyReadingPrefs($('#set-font-size').value, $('#set-col-width').value, $('#set-live-tir').checked, $('#set-default-trace').checked);
-  };
-  $('#set-col-width').onchange = () => {
-    localStorage.setItem('modesty_col_width', $('#set-col-width').value);
-    applyReadingPrefs($('#set-font-size').value, $('#set-col-width').value, $('#set-live-tir').checked, $('#set-default-trace').checked);
+  const commitFontPx = (nextPx, showHud = false) => {
+    activeFontPx = Math.min(22, Math.max(12, Math.round(nextPx * 2) / 2));
+    const pxStr = `${activeFontPx}px`;
+    localStorage.setItem('modesty_font_size', pxStr);
+    applyReadingPrefs(pxStr, colWidthSelect?.value || savedWidth, liveTirCheck ? liveTirCheck.checked : savedLiveTir, defTraceCheck ? defTraceCheck.checked : savedDefTrace);
+    syncSelectOption(fontSelect, pxStr, `Custom (${pxStr})`);
+    if (showHud) showScaleHud(activeUiScale, activeFontPx);
   };
 
-  // Interface scale (Electron zoom factor)
-  const uiScaleSelect = $('#set-ui-scale');
-  if (uiScaleSelect) {
-    if (!window.modestyDesktop?.setUiScale) {
-      uiScaleSelect.disabled = true;
+  const commitUiScale = async (nextScale, showHud = false) => {
+    activeUiScale = Math.min(1.6, Math.max(0.8, Math.round(nextScale * 20) / 20));
+    localStorage.setItem('modesty_ui_scale', String(activeUiScale));
+    syncSelectOption(uiScaleSelect, String(activeUiScale), `Custom (${Math.round(activeUiScale * 100)}%)`);
+    if (showHud) showScaleHud(activeUiScale, activeFontPx);
+    if (window.modestyDesktop?.setUiScale) {
+      try {
+        await window.modestyDesktop.setUiScale(activeUiScale);
+      } catch (err) {
+        showToast(`Could not save interface scale: ${err.message}`, 'warn');
+      }
     } else {
-      uiScaleSelect.value = String(cfgUiScale || 1);
-      uiScaleSelect.onchange = async () => {
-        const scale = Number(uiScaleSelect.value) || 1;
-        try {
-          await window.modestyDesktop.setUiScale(scale);
-          showToast('Interface scale updated.', 'info');
-        } catch (err) {
-          showToast(`Could not save interface scale: ${err.message}`, 'warn');
-        }
-      };
+      document.documentElement.style.zoom = String(activeUiScale);
     }
+  };
+
+  applyReadingPrefs(`${activeFontPx}px`, savedWidth, savedLiveTir, savedDefTrace);
+  syncSelectOption(fontSelect, `${activeFontPx}px`, `Custom (${activeFontPx}px)`);
+  if (colWidthSelect) colWidthSelect.value = savedWidth;
+  if (liveTirCheck) liveTirCheck.checked = savedLiveTir;
+  if (defTraceCheck) defTraceCheck.checked = savedDefTrace;
+
+  const onFontSelectChange = () => {
+    const val = parseFloat(fontSelect.value);
+    if (Number.isFinite(val)) commitFontPx(val, true);
+  };
+  if (fontSelect) {
+    fontSelect.oninput = onFontSelectChange;
+    fontSelect.onchange = onFontSelectChange;
   }
+  if (colWidthSelect) {
+    colWidthSelect.onchange = () => {
+      localStorage.setItem('modesty_col_width', colWidthSelect.value);
+      applyReadingPrefs(`${activeFontPx}px`, colWidthSelect.value, liveTirCheck?.checked, defTraceCheck?.checked);
+    };
+  }
+
+  // Interface scale (Electron zoom factor, with CSS zoom fallback in browser)
+  if (uiScaleSelect) {
+    syncSelectOption(uiScaleSelect, String(activeUiScale), `Custom (${Math.round(activeUiScale * 100)}%)`);
+    const onScaleSelectChange = () => {
+      const scale = Number(uiScaleSelect.value) || 1;
+      commitUiScale(scale, true);
+    };
+    uiScaleSelect.oninput = onScaleSelectChange;
+    uiScaleSelect.onchange = onScaleSelectChange;
+  }
+
+  // Shift + Scroll up/down: smoothly auto-scale BOTH UI size and text size live
+  let lastWheelScaleAt = 0;
+  window.addEventListener('wheel', (e) => {
+    if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    const rawDelta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
+    if (!rawDelta || Math.abs(rawDelta) < 2) return;
+    e.preventDefault();
+    const now = performance.now();
+    if (now - lastWheelScaleAt < 65) return;
+    lastWheelScaleAt = now;
+    const dir = rawDelta < 0 ? 1 : -1;
+    commitFontPx(activeFontPx + dir * 0.5, false);
+    commitUiScale(activeUiScale + dir * 0.05, true);
+  }, { passive: false });
+
+  // Ctrl/Cmd + 0 resets both UI scale (100%) and text size (15px)
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === '0') {
+      e.preventDefault();
+      commitFontPx(15, false);
+      commitUiScale(1, true);
+    }
+  });
 
   // Workspace Chrome preferences (minimal resting canvas by default; toggleable in Settings)
   const CHROME_PREF_KEYS = [
