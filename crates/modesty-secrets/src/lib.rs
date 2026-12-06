@@ -629,10 +629,9 @@ fn match_pem_private_key(s: &str, pos: usize) -> Option<usize> {
     let header_window = &rest[..rest.floor_char_boundary(rest.len().min(MAX_PEM_HEADER_LABEL + 24))];
     let (pk_idx, pk_suffix_len) = if let Some(idx) = header_window.find("PRIVATE KEY-----") {
         (idx, "PRIVATE KEY-----".len())
-    } else if let Some(idx) = header_window.find("PRIVATE KEY BLOCK-----") {
-        (idx, "PRIVATE KEY BLOCK-----".len())
     } else {
-        return None;
+        let idx = header_window.find("PRIVATE KEY BLOCK-----")?;
+        (idx, "PRIVATE KEY BLOCK-----".len())
     };
     if !header_window[..pk_idx]
         .bytes()

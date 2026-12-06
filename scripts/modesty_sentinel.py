@@ -52,7 +52,12 @@ HOME = Path.home()
 MODESTY_DIR = HOME / ".modesty"
 SENTINEL_LOG_JSONL = MODESTY_DIR / "sentinel_log.jsonl"
 SENTINEL_STATE_DB = MODESTY_DIR / "sentinel_state.db"
-DEFAULT_TOKEN_FILE = HOME / "model-tests" / "basalt-inkling-20261121" / ".tir_kernel_token"
+DEFAULT_TOKEN_FILE = Path(
+    os.environ.get(
+        "MODESTY_BASALT_TOKEN_FILE",
+        str(HOME / "model-tests" / "basalt-inkling-20261121" / ".tir_kernel_token"),
+    )
+)
 
 DEFAULT_CODE_REPOS = [
     HOME / "modesty",
@@ -106,16 +111,18 @@ _LEDGER_QUOTED_RE = re.compile(r'"[^"\n]*"')
 _LEDGER_AMOUNT_CCY_RE = re.compile(r"[-+]?\d[\d,]*(?:\.\d+)?\s+[A-Z]{2,6}\b")
 _LEDGER_DOLLAR_RE = re.compile(r"\$\s*[-+]?\d[\d,]*(?:\.\d+)?")
 _LEDGER_RESIDUAL_RE = re.compile(r"(?i)(residual\s+)[-+]?\d[\d,]*(?:\.\d+)?")
+_LEDGER_ACCOUNT_RE = re.compile(r"\b(?:Assets|Liabilities|Equity|Income|Expenses)(?::[A-Za-z0-9_-]+)+")
 
 
 def redact_ledger_text(text: str, ledger_root: Path | None = None) -> str:
-    """Redact amounts, currency figures, and quoted payees/narrations from ledger diagnostics."""
+    """Redact amounts, currency figures, account trees, and quoted payees/narrations from ledger diagnostics."""
     if not text:
         return ""
     cleaned = text
     if ledger_root is not None:
         cleaned = cleaned.replace(str(ledger_root), "<ledger>")
     cleaned = _LEDGER_QUOTED_RE.sub('"[REDACTED]"', cleaned)
+    cleaned = _LEDGER_ACCOUNT_RE.sub("[REDACTED_ACCOUNT]", cleaned)
     cleaned = _LEDGER_AMOUNT_CCY_RE.sub("[REDACTED_AMOUNT]", cleaned)
     cleaned = _LEDGER_DOLLAR_RE.sub("[REDACTED_AMOUNT]", cleaned)
     cleaned = _LEDGER_RESIDUAL_RE.sub(r"\1[REDACTED_AMOUNT]", cleaned)
@@ -313,10 +320,10 @@ class DedupStore:
         )
         self.conn.commit()
 
-    def should_emit(self, issue_hash: str, now: float | None = None) -> bool:
+    def is_suppressed(self, issue_hash: str, now: float | None = None) -> bool:
         t = time.time() if now is None else now
         row = self.conn.execute(
-            "SELECT last_sent_ts, hit_count FROM seen_issues WHERE issue_hash = ?",
+            "SELECT last_sent_ts FROM seen_issues WHERE issue_hash = ?",
             (issue_hash,),
         ).fetchone()
         if row is not None and (t - float(row[0])) < self.window_seconds:
@@ -325,7 +332,11 @@ class DedupStore:
                 (issue_hash,),
             )
             self.conn.commit()
-            return False
+            return True
+        return False
+
+    def record_sent(self, issue_hash: str, now: float | None = None) -> None:
+        t = time.time() if now is None else now
         self.conn.execute(
             """
             INSERT INTO seen_issues (issue_hash, last_sent_ts, hit_count)
@@ -335,6 +346,11 @@ class DedupStore:
             (issue_hash, t),
         )
         self.conn.commit()
+
+    def should_emit(self, issue_hash: str, now: float | None = None) -> bool:
+        if self.is_suppressed(issue_hash, now=now):
+            return False
+        self.record_sent(issue_hash, now=now)
         return True
 
     def close(self) -> None:
@@ -363,6 +379,41 @@ def _bwrap_available() -> str | None:
         return None
 
 
+def _bwrap_sensitive_overlays(*, hide_ledger: bool = True) -> list[str]:
+    """Hide credential/private directories inside bwrap via empty tmpfs overlays."""
+    overlays: list[str] = []
+    targets = [
+        HOME / ".ssh",
+        HOME / ".gnupg",
+        HOME / ".aws",
+        HOME / ".kube",
+        MODESTY_DIR,
+    ]
+    if hide_ledger:
+        targets.append(DEFAULT_LEDGER_DIR)
+    for p in targets:
+        if p.is_dir():
+            overlays.extend(["--tmpfs", str(p)])
+    return overlays
+
+
+def _bwrap_minimal_env_args(extra: dict[str, str] | None = None) -> list[str]:
+    args = [
+        "--clearenv",
+        "--setenv", "PATH", os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "--setenv", "HOME", str(HOME),
+        "--setenv", "LANG", os.environ.get("LANG", "C.UTF-8"),
+    ]
+    for k in ("CARGO_HOME", "RUSTUP_HOME"):
+        v = os.environ.get(k)
+        if v:
+            args.extend(["--setenv", k, v])
+    if extra:
+        for k, v in extra.items():
+            args.extend(["--setenv", k, v])
+    return args
+
+
 def check_python_file_readonly(py_file: Path) -> dict[str, Any]:
     """Compile a Python file into a temporary directory so ZERO .pyc/__pycache__ touches workspace."""
     if not py_file.exists() or py_file.suffix != ".py":
@@ -371,6 +422,7 @@ def check_python_file_readonly(py_file: Path) -> dict[str, Any]:
         cfile = Path(tmpdir) / "check.pyc"
         cmd = [
             sys.executable,
+            "-I",
             "-B",
             "-c",
             "import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)",
@@ -400,40 +452,47 @@ def check_python_file_readonly(py_file: Path) -> dict[str, Any]:
 
 
 def check_rust_repo_readonly(repo_dir: Path) -> dict[str, Any]:
-    """Run `cargo check --offline --locked` using isolated temp target dir (and bwrap RO bind when available)."""
+    """Run `cargo check --offline --locked` inside hardened bwrap with isolated temp target dir."""
     cargo = shutil.which("cargo") or str(HOME / ".cargo" / "bin" / "cargo")
     if not Path(cargo).exists() or not (repo_dir / "Cargo.toml").exists():
         return {"ok": True, "skipped": True}
 
+    bwrap = _bwrap_available()
+    if not bwrap:
+        # Refuse unsandboxed cargo check so untrusted build.rs/proc-macros cannot run without isolation.
+        return {
+            "ok": True,
+            "skipped": True,
+            "reason": "bwrap unavailable; refusing unsandboxed cargo check",
+        }
+
     with tempfile.TemporaryDirectory(prefix="sentinel_cargo_target_") as tmp_target:
-        env = os.environ.copy()
-        env["CARGO_TARGET_DIR"] = tmp_target
-        env["CARGO_NET_OFFLINE"] = "true"
-        bwrap = _bwrap_available()
-        used_bwrap = False
-        if bwrap:
-            cmd = [
-                bwrap,
-                "--ro-bind", "/", "/",
-                "--proc", "/proc",
-                "--dev", "/dev",
-                "--tmpfs", "/tmp",
-                "--bind", tmp_target, tmp_target,
-                "--unshare-net",
-                "--die-with-parent",
-                "--chdir", str(repo_dir),
-                "--",
-                cargo, "check", "--offline", "--locked", "--message-format=short",
-            ]
-            used_bwrap = True
-        else:
-            cmd = [cargo, "check", "--offline", "--locked", "--message-format=short"]
+        used_bwrap = True
+        cmd = [
+            bwrap,
+            "--ro-bind", "/", "/",
+            "--proc", "/proc",
+            "--dev", "/dev",
+            "--tmpfs", "/tmp",
+            *_bwrap_sensitive_overlays(hide_ledger=True),
+            "--bind", tmp_target, tmp_target,
+            "--unshare-net",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--new-session",
+            "--die-with-parent",
+            *_bwrap_minimal_env_args(
+                {"CARGO_TARGET_DIR": tmp_target, "CARGO_NET_OFFLINE": "true"}
+            ),
+            "--chdir", str(repo_dir),
+            "--",
+            cargo, "check", "--offline", "--locked", "--message-format=short",
+        ]
 
         try:
             res = subprocess.run(
                 cmd,
-                cwd=None if used_bwrap else str(repo_dir),
-                env=env,
                 capture_output=True,
                 text=True,
                 timeout=120,
@@ -557,16 +616,24 @@ def check_beancount_readonly(bc_file: Path) -> dict[str, Any]:
 
     if bean_check:
         if bwrap:
+            bc_parent = str(bc_file.resolve().parent)
             cmd = [
                 bwrap,
                 "--ro-bind", "/", "/",
                 "--proc", "/proc",
                 "--dev", "/dev",
                 "--tmpfs", "/tmp",
+                *_bwrap_sensitive_overlays(hide_ledger=False),
+                "--ro-bind", bc_parent, bc_parent,
                 "--unshare-net",
+                "--unshare-pid",
+                "--unshare-ipc",
+                "--unshare-uts",
+                "--new-session",
                 "--die-with-parent",
+                *_bwrap_minimal_env_args(),
                 "--",
-                bean_check, "--no-cache", str(bc_file),
+                bean_check, "--no-cache", str(bc_file.resolve()),
             ]
             used_sandbox = True
         else:
@@ -613,22 +680,14 @@ def check_fleet_and_services(basalt_url: str) -> list[dict[str, Any]]:
     systemctl = shutil.which("systemctl")
     if systemctl:
         try:
-            res = subprocess.run(
-                [systemctl, "--user", "is-failed", "--quiet"],
+            lst = subprocess.run(
+                [systemctl, "--user", "list-units", "--state=failed", "--no-legend", "--plain"],
                 capture_output=True,
                 text=True,
                 timeout=8,
                 check=False,
             )
-            # `systemctl is-failed` exits 0 if ANY unit is failed, 1 if none failed (or degraded/bus err)
-            if res.returncode == 0:
-                lst = subprocess.run(
-                    [systemctl, "--user", "list-units", "--state=failed", "--no-legend", "--plain"],
-                    capture_output=True,
-                    text=True,
-                    timeout=8,
-                    check=False,
-                )
+            if lst.returncode == 0:
                 failed_units = [ln.split()[0] for ln in lst.stdout.splitlines() if ln.strip()]
                 if failed_units:
                     findings.append({
@@ -706,6 +765,8 @@ def build_webhook_payload(case: dict[str, Any]) -> dict[str, Any]:
     return {
         "title": title,
         "source": watcher,
+        "scope": scope,
+        "no_rsi_export": no_rsi_export,
         "summary": summary,
         "proof": proof,
         "issue_hash": issue_hash,
@@ -725,7 +786,7 @@ def emit_alert(
 ) -> dict[str, Any]:
     payload = build_webhook_payload(case)
     issue_hash = str(payload["issue_hash"])
-    if not dedup.should_emit(issue_hash):
+    if dedup.is_suppressed(issue_hash):
         return {"emitted": False, "suppressed_duplicate": True, "issue_hash": issue_hash, "payload": payload}
 
     delivered = False
@@ -744,6 +805,10 @@ def emit_alert(
                     webhook_error = f"HTTP {resp.status}"
         except Exception as exc:
             webhook_error = str(exc)
+
+    # Only mark sent in the dedup table if webhook succeeded OR webhook sending was disabled.
+    if delivered or not (send_webhook and webhook_url):
+        dedup.record_sent(issue_hash)
 
     watcher = str(case.get("watcher") or payload["source"])
     scope = str(case.get("scope") or ("accounting" if watcher == "ledger" else watcher))
@@ -939,6 +1004,8 @@ def run_daemon(
                     if p.suffix == ".beancount" and ledger_dir.is_dir() and find_repo_for_path(p, [ledger_dir]):
                         last_t = last_repo_check.get(ledger_dir, 0.0)
                         if (now - last_t) < repo_cooldown_s:
+                            # Re-queue so this edit is checked once cooldown expires
+                            pending[p] = last_t + repo_cooldown_s - debounce_s
                             continue
                         last_repo_check[ledger_dir] = now
                         res = check_beancount_readonly(p)
@@ -965,6 +1032,8 @@ def run_daemon(
                         continue
                     last_t = last_repo_check.get(repo, 0.0)
                     if (now - last_t) < repo_cooldown_s:
+                        # Re-queue so this edit is checked once cooldown expires
+                        pending[p] = last_t + repo_cooldown_s - debounce_s
                         continue
                     last_repo_check[repo] = now
 

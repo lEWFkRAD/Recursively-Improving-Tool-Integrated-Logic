@@ -714,9 +714,8 @@ fn sanitize_schema_node(node: &Value, gemini_strict: bool, is_root: bool) -> Val
             out.insert("type".to_string(), Value::String("object".to_string()));
         } else if out.contains_key("items") {
             out.insert("type".to_string(), Value::String("array".to_string()));
-        } else if out.contains_key("enum") {
-            out.insert("type".to_string(), Value::String("string".to_string()));
         } else {
+            // Covers `enum` as well as untyped schema nodes; Gemini requires an explicit `type`.
             out.insert("type".to_string(), Value::String("string".to_string()));
         }
     }

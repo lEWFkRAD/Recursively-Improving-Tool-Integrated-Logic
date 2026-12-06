@@ -6,6 +6,7 @@ factual lookup without requiring API keys.
 """
 from __future__ import annotations
 
+from html.parser import HTMLParser
 import json
 import re
 import sys
@@ -15,6 +16,15 @@ import urllib.request
 from typing import Any
 
 USER_AGENT = "Modesty-WebSearch/1.0 (local-agent)"
+MAX_HTTP_BYTES = 2 * 1024 * 1024  # 2 MiB cap
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirectHandler())
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -48,8 +58,10 @@ TOOLS: list[dict[str, Any]] = [
 def _http_get(url: str, timeout: int = 12) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read().decode("utf-8", errors="replace")
+        with _OPENER.open(req, timeout=timeout) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return ""
+            return resp.read(MAX_HTTP_BYTES).decode("utf-8", errors="replace")
     except Exception:
         return ""
 
@@ -82,31 +94,70 @@ def _ddg_instant(query: str) -> dict[str, Any]:
     return out
 
 
+class _DdgLiteParser(HTMLParser):
+    """Streaming HTML parser for DuckDuckGo Lite results (avoids fragile multi-regex zipping)."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(convert_charrefs=True)
+        self.limit = limit
+        self.results: list[dict[str, str]] = []
+        self._in_link = False
+        self._in_snippet = False
+        self._cur_href = ""
+        self._buf: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if len(self.results) >= self.limit and not self._in_snippet:
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        classes = set(attr_map.get("class", "").split())
+        if tag == "a" and "result-link" in classes and len(self.results) < self.limit:
+            self._in_link = True
+            self._cur_href = attr_map.get("href", "")
+            self._buf = []
+        elif tag == "td" and "result-snippet" in classes and self.results and not self.results[-1]["snippet"]:
+            self._in_snippet = True
+            self._buf = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_link or self._in_snippet:
+            self._buf.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a" and self._in_link:
+            self._in_link = False
+            title = " ".join("".join(self._buf).split())
+            real_url = ""
+            h = self._cur_href.strip()
+            if h:
+                parsed = urllib.parse.urlparse(h)
+                qs = urllib.parse.parse_qs(parsed.query)
+                if "uddg" in qs and qs["uddg"]:
+                    real_url = qs["uddg"][0]
+                elif parsed.scheme in {"http", "https"}:
+                    real_url = h
+            self.results.append({"title": title, "snippet": "", "url": real_url})
+            self._buf = []
+            self._cur_href = ""
+        elif tag == "td" and self._in_snippet:
+            self._in_snippet = False
+            if self.results:
+                self.results[-1]["snippet"] = " ".join("".join(self._buf).split())[:300]
+            self._buf = []
+
+
 def _ddg_lite_search(query: str, limit: int) -> list[dict[str, str]]:
     url = "https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote(query)
     raw = _http_get(url)
     if not raw:
         return []
-    results = []
-    # Extract result links and snippets
-    links = re.findall(r'class=\'result-link\'[^>]*>(.*?)</a>', raw)
-    snippets = re.findall(r'class=\'result-snippet\'[^>]*>(.*?)</td>', raw, re.DOTALL)
-    hrefs = re.findall(r'href="([^"]+)"[^>]*class=\'result-link\'', raw)
-    for i, title in enumerate(links[:limit]):
-        title = re.sub(r"<[^>]+>", "", title).strip()
-        snippet = ""
-        if i < len(snippets):
-            snippet = re.sub(r"<[^>]+>", "", snippets[i]).strip()[:300]
-        real_url = ""
-        if i < len(hrefs):
-            h = hrefs[i]
-            m = re.search(r'uddg=([^&]+)', h)
-            if m:
-                real_url = urllib.parse.unquote(m.group(1))
-            elif h.startswith("http"):
-                real_url = h
-        results.append({"title": title, "snippet": snippet, "url": real_url})
-    return results
+    parser = _DdgLiteParser(limit)
+    try:
+        parser.feed(raw)
+        parser.close()
+    except Exception:
+        pass
+    return parser.results[:limit]
 
 
 def _wikipedia_search(query: str, limit: int) -> list[dict[str, str]]:
@@ -134,7 +185,7 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         query = str(args.get("query", "")).strip()
         if not query:
             raise ValueError("query is required")
-        limit = int(args.get("limit", 5) or 5)
+        limit = max(1, min(int(args.get("limit", 5) or 5), 10))
         ddg = _ddg_instant(query)
         wiki = _wikipedia_search(query, limit)
         lite = _ddg_lite_search(query, limit)

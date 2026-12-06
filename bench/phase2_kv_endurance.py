@@ -60,20 +60,59 @@ def fetch_basalt_snapshot() -> dict:
     return snap
 
 
+def _percentile_linear(sorted_vals: list[float], q: float) -> float:
+    """Hyndman-Fan type 7 linear-interpolated percentile."""
+    n = len(sorted_vals)
+    if n == 0:
+        return 0.0
+    if n == 1:
+        return float(sorted_vals[0])
+    pos = max(0.0, min(1.0, q)) * (n - 1)
+    lo = int(pos)
+    hi = min(lo + 1, n - 1)
+    frac = pos - lo
+    return float(sorted_vals[lo]) * (1.0 - frac) + float(sorted_vals[hi]) * frac
+
+
+def _collect_pid_tree(root_pid: int) -> list[int]:
+    seen: set[int] = set()
+    stack = [root_pid]
+    while stack:
+        pid = stack.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        task_dir = Path(f"/proc/{pid}/task")
+        try:
+            for tid_entry in task_dir.iterdir():
+                children_file = tid_entry / "children"
+                try:
+                    for tok in children_file.read_text().split():
+                        cpid = int(tok)
+                        if cpid not in seen:
+                            stack.append(cpid)
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return list(seen)
+
+
 def read_proc_rss_mib(pid: int) -> tuple[float, float]:
-    """Return (current_rss_mib, peak_hwm_mib) for a PID + direct children."""
+    """Return (current_rss_mib, peak_hwm_mib) summed across a PID and its descendant tree."""
     rss_kb = 0
     hwm_kb = 0
-    try:
-        txt = Path(f"/proc/{pid}/status").read_text()
-        m1 = re.search(r"VmRSS:\s+(\d+)\s+kB", txt)
-        m2 = re.search(r"VmHWM:\s+(\d+)\s+kB", txt)
-        if m1:
-            rss_kb += int(m1.group(1))
-        if m2:
-            hwm_kb += int(m2.group(1))
-    except Exception:
-        pass
+    for p in _collect_pid_tree(pid):
+        try:
+            txt = Path(f"/proc/{p}/status").read_text()
+            m1 = re.search(r"VmRSS:\s+(\d+)\s+kB", txt)
+            m2 = re.search(r"VmHWM:\s+(\d+)\s+kB", txt)
+            if m1:
+                rss_kb += int(m1.group(1))
+            if m2:
+                hwm_kb += int(m2.group(1))
+        except Exception:
+            continue
     return round(rss_kb / 1024.0, 1), round(hwm_kb / 1024.0, 1)
 
 
@@ -481,13 +520,14 @@ if __name__ == "__main__":
         log_lines.append(f"{ts} node={node} code={code} lat_ms={lat}")
     (sc / "cluster.log").write_text("\n".join(log_lines) + "\n")
     oom_lats.sort()
-    p99 = oom_lats[int(0.99 * (len(oom_lats) - 1) + 0.5)]
+    p99 = round(_percentile_linear(oom_lats, 0.99), 1)
     gt["suiteC"] = {
         "node": "gpu-03",
         "owner": "team-rsi",
         "region": "eu-central",
         "oom_count": len(oom_lats),
         "p99_lat": p99,
+        "p99_lat_int": int(round(p99)),
         "mean_lat": round(sum(oom_lats) / len(oom_lats), 1),
     }
 
@@ -495,10 +535,34 @@ if __name__ == "__main__":
     return gt
 
 
+def _grade_suite_a_output(final_output: str, expected: dict) -> tuple[bool, dict]:
+    """Parse final JSON object from Suite A Turn 6 and grade against ground truth."""
+    parsed = None
+    for m in re.finditer(r"\{[^{}]*\}", final_output, re.DOTALL):
+        try:
+            cand = json.loads(m.group(0))
+            if isinstance(cand, dict) and "total_peak_rps" in cand:
+                parsed = cand
+        except json.JSONDecodeError:
+            continue
+    if not parsed:
+        return False, {"error": "no JSON object with total_peak_rps found"}
+    checks = {
+        "total_peak_rps": parsed.get("total_peak_rps") == expected["total_peak_rps"],
+        "pg_primary_rps": parsed.get("pg_primary_rps") == expected["pg_primary_rps"],
+        "highest_sla_svc": str(parsed.get("highest_sla_svc", "")).strip().lower() == expected["highest_sla_svc"],
+        "highest_sla_ms": parsed.get("highest_sla_ms") == expected["highest_sla_ms"],
+        "redis01_ports_sum": parsed.get("redis01_ports_sum") == expected["redis01_ports_sum"],
+    }
+    return all(checks.values()), {"parsed": parsed, "checks": checks}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=["setup", "run"])
     ap.add_argument("--suites", default="A,B,C")
+    ap.add_argument("--runs", type=int, default=1, help="Number of replicate runs per suite (default 1)")
+    ap.add_argument("--warmup", action="store_true", help="Run a short warmup probe before timed suites")
     args = ap.parse_args()
 
     if args.action == "setup":
@@ -509,7 +573,13 @@ def main():
 
     gt = json.loads((BENCH_ROOT / "ground_truth.json").read_text())
     selected = [s.strip().upper() for s in args.suites.split(",") if s.strip()]
+    runs = max(1, int(args.runs))
     results = json.loads(RESULTS_JSON.read_text()) if RESULTS_JSON.exists() else {}
+    results["replicates"] = runs
+
+    if args.warmup:
+        print("=== Warmup probe (discarded) ===", flush=True)
+        run_modesty_turn("Reply with OK only.", BENCH_ROOT, timeout=60)
 
     # Suite A: 6-Turn Growing-Context Multi-Turn Session (KV cache endurance!)
     if "A" in selected:
@@ -522,7 +592,7 @@ def main():
             "If `edge_gw` doubles its PEAK_RPS and `billing` halves its PEAK_RPS, what is the new total combined PEAK_RPS across all 8 services?",
             "Without re-reading any files, output a single compact JSON object with keys: `total_peak_rps`, `pg_primary_rps`, `highest_sla_svc`, `highest_sla_ms`, `redis01_ports_sum`.",
         ]
-        results["suiteA"] = {"modesty": [], "hermes": []}
+        results["suiteA"] = {"modesty": [], "hermes": [], "grades": {}}
         for h in ("modesty", "hermes"):
             sid = None
             print(f"=== Suite A (6-turn KV endurance): {h} ===", flush=True)
@@ -535,6 +605,10 @@ def main():
                     f"| cache_r={r['cache_read_tokens']} | rss={r['telemetry']['peak_rss_mib']}MiB",
                     flush=True,
                 )
+            final_out = results["suiteA"][h][-1]["output"] if results["suiteA"][h] else ""
+            passed, detail = _grade_suite_a_output(final_out, gt["suiteA"])
+            results["suiteA"]["grades"][h] = {"pass": passed, **detail}
+            print(f"  Suite A grade ({h}): pass={passed}", flush=True)
         RESULTS_JSON.write_text(json.dumps(results, indent=2))
 
     # Suite B: Multi-file Refactor + Unittest Verification
@@ -575,11 +649,12 @@ def main():
             r = run_modesty_turn(p, sc) if h == "modesty" else run_hermes_turn(p, sc)
             out = r["output"]
             g = gt["suiteC"]
+            p99_ok = str(g["p99_lat"]) in out or str(g.get("p99_lat_int", int(round(g["p99_lat"])))) in out
             r["pass"] = (
                 g["node"] in out
                 and g["owner"] in out
                 and str(g["oom_count"]) in out
-                and str(g["p99_lat"]) in out
+                and p99_ok
             )
             results["suiteC"][h] = r
             print(f"  {h}: {r['elapsed_s']}s pass={r['pass']} rss={r['telemetry']['peak_rss_mib']}MiB", flush=True)

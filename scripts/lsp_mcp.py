@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import atexit
+from collections import OrderedDict
 import json
 import os
 import py_compile
@@ -103,25 +104,48 @@ _LSP_SEVERITY_MAP = {
 
 _RUST_ANALYZER_DEFAULT = str(Path.home() / ".cargo" / "bin" / "rust-analyzer")
 _SERVER_PROBE_CACHE: dict[str, list[str] | None] = {}
-_ACTIVE_CLIENTS: dict[tuple[str, str], "LspClient"] = {}
+_ACTIVE_CLIENTS: "OrderedDict[tuple[str, str], LspClient]" = OrderedDict()
+_MAX_ACTIVE_CLIENTS = 6
 _CLIENTS_LOCK = threading.Lock()
+_STOP_REQUESTED = False
+
+_DENIED_HOME_SUBDIRS = (
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".kube",
+    ".modesty",
+    ".netrc",
+    "bearden-ledger",
+)
 
 
 def _resolve_confined_path(path_str: str) -> Path:
-    """Resolve path via realpath and confine under workspace/home boundaries."""
+    """Resolve path via realpath and confine under allowed workspace roots, blocking sensitive dirs."""
     raw = (path_str or "").strip()
-    if not raw:
+    if not raw or "\x00" in raw:
         raise ValueError("path is required")
     real_str = os.path.realpath(os.path.expanduser(raw))
-    allowed_roots = [os.path.realpath(str(Path.home()))]
+    home_real = os.path.realpath(str(Path.home()))
+    for sub in _DENIED_HOME_SUBDIRS:
+        denied = os.path.join(home_real, sub)
+        if real_str == denied or real_str.startswith(denied + os.sep):
+            raise ValueError(f"path {raw!r} is inside a restricted directory ({sub})")
+
+    allowed_roots: list[str] = []
     ws_env = os.environ.get("MODESTY_WORKSPACE", "").strip()
     if ws_env:
-        allowed_roots.append(os.path.realpath(os.path.expanduser(ws_env)))
+        for part in ws_env.split(os.pathsep):
+            part = part.strip()
+            if part:
+                allowed_roots.append(os.path.realpath(os.path.expanduser(part)))
     cwd_real = os.path.realpath(os.getcwd())
-    if cwd_real not in allowed_roots:
+    if cwd_real != home_real and cwd_real not in allowed_roots:
         allowed_roots.append(cwd_real)
+    if not allowed_roots:
+        allowed_roots.append(home_real)
     if not any(real_str == r or real_str.startswith(r + os.sep) for r in allowed_roots):
-        raise ValueError(f"path {raw!r} is outside allowed workspace/home boundaries")
+        raise ValueError(f"path {raw!r} is outside allowed workspace boundaries")
     p = Path(real_str)
     if not p.exists() or not p.is_file():
         raise FileNotFoundError(f"File not found: {p}")
@@ -226,6 +250,7 @@ class LspClient:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             cwd=str(self.root_dir),
+            start_new_session=True,
         )
         self._write_lock = threading.Lock()
         self._state_lock = threading.Lock()
@@ -308,8 +333,14 @@ class LspClient:
 
         # Response to one of our requests
         if msg_id is not None:
+            if isinstance(msg_id, int) and not isinstance(msg_id, bool):
+                req_key = msg_id
+            elif isinstance(msg_id, str) and msg_id.isdigit():
+                req_key = int(msg_id)
+            else:
+                return
             with self._state_lock:
-                entry = self._pending.pop(int(msg_id), None)
+                entry = self._pending.pop(req_key, None)
             if entry is not None:
                 ev, box = entry
                 box.update(msg)
@@ -457,11 +488,17 @@ class LspClient:
                     pass
         try:
             if self._proc.poll() is None:
-                self._proc.terminate()
+                try:
+                    os.killpg(self._proc.pid, signal.SIGTERM)
+                except OSError:
+                    self._proc.terminate()
                 try:
                     self._proc.wait(timeout=1.5)
                 except subprocess.TimeoutExpired:
-                    self._proc.kill()
+                    try:
+                        os.killpg(self._proc.pid, signal.SIGKILL)
+                    except OSError:
+                        self._proc.kill()
                     try:
                         self._proc.wait(timeout=2.0)
                     except subprocess.TimeoutExpired:
@@ -478,7 +515,9 @@ def _shutdown_all_clients() -> None:
 
 
 def _handle_termination_signal(signum: int, _frame: Any) -> None:
-    _shutdown_all_clients()
+    # Lock-free flag only; main()'s finally block calls _shutdown_all_clients() cleanly.
+    global _STOP_REQUESTED
+    _STOP_REQUESTED = True
     raise SystemExit(128 + signum)
 
 
@@ -492,8 +531,15 @@ def _get_or_spawn_client(language: str, root_dir: Path) -> LspClient | None:
     key = (language, str(root_dir.resolve()))
     with _CLIENTS_LOCK:
         existing = _ACTIVE_CLIENTS.get(key)
-        if existing is not None and existing.is_alive():
-            return existing
+        if existing is not None:
+            if existing.is_alive():
+                _ACTIVE_CLIENTS.move_to_end(key)
+                return existing
+            existing.close()
+            _ACTIVE_CLIENTS.pop(key, None)
+        while len(_ACTIVE_CLIENTS) >= _MAX_ACTIVE_CLIENTS:
+            _old_key, old_client = _ACTIVE_CLIENTS.popitem(last=False)
+            old_client.close()
         try:
             client = LspClient(cmd, root_dir, language)
             _ACTIVE_CLIENTS[key] = client
@@ -1040,6 +1086,8 @@ def main() -> None:
     signal.signal(signal.SIGINT, _handle_termination_signal)
     try:
         for raw in sys.stdin:
+            if _STOP_REQUESTED:
+                break
             line = raw.strip()
             if not line:
                 continue

@@ -5,7 +5,7 @@ Your complete source code lives in `~/modesty` (or `$MODESTY_REPO_DIR`, git-trac
 
 ## Repository Layout
 
-### Rust Workspace (`Cargo.toml` — 8 Crates, 116+ Offline Tests)
+### Rust Workspace (`Cargo.toml` — 8 Crates, 240+ Offline Tests)
 - `crates/modesty-core/src/lib.rs` — `ModestyConfig`, `SYSTEM_PROMPT`, Sovereign Workspace Scopes (`code`, `accounting`, `ops`, `personal` with `no_rsi_export` enforcement), typed zero-tree Basalt SSE/TIR client (`SseChunk`, cached status TTL, `tcp_nodelay`), zero-regex `TirEventParser`, SQLite WAL+FTS5 `SessionStore` (with `reasoning_content` persistence + `rename_session`/`delete_session`), `fold_completed_turns_history` outer KV-fold, `ModestyRuntime` (frozen per-turn system prompt, shared `SecretRedactor`, parallel outer tool execution via `join_all`, async `read_file`/`search_files`, background tasks, checkpoints, todos, `run_turn`, `continue_turn`, `decide_and_continue`), and built-in personas (`crates/modesty-core/src/personas.rs`).
 - `crates/modesty-effects/src/lib.rs` — `EffectRequest`, `EffectPolicy`, `EffectEngine` (auto-approve toggle + hard-deny safety patterns, 12 KB shell output cap), SSRF private-IP blocker (`is_blocked_ip`), atomic verified-diff applier (with canonicalized symlink escape check & backup rollback), approval queue, SHA-256 hash-chained append-only SQLite `AuditLog` (`verify_chain`).
 - `crates/modesty-gateways/src/lib.rs` & `src/push.rs` — Hardened Axum HTTP/SSE API (`127.0.0.1:8790`), constant-time token verification (`subtle`), Host/DNS-rebinding & Origin CSRF guards, `HttpOnly; Secure; SameSite=Lax` cookie login/logout (`/api/auth/login`, `/api/auth/check`, `/api/auth/logout`), embedded iPhone PWA (`assets/web_ui.html`, `/manifest.webmanifest`, `/sw.js`, `/api/voice/stt`, `/api/voice/tts`), native APNs + FCM push registration (`/api/push/register`), Melange/Sentinels/Morning Desk/Ghost Race/Audit Verify/Jobs/Subagents/Artifacts/Build Watch/Pairing/Preview Panels/Nous Usage routes, `PATCH`/`DELETE /api/sessions/:id`, bounded OpenAI-compatible `/v1/models` & `/v1/chat/completions`, Telegram long-polling bot, Discord channel bot, fail-closed HMAC-SHA1-verified Twilio SMS webhook (`/api/sms/twilio`), Vault, Memory, Persona, & Plugin routes.
@@ -34,7 +34,7 @@ Your complete source code lives in `~/modesty` (or `$MODESTY_REPO_DIR`, git-trac
 3. **What `self_rebuild` enforces automatically:**
    - Backs up the last-known-good binary (`target/release/modesty.last-good`).
    - Runs `node --check` on `desktop/main.js`, `desktop/preload.js`, `desktop/renderer/app.js`, and all renderer modules.
-   - Runs `cargo test --offline` across all 8 Rust crates (116+ tests) — aborts before building or restarting if any test fails.
+   - Runs `cargo test --offline` across all 8 Rust crates (240+ tests) — aborts before building or restarting if any test fails.
    - Runs `cargo build --release --offline`, commits to git, and schedules a health-checked service restart with automatic rollback.
 
 ## Hard Safety Invariants (Never Remove)

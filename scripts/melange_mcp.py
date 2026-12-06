@@ -229,48 +229,87 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
-def _load_scope_flags(scopes_path: Path = SCOPES_TOML) -> tuple[frozenset[str], frozenset[str]]:
-    """Load ~/.modesty/scopes.toml and return (encrypted_scopes, no_rsi_export_scopes).
+_ALLOWED_TEST_RUNNERS = frozenset({"unittest", "pytest", "py_compile", "beancount"})
+_DENIED_REPO_SUBDIRS = (".ssh", ".gnupg", ".aws", ".kube", ".modesty")
+_SENSITIVE_REPO_MARKERS = ("bearden-ledger",)
 
-    Fail-closed: always includes accounting and personal even if scopes.toml is missing or malformed.
-    Any scope with `encrypt_melange_timeline = true` OR `no_rsi_export = true` is encrypted at rest.
+
+def _load_scope_config(scopes_path: Path = SCOPES_TOML) -> tuple[frozenset[str], frozenset[str], list[str], bool]:
+    """Load ~/.modesty/scopes.toml -> (encrypted_scopes, no_rsi_export_scopes, private_roots, failed_closed).
+
+    Fail-closed: always includes accounting & personal; if scopes.toml exists and fails to parse,
+    sets failed_closed=True so ALL scopes are treated as encrypted and no_rsi_export.
     """
     encrypted = set(_HARD_ENCRYPTED_SCOPES)
     no_export = set(_HARD_NO_EXPORT_SCOPES)
+    private_roots: list[str] = [os.path.realpath(str(HOME / m)) for m in _SENSITIVE_REPO_MARKERS]
+    failed_closed = False
     if scopes_path.is_file():
         try:
             with scopes_path.open("rb") as f:
                 data = tomllib.load(f)
             scopes = data.get("scopes", {})
-            if isinstance(scopes, dict):
-                for name, cfg in scopes.items():
-                    if not isinstance(cfg, dict):
-                        continue
-                    sname = str(name).strip().lower()
-                    if cfg.get("no_rsi_export") is True:
-                        no_export.add(sname)
-                        encrypted.add(sname)
-                    if cfg.get("encrypt_melange_timeline") is True:
-                        encrypted.add(sname)
+            if not isinstance(scopes, dict):
+                raise ValueError("scopes table is not a dict")
+            for name, cfg in scopes.items():
+                if not isinstance(cfg, dict):
+                    continue
+                sname = str(name).strip().lower()
+                is_priv = False
+                if cfg.get("no_rsi_export") is True:
+                    no_export.add(sname)
+                    encrypted.add(sname)
+                    is_priv = True
+                if cfg.get("encrypt_melange_timeline") is True:
+                    encrypted.add(sname)
+                    is_priv = True
+                if is_priv or sname in _HARD_NO_EXPORT_SCOPES:
+                    for wr in cfg.get("workspace_roots") or []:
+                        if isinstance(wr, str) and wr.strip():
+                            private_roots.append(os.path.realpath(os.path.expanduser(wr.strip())))
         except Exception:
-            pass
-    return frozenset(encrypted), frozenset(no_export)
+            failed_closed = True
+    return frozenset(encrypted), frozenset(no_export), private_roots, failed_closed
+
+
+def _load_scope_flags(scopes_path: Path = SCOPES_TOML) -> tuple[frozenset[str], frozenset[str]]:
+    encrypted, no_export, _roots, _failed = _load_scope_config(scopes_path)
+    return encrypted, no_export
 
 
 def _scope_requires_encryption(scope: str) -> bool:
     sname = (scope or "code").strip().lower()
-    encrypted, no_export = _load_scope_flags()
-    return sname in encrypted or sname in no_export
+    encrypted, no_export, _roots, failed_closed = _load_scope_config()
+    return failed_closed or sname in encrypted or sname in no_export
 
 
 def _scope_blocks_rsi_export(scope: str) -> bool:
     sname = (scope or "code").strip().lower()
-    _encrypted, no_export = _load_scope_flags()
-    return sname in no_export
+    _encrypted, no_export, _roots, failed_closed = _load_scope_config()
+    return failed_closed or sname in no_export
 
 
-def _confine_under_modesty(raw_path: str | Path, *, label: str, allow_protected: bool = False) -> Path:
-    root = os.path.realpath(str(MODESTY_DIR))
+def _validate_and_classify_repo(raw_repo: str) -> tuple[str, bool]:
+    """Resolve `repo`, deny credential dirs, and detect whether it lives in a private/vaulted root."""
+    if not raw_repo or "\x00" in raw_repo:
+        raise ValueError("repo is required")
+    real = os.path.realpath(os.path.expanduser(raw_repo))
+    home_real = os.path.realpath(str(HOME))
+    for sub in _DENIED_REPO_SUBDIRS:
+        denied = os.path.join(home_real, sub)
+        if real == denied or real.startswith(denied + os.sep):
+            raise ValueError(f"repo cannot target protected directory {sub!r}")
+    if not os.path.isdir(real):
+        raise FileNotFoundError(f"repo directory not found: {real}")
+    _enc, _no_exp, private_roots, failed_closed = _load_scope_config()
+    is_private = failed_closed or any(
+        real == pr or real.startswith(pr + os.sep) for pr in private_roots
+    )
+    return real, is_private
+
+
+def _confine_under_root(raw_path: str | Path, root_dir: Path, *, label: str, allow_protected: bool = False) -> Path:
+    root = os.path.realpath(str(root_dir))
     expanded = os.path.expanduser(str(raw_path))
     real = os.path.realpath(expanded)
     if real == root or not real.startswith(root + os.sep):
@@ -281,19 +320,41 @@ def _confine_under_modesty(raw_path: str | Path, *, label: str, allow_protected:
     return p
 
 
+def _confine_under_modesty(raw_path: str | Path, *, label: str, allow_protected: bool = False) -> Path:
+    return _confine_under_root(raw_path, MODESTY_DIR, label=label, allow_protected=allow_protected)
+
+
 def _validate_basalt_base_url(raw_url: str | None) -> str:
     if not raw_url or not str(raw_url).strip():
         return BASALT_BASE_URL
     cleaned = str(raw_url).strip().rstrip("/")
     if cleaned == BASALT_BASE_URL:
         return cleaned
+    ref = urlparse(BASALT_BASE_URL)
     parsed = urlparse(cleaned)
+    ref_port = ref.port or (443 if ref.scheme == "https" else 80)
+    got_port = parsed.port or (443 if parsed.scheme == "https" else 80)
     host = (parsed.hostname or "").strip().lower()
-    if parsed.scheme not in {"http", "https"} or host != "127.0.0.1":
+    ref_host = (ref.hostname or "127.0.0.1").strip().lower()
+    if (
+        parsed.scheme != ref.scheme
+        or host not in {ref_host, "127.0.0.1", "localhost"}
+        or got_port != ref_port
+    ):
         raise ValueError(
-            f"base_url must match BASALT_BASE_URL or loopback 127.0.0.1 (got {raw_url!r})"
+            f"base_url must match configured Basalt endpoint {BASALT_BASE_URL!r} (got {raw_url!r})"
         )
     return cleaned
+
+
+def _redact_value(val: Any) -> Any:
+    if isinstance(val, str):
+        return redact_text(val)
+    if isinstance(val, list):
+        return [_redact_value(v) for v in val]
+    if isinstance(val, dict):
+        return {k: _redact_value(v) for k, v in val.items()}
+    return val
 
 
 def _close_store(store: TimelineStore) -> None:
@@ -309,7 +370,7 @@ def _resolve_store_path(args: dict[str, Any], *, allow_generate: bool = False) -
     explicit = str(args.get("store_path") or "").strip()
     raw_sid = str(args.get("session_id") or "").strip()
     if explicit:
-        p = _confine_under_modesty(explicit, label="store_path")
+        p = _confine_under_root(explicit, MELANGE_STORE_ROOT, label="store_path")
         sid = raw_sid or p.name.removesuffix(".db")
         return sid, p
     if not raw_sid:
@@ -318,7 +379,7 @@ def _resolve_store_path(args: dict[str, Any], *, allow_generate: bool = False) -
         raw_sid = f"explain-{uuid.uuid4().hex[:12]}"
     if not _SAFE_ID_RE.match(raw_sid) or ".." in raw_sid:
         raise ValueError(f"invalid session_id: {raw_sid!r}")
-    p = _confine_under_modesty(MELANGE_STORE_ROOT / f"{raw_sid}.db", label="store_path")
+    p = _confine_under_root(MELANGE_STORE_ROOT / f"{raw_sid}.db", MELANGE_STORE_ROOT, label="store_path")
     return raw_sid, p
 
 
@@ -359,10 +420,7 @@ def _ingest_trace_items(
             continue
         if "kind" in item and isinstance(item.get("payload"), dict):
             kind = str(item["kind"])
-            payload = {
-                k: (redact_text(v) if isinstance(v, str) else v)
-                for k, v in item["payload"].items()
-            }
+            payload = _redact_value(item["payload"])
             store.append(branch, kind, payload)
             count += 1
             continue
@@ -473,17 +531,26 @@ def _tool_ingest_session(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _tool_parallel_explain(args: dict[str, Any]) -> dict[str, Any]:
-    repo = str(args.get("repo") or "").strip()
+    raw_repo = str(args.get("repo") or "").strip()
     prompt = str(args.get("prompt") or "").strip()
-    if not repo:
+    if not raw_repo:
         raise ValueError("repo is required")
     if not prompt:
         raise ValueError("prompt is required")
+    repo, repo_is_private = _validate_and_classify_repo(raw_repo)
+
+    test_runner = str(args.get("test_runner") or "unittest").strip().lower()
+    if test_runner not in _ALLOWED_TEST_RUNNERS:
+        raise ValueError(
+            f"test_runner must be one of {sorted(_ALLOWED_TEST_RUNNERS)} (got {test_runner!r})"
+        )
 
     session_id, store_path = _resolve_store_path(args, allow_generate=True)
     scope = str(args.get("scope") or "code").strip().lower()
-    encrypt = _scope_requires_encryption(scope)
-    no_rsi_export = _scope_blocks_rsi_export(scope)
+    if repo_is_private and scope not in _HARD_NO_EXPORT_SCOPES:
+        scope = "accounting"
+    encrypt = repo_is_private or _scope_requires_encryption(scope)
+    no_rsi_export = repo_is_private or _scope_blocks_rsi_export(scope)
     parent_branch = str(args.get("parent_branch") or "main").strip() or "main"
     base_url = _validate_basalt_base_url(args.get("base_url"))
 
@@ -516,7 +583,7 @@ def _tool_parallel_explain(args: dict[str, Any]) -> dict[str, Any]:
             checkpoint,
             repo=repo,
             prompt=prompt,
-            test_runner=str(args.get("test_runner") or "unittest"),
+            test_runner=test_runner,
             test_target=str(args.get("test_target") or ""),
             k=k,
             temperatures=temps,

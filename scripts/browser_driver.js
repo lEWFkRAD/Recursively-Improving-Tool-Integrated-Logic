@@ -17,6 +17,7 @@
  *   Writes one JSON response per line on stdout: __MODESTY_BROWSER_RESP__:{...}
  */
 
+const dns = require("dns");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -39,7 +40,8 @@ const PROFILE_DIR =
   path.join(os.homedir(), ".modesty", "browser-profile");
 
 try {
-  fs.mkdirSync(PROFILE_DIR, { recursive: true });
+  fs.mkdirSync(PROFILE_DIR, { recursive: true, mode: 0o700 });
+  try { fs.chmodSync(PROFILE_DIR, 0o700); } catch {}
   app.setPath("userData", PROFILE_DIR);
 } catch {
   // fall back to default userData if profile dir cannot be created
@@ -129,33 +131,8 @@ function parseIpv6Groups(rawHost) {
   return [...left, ...new Array(missing).fill(0), ...right];
 }
 
-function isBlockedHostnameOrIp(rawUrl, allowLocalhost) {
-  let parsed;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return "Invalid URL";
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return `Disallowed URL scheme: ${parsed.protocol}`;
-  }
-
-  let host = (parsed.hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
-  if (!host) return "Missing hostname";
-
-  const metadataHosts = new Set([
-    "metadata.google.internal",
-    "metadata.goog",
-    "instance-data",
-    "169.254.169.254",
-    "fd00:ec2::254",
-  ]);
-  if (metadataHosts.has(host)) return `Blocked metadata host: ${host}`;
-
-  if (host === "localhost" || host.endsWith(".localhost")) {
-    return allowLocalhost ? null : "Loopback host blocked (set allow_localhost=true to permit)";
-  }
-
+function checkIpLiteral(ipStr, allowLocalhost) {
+  const host = String(ipStr || "").toLowerCase().replace(/^\[|\]$/g, "");
   if (host.includes(":")) {
     const g = parseIpv6Groups(host);
     if (!g) return `Invalid IPv6 address blocked: ${host}`;
@@ -182,11 +159,110 @@ function isBlockedHostnameOrIp(rawUrl, allowLocalhost) {
     }
     return null;
   }
-
   const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4Match) {
     return checkIpv4Octets(ipv4Match.slice(1).map(Number), allowLocalhost, host);
   }
+  return null;
+}
+
+function isLoopbackHost(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const h = (u.hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+    return h === "localhost" || h.endsWith(".localhost") || h === "127.0.0.1" || h === "::1" || h.startsWith("127.");
+  } catch {
+    return false;
+  }
+}
+
+function isBlockedHostnameOrIp(rawUrl, allowLocalhost) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return "Invalid URL";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return `Disallowed URL scheme: ${parsed.protocol}`;
+  }
+
+  let host = (parsed.hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!host) return "Missing hostname";
+
+  const metadataHosts = new Set([
+    "metadata.google.internal",
+    "metadata.goog",
+    "instance-data",
+    "host.docker.internal",
+    "ip6-localhost",
+    "ip6-loopback",
+    "169.254.169.254",
+    "fd00:ec2::254",
+  ]);
+  if (metadataHosts.has(host)) return `Blocked internal/metadata host: ${host}`;
+  if (
+    host.endsWith(".internal") ||
+    host.endsWith(".local") ||
+    host.endsWith(".cluster.local")
+  ) {
+    return `Blocked internal domain: ${host}`;
+  }
+
+  if (host === "localhost" || host.endsWith(".localhost")) {
+    return allowLocalhost ? null : "Loopback host blocked (set allow_localhost=true to permit)";
+  }
+
+  return checkIpLiteral(host, allowLocalhost);
+}
+
+const dnsPublicCache = new Map(); // `${host}|${allowLocalhost}` -> expiresAtMs
+const DNS_CACHE_TTL_MS = 30000;
+
+async function checkUrlWithDns(rawUrl, allowLocalhost) {
+  const staticReason = isBlockedHostnameOrIp(rawUrl, allowLocalhost);
+  if (staticReason) return staticReason;
+
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return "Invalid URL";
+  }
+  const host = (parsed.hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!host) return "Missing hostname";
+  if (host === "localhost" || host.endsWith(".localhost")) {
+    return allowLocalhost ? null : "Loopback host blocked (set allow_localhost=true to permit)";
+  }
+  if (host.includes(":") || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    return checkIpLiteral(host, allowLocalhost);
+  }
+
+  const cacheKey = `${host}|${allowLocalhost ? 1 : 0}`;
+  const cachedUntil = dnsPublicCache.get(cacheKey);
+  if (cachedUntil && cachedUntil > Date.now()) {
+    return null;
+  }
+
+  let addrs;
+  try {
+    addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
+  } catch (err) {
+    return `DNS resolution failed for ${host}: ${err && err.message ? err.message : err}`;
+  }
+  if (!Array.isArray(addrs) || addrs.length === 0) {
+    return `DNS resolution returned no addresses for ${host}`;
+  }
+  for (const entry of addrs) {
+    const ipReason = checkIpLiteral(entry.address, allowLocalhost);
+    if (ipReason) {
+      return `DNS resolved ${host} -> ${entry.address}: ${ipReason}`;
+    }
+  }
+  if (dnsPublicCache.size > 512) {
+    dnsPublicCache.clear();
+  }
+  dnsPublicCache.set(cacheKey, Date.now() + DNS_CACHE_TTL_MS);
   return null;
 }
 
@@ -226,14 +302,14 @@ function ensureSession() {
         break;
       }
     }
-    const reason = isBlockedHostnameOrIp(reqUrl, allowLocal);
-    if (reason) {
+    const staticReason = isBlockedHostnameOrIp(reqUrl, allowLocal);
+    if (staticReason) {
       if (ownerTab) {
-        ownerTab.lastBlocked = `${reason} (${reqUrl})`;
+        ownerTab.lastBlocked = `${staticReason} (${reqUrl})`;
         ownerTab.networkErrors.push({
           ts: Date.now(),
           url: reqUrl,
-          error: `SSRF blocked: ${reason}`,
+          error: `SSRF blocked: ${staticReason}`,
         });
         if (ownerTab.networkErrors.length > MAX_NET_ERRORS) {
           ownerTab.networkErrors.shift();
@@ -242,7 +318,26 @@ function ensureSession() {
       callback({ cancel: true });
       return;
     }
-    callback({ cancel: false });
+    checkUrlWithDns(reqUrl, allowLocal)
+      .then((dnsReason) => {
+        if (dnsReason) {
+          if (ownerTab) {
+            ownerTab.lastBlocked = `${dnsReason} (${reqUrl})`;
+            ownerTab.networkErrors.push({
+              ts: Date.now(),
+              url: reqUrl,
+              error: `SSRF blocked: ${dnsReason}`,
+            });
+            if (ownerTab.networkErrors.length > MAX_NET_ERRORS) {
+              ownerTab.networkErrors.shift();
+            }
+          }
+          callback({ cancel: true });
+          return;
+        }
+        callback({ cancel: false });
+      })
+      .catch(() => callback({ cancel: true }));
   });
 
   sharedSession.webRequest.onCompleted((details) => {
@@ -334,6 +429,9 @@ async function createTab({ allowLocalhost = false, width = 1280, height = 800 } 
   });
 
   wc.on("will-navigate", (event, navUrl) => {
+    if (tab.allowLocalhost && !isLoopbackHost(navUrl)) {
+      tab.allowLocalhost = false;
+    }
     const reason = isBlockedHostnameOrIp(navUrl, tab.allowLocalhost);
     if (reason) {
       tab.lastBlocked = `${reason} (${navUrl})`;
@@ -342,6 +440,9 @@ async function createTab({ allowLocalhost = false, width = 1280, height = 800 } 
   });
 
   wc.on("will-redirect", (event, navUrl) => {
+    if (tab.allowLocalhost && !isLoopbackHost(navUrl)) {
+      tab.allowLocalhost = false;
+    }
     const reason = isBlockedHostnameOrIp(navUrl, tab.allowLocalhost);
     if (reason) {
       tab.lastBlocked = `${reason} (${navUrl})`;
@@ -444,6 +545,34 @@ async function loadUrlWithTimeout(tab, targetUrl, timeoutMs = NAV_TIMEOUT_MS) {
 
 // ── Interactive DOM Snapshot + @eN Element Ref Assignment ───────────────────
 
+// Shared Shadow-DOM-aware helpers injected into page scripts
+const SHADOW_DOM_HELPERS_JS = `
+  function findDeep(root, css) {
+    if (!root) return null;
+    try {
+      const hit = root.querySelector(css);
+      if (hit) return hit;
+    } catch {}
+    for (const el of root.querySelectorAll("*")) {
+      if (el.shadowRoot) {
+        const hit = findDeep(el.shadowRoot, css);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+  function queryAllDeep(root, css, out) {
+    if (!root) return out;
+    try {
+      for (const el of root.querySelectorAll(css)) out.push(el);
+    } catch {}
+    for (const el of root.querySelectorAll("*")) {
+      if (el.shadowRoot) queryAllDeep(el.shadowRoot, css, out);
+    }
+    return out;
+  }
+`;
+
 async function extractDomSnapshot(tab, { selector = "body", maxElements = 100 } = {}) {
   const selJson = JSON.stringify(selector || "body");
   const maxEl = Math.max(10, Math.min(Number(maxElements) || 100, 250));
@@ -451,9 +580,10 @@ async function extractDomSnapshot(tab, { selector = "body", maxElements = 100 } 
     `(() => {
       const sel = ${selJson};
       const maxEl = ${maxEl};
+      ${SHADOW_DOM_HELPERS_JS}
 
-      // Clear stale refs so every snapshot has fresh @e1..@eN handles
-      for (const old of document.querySelectorAll("[data-modesty-ref]")) {
+      // Clear stale refs across both light DOM and shadow roots
+      for (const old of queryAllDeep(document, "[data-modesty-ref]", [])) {
         old.removeAttribute("data-modesty-ref");
       }
 
@@ -568,14 +698,14 @@ async function extractDomSnapshot(tab, { selector = "body", maxElements = 100 } 
         bodyTextSample.includes("verify you are human") ||
         bodyTextSample.includes("checking your browser before accessing");
 
-      // Resolve extraction target (supports @eN or CSS selector)
+      // Resolve extraction target (supports @eN or CSS selector, including inside Shadow DOM)
       let target = null;
       if (sel === "body") {
         target = document.body || document.documentElement;
       } else if (sel.startsWith("@e")) {
-        target = document.querySelector('[data-modesty-ref="' + sel.slice(1) + '"]');
+        target = findDeep(document, '[data-modesty-ref="' + sel.slice(1) + '"]');
       } else {
-        target = document.querySelector(sel);
+        target = findDeep(document, sel);
       }
 
       const seenLinks = new Set();
@@ -753,7 +883,8 @@ async function setRefOverlays(tab, visible) {
       const box = document.createElement("div");
       box.id = "__modesty_som_overlay__";
       box.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647;";
-      for (const el of document.querySelectorAll("[data-modesty-ref]")) {
+      ${SHADOW_DOM_HELPERS_JS}
+      for (const el of queryAllDeep(document, "[data-modesty-ref]", [])) {
         const ref = el.getAttribute("data-modesty-ref");
         const r = el.getBoundingClientRect();
         if (r.width < 2 || r.height < 2 || r.bottom < 0 || r.top > window.innerHeight) continue;
@@ -912,9 +1043,10 @@ async function handleAction(spec) {
       const qJson = JSON.stringify(String(target));
       await tab.win.webContents.executeJavaScript(
         `(() => {
+          ${SHADOW_DOM_HELPERS_JS}
           const q = ${qJson};
           const css = q.startsWith("@e") ? ('[data-modesty-ref="' + q.slice(1) + '"]') : q;
-          const el = document.querySelector(css);
+          const el = findDeep(document, css);
           if (el) {
             el.focus();
             if ("value" in el) {
@@ -956,10 +1088,11 @@ async function handleAction(spec) {
     const valJson = JSON.stringify(String(spec.value ?? ""));
     const res = await tab.win.webContents.executeJavaScript(
       `(() => {
+        ${SHADOW_DOM_HELPERS_JS}
         const q = ${qJson};
         const wanted = ${valJson};
         const css = q.startsWith("@e") ? ('[data-modesty-ref="' + q.slice(1) + '"]') : q;
-        const el = document.querySelector(css);
+        const el = findDeep(document, css);
         if (!el || el.tagName !== "SELECT") return { ok: false, error: "Select element not found: " + q };
         let matched = null;
         for (const opt of Array.from(el.options)) {
@@ -989,13 +1122,14 @@ async function handleAction(spec) {
     const targetJson = JSON.stringify(String(spec.ref_or_selector || ""));
     await tab.win.webContents.executeJavaScript(
       `(() => {
+        ${SHADOW_DOM_HELPERS_JS}
         const q = ${targetJson};
         const dir = ${JSON.stringify(dir)};
         const amt = ${amt};
         let scroller = null;
         if (q) {
           const css = q.startsWith("@e") ? ('[data-modesty-ref="' + q.slice(1) + '"]') : q;
-          scroller = document.querySelector(css);
+          scroller = findDeep(document, css);
         }
         if (scroller) {
           if (dir === "top") scroller.scrollTop = 0;
@@ -1026,12 +1160,13 @@ async function handleAction(spec) {
     while (Date.now() < deadline) {
       matched = await tab.win.webContents.executeJavaScript(
         `(() => {
+          ${SHADOW_DOM_HELPERS_JS}
           const sel = ${JSON.stringify(sel)};
           const txt = ${JSON.stringify(text)};
           let ok = true;
           if (sel) {
             const css = sel.startsWith("@e") ? ('[data-modesty-ref="' + sel.slice(1) + '"]') : sel;
-            ok = ok && Boolean(document.querySelector(css));
+            ok = ok && Boolean(findDeep(document, css));
           }
           if (txt) {
             const body = (document.body && (document.body.innerText || document.body.textContent)) || "";

@@ -1,6 +1,6 @@
 # Modesty Architecture
 
-This document explains how Modesty's 8 Rust crates (116+ offline workspace tests), zero-build Electron desktop UI, and embedded iPhone PWA / native iOS companion fit together, why each boundary exists, and what performance & safety invariants govern changes.
+This document explains how Modesty's 8 Rust crates (240+ offline workspace tests), zero-build Electron desktop UI, and embedded iPhone PWA / native iOS companion fit together, why each boundary exists, and what performance & safety invariants govern changes.
 
 ## Design Philosophy: Thin Outer Membrane
 
@@ -65,9 +65,9 @@ Traditional agent harnesses implement file reads, code search, math, and test sa
 - `modesty-cli` parses arguments synchronously **before** creating any Tokio runtime:
   - Pure sync subcommands (`--version`, `personas`, `secret`, `rsi`, `audit`, `portable`) spawn **zero** Tokio threads and skip plugin/TLS initialization.
   - Interactive/one-shot subcommands (`tui`, `ask`, `status`, `plugins`) run on a single-threaded `current_thread` runtime.
-  - `modesty serve` runs on a lean 2-worker runtime and initializes MCP plugins asynchronously so the HTTP listener binds on `:8790` in ~11 ms.
+  - `modesty serve` runs on a 4–8 worker Tokio runtime (scaled via `available_parallelism`) and initializes MCP plugins asynchronously so the HTTP listener binds on `:8790` immediately.
 
 ### 8. Desktop GUI (`desktop/`)
-- Zero-build Electron wrapper (`main.js`, `preload.js`) + modular vanilla HTML/CSS/JS renderer (`renderer/index.html`, `renderer/styles.css`, `renderer/app.js`, and `renderer/modules/{scope-frame,melange-ribbon,morning-desk,ghost-race,harness-ergonomics,omnibox}.js`).
-- Ships 8 themes (**GlassOS**, **GlassOS Frost**, **Fireside**, **Obsidian**, **Matcha**, **Twilight**, **Daylight**, **Synthwave**), connects directly to `modesty serve` (`127.0.0.1:8790`), and auto-spawns `target/release/modesty serve` if not running.
-- Enforces `contextIsolation: true`, `nodeIntegration: false`, sandboxed `srcdoc` iframes for HTML/SVG previews, and strict path confinement on local file previews.
+- Zero-build Electron wrapper (`main.js`, `preload.js`) + modular vanilla HTML/CSS/JS renderer (`renderer/index.html`, `renderer/styles.css`, `renderer/app.js`, and 14 modules in `renderer/modules/`), plus companion floating desktop widget (`widget-main.js`, `widget-preload.js`, `widget/`).
+- Ships 15 themes (**Rack**, **Nocturne**, **Nocturne Paper**, **Instrument**, **Barbatos**, **Tekkadan**, **GlassOS**, **GlassOS Light**, **Fireside**, **Obsidian**, **OLED**, **Matcha**, **Twilight**, **Daylight**, **Synthwave**), connects directly to `modesty serve` (`127.0.0.1:8790`), and auto-spawns `target/release/modesty serve` if not running.
+- Enforces `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, Content Security Policy, trusted-sender IPC verification, sandboxed `srcdoc` iframes for HTML/SVG previews, and strict path confinement (excluding sensitive credential directories) on local file previews.

@@ -68,6 +68,37 @@ LOW_DECODE_THRESHOLD_TOK_S = 120.0
 DRAFTER_AVG_TOK_S_THRESHOLD = 140.0
 DRAFTER_MIN_LOW_TURNS = 5
 DRAFTER_LOW_RATIO_THRESHOLD = 0.15
+DRAFTER_WINDOW_DAYS = 7
+DRAFTER_WINDOW_MAX_TURNS = 200
+DRAFTER_EWMA_ALPHA = 0.25
+
+
+def _parse_iso_ts(raw: str | None) -> float | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    try:
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        return datetime.fromisoformat(s).timestamp()
+    except Exception:
+        return None
+
+
+def _percentile_linear(sorted_vals: list[float], q: float) -> float:
+    """Hyndman-Fan type 7 linear-interpolated percentile on an already-sorted non-empty list."""
+    n = len(sorted_vals)
+    if n == 0:
+        return 0.0
+    if n == 1:
+        return sorted_vals[0]
+    pos = max(0.0, min(1.0, q)) * (n - 1)
+    lo = int(pos)
+    hi = min(lo + 1, n - 1)
+    frac = pos - lo
+    return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
 
 
 def utc_now_iso() -> str:
@@ -104,32 +135,38 @@ def load_scope_policy(scopes_path: Path) -> dict[str, Any]:
     blocked_scopes = set(HARD_NO_EXPORT_SCOPES)
     encrypted_scopes = set(HARD_NO_EXPORT_SCOPES)
     blocked_paths: list[str] = list(HARD_PII_PATH_MARKERS)
+    failed_closed = False
 
     if scopes_path.exists():
         try:
             with scopes_path.open("rb") as f:
                 data = tomllib.load(f)
             scopes = data.get("scopes", {})
-            if isinstance(scopes, dict):
-                for scope_name, cfg in scopes.items():
-                    if not isinstance(cfg, dict):
-                        continue
-                    sname = str(scope_name).strip().lower()
-                    if cfg.get("no_rsi_export") is True:
-                        blocked_scopes.add(sname)
-                        for root in cfg.get("allowed_roots", []) or []:
-                            if isinstance(root, str) and root.strip():
-                                blocked_paths.extend(_expand_blocked_path_variants(root))
-                    if cfg.get("encrypt_melange_timeline") is True:
-                        encrypted_scopes.add(sname)
+            if not isinstance(scopes, dict):
+                raise ValueError("scopes section must be a table")
+            for scope_name, cfg in scopes.items():
+                if not isinstance(cfg, dict):
+                    continue
+                sname = str(scope_name).strip().lower()
+                if cfg.get("no_rsi_export") is True:
+                    blocked_scopes.add(sname)
+                    for root in cfg.get("allowed_roots", []) or []:
+                        if isinstance(root, str) and root.strip():
+                            blocked_paths.extend(_expand_blocked_path_variants(root))
+                    for root in cfg.get("workspace_roots", []) or []:
+                        if isinstance(root, str) and root.strip():
+                            blocked_paths.extend(_expand_blocked_path_variants(root))
+                if cfg.get("encrypt_melange_timeline") is True:
+                    encrypted_scopes.add(sname)
         except Exception:
-            # Fail closed: retain hard defaults if scopes.toml cannot be parsed
-            pass
+            # Fail closed: if scopes.toml exists but cannot be parsed, block all exports
+            failed_closed = True
 
     return {
         "blocked_scopes": frozenset(blocked_scopes),
         "encrypted_scopes": frozenset(encrypted_scopes),
         "blocked_paths": tuple(sorted(set(p.lower() for p in blocked_paths if p))),
+        "failed_closed": failed_closed,
     }
 
 
@@ -140,6 +177,8 @@ def is_pii_or_blocked_scope(
     texts: Iterable[str] = (),
 ) -> bool:
     """Return True if scope or referenced paths violate the zero-PII export boundary."""
+    if policy.get("failed_closed"):
+        return True
     if scope:
         if scope.strip().lower() in policy["blocked_scopes"]:
             return True
@@ -168,6 +207,8 @@ def _iter_obj_strings(obj: Any) -> Iterable[str]:
 
 def row_violates_pii(row: dict[str, Any], policy: dict[str, Any]) -> bool:
     """Inspect a full trace/GSPO row (including messages, chosen_events, rejected_events) with zero truncation."""
+    if policy.get("failed_closed"):
+        return True
     if not isinstance(row, dict):
         return False
     trace = row.get("trace") if isinstance(row.get("trace"), dict) else row
@@ -450,10 +491,20 @@ def iter_melange_counterfactuals(melange_dir: Path, policy: dict[str, Any]) -> t
         return pairs, skipped_encrypted
 
     candidates: list[Path] = []
+    seen_dbs: set[Path] = set()
     for p in sorted(melange_dir.glob("*.db")):
-        candidates.append(p)
+        if p.is_file():
+            seen_dbs.add(p)
+            candidates.append(p)
+        elif p.is_dir():
+            tl = p / "timeline.sqlite"
+            if tl.is_file() and tl not in seen_dbs:
+                seen_dbs.add(tl)
+                candidates.append(tl)
     for p in sorted(melange_dir.glob("*/timeline.sqlite")):
-        candidates.append(p)
+        if p.is_file() and p not in seen_dbs:
+            seen_dbs.add(p)
+            candidates.append(p)
 
     for db_path in candidates:
         parent = db_path.parent
@@ -534,7 +585,7 @@ def iter_melange_counterfactuals(melange_dir: Path, policy: dict[str, Any]) -> t
 
 
 def prune_stale_proposals(proposals_dir: Path, *, max_age_days: int = 14, max_files: int = 50) -> int:
-    """Prune stale prop_*.json files older than max_age_days and cap directory to max_files newest."""
+    """Prune stale prop_*.json files older than max_age_days (by last_seen_ts/updated_at) and cap to max_files."""
     if not proposals_dir.is_dir():
         return 0
     cutoff = time.time() - max_age_days * 86400.0
@@ -542,20 +593,32 @@ def prune_stale_proposals(proposals_dir: Path, *, max_age_days: int = 14, max_fi
     removed = 0
     for p in proposals_dir.glob("prop_*.json"):
         try:
-            mtime = p.stat().st_mtime
+            fallback_ts = p.stat().st_mtime
         except OSError:
             continue
-        if mtime < cutoff:
+        effective_ts = fallback_ts
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                if isinstance(data.get("last_seen_ts"), (int, float)):
+                    effective_ts = float(data["last_seen_ts"])
+                else:
+                    parsed = _parse_iso_ts(data.get("last_seen_at") or data.get("updated_at"))
+                    if parsed is not None:
+                        effective_ts = parsed
+        except Exception:
+            pass
+        if effective_ts < cutoff:
             try:
                 p.unlink()
                 removed += 1
             except OSError:
                 pass
         else:
-            kept.append((mtime, p))
+            kept.append((effective_ts, p))
     if len(kept) > max_files:
         kept.sort(key=lambda item: item[0], reverse=True)
-        for _mtime, stale_path in kept[max_files:]:
+        for _ts, stale_path in kept[max_files:]:
             try:
                 stale_path.unlink()
                 removed += 1
@@ -577,6 +640,8 @@ def route_coevolution(
 ) -> dict[str, Any]:
     policy = load_scope_policy(scopes_toml)
     now_iso = utc_now_iso()
+    now_epoch = time.time()
+    drafter_window_cutoff = now_epoch - DRAFTER_WINDOW_DAYS * 86400.0
 
     # Track traces deduplicated by trace ID (preferring --input JSONL if supplied, then rsi.db)
     seen_trace_ids: set[str] = set()
@@ -594,8 +659,10 @@ def route_coevolution(
         signature: str,
         sample_trace: dict[str, Any],
         source_signal: str,
+        observed_ts: float | None = None,
     ) -> None:
         key = (suggested_layer, signature)
+        obs = observed_ts if observed_ts is not None else now_epoch
         bucket = proposal_buckets.get(key)
         if bucket is None:
             h = hashlib.sha256(f"{suggested_layer}|{signature}".encode("utf-8")).hexdigest()[:12]
@@ -608,23 +675,24 @@ def route_coevolution(
                 "suggested_layer": suggested_layer,
                 "status": "pending",
                 "source_signals": [source_signal],
+                "last_seen_ts": obs,
                 "updated_at": now_iso,
             }
         else:
             bucket["signal_count"] += 1
+            if obs > float(bucket.get("last_seen_ts", 0.0)):
+                bucket["last_seen_ts"] = obs
             if source_signal not in bucket["source_signals"]:
                 bucket["source_signals"].append(source_signal)
 
     # Queue 2 accumulators: deduplicated by frontier row id
     frontier_rows: dict[str, dict[str, Any]] = {}
 
-    # Queue 3 accumulators: decode throughput
-    decode_speeds: list[float] = []
-    low_speed_turns = 0
-    low_speed_samples: list[dict[str, Any]] = []
+    # Queue 3 accumulators: rolling-window decode throughput (ts, speed, model, tid, prompt, is_low, ts_str)
+    decode_records: list[tuple[float, float, str, str, str, bool, str]] = []
 
     def ingest_trace(trace: dict[str, Any]) -> None:
-        nonlocal skipped_pii_rows, total_traces_scanned, low_speed_turns
+        nonlocal skipped_pii_rows, total_traces_scanned
         tid = str(trace.get("id") or "")
         if not tid:
             tid = "trace_" + hashlib.sha256(
@@ -646,10 +714,18 @@ def route_coevolution(
         tags_raw = trace.get("anomaly_tags") or []
         tags = [str(t) for t in tags_raw if isinstance(t, str)]
         feedback = str(trace.get("user_feedback") or trace.get("feedback") or "").strip().lower()
-        decode_tok_s = float(trace.get("decode_tok_s") or 0.0)
+        try:
+            decode_tok_s = float(trace.get("decode_tok_s") or 0.0)
+        except (TypeError, ValueError):
+            decode_tok_s = 0.0
+        if not (decode_tok_s > 0.0 and decode_tok_s < 1e9):
+            decode_tok_s = 0.0
         kv_rollbacks = int(trace.get("kv_rollbacks") or 0)
         client_tools = int(trace.get("client_tool_calls") or 0)
         verified_diff = bool(trace.get("verified_diff_applied"))
+        ts_str = str(trace.get("ts") or "")
+        obs_ts = _parse_iso_ts(ts_str) or now_epoch
+        model_name = str(trace.get("model") or "unknown").strip() or "unknown"
 
         # Recompute standard tags defensively if absent
         if not tags:
@@ -662,18 +738,10 @@ def route_coevolution(
             if kv_rollbacks >= 2:
                 tags.append("kv_rollback_spike")
 
-        # --- Queue 3: Speculative Drafter throughput telemetry ---
+        # --- Queue 3: Speculative Drafter throughput telemetry (rolling window) ---
         if decode_tok_s > 0.0:
-            decode_speeds.append(decode_tok_s)
-            if decode_tok_s < LOW_DECODE_THRESHOLD_TOK_S or "low_decode_tps" in tags:
-                low_speed_turns += 1
-                if len(low_speed_samples) < 8:
-                    low_speed_samples.append({
-                        "trace_id": tid,
-                        "decode_tok_s": round(decode_tok_s, 2),
-                        "prompt_preview": scrub_text(prompt, 120),
-                        "ts": str(trace.get("ts") or ""),
-                    })
+            is_low = decode_tok_s < LOW_DECODE_THRESHOLD_TOK_S or "low_decode_tps" in tags
+            decode_records.append((obs_ts, decode_tok_s, model_name, tid, prompt, is_low, ts_str))
 
         # --- Queue 1: Harness / TIR Mechanical anomalies ---
         for hop in tir_hops:
@@ -742,7 +810,11 @@ def route_coevolution(
             )
 
         # --- Queue 2: Model RLVR Frontier Queue ---
-        has_args_bleed = bool(re.search(r'"args"\s*:', response)) and not bool(re.search(r'"arguments"\s*:', response))
+        # Require tool-call object shape ("name" + "args") so normal code/JSON mentioning "args" isn't misclassified
+        has_args_bleed = bool(
+            re.search(r'"name"\s*:\s*"[^"]+"\s*,\s*"args"\s*:\s*\{', response)
+            or re.search(r'"args"\s*:\s*\{[^{}]*\}\s*,\s*"name"\s*:\s*"[^"]+"', response)
+        ) and not bool(re.search(r'"arguments"\s*:', response))
         frontier_signal: str | None = None
         priority = 1
         if feedback in ("bad", "down", "negative", "thumbs_down", "0"):
@@ -849,25 +921,82 @@ def route_coevolution(
     for pair in melange_pairs:
         frontier_rows[pair["id"]] = pair
 
-    # Sort outputs deterministically
+    # Load existing proposal statuses so dismissed/applied entries do not consume top-25 pending slots
+    proposals_dir = out_dir / "proposals"
+    existing_status: dict[str, tuple[str, str | None]] = {}
+    if proposals_dir.is_dir():
+        for p_file in proposals_dir.glob("prop_*.json"):
+            try:
+                ex = json.loads(p_file.read_text(encoding="utf-8"))
+                if isinstance(ex, dict) and isinstance(ex.get("id"), str):
+                    existing_status[ex["id"]] = (
+                        str(ex.get("status") or "pending"),
+                        str(ex.get("created_at")) if ex.get("created_at") else None,
+                    )
+            except Exception:
+                pass
+
+    active_proposals: list[dict[str, Any]] = []
+    for prop in proposal_buckets.values():
+        prev = existing_status.get(prop["id"])
+        if prev is not None:
+            st, created_at = prev
+            if st in ("dismissed", "applied"):
+                continue
+            if st == "approved":
+                prop["status"] = "approved"
+            if created_at:
+                prop["created_at"] = created_at
+        active_proposals.append(prop)
+
+    # Rank deterministically by signal_count then recency then id; keep top 25 active proposals
     proposals = sorted(
-        proposal_buckets.values(),
-        key=lambda p: (-int(p["signal_count"]), p["id"]),
-    )
-    # Keep top 25 highest-signal mechanical proposals to prevent queue clutter
-    proposals = proposals[:25]
+        active_proposals,
+        key=lambda p: (-int(p["signal_count"]), -float(p.get("last_seen_ts", 0.0)), p["id"]),
+    )[:25]
 
     frontier_list = sorted(
         frontier_rows.values(),
         key=lambda r: (-int(r.get("priority_score", 1)), r["id"]),
     )
 
-    # Build Queue 3: Speculative Drafter Queue
+    # Build Queue 3: Speculative Drafter Queue over rolling window (7d / last 200 turns)
+    # Prevents historical slow turns from latching needs_bng_refresh=True forever.
+    recent_records = [r for r in decode_records if r[0] >= drafter_window_cutoff]
+    if not recent_records and decode_records:
+        # Fallback to most recent turns if all trace timestamps are older than the rolling window
+        recent_records = list(decode_records)
+    recent_records.sort(key=lambda r: r[0], reverse=True)
+    recent_records = recent_records[:DRAFTER_WINDOW_MAX_TURNS]
+
+    decode_speeds = [r[1] for r in recent_records]
+    low_speed_turns = sum(1 for r in recent_records if r[5])
+    low_speed_samples = [
+        {
+            "trace_id": r[3],
+            "model": r[2],
+            "decode_tok_s": round(r[1], 2),
+            "prompt_preview": scrub_text(r[4], 120),
+            "ts": r[6],
+        }
+        for r in recent_records
+        if r[5]
+    ][:8]
+
+    # Per-model EWMA (oldest -> newest within rolling window)
+    model_ewma: dict[str, float] = {}
+    for _ts, spd, mdl, *_rest in reversed(recent_records):
+        if mdl not in model_ewma:
+            model_ewma[mdl] = spd
+        else:
+            model_ewma[mdl] = DRAFTER_EWMA_ALPHA * spd + (1.0 - DRAFTER_EWMA_ALPHA) * model_ewma[mdl]
+    model_ewma_rounded = {k: round(v, 2) for k, v in sorted(model_ewma.items())}
+
     total_scored = len(decode_speeds)
     avg_tok_s = round(sum(decode_speeds) / total_scored, 2) if total_scored else 0.0
     median_tok_s = round(statistics.median(decode_speeds), 2) if total_scored else 0.0
     sorted_speeds = sorted(decode_speeds)
-    p10_tok_s = round(sorted_speeds[max(0, int(0.1 * (total_scored - 1)))], 2) if total_scored else 0.0
+    p10_tok_s = round(_percentile_linear(sorted_speeds, 0.10), 2) if total_scored else 0.0
     low_speed_ratio = round(low_speed_turns / total_scored, 4) if total_scored else 0.0
 
     reasons: list[str] = []
@@ -876,23 +1005,26 @@ def route_coevolution(
         reason = "No turns with measured decode_tok_s available yet."
     else:
         if low_speed_turns >= DRAFTER_MIN_LOW_TURNS:
-            reasons.append(f"{low_speed_turns} turns fell below {LOW_DECODE_THRESHOLD_TOK_S:.0f} tok/s")
+            reasons.append(f"{low_speed_turns} recent turns fell below {LOW_DECODE_THRESHOLD_TOK_S:.0f} tok/s")
         if low_speed_ratio >= DRAFTER_LOW_RATIO_THRESHOLD and low_speed_turns >= 2:
-            reasons.append(f"{low_speed_ratio * 100:.1f}% of turns are low-speed")
+            reasons.append(f"{low_speed_ratio * 100:.1f}% of recent turns are low-speed")
         if total_scored >= 3 and avg_tok_s < DRAFTER_AVG_TOK_S_THRESHOLD:
-            reasons.append(f"mean decode speed {avg_tok_s:.1f} tok/s < {DRAFTER_AVG_TOK_S_THRESHOLD:.0f} tok/s target")
+            reasons.append(f"recent mean decode speed {avg_tok_s:.1f} tok/s < {DRAFTER_AVG_TOK_S_THRESHOLD:.0f} tok/s target")
         needs_bng_refresh = len(reasons) > 0
         reason = (
             "Refresh recommended: " + "; ".join(reasons) + "."
             if needs_bng_refresh
-            else f"Healthy decode speed (avg {avg_tok_s:.1f} tok/s, median {median_tok_s:.1f} tok/s, low-speed {low_speed_turns}/{total_scored})."
+            else f"Healthy decode speed (avg {avg_tok_s:.1f} tok/s, median {median_tok_s:.1f} tok/s, low-speed {low_speed_turns}/{total_scored} in rolling window)."
         )
 
     drafter_queue = {
         "updated_at": now_iso,
+        "window_days": DRAFTER_WINDOW_DAYS,
+        "window_max_turns": DRAFTER_WINDOW_MAX_TURNS,
         "avg_tok_s": avg_tok_s,
         "median_tok_s": median_tok_s,
         "p10_tok_s": p10_tok_s,
+        "per_model_ewma_tok_s": model_ewma_rounded,
         "total_scored_turns": total_scored,
         "low_speed_turns": low_speed_turns,
         "low_speed_ratio": low_speed_ratio,
@@ -903,7 +1035,6 @@ def route_coevolution(
     }
 
     # Write outputs unless --dry-run
-    proposals_dir = out_dir / "proposals"
     frontier_path = out_dir / "rsi_frontier_queue.jsonl"
     drafter_path = out_dir / "drafter_queue.json"
     written_files: list[str] = []

@@ -29,6 +29,9 @@ RELAY_TOKEN = os.environ.get("FLEET_RELAY_TOKEN", "").strip()
 LOCAL_HERMES_URL = os.environ.get("LOCAL_HERMES_URL", "http://127.0.0.1:8642").rstrip("/")
 LOCAL_BASALT_URL = os.environ.get("LOCAL_BASALT_URL", "http://127.0.0.1:8010").rstrip("/")
 MAC_MINI_URL = os.environ.get("MAC_MINI_URL", "http://100.77.172.101:18080").rstrip("/")
+ZVEC_GREP_URL = os.environ.get("ZVEC_GREP_URL", "https://shatner.tail3bf242.ts.net:8093/zvec").rstrip("/")
+ANYDOC_MCP_URL = os.environ.get("ANYDOC_MCP_URL", "https://shatner.tail3bf242.ts.net:8091/mcp").rstrip("/")
+MAX_HTTP_BYTES = 2 * 1024 * 1024
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -132,10 +135,10 @@ def _relay_request(path: str, body: dict[str, Any] | None = None, timeout: int =
     )
     try:
         with urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+            raw = resp.read(MAX_HTTP_BYTES).decode("utf-8", errors="replace")
             return json.loads(raw) if raw.strip() else {"ok": True}
     except urllib.error.HTTPError as err:
-        detail = err.read().decode("utf-8", errors="replace")[:500]
+        detail = err.read(65536).decode("utf-8", errors="replace")[:500]
         raise RuntimeError(f"Fleet relay HTTP {err.code}: {detail}") from err
 
 
@@ -193,7 +196,8 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("message is required")
         raw_mid = str(args.get("message_id") or "").strip()
         mid = _validate_message_id(raw_mid) if raw_mid else uuid.uuid4().hex
-        wait_s = int(args.get("wait_seconds", 24) or 24)
+        raw_wait = args.get("wait_seconds")
+        wait_s = 24 if raw_wait is None else max(0, min(int(raw_wait), 60))
         initial = _relay_request(
             "/v1/messages",
             {"message_id": mid, "target": target, "message": message},
@@ -203,9 +207,10 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "fleet_message_status":
         mid = _validate_message_id(str(args.get("message_id", "")))
-        wait_s = int(args.get("wait_seconds", 10) or 10)
+        raw_wait = args.get("wait_seconds")
+        wait_s = 10 if raw_wait is None else max(0, min(int(raw_wait), 40))
         initial = _relay_request(f"/v1/messages/{mid}")
-        return _poll_message(mid, initial, min(wait_s, 40))
+        return _poll_message(mid, initial, wait_s)
 
     if name == "fleet_health":
         auth_hdr = {"Authorization": f"Bearer {RELAY_TOKEN}"} if RELAY_TOKEN else {}
@@ -214,8 +219,8 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "local_basalt": _probe_http(f"{LOCAL_BASALT_URL}/v1/models"),
             "local_onyx_hermes": _probe_http(f"{LOCAL_HERMES_URL}/v1/models"),
             "mac_mini_llm": _probe_http(f"{MAC_MINI_URL}/v1/models"),
-            "zvec_grep": _probe_http("https://shatner.tail3bf242.ts.net:8093/zvec"),
-            "anydoc_mcp": _probe_http("https://shatner.tail3bf242.ts.net:8091/mcp"),
+            "zvec_grep": _probe_http(ZVEC_GREP_URL),
+            "anydoc_mcp": _probe_http(ANYDOC_MCP_URL),
         }
 
     raise ValueError(f"Unknown tool: {name}")

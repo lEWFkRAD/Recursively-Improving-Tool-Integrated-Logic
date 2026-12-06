@@ -17,19 +17,34 @@ across an 8-turn, multi-step software engineering session inside
   - Backend modesty.service RSS memory before & after
 """
 
+import argparse
 import json
 import os
 import shutil
 import statistics
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
 from pathlib import Path
 
-API = "http://127.0.0.1:8790"
+API = os.environ.get("MODESTY_BENCH_API", "http://127.0.0.1:8790").rstrip("/")
 PROJ_DIR = Path.home() / "modesty-bench" / "long_horizon_proj"
 OUT_JSON = Path.home() / "modesty-bench" / "gui_profile_results.json"
+
+
+def _percentile_linear(sorted_vals: list[float], q: float) -> float:
+    n = len(sorted_vals)
+    if n == 0:
+        return 0.0
+    if n == 1:
+        return float(sorted_vals[0])
+    pos = max(0.0, min(1.0, q)) * (n - 1)
+    lo = int(pos)
+    hi = min(lo + 1, n - 1)
+    frac = pos - lo
+    return float(sorted_vals[lo]) * (1.0 - frac) + float(sorted_vals[hi]) * frac
 
 
 def api_json(method: str, path: str, payload: dict | None = None, timeout: float = 15.0) -> tuple[float, dict | list]:
@@ -47,11 +62,30 @@ def get_modesty_service_rss_mib() -> float:
         out = subprocess.check_output(["pgrep", "-f", "modesty serve"], text=True).strip().splitlines()
         if not out:
             return 0.0
-        pid = out[0].strip()
-        txt = Path(f"/proc/{pid}/status").read_text()
-        for line in txt.splitlines():
-            if line.startswith("VmRSS:"):
-                return round(int(line.split()[1]) / 1024.0, 1)
+        root_pid = int(out[0].strip())
+        seen: set[int] = set()
+        stack = [root_pid]
+        rss_kb = 0
+        while stack:
+            pid = stack.pop()
+            if pid in seen:
+                continue
+            seen.add(pid)
+            try:
+                txt = Path(f"/proc/{pid}/status").read_text()
+                for line in txt.splitlines():
+                    if line.startswith("VmRSS:"):
+                        rss_kb += int(line.split()[1])
+                        break
+                for tid_dir in Path(f"/proc/{pid}/task").iterdir():
+                    try:
+                        for tok in (tid_dir / "children").read_text().split():
+                            stack.append(int(tok))
+                    except Exception:
+                        continue
+            except Exception:
+                continue
+        return round(rss_kb / 1024.0, 1)
     except Exception:
         pass
     return 0.0
@@ -171,6 +205,14 @@ def stream_sse(path: str, payload: dict, timeout: float = 180.0) -> dict:
 
 
 def main():
+    ap = argparse.ArgumentParser(description="GUI + Backend Long-Horizon Bottleneck Profiler")
+    ap.add_argument(
+        "--allow-live-mutation",
+        action="store_true",
+        help="Explicitly allow toggling live gateway auto_approve during the benchmark (restored in finally).",
+    )
+    args = ap.parse_args()
+
     if PROJ_DIR.exists():
         shutil.rmtree(PROJ_DIR)
     PROJ_DIR.mkdir(parents=True)
@@ -178,6 +220,13 @@ def main():
     # Save initial auto_approve state so we restore it cleanly at the end
     _, pre_status = api_json("GET", "/api/status")
     orig_auto = bool(pre_status.get("auto_approve", False))
+    if not args.allow_live_mutation:
+        print(
+            "Refusing to mutate live gateway auto_approve policy without --allow-live-mutation. "
+            "Pass --allow-live-mutation (or point MODESTY_BENCH_API at an isolated test server).",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
     rss_start = get_modesty_service_rss_mib()
 
     # Background GUI poller simulating Electron's 3s /api/status + periodic /api/sessions
@@ -191,11 +240,14 @@ def main():
             try:
                 ms, _ = api_json("GET", "/api/status", timeout=10.0)
                 status_latencies.append(ms)
-                if tick % 2 == 0:
+            except Exception:
+                status_latencies.append(-1.0)
+            if tick % 2 == 0:
+                try:
                     ms2, _ = api_json("GET", "/api/sessions", timeout=10.0)
                     sessions_latencies.append(ms2)
-            except Exception as e:
-                status_latencies.append(-1.0)
+                except Exception:
+                    sessions_latencies.append(-1.0)
             tick += 1
             stop_poll.wait(1.5)
 
@@ -317,8 +369,8 @@ def main():
     )
     rss_end = get_modesty_service_rss_mib()
 
-    valid_st = [x for x in status_latencies if x >= 0]
-    valid_se = [x for x in sessions_latencies if x >= 0]
+    valid_st = sorted(x for x in status_latencies if x >= 0)
+    valid_se = sorted(x for x in sessions_latencies if x >= 0)
     summary = {
         "session_id": sid,
         "rss_start_mib": rss_start,
@@ -329,10 +381,12 @@ def main():
             "status_samples": len(valid_st),
             "status_errors": status_latencies.count(-1.0),
             "status_p50_ms": round(statistics.median(valid_st), 1) if valid_st else 0,
-            "status_p95_ms": round(sorted(valid_st)[int(0.95 * (len(valid_st) - 1))], 1) if valid_st else 0,
+            "status_p95_ms": round(_percentile_linear(valid_st, 0.95), 1) if valid_st else 0,
             "status_max_ms": round(max(valid_st), 1) if valid_st else 0,
             "sessions_samples": len(valid_se),
+            "sessions_errors": sessions_latencies.count(-1.0),
             "sessions_p50_ms": round(statistics.median(valid_se), 1) if valid_se else 0,
+            "sessions_p95_ms": round(_percentile_linear(valid_se, 0.95), 1) if valid_se else 0,
             "sessions_max_ms": round(max(valid_se), 1) if valid_se else 0,
         },
         "turns": turn_results,

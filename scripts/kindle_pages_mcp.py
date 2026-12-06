@@ -2,14 +2,17 @@
 """Zero-dependency MCP stdio bridge connecting Modesty to Jeff's Kindle Scribe Pages app (:8792)."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import socket
 import sys
 import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 HOME = Path.home()
 PORT = int(os.environ.get("DIARY_PORT") or "8792")
@@ -18,6 +21,91 @@ DATA_DIR = Path(os.environ.get("DIARY_DATA_DIR") or str(HOME / ".hermes" / "note
 ENV_FILE = Path(os.environ.get("DIARY_ENV_FILE") or str(HOME / ".hermes" / "notebook-bridge-onyx.env"))
 SOURCE_FILE = DATA_DIR / "live-page-source.html"
 TOKEN_FILE = DATA_DIR / "live-page-write.token"
+MAX_HTTP_BYTES = 4 * 1024 * 1024
+_ALLOWED_ART_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
+_DENIED_HOME_SUBDIRS = (".ssh", ".gnupg", ".aws", ".kube", ".netrc")
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_NAT64_NET = ipaddress.ip_network("64:ff9b::/96")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def _validate_public_http_url(raw: str) -> str:
+    cleaned = (raw or "").strip()
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"}:
+        raise ValueError(f"Only http(s) URLs are allowed (got scheme {parsed.scheme!r})")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("URL is missing a hostname")
+    if host in {
+        "localhost",
+        "metadata.google.internal",
+        "metadata.goog",
+        "instance-data",
+        "host.docker.internal",
+        "ip6-localhost",
+    } or host.endswith((".localhost", ".internal", ".local", ".cluster.local")):
+        raise ValueError(f"Blocked internal/loopback hostname: {host}")
+
+    def _check_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        if (
+            ip_obj.is_loopback
+            or ip_obj.is_private
+            or ip_obj.is_link_local
+            or ip_obj.is_unspecified
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or (isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_NET)
+            or (isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj in _NAT64_NET)
+        ):
+            raise ValueError(f"SSRF refused: address {ip_obj} is blocked")
+
+    try:
+        ip_lit = ipaddress.ip_address(host)
+    except ValueError:
+        ip_lit = None
+    if ip_lit is not None:
+        _check_ip(ip_lit)
+        return cleaned
+
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError(f"DNS resolution failed for {host!r}: {exc}") from exc
+    if not infos:
+        raise ValueError(f"DNS returned no addresses for {host!r}")
+    for _fam, _ty, _pr, _cn, sockaddr in infos:
+        _check_ip(ipaddress.ip_address(sockaddr[0].split("%", 1)[0]))
+    return cleaned
+
+
+def _validate_art_file_path(raw: str) -> str:
+    if not raw or "\x00" in raw:
+        raise ValueError("file_path is required")
+    real = os.path.realpath(os.path.expanduser(raw))
+    home_real = os.path.realpath(str(HOME))
+    tmp_real = os.path.realpath(tempfile.gettempdir())
+    if not (
+        real.startswith(home_real + os.sep) or real.startswith(tmp_real + os.sep)
+    ):
+        raise ValueError("file_path must reside inside home or temp directory")
+    for sub in _DENIED_HOME_SUBDIRS:
+        denied = os.path.join(home_real, sub)
+        if real == denied or real.startswith(denied + os.sep):
+            raise ValueError(f"file_path cannot reference protected directory {sub!r}")
+    p = Path(real)
+    if not p.is_file():
+        raise FileNotFoundError(f"Image file not found: {p}")
+    if p.suffix.lower() not in _ALLOWED_ART_EXTS:
+        raise ValueError(f"Unsupported image extension {p.suffix!r} (allowed: {sorted(_ALLOWED_ART_EXTS)})")
+    return real
 
 
 def _read_remote_key() -> str:
@@ -60,11 +148,11 @@ def _request(path: str, *, method: str = "GET", body: dict[str, Any] | None = No
 
     req = urllib.request.Request(BASE_URL + path, data=payload, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=20) as resp:
+            raw = resp.read(MAX_HTTP_BYTES).decode("utf-8", errors="replace")
             return json.loads(raw) if raw.strip() else {"ok": True}
     except urllib.error.HTTPError as err:
-        detail = err.read().decode("utf-8", errors="replace")
+        detail = err.read(65536).decode("utf-8", errors="replace")
         try:
             msg = json.loads(detail).get("error", detail)
         except Exception:
@@ -224,7 +312,7 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
             raise FileNotFoundError("No editable live-page-source.html exists yet; use kindle_page_publish first.")
         find = str(args.get("find", ""))
         replace = str(args.get("replace", ""))
-        count = int(args.get("count", 1))
+        count = max(1, int(args.get("count", 1) if args.get("count") is not None else 1))
         if not find:
             raise ValueError("find must be non-empty")
         html = SOURCE_FILE.read_text(encoding="utf-8")
@@ -241,9 +329,7 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
             preserve_origin=True,
         )
     if name == "kindle_webpage_publish":
-        url = str(args.get("url", "")).strip()
-        if not url:
-            raise ValueError("url is required")
+        url = _validate_public_http_url(str(args.get("url", "")).strip())
         body: dict[str, Any] = {
             "url": url,
             "title": str(args.get("title") or ""),
@@ -275,9 +361,7 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
     if name == "kindle_builder_list":
         return _request("/api/builder/pages")
     if name == "kindle_art_publish":
-        file_path = str(args.get("file_path", "")).strip()
-        if not file_path:
-            raise ValueError("file_path is required")
+        file_path = _validate_art_file_path(str(args.get("file_path", "")).strip())
         result = _request(
             "/api/art/current",
             method="PUT",

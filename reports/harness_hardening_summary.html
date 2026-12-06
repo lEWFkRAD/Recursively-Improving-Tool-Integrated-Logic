@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Modesty Harness Cleanup — Plain-English Report</title>
+  <style>
+    :root {
+      --bg: #111317;
+      --surface: #181b21;
+      --surface-2: #1f242c;
+      --border: #2b313c;
+      --text: #eceef2;
+      --muted: #9aa3b2;
+      --accent: #ff6b57;
+      --green: #38c99a;
+      --amber: #f0b44c;
+      --blue: #5ea4ff;
+      --red-bg: rgba(255, 107, 87, 0.11);
+      --green-bg: rgba(56, 201, 154, 0.11);
+      --blue-bg: rgba(94, 164, 255, 0.11);
+      --amber-bg: rgba(240, 180, 76, 0.12);
+      --radius: 14px;
+    }
+
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f6f7f9;
+        --surface: #ffffff;
+        --surface-2: #f0f2f5;
+        --border: #dfe3ea;
+        --text: #181b20;
+        --muted: #586272;
+        --accent: #d94838;
+        --green: #0f8f66;
+        --amber: #b37309;
+        --blue: #1e66d0;
+        --red-bg: rgba(217, 72, 56, 0.08);
+        --green-bg: rgba(15, 143, 102, 0.08);
+        --blue-bg: rgba(30, 102, 208, 0.08);
+        --amber-bg: rgba(179, 115, 9, 0.09);
+      }
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .wrap {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 36px 22px 72px;
+    }
+
+    header {
+      background: linear-gradient(135deg, var(--surface) 0%, var(--surface-2) 100%);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 28px 30px;
+      margin-bottom: 24px;
+    }
+
+    .eyebrow {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 8px;
+    }
+
+    h1 {
+      margin: 0 0 10px;
+      font-size: clamp(24px, 3.6vw, 34px);
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      margin: 0;
+      color: var(--muted);
+      font-size: 16px;
+      max-width: 780px;
+    }
+
+    .notice {
+      margin-top: 18px;
+      padding: 13px 16px;
+      border-radius: 12px;
+      background: var(--amber-bg);
+      border: 1px solid rgba(240, 180, 76, 0.35);
+      font-size: 14px;
+    }
+    .notice strong { color: var(--amber); }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin: 22px 0 28px;
+    }
+
+    .stat {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+
+    .stat-num {
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--green);
+      line-height: 1.15;
+    }
+
+    .stat-label {
+      margin-top: 4px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .tldr {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--green);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      margin-bottom: 28px;
+    }
+
+    .tldr h2 {
+      margin: 0 0 10px;
+      font-size: 18px;
+    }
+
+    .tldr ul {
+      margin: 0;
+      padding-left: 20px;
+    }
+
+    .tldr li {
+      margin: 6px 0;
+    }
+
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+
+    .filter-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .filter-btn:hover {
+      border-color: var(--accent);
+      color: var(--text);
+    }
+
+    .filter-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .cards {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+    }
+
+    .card.hidden {
+      display: none;
+    }
+
+    .card-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+    }
+
+    .badge {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+
+    .cols {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+    }
+
+    @media (max-width: 820px) {
+      .cols {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .col {
+      border-radius: 11px;
+      padding: 14px 15px;
+      font-size: 14px;
+    }
+
+    .col h3 {
+      margin: 0 0 8px;
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    .col p {
+      margin: 0;
+    }
+
+    .col ul {
+      margin: 0;
+      padding-left: 17px;
+    }
+
+    .col li {
+      margin: 5px 0;
+    }
+
+    .col.broke {
+      background: var(--red-bg);
+      border: 1px solid rgba(255, 107, 87, 0.24);
+    }
+    .col.broke h3 { color: var(--accent); }
+
+    .col.fixed {
+      background: var(--blue-bg);
+      border: 1px solid rgba(94, 164, 255, 0.24);
+    }
+    .col.fixed h3 { color: var(--blue); }
+
+    .col.benefit {
+      background: var(--green-bg);
+      border: 1px solid rgba(56, 201, 154, 0.24);
+    }
+    .col.benefit h3 { color: var(--green); }
+
+    .next-box {
+      margin-top: 28px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+    }
+
+    .next-box h2 {
+      margin: 0 0 10px;
+      font-size: 18px;
+    }
+
+    .next-box code {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px 7px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+    }
+
+    footer {
+      margin-top: 32px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <span class="eyebrow">Modesty Harness Deep-Dive &amp; Fix Summary</span>
+      <h1>What Was Broken, What We Fixed, and What You'll Notice</h1>
+      <p class="subtitle">
+        A plain-English walkthrough of the full cleanup across your Modesty Rust backend, Desktop app, background jobs,
+        browser tool, Mac mini tools, and background watchdogs.
+      </p>
+      <div class="notice">
+        <strong>Local access stayed untouched:</strong> As you asked, your local gateway at
+        <code>127.0.0.1:8790</code> still does <em>not</em> ask for a login token. Everything else was fixed and verified,
+        and your live running service was left alone so it wouldn't interrupt what you're doing.
+      </div>
+    </header>
+
+    <section class="stats" aria-label="Verification results">
+      <div class="stat">
+        <div class="stat-num">246 / 246</div>
+        <div class="stat-label">Rust automated tests passing</div>
+      </div>
+      <div class="stat">
+        <div class="stat-num">0 warnings</div>
+        <div class="stat-label">Rust linter (Clippy) clean</div>
+      </div>
+      <div class="stat">
+        <div class="stat-num">11 / 11</div>
+        <div class="stat-label">Python script &amp; safety tests passing</div>
+      </div>
+      <div class="stat">
+        <div class="stat-num">100% pass</div>
+        <div class="stat-label">Desktop JS, Sentinel &amp; release build</div>
+      </div>
+    </section>
+
+    <section class="tldr">
+      <h2>The Short Version — What You'll Feel Day-to-Day</h2>
+      <ul>
+        <li><strong>Fewer random freezes and hangs:</strong> Fixed two classic "full pipe" deadlocks (in background jobs and the built-in browser), added timeouts on hung image uploads and stalled model streams, and gave the web server more worker threads so the UI stays snappy while heavy tools run.</li>
+        <li><strong>Buttons and watchdogs actually work now:</strong> Approving actions in split-chat panes no longer fails silently, your background sentinel actually catches failed systemd services again, and the web browser tool no longer silently crashes when turning web pages into Markdown.</li>
+        <li><strong>Real protection for your Mac mini, passwords, and private ledgers:</strong> Closed dangerous command-injection and file-grabbing holes in the Mac mini bridge, locked down your vault and audit log, and kept private accounting/personal data strictly walled off from training exports.</li>
+        <li><strong>Honest numbers instead of misleading stats:</strong> Fixed broken speed calculations (tok/s was getting dragged down by waiting time), broken medians, and a router bug that got permanently stuck saying your drafter needed a refresh.</li>
+        <li><strong>Less clutter:</strong> Removed the unused duplicate <code>desktop-grok/</code> folder (still saved safely in git history) and pruned dead CSS and outdated docs.</li>
+      </ul>
+    </section>
+
+    <div class="filters" role="tablist" aria-label="Filter by category">
+      <button class="filter-btn active" data-cat="all">All Fixes (10)</button>
+      <button class="filter-btn" data-cat="reliability">Speed &amp; Stability</button>
+      <button class="filter-btn" data-cat="security">Safety &amp; Privacy</button>
+      <button class="filter-btn" data-cat="desktop">Desktop &amp; TUI</button>
+      <button class="filter-btn" data-cat="math">Math &amp; Accuracy</button>
+    </div>
+
+    <main class="cards" id="cards">
+
+      <article class="card" data-cat="security">
+        <div class="card-head">
+          <h2 class="card-title">1. Mac Mini Personal-Data Bridge (Messages, Photos &amp; Files)</h2>
+          <span class="badge">Safety &amp; Privacy</span>
+        </div>
+        <div class="cols">
+          <div class="col broke">
+            <h3>What Was Broken</h3>
+            <ul>
+              <li>Search words were pasted straight into SSH shell commands — strange characters or a bad prompt could run unintended commands on your Mac mini.</li>
+              <li><code>file_fetch</code> allowed grabbing <em>any</em> file under <code>/Users/watts/</code> (even SSH keys) and downloaded giant files before checking the size limit.</li>
+            </ul>
+          </div>
+          <div class="col fixed">
+            <h3>What We Did</h3>
+            <ul>
+              <li>Rewrote all Mac mini queries and searches to send structured JSON over stdin into parameterized SQLite (zero shell pasting).</li>
+              <li>Locked file fetching strictly to <code>Documents</code>, <code>Desktop</code>, and <code>Downloads</code>, checked file size <em>before</em> copying, and sanitized local filenames.</li>
+            </ul>
+          </div>
+          <div class="col benefit">
+            <h3>What You'll See</h3>
+            <p>Searching iMessages or files with quotes, symbols, or spaces won't break or misbehave, and the tool physically cannot wander into your Mac mini's private system or key folders.</p>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="reliability">
+        <div class="card-head">
+          <h2 class="card-title">2. Background Jobs &amp; Built-In Browser Freezes</h2>
+          <span class="badge">Speed &amp; Stability</span>
+        </div>
+        <div class="cols">
+          <div class="col broke">
+            <h3>What Was Broken</h3>
+            <ul>
+              <li>If a background job step printed more than 64 KB of errors, it could lock up forever waiting on a full OS pipe.</li>
+              <li>The built-in Chromium browser never drained its error log pipe — after running long enough, it would quietly freeze too.</li>
+              <li>The browser tool called a nonexistent function (<code>extract_clean_markdown</code>) on every page load, silently failing over to a cruder fallback.</li>
+              <li>A completed job could accidentally be marked "failed" later, or fail right on its final allowed step.</li>
+            </ul>
+          </div>
+          <div class="col fixed">
+            <h3>What We Did</h3>
+            <ul>
+              <li>Drained stdout and stderr concurrently in both background jobs and the browser daemon, and added clean restart-on-timeout + shutdown signal cleanup.</li>
+              <li>Fixed the Markdown extractor call, added Shadow DOM support for modern web apps, and blocked DNS-rebinding SSRF tricks inside the browser.</li>
+              <li>Checked job completion <em>before</em> budget caps, locked finished jobs from being overwritten, and sped up the job watchdog query.</li>
+            </ul>
+          </div>
+          <div class="col benefit">
+            <h3>What You'll See</h3>
+            <p>Long-running jobs with noisy logs won't hang anymore, the browser tool returns cleaner page summaries and stays responsive across long sessions, and your scheduled systemd timers actually catch up after reboots.</p>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="desktop">
+        <div class="card-head">
+          <h2 class="card-title">3. Desktop App, Split-Chat &amp; Terminal Cockpit (TUI)</h2>
+          <span class="badge">Desktop &amp; TUI</span>
+        </div>
+        <div class="cols">
+          <div class="col broke">
+            <h3>What Was Broken</h3>
+            <ul>
+              <li>Clicking <strong>Approve</strong> or <strong>Deny</strong> inside a split-chat pane sent the wrong JSON field name (<code>approved</code> instead of <code>approve</code>), causing the request to fail while the UI pretended it worked.</li>
+              <li>Inline backticks inside Markdown links/images could corrupt HTML attributes, and Electron's file opener didn't explicitly block sensitive folders like <code>~/.ssh</code> or <code>~/.modesty/vault.enc</code>.</li>
+              <li>Release builds used <code>panic = "abort"</code>, which skipped the TUI's cleanup hook and could leave your terminal scrambled if anything panicked.</li>
+            </ul>
+          </div>
+          <div class="col fixed">
+            <h3>What We Did</h3>
+            <ul>
+              <li>Fixed split-chat approvals to send <code>{ approve }</code> and show real errors if anything fails.</li>
+              <li>Hardened Markdown rendering, blocked sensitive credential directories in Electron's file IPC handlers, and pruned dead CSS and the unused duplicate <code>desktop-grok/</code> tree.</li>
+              <li>Switched release builds to <code>panic = "unwind"</code> and fixed TUI chunked-HTTP overflow and sentinel queue lag handling.</li>
+            </ul>
+          </div>
+          <div class="col benefit">
+            <h3>What You'll See</h3>
+            <p>Split-chat approvals actually execute, weird Markdown from models renders cleanly without glitching, your terminal restores cleanly if the TUI ever hits an error, and the repo is noticeably leaner.</p>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="security">
+        <div class="card-head">
+          <h2 class="card-title">4. Secrets Vault, Password Redaction &amp; Audit Trail</h2>
+          <span class="badge">Safety &amp; Privacy</span>
+        </div>
+        <div class="cols">
+          <div class="col broke">
+            <h3>What Was Broken</h3>
+            <ul>
+              <li>Printing the redactor for debugging dumped every secret it knew in plain text, and shorter secrets could replace part of a longer secret before the longer one was scrubbed.</li>
+              <li>The encrypted vault didn't bind its header metadata to the encryption tag, didn't save its Argon2 strength settings, and could drop changes or leave partial keys on error.</li>
+              <li>The audit log used a hand-rolled SHA-256 with ambiguous field boundaries, swallowed DB errors, and reported an unhashed table as "verified OK."</li>
+            </ul>
+          </div>
+          <div class="col fixed">
+            <h3>What We Did</h3>
+            <ul>
+              <li>Hid secret values from debug output, zeroed memory on drop, sorted redaction literals longest-first, and capped PEM key scanning.</li>
+              <li>Upgraded new vaults to stronger Argon2id (64 MiB) with authenticated envelope headers (still reading old vaults seamlessly) and atomic <code>0600</code> key creation.</li>
+              <li>Switched the audit log to standard <code>sha2</code> with length-prefixed v2 hashing (compatible with your existing v1 rows), strict transactions, and honest verification.</li>
+            </ul>
+          </div>
+          <div class="col benefit">
+            <h3>What You'll See</h3>
+            <p>Your existing vault and audit history keep working with zero migration hassle, while future entries are genuinely tamper-evident and secrets won't accidentally slip into logs.</p>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="security">
+        <div class="card-head">
+          <h2 class="card-title">5. Tool Safety Guards, File Edits &amp; Network Protection</h2>
+          <span class="badge">Safety &amp; Privacy</span>
+        </div>
+        <div class="cols">
+          <div class="col broke">
+            <h3>What Was Broken</h3>
+            <ul>
+              <li><code>auto_approve</code> could accidentally auto-run sensitive actions like <code>SelfRebuild</code> or <code>SendMessage</code>, and paths like <code>/workspace/../../etc</code> could slip past naive prefix checks.</li>
+              <li>Timed-out shell commands left runaway child processes alive in the background.</li>
+              <li>Unified diff patching could drop legitimate lines starting with <code>+++</code>/<code>---</code>, drift line offsets after fuzzy matches, or leave partial edits behind.</li>
+              <li>Outbound web fetches missed several internal IPv6/IPv4 ranges and could follow proxies or redirects to internal services.</li>
+            </ul>
+          </div>
+          <div class="col fixed">
+            <h3>What We Did</h3>
+            <ul>
+              <li>Canonicalized workspace paths, kept <code>SelfRebuild</code> and <code>SendMessage</code> guarded even when <code>auto_approve</code> is on, and enforced <code>Deny</code> rules inside the executor itself.</li>
+              <li>Put shell commands in their own process group so timeouts cleanly kill the whole tree, and made file writes &amp; diff patches atomic with safe backup/rollback.</li>
+              <li>Expanded SSRF blocking to full RFC 6890 + <code>.internal</code>/<code>.local</code> domains with <code>.no_proxy()</code> and bounded response sizes.</li>
+            </ul>
+          </div>
+          <div class="col benefit">
+            <h3>What You'll See</h3>
+            <p>Cleaner, safer code edits that roll back cleanly if a patch fails, no zombie background processes eating CPU after a timed-out command, and tighter guardrails when the agent browses or runs tools.</p>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="reliability">
+        <div class="card-head">
+          <h2 class="card-title">6. Gateway Server, Webhooks &amp; Concurrency</h2>
+          <span class="badge">Speed &amp; Stability</span>
+        </div>
+        <div class="cols">
+          <div class="col broke">
+            <h3>What Was Broken</h3>
+            <ul>
+              <li><code>modesty serve</code> was capped at only 2 worker threads — heavy chat streams or file reads could bottleneck UI polling.</li>
+              <li>A page title with certain Unicode characters could panic the server; oversized uploaded images had no Pillow timeout or pixel-bomb cap.</li>
+              <li>Twilio SMS webhooks had no replay deduplication, could trigger vault reloads on unauthenticated hits, and Telegram callbacks checked the allowlist too late.</li>
+            </ul>
+          </div>
+          <div class="col fixed">
+            <h3>What We Did</h3>
+            <ul>
+              <li>Scaled server worker threads automatically to 4–8 based on CPU cores.</li>
+              <li>Fixed Unicode-safe title parsing, added a 15-second timeout and 40-megapixel limit on image downscaling, and fixed symlink checks on static modules.</li>
+              <li>Added bounded SMS replay caching, session-scoped approvals, early Telegram allowlist checks, and atomic <code>0600</code> push-token saves.</li>
+            </ul>
+          </div>
+          <div class="col benefit">
+            <h3>What You'll See</h3>
+            <p>The desktop UI and mobile PWA stay much smoother while Modesty is streaming or running tools, image uploads can't jam the server, and local <code>127.0.0.1:8790</code> access still works without a token.</p>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="math">
+        <div class="card-head">
+          <h2 class="card-title">7. Speed Telemetry, RSI Scorecards &amp; Co-Evolution Router</h2>
+          <span class="badge">Math &amp; Accuracy</span>
+        </div>
+        <div class="cols">
+          <div class="col broke">
+            <h3>What Was Broken</h3>
+            <ul>
+              <li>Token speed (<code>decode_tok_s</code>) included prefill/thinking wait time instead of measuring from the first output token, making fast models look artificially slow.</li>
+              <li>Even-numbered RSI medians picked one side instead of averaging the middle two values, zero/NaN turns dragged numbers down, and export priority ran <em>after</em> <code>LIMIT</code> (dropping high-priority turns).</li>
+              <li>The Co-Evolution Router counted slow turns across all history forever — once 5 slow turns happened months ago, it stayed permanently stuck recommending a drafter refresh.</li>
+              <li>Normal code talking about <code>"args":</code> was misflagged as model schema bleed, and Melange <code>timeline.sqlite</code> folders were silently skipped.</li>
+            </ul>
+          </div>
+          <div class="col fixed">
+            <h3>What We Did</h3>
+            <ul>
+              <li>Measured decode speed starting at the first streamed token and fixed RSI median, zero-filtering, TIR efficiency, and SQL-level export priority.</li>
+              <li>Switched the drafter check to a 7-day / 200-turn rolling window with per-model EWMA and proper linear <code>p10</code> interpolation.</li>
+              <li>Fixed Melange timeline discovery, tightened schema-bleed detection, excluded already-dismissed proposals from the top 25, and made malformed <code>scopes.toml</code> fail closed.</li>
+            </ul>
+          </div>
+          <div class="col benefit">
+            <h3>What You'll See</h3>
+            <p>Your dashboard tok/s, medians, and drafter health warnings actually reflect how your setup is performing <em>right now</em> instead of stale history or math bugs.</p>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="reliability">
+        <div class="card-head">
+          <h2 class="card-title">8. Ambient Sentinel Watchdog &amp; Self-Rebuild Script</h2>
+          <span class="badge">Speed &amp; Stability</span>
+        </div>
+        <div class="cols">
+          <div class="col broke">
+            <h3>What Was Broken</h3>
+            <ul>
+              <li>The Sentinel ran <code>systemctl --user is-failed --quiet</code> with no unit name — which always fails, meaning it <em>never</em> detected crashed user services.</li>
+              <li>Sentinel's <code>bwrap</code> sandbox passed through your full environment and could fall back to running <code>cargo check</code> completely unsandboxed.</li>
+              <li>Failed webhook posts still silenced the alert for 15 minutes, and edits made during the 60-second cooldown were dropped forever.</li>
+              <li><code>self_rebuild.sh</code> had no lock against overlapping runs, didn't check widget JS syntax, and staged unrelated Rust files even in <code>UI_ONLY</code> mode.</li>
+            </ul>
+          </div>
+          <div class="col fixed">
+            <h3>What We Did</h3>
+            <ul>
+              <li>Queried <code>systemctl --user list-units --state=failed</code> directly, locked down <code>bwrap</code> with <code>--clearenv</code> + hidden credential overlays, refused unsandboxed Cargo checks, and added Beancount account redaction.</li>
+              <li>Only suppressed duplicate alerts after delivery actually succeeds, and re-queued cooldown-skipped files to run once the cooldown ends.</li>
+              <li>Added <code>flock</code> locking, widget/driver syntax checks, scoped <code>UI_ONLY</code> staging, PID-change checks, and retry-loop health verification with clean rollback to <code>self_rebuild.sh</code>.</li>
+            </ul>
+          </div>
+          <div class="col benefit">
+            <h3>What You'll See</h3>
+            <p>Your Sentinel actually catches failed services and rapid back-to-back file edits without leaking ledger details, and self-rebuilds are much safer and won't step on each other.</p>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="security">
+        <div class="card-head">
+          <h2 class="card-title">9. Core Agent Loop, Plugins &amp; Helper MCP Servers</h2>
+          <span class="badge">Safety &amp; Privacy</span>
+        </div>
+        <div class="cols">
+          <div class="col broke">
+            <h3>What Was Broken</h3>
+            <ul>
+              <li>MCP tool schema compaction accidentally deleted real tool parameters named <code>title</code> or <code>examples</code>.</li>
+              <li>Commands like <code>something; cargo test</code> or <code>pytest --help</code> could fool the verification check, and loop-guard counters didn't reset after a real file edit.</li>
+              <li>Web extract had a slow <code>[code]</code> regex, didn't strip hidden prompt-injection CSS or <code>javascript:</code> links, and DuckDuckGo search zipped 3 fragile regexes that could mismatch titles and URLs.</li>
+              <li>LSP, Melange, Kindle, Fleet, Team Wiki, and Nous snapshot scripts had loose path checks, missing locks/size caps, or bugs like <code>wait_seconds=0</code> being overridden to 24s.</li>
+            </ul>
+          </div>
+          <div class="col fixed">
+            <h3>What We Did</h3>
+            <ul>
+              <li>Fixed schema compaction to preserve named parameters, hardened verification command parsing, and reset loop counters after successful edits.</li>
+              <li>Made web extraction linear-time and stripped hidden CSS / <code>javascript:</code> links; replaced DDG regexes with a real HTML parser.</li>
+              <li>Tightened path confinement, process-group cleanup, LRU caps, atomic wiki appends with file locking, PII scrubbing, and atomic remote snapshot pushes across all helper scripts.</li>
+            </ul>
+          </div>
+          <div class="col benefit">
+            <h3>What You'll See</h3>
+            <p>Tools with common parameter names stop failing mysteriously, web search results match their actual links, the agent gets stuck in false loop warnings less often, and shared wiki/fleet tools won't corrupt files under concurrent use.</p>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="math">
+        <div class="card-head">
+          <h2 class="card-title">10. Benchmarks &amp; Profiler Accuracy</h2>
+          <span class="badge">Math &amp; Accuracy</span>
+        </div>
+        <div class="cols">
+          <div class="col broke">
+            <h3>What Was Broken</h3>
+            <ul>
+              <li>Memory tracking only measured the parent PID (ignoring child tool processes), Suite A wasn't actually graded, and percentiles used rough rounding instead of interpolation.</li>
+              <li>The GUI profiler quietly flipped your live server's <code>auto_approve</code> setting without asking, and SWE-bench worktrees kept full git history where future fix commits existed.</li>
+            </ul>
+          </div>
+          <div class="col fixed">
+            <h3>What We Did</h3>
+            <ul>
+              <li>Summed RSS across the full child process tree, added real JSON grading for Suite A, fixed Hyndman-Fan linear percentile interpolation, and added multi-run (<code>--runs</code>) support.</li>
+              <li>Required an explicit <code>--allow-live-mutation</code> flag on the GUI profiler, and switched SWE-bench runs to clean single-commit snapshots with no future history.</li>
+            </ul>
+          </div>
+          <div class="col benefit">
+            <h3>What You'll See</h3>
+            <p>Benchmark reports you run from now on give honest memory, latency, and pass-rate numbers without silently changing settings on your live Modesty service.</p>
+          </div>
+        </div>
+      </article>
+
+    </main>
+
+    <section class="next-box">
+      <h2>Ready Whenever You Are</h2>
+      <p style="margin: 0 0 10px;">
+        Your freshly compiled release binary is already built and verified at
+        <code>~/modesty/target/release/modesty</code>. Because I didn't restart your live service automatically,
+        whenever you're ready to switch over to the new build you can install and restart it, or run
+        <code>~/modesty/scripts/self_rebuild.sh</code>.
+      </p>
+      <p style="margin: 0; color: var(--muted); font-size: 14px;">
+        And whenever you want to talk through whether/how to protect local gateway access with a token, nothing has been locked down yet.
+      </p>
+    </section>
+
+    <footer>
+      Generated for Modesty (<code>~/modesty</code>) · Verified offline across all 8 Rust crates, Desktop UI, Sentinel, and Python/JS tools.
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      const btns = document.querySelectorAll('.filter-btn');
+      const cards = document.querySelectorAll('.card');
+      btns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const cat = btn.dataset.cat;
+          btns.forEach((b) => b.classList.toggle('active', b === btn));
+          cards.forEach((c) => {
+            c.classList.toggle('hidden', cat !== 'all' && c.dataset.cat !== cat);
+          });
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

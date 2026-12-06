@@ -124,10 +124,15 @@ def _truncate_markdown(text: str, max_chars: int) -> tuple[str, bool]:
     return cut.rstrip(), True
 
 
-def _extract_pdf(raw: bytes, url: str = "") -> tuple[str, str, str]:
-    """Extract page-numbered text from PDF bytes using pymupdf with pypdf fallback."""
+def _extract_pdf(raw: bytes, url: str = "", max_chars: int = 16000, max_pages: int = 200) -> tuple[str, str, str]:
+    """Extract page-numbered text from PDF bytes using pymupdf with pypdf fallback.
+
+    Stops early once `max_pages` or `2 * max_chars` characters have been collected to avoid
+    burning CPU/RAM on huge PDFs.
+    """
     title = ""
     pages_out: list[str] = []
+    char_budget = max(max_chars * 2, 4096)
 
     # Primary: PyMuPDF (`import pymupdf`, avoiding deprecated `fitz` warning)
     pymupdf_mod = None
@@ -145,13 +150,18 @@ def _extract_pdf(raw: bytes, url: str = "") -> tuple[str, str, str]:
 
     if pymupdf_mod is not None:
         try:
+            total_chars = 0
             with pymupdf_mod.open(stream=raw, filetype="pdf") as doc:
                 meta = doc.metadata or {}
                 title = (meta.get("title") or "").strip()
                 for idx, page in enumerate(doc, start=1):
+                    if idx > max_pages or total_chars >= char_budget:
+                        break
                     page_text = (page.get_text("text") or "").strip()
                     if page_text:
-                        pages_out.append(f"## Page {idx}\n\n{page_text}")
+                        block = f"## Page {idx}\n\n{page_text}"
+                        pages_out.append(block)
+                        total_chars += len(block) + 2
             content = "\n\n".join(pages_out)
             content = _MULTI_BLANK_RE.sub("\n\n", content).strip()
             return title or _fallback_title(url), content, "pymupdf"
@@ -167,10 +177,15 @@ def _extract_pdf(raw: bytes, url: str = "") -> tuple[str, str, str]:
         meta = reader.metadata
         if meta and getattr(meta, "title", None):
             title = str(meta.title).strip()
+        total_chars = 0
         for idx, page in enumerate(reader.pages, start=1):
+            if idx > max_pages or total_chars >= char_budget:
+                break
             page_text = (page.extract_text() or "").strip()
             if page_text:
-                pages_out.append(f"## Page {idx}\n\n{page_text}")
+                block = f"## Page {idx}\n\n{page_text}"
+                pages_out.append(block)
+                total_chars += len(block) + 2
         content = "\n\n".join(pages_out)
         content = _MULTI_BLANK_RE.sub("\n\n", content).strip()
         return title or _fallback_title(url), content, "pypdf"
@@ -193,6 +208,19 @@ def _element_is_noise(tag: Tag) -> bool:
         # Only drop aria-hidden containers if they don't hold substantial prose
         if len(tag.get_text(" ", strip=True)) < 120:
             return True
+
+    if attrs.get("hidden") is not None:
+        return True
+
+    style_raw = str(attrs.get("style") or "")
+    if style_raw:
+        style_norm = re.sub(r"\s+", "", style_raw.lower())
+        if any(
+            pat in style_norm
+            for pat in ("display:none", "visibility:hidden", "opacity:0;", "font-size:0")
+        ) or style_norm.endswith("opacity:0"):
+            if tag.find(["article", "main"]) is None:
+                return True
 
     id_val = attrs.get("id") or ""
     classes = attrs.get("class") or []
@@ -254,29 +282,45 @@ def _select_main_content(soup: BeautifulSoup) -> Tag:
 
 
 def _resolve_urls(root: Tag, base_url: str) -> None:
-    if not base_url:
-        return
     for a in root.find_all("a", href=True):
         href = str(a["href"]).strip()
-        low = href.lower()
-        if not href or low.startswith(("#", "javascript:", "data:", "vbscript:", "mailto:", "tel:")):
+        low = re.sub(r"[\x00-\x20]+", "", href).lower()
+        if low.startswith(("javascript:", "data:", "vbscript:")):
+            del a["href"]
+            continue
+        if not base_url or not href or low.startswith(("#", "mailto:", "tel:")):
             continue
         a["href"] = urljoin(base_url, href)
 
 
 def _normalize_code_blocks(markdown: str) -> str:
-    """Convert html2text [code]...[/code] markers into clean fenced ``` blocks."""
-    # html2text with mark_code=True emits `[code]\n    ...\n[/code]`
-    def _repl(match: re.Match[str]) -> str:
-        body = match.group(1)
+    """Convert html2text [code]...[/code] markers into clean fenced ``` blocks in O(N) time."""
+    out: list[str] = []
+    pos = 0
+    open_tok = "[code]"
+    close_tok = "[/code]"
+    n = len(markdown)
+    while pos < n:
+        start = markdown.find(open_tok, pos)
+        if start == -1:
+            out.append(markdown[pos:])
+            break
+        end = markdown.find(close_tok, start + len(open_tok))
+        if end == -1:
+            out.append(markdown[pos:])
+            break
+        out.append(markdown[pos:start])
+        body = markdown[start + len(open_tok) : end]
+        if body.startswith("\n"):
+            body = body[1:]
+        if body.endswith("\n"):
+            body = body[:-1]
         lines = body.splitlines()
-        # Strip the uniform 4-space indent html2text adds inside [code]
         dedented = [ln[4:] if ln.startswith("    ") else ln for ln in lines]
         cleaned = "\n".join(dedented).strip()
-        return f"\n```\n{cleaned}\n```\n"
-
-    markdown = re.sub(r"\[code\]\n?(.*?)\n?\[/code\]", _repl, markdown, flags=re.DOTALL)
-    return _MULTI_BLANK_RE.sub("\n\n", markdown).strip()
+        out.append(f"\n```\n{cleaned}\n```\n")
+        pos = end + len(close_tok)
+    return _MULTI_BLANK_RE.sub("\n\n", "".join(out)).strip()
 
 
 def _extract_html(raw: bytes, content_type: str = "", url: str = "") -> tuple[str, str, str]:
@@ -348,7 +392,7 @@ def extract_bytes(
 ) -> dict[str, Any]:
     """Extract clean Markdown from raw HTML, PDF, or plain-text bytes."""
     if _is_pdf(raw, content_type=content_type, url=url):
-        title, content, extractor = _extract_pdf(raw, url=url)
+        title, content, extractor = _extract_pdf(raw, url=url, max_chars=max_chars)
     elif _is_html(raw, content_type=content_type):
         title, content, extractor = _extract_html(raw, content_type=content_type, url=url)
     else:
@@ -364,6 +408,17 @@ def extract_bytes(
         "truncated": truncated,
         "extractor": extractor,
     }
+
+
+def extract_clean_markdown(html: str, *, base_url: str = "", max_chars: int = 16000) -> str:
+    """Convenience wrapper returning extracted Markdown string for an HTML document."""
+    res = extract_bytes(
+        (html or "").encode("utf-8", errors="replace"),
+        content_type="text/html; charset=utf-8",
+        url=base_url,
+        max_chars=max_chars,
+    )
+    return str(res.get("content_markdown") or "")
 
 
 def main(argv: list[str] | None = None) -> int:

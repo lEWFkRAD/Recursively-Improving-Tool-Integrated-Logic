@@ -26,6 +26,7 @@ Exposes stdio JSON-RPC 2.0 MCP tools:
 from __future__ import annotations
 
 import atexit
+from collections import deque
 import ipaddress
 import json
 import os
@@ -33,8 +34,10 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -416,10 +419,46 @@ def validate_url(url: str, *, allow_localhost: bool = False) -> str:
 
 # ── Persistent Chromium Daemon Manager ──────────────────────────────────────
 
+def _needs_no_sandbox(electron_bin: Path) -> bool:
+    if sys.platform != "linux":
+        return False
+    # Resolve real path of chrome-sandbox next to the electron binary
+    try:
+        sb = electron_bin.resolve().parent / "chrome-sandbox"
+        if not sb.exists():
+            sb = electron_bin.parent.parent / "electron" / "dist" / "chrome-sandbox"
+        if sb.exists():
+            st = sb.stat()
+            if st.st_uid == 0 and (st.st_mode & stat.S_ISUID):
+                return False
+    except OSError:
+        pass
+    try:
+        if Path("/proc/sys/kernel/unprivileged_userns_clone").read_text().strip() == "0":
+            return True
+    except OSError:
+        pass
+    try:
+        if Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").read_text().strip() == "1":
+            return True
+    except OSError:
+        pass
+    return False
+
+
 class BrowserDaemon:
     def __init__(self) -> None:
         self._proc: subprocess.Popen[str] | None = None
         self._req_seq = 0
+        self._stderr_lines: deque[str] = deque(maxlen=80)
+        self._stderr_thread: threading.Thread | None = None
+
+    def _drain_stderr(self, stream: Any) -> None:
+        try:
+            for line in stream:
+                self._stderr_lines.append(line.rstrip("\r\n"))
+        except Exception:
+            pass
 
     def _build_cmd(self) -> tuple[list[str], dict[str, str]]:
         if not ELECTRON_BIN.exists():
@@ -431,8 +470,15 @@ class BrowserDaemon:
         env.pop("ELECTRON_RUN_AS_NODE", None)
         env["MODESTY_BROWSER_PROFILE_DIR"] = str(PROFILE_DIR)
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(PROFILE_DIR, 0o700)
+        except OSError:
+            pass
 
-        cmd = [str(ELECTRON_BIN), "--no-sandbox", str(BROWSER_DRIVER), "--daemon"]
+        cmd = [str(ELECTRON_BIN)]
+        if _needs_no_sandbox(ELECTRON_BIN):
+            cmd.append("--no-sandbox")
+        cmd.extend([str(BROWSER_DRIVER), "--daemon"])
         if not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY"):
             xvfb = shutil.which("xvfb-run")
             if xvfb:
@@ -446,12 +492,7 @@ class BrowserDaemon:
         buf = ""
         while time.monotonic() < deadline:
             if self._proc.poll() is not None:
-                err_tail = ""
-                if self._proc.stderr is not None:
-                    try:
-                        err_tail = self._proc.stderr.read()[-800:]
-                    except Exception:
-                        pass
+                err_tail = "\n".join(self._stderr_lines)[-800:]
                 raise RuntimeError(
                     f"Chromium browser daemon exited unexpectedly (code={self._proc.returncode}): {err_tail.strip()}"
                 )
@@ -477,6 +518,7 @@ class BrowserDaemon:
         if self._proc is not None and self._proc.poll() is None:
             return
         self.stop()
+        self._stderr_lines.clear()
         cmd, env = self._build_cmd()
         self._proc = subprocess.Popen(
             cmd,
@@ -487,6 +529,14 @@ class BrowserDaemon:
             env=env,
             start_new_session=True,
         )
+        if self._proc.stderr is not None:
+            self._stderr_thread = threading.Thread(
+                target=self._drain_stderr,
+                args=(self._proc.stderr,),
+                daemon=True,
+                name="browser-daemon-stderr",
+            )
+            self._stderr_thread.start()
         ready = self._read_resp(0, timeout_s=20.0)
         if not ready.get("ok"):
             self.stop()
@@ -502,6 +552,10 @@ class BrowserDaemon:
             self._proc.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
             self._proc.stdin.flush()
             res = self._read_resp(req_id, timeout_s=timeout_s)
+        except TimeoutError:
+            # Daemon may still be processing the timed-out command; restart cleanly so IDs stay in sync
+            self.stop()
+            raise
         except Exception:
             # If the daemon crashed mid-call, tear down cleanly so next call auto-recovers
             if self._proc is None or self._proc.poll() is not None:
@@ -539,13 +593,28 @@ DAEMON = BrowserDaemon()
 atexit.register(DAEMON.stop)
 
 
+def _handle_term_signal(_signum: int, _frame: Any) -> None:
+    DAEMON.stop()
+    raise SystemExit(0)
+
+
+signal.signal(signal.SIGTERM, _handle_term_signal)
+signal.signal(signal.SIGINT, _handle_term_signal)
+
+
 # ── Markdown & Compact Element Formatting ───────────────────────────────────
 
 def _html_to_markdown(html: str, base_url: str, fallback_text: str) -> str:
     cleaned = ""
     if html:
         try:
-            cleaned = web_extract.extract_clean_markdown(html, base_url=base_url)
+            res = web_extract.extract_bytes(
+                html.encode("utf-8", errors="replace"),
+                content_type="text/html; charset=utf-8",
+                url=base_url,
+                max_chars=16000,
+            )
+            cleaned = str(res.get("content_markdown") or "")
         except Exception:
             cleaned = ""
     if not cleaned and html:

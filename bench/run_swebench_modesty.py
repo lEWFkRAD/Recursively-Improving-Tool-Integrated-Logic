@@ -84,6 +84,7 @@ print(f"ALL_OK {{len(targets)}}/{{len(targets)}}")
 
 
 def prepare_worktree(instance_id: str, base_commit: str) -> Path:
+    """Export an isolated single-commit git repo at `base_commit` so future fix commits are never visible."""
     WORK_ROOT.mkdir(parents=True, exist_ok=True)
     wt = WORK_ROOT / instance_id
     if wt.exists():
@@ -92,12 +93,23 @@ def prepare_worktree(instance_id: str, base_commit: str) -> Path:
             capture_output=True,
         )
         shutil.rmtree(wt, ignore_errors=True)
-    subprocess.run(
-        ["git", "-C", str(SYMPY_REPO), "worktree", "add", "--detach", str(wt), base_commit],
+    wt.mkdir(parents=True, exist_ok=True)
+    archive = subprocess.run(
+        ["git", "-C", str(SYMPY_REPO), "archive", "--format=tar", base_commit],
         check=True,
         capture_output=True,
-        text=True,
     )
+    subprocess.run(
+        ["tar", "-xf", "-", "-C", str(wt)],
+        input=archive.stdout,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(["git", "-C", str(wt), "init", "-q"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(wt), "config", "user.email", "bench@modesty.local"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(wt), "config", "user.name", "Modesty Bench"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(wt), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(wt), "commit", "-q", "-m", f"base {base_commit[:12]}"], check=True, capture_output=True)
     return wt
 
 
@@ -202,23 +214,29 @@ def evaluate_task(task: dict, timeout_s: int = 240) -> dict:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ids", default=",".join(DEFAULT_IDS))
+    ap.add_argument("--runs", type=int, default=1, help="Number of replicate trials per task (default 1)")
     ap.add_argument("--out-json", default=str(Path(__file__).resolve().parent.parent / "reports" / "swebench_lite.json"))
     args = ap.parse_args()
 
     wanted = [x.strip() for x in args.ids.split(",") if x.strip()]
+    runs = max(1, int(args.runs))
     all_rows = {r["instance_id"]: r for r in json.loads(ALL_TASKS_JSON.read_text())}
     results = []
     t0 = time.time()
-    for iid in wanted:
-        if iid not in all_rows:
-            print(f"Skipping unknown instance_id: {iid}", flush=True)
-            continue
-        results.append(evaluate_task(all_rows[iid]))
+    for run_idx in range(1, runs + 1):
+        for iid in wanted:
+            if iid not in all_rows:
+                print(f"Skipping unknown instance_id: {iid}", flush=True)
+                continue
+            r = evaluate_task(all_rows[iid])
+            r["run"] = run_idx
+            results.append(r)
 
     n_res = sum(1 for r in results if r["resolved"])
     summary = {
         "benchmark": "SWE-bench Lite (SymPy 2022-2023 subset)",
         "harness": "Modesty + Basalt TIR v4 (kernel_merge)",
+        "replicates": runs,
         "resolved": n_res,
         "total": len(results),
         "pass_rate_pct": round(100.0 * n_res / max(1, len(results)), 2),

@@ -1572,6 +1572,12 @@ body[data-sys-state="alert"] .condition-pill {
 }
 .composer-card textarea::placeholder { color: var(--text-dim); }
 
+/* The composer card's focus-within ring is the focus cue. Suppress the
+   global accent outline so it doesn't draw a red box around the text. */
+.composer-card textarea:focus-visible {
+  outline: none !important;
+}
+
 .composer-bar {
   display: flex;
   align-items: center;
@@ -4277,20 +4283,6 @@ body[data-chrome-composer-extra="0"] .composer-toggle { display: none; }
   font-weight: 600;
 }
 
-/* Crowned Mouse Mascot — theme-harmonized across all palettes */
-.mouse-mascot .mouse-crown { fill: var(--accent); stroke: var(--accent); }
-.mouse-mascot .mouse-head  { stroke: var(--text); }
-.mouse-mascot .mouse-eye   { fill: var(--text); }
-.mouse-mascot .mouse-nose  { fill: var(--accent); stroke: var(--accent); }
-body[data-theme="instrument"] .mouse-mascot .mouse-crown { fill: #f05428; stroke: #f05428; }
-body[data-theme="instrument"] .mouse-mascot .mouse-head  { stroke: #181816; }
-body[data-theme="instrument"] .mouse-mascot .mouse-eye   { fill: #181816; }
-body[data-theme="instrument"] .mouse-mascot .mouse-nose  { fill: #f05428; stroke: #f05428; }
-body[data-theme="synthwave"] .mouse-mascot .mouse-crown { fill: #ffd25a; stroke: #ffd25a; }
-body[data-theme="synthwave"] .mouse-mascot .mouse-head  { stroke: #3af3ff; }
-body[data-theme="synthwave"] .mouse-mascot .mouse-eye   { fill: #d7fdff; }
-body[data-theme="synthwave"] .mouse-mascot .mouse-nose  { fill: #ff3ea5; stroke: #ff3ea5; }
-
 /* ==========================================================================
    GlassOS — Liquid Frosted Glass Theme & Optical Specular Rim Physics
    Works seamlessly on both opaque browsers and transparent Electron windows
@@ -4472,10 +4464,6 @@ body[data-theme="glassos"] .logo-mark {
   border-color: rgba(186, 222, 255, 0.26);
   box-shadow: var(--glass-rim);
 }
-body[data-theme="glassos"] .mouse-mascot .mouse-crown { stroke: #f3c978; }
-body[data-theme="glassos"] .mouse-mascot .mouse-head  { stroke: #9bd0ff; }
-body[data-theme="glassos"] .mouse-mascot .mouse-eye   { fill: #f4f8ff; }
-body[data-theme="glassos"] .mouse-mascot .mouse-nose  { fill: #c8e2ff; }
 body[data-theme="glassos"] .subnav-tab.active,
 body[data-theme="glassos"] .nav-item.active {
   background: rgba(214, 232, 255, 0.13);

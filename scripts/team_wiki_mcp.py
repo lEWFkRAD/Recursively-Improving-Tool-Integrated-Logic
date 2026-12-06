@@ -30,7 +30,25 @@ WIN_ROOT = "C:/Users/Administrator/AppData/Local/hermes/wiki/team-wiki"
 WIN_ROOT_PS = "C:\\Users\\Administrator\\AppData\\Local\\hermes\\wiki\\team-wiki"
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
 READ_CAP = 150_000
+MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024
 _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_WIN_RESERVED_STEMS = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
+)
+_SECRET_PII_RES = (
+    (re.compile(r"-----BEGIN [A-Z0-9 ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]+ PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[REDACTED_SSN]"),
+    (re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{35})\b"), "[REDACTED_SECRET]"),
+)
+
+
+def _scrub_wiki_text(text: str) -> str:
+    out = text
+    for pat, repl in _SECRET_PII_RES:
+        out = pat.sub(repl, out)
+    return out
 
 _MISSING_FILE_MARKERS = (
     "no such file or directory",
@@ -171,6 +189,9 @@ def _scp_down(rel: str) -> bytes:
                 last = f"scp download timed out on {host}"
                 continue
             if r.returncode == 0:
+                size = Path(tmp).stat().st_size
+                if size > MAX_DOWNLOAD_BYTES:
+                    raise RuntimeError(f"remote wiki file too large ({size} bytes > {MAX_DOWNLOAD_BYTES})")
                 return Path(tmp).read_bytes()
             err = r.stderr.decode("utf-8", "replace").strip()
             if _is_remote_missing_error(err):
@@ -231,6 +252,9 @@ def _clean_rel(path: str, write: bool = False) -> str:
             raise ValueError("path traversal is not allowed")
         if not _SAFE_SEGMENT_RE.fullmatch(seg):
             raise ValueError(f"invalid path segment: {seg!r}")
+        stem = seg.split(".", 1)[0].lower()
+        if stem in _WIN_RESERVED_STEMS:
+            raise ValueError(f"reserved Windows device name not allowed: {seg!r}")
         parts.append(seg)
     rel = "/".join(parts)
     if write:
@@ -265,32 +289,69 @@ def _tool_read(args: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "path": rel, "bytes": len(data), "truncated": truncated, "content": text}
 
 
+def _ps_append_locked(rel: str, text: str) -> int:
+    """Atomically append UTF-8 text on Windows with an exclusive FileShare.None lock (retries up to 5s)."""
+    win = WIN_ROOT_PS + "\\" + rel.replace("/", "\\")
+    win_escaped = win.replace("'", "''")
+    b64_payload = base64.b64encode(text.encode("utf-8")).decode("ascii")
+    script = (
+        "$ErrorActionPreference = 'Stop'\n"
+        f"$path = '{win_escaped}'\n"
+        f"$bytes = [Convert]::FromBase64String('{b64_payload}')\n"
+        "$dir = Split-Path -Parent $path\n"
+        "if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }\n"
+        "$deadline = [DateTime]::UtcNow.AddSeconds(5)\n"
+        "while ($true) {\n"
+        "  try {\n"
+        "    $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)\n"
+        "    try {\n"
+        "      if ($fs.Length -gt 0) {\n"
+        "        $fs.Seek(-1, [System.IO.SeekOrigin]::End) | Out-Null\n"
+        "        $last = $fs.ReadByte()\n"
+        "        if ($last -ne 10) { $fs.WriteByte(10) }\n"
+        "      }\n"
+        "      $fs.Seek(0, [System.IO.SeekOrigin]::End) | Out-Null\n"
+        "      $fs.Write($bytes, 0, $bytes.Length)\n"
+        "      $fs.Flush()\n"
+        "      Write-Output $fs.Length\n"
+        "    } finally {\n"
+        "      $fs.Dispose()\n"
+        "    }\n"
+        "    break\n"
+        "  } catch [System.IO.IOException] {\n"
+        "    if ([DateTime]::UtcNow -ge $deadline) { throw }\n"
+        "    Start-Sleep -Milliseconds 100\n"
+        "  }\n"
+        "}\n"
+    )
+    out = _ps(script).strip()
+    try:
+        return int(out.splitlines()[-1].strip())
+    except Exception:
+        return len(text.encode("utf-8"))
+
+
 def _tool_write(args: dict[str, Any]) -> dict[str, Any]:
     rel = _clean_rel(str(args.get("path", "")), write=True)
-    content = str(args.get("content", ""))
-    _scp_up(rel, content.encode("utf-8"))
-    return {"ok": True, "path": rel, "bytes": len(content.encode("utf-8"))}
+    content = _scrub_wiki_text(str(args.get("content", "")))
+    data = content.encode("utf-8")
+    _scp_up(rel, data)
+    return {"ok": True, "path": rel, "bytes": len(data)}
 
 
 def _tool_append(args: dict[str, Any]) -> dict[str, Any]:
     rel = _clean_rel(str(args.get("path", "")), write=True)
-    text = str(args.get("text", ""))
-    try:
-        old = _scp_down(rel).decode("utf-8", "replace")
-    except RemoteFileNotFoundError:
-        old = ""
-    if old and not old.endswith("\n"):
-        old += "\n"
-    new = old + text
-    if not new.endswith("\n"):
-        new += "\n"
-    _scp_up(rel, new.encode("utf-8"))
-    return {"ok": True, "path": rel, "bytes": len(new.encode("utf-8"))}
+    text = _scrub_wiki_text(str(args.get("text", "")))
+    if not text.endswith("\n"):
+        text += "\n"
+    total = _ps_append_locked(rel, text)
+    return {"ok": True, "path": rel, "bytes": total}
 
 
 def _tool_log(args: dict[str, Any]) -> dict[str, Any]:
-    subject = str(args.get("subject", "")).strip()
-    body = str(args.get("body", "")).strip()
+    subject = _scrub_wiki_text(str(args.get("subject", "")))
+    subject = re.sub(r"[\r\n]+", " ", subject).strip()[:200]
+    body = _scrub_wiki_text(str(args.get("body", ""))).strip()
     if not subject:
         raise ValueError("subject is required")
     day = datetime.now().strftime("%Y-%m-%d")
@@ -300,10 +361,7 @@ def _tool_log(args: dict[str, Any]) -> dict[str, Any]:
         if line:
             lines.append(f"- {line}")
     entry = f"\n## {day} — {subject} (modesty)\n" + "\n".join(lines) + "\nAttributed to 'modesty'.\n"
-    old = _scp_down("log.md").decode("utf-8", "replace")
-    if not old.endswith("\n"):
-        old += "\n"
-    _scp_up("log.md", (old + entry).encode("utf-8"))
+    _ps_append_locked("log.md", entry)
     return {"ok": True, "logged": subject, "date": day}
 
 
