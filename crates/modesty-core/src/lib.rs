@@ -12773,7 +12773,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 );
             }
 
-            let futs = guarded_calls.into_iter().map(|(raw_tc, wire_name, loop_block_msg)| {
+            let needs_serial = batch_has_conflicting_mutations(&guarded_calls);
+            let futs: Vec<_> = guarded_calls.into_iter().map(|(raw_tc, wire_name, loop_block_msg)| {
                 let scope_ref = active_scope.as_ref();
                 let scope_name_ref = scope_name.as_deref();
                 let tx_ref = &tx;
@@ -13047,7 +13048,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                         }
                     }
                 }
-            });
+            }).collect();
 
             let results = tokio::select! {
                 biased;
@@ -13069,7 +13070,17 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                     }
                     break;
                 }
-                res = futures_util::future::join_all(futs) => res,
+                res = async {
+                    if needs_serial {
+                        let mut out = Vec::with_capacity(futs.len());
+                        for fut in futs {
+                            out.push(fut.await);
+                        }
+                        out
+                    } else {
+                        futures_util::future::join_all(futs).await
+                    }
+                } => res,
             };
             total_client_tools += results.len() as u32;
             let mut paused_for_approval = false;
@@ -13971,16 +13982,102 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
     }
 }
 
+/// Returns true if an outer tool-call batch contains mutations that could race
+/// (lost-update on the same file, edit+read on the same file, or shell/diff calls
+/// racing with file writes) and therefore must execute sequentially in emitted order.
+fn batch_has_conflicting_mutations(calls: &[(ToolCall, String, Option<String>)]) -> bool {
+    if calls.len() <= 1 {
+        return false;
+    }
+    let mut write_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut read_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut has_any_file_write = false;
+    let mut has_any_file_read = false;
+    let mut global_mut_count = 0usize;
+
+    for (raw_tc, _, block_msg) in calls {
+        if block_msg.is_some() {
+            continue;
+        }
+        let tc = tool_adapt::normalize_tool_call(raw_tc);
+        let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+        let norm_path = args
+            .get("path")
+            .or_else(|| args.get("file_path"))
+            .or_else(|| args.get("repo_dir"))
+            .and_then(|v| v.as_str())
+            .map(|s| {
+                let trimmed = s.trim();
+                let p = Path::new(trimmed);
+                std::fs::canonicalize(p)
+                    .map(|c| c.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| trimmed.to_string())
+            })
+            .unwrap_or_default();
+
+        match tc.name.as_str() {
+            "edit_file" | "write_file" => {
+                has_any_file_write = true;
+                if norm_path.is_empty() || !write_paths.insert(norm_path.clone()) {
+                    // Two writes to the same file (or unknown path): serialize!
+                    return true;
+                }
+                if read_paths.contains(&norm_path) {
+                    return true;
+                }
+            }
+            "apply_verified_diff" | "terminal" | "self_rebuild" => {
+                global_mut_count += 1;
+                if global_mut_count >= 2 {
+                    return true;
+                }
+            }
+            "read_file" | "search_files" | "list_dir" => {
+                has_any_file_read = true;
+                if !norm_path.is_empty() {
+                    if write_paths.contains(&norm_path) {
+                        return true;
+                    }
+                    read_paths.insert(norm_path);
+                }
+            }
+            _ => {}
+        }
+    }
+    if global_mut_count > 0 && (has_any_file_write || has_any_file_read) {
+        return true;
+    }
+    false
+}
+
 /// Runtime-backed effector that delegates standard filesystem/shell actions to
 /// `FsEffector` and executes `StepAction::AgentMilestone` steps through
 /// `BasaltClient` with Kiln background priority, overlay pinning, loop-mode
 /// routing, read-only TIR clamping, and git worktree checkpoint/rollback.
-struct RuntimeMilestoneEffector {
+pub struct RuntimeMilestoneEffector {
     store: Arc<jobs::JobStore>,
     basalt: BasaltClient,
     model: String,
     thinking: ThinkingLevel,
     handle: tokio::runtime::Handle,
+}
+
+impl RuntimeMilestoneEffector {
+    pub fn new(
+        store: Arc<jobs::JobStore>,
+        basalt: BasaltClient,
+        model: String,
+        thinking: ThinkingLevel,
+        handle: tokio::runtime::Handle,
+    ) -> Self {
+        Self {
+            store,
+            basalt,
+            model,
+            thinking,
+            handle,
+        }
+    }
 }
 
 impl jobs::Effector for RuntimeMilestoneEffector {
@@ -18473,6 +18570,38 @@ mod harness_iteration_tests {
             lg.record_after_exec("edit_file", true, "ok");
         }
         assert!(lg.check_before_exec("terminal", &args).is_none());
+
+        // 5. batch_has_conflicting_mutations serializes same-file edits & edit+terminal
+        // while preserving parallelism for read-only batches and disjoint-file edits.
+        let mk = |name: &str, args: Value| {
+            (
+                ToolCall {
+                    id: "c1".into(),
+                    name: name.into(),
+                    arguments: args.to_string(),
+                    extra_content: None,
+                },
+                name.to_string(),
+                None,
+            )
+        };
+        assert!(batch_has_conflicting_mutations(&[
+            mk("edit_file", json!({"path": "/tmp/foo.py", "old_str": "a", "new_str": "b"})),
+            mk("edit_file", json!({"path": "/tmp/foo.py", "old_str": "c", "new_str": "d"})),
+        ]));
+        assert!(!batch_has_conflicting_mutations(&[
+            mk("edit_file", json!({"path": "/tmp/foo.py", "old_str": "a", "new_str": "b"})),
+            mk("edit_file", json!({"path": "/tmp/bar.py", "old_str": "c", "new_str": "d"})),
+        ]));
+        assert!(batch_has_conflicting_mutations(&[
+            mk("edit_file", json!({"path": "/tmp/foo.py", "old_str": "a", "new_str": "b"})),
+            mk("terminal", json!({"command": "pytest -q"})),
+        ]));
+        assert!(!batch_has_conflicting_mutations(&[
+            mk("read_file", json!({"path": "/tmp/foo.py"})),
+            mk("read_file", json!({"path": "/tmp/bar.py"})),
+            mk("search_files", json!({"pattern": "foo"})),
+        ]));
     }
 }
 

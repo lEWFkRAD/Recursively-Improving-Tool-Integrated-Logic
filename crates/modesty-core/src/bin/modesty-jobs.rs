@@ -170,12 +170,55 @@ fn real_main() -> Result<()> {
     let args = parse_args()?;
     let rest = &args.rest;
     let cmd = rest.first().map(|s| s.as_str()).context("missing command")?;
-    let store = JobStore::open(&args.db)?;
+    let store = std::sync::Arc::new(JobStore::open(&args.db)?);
     let data_dir = args
         .data_dir
         .clone()
         .or_else(|| args.db.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."));
+    let job_has_milestones = |jid: &str| -> bool {
+        store
+            .get_state(jid)
+            .map(|st| {
+                st.plan
+                    .steps
+                    .iter()
+                    .any(|s| matches!(s.action, StepAction::AgentMilestone { .. }))
+            })
+            .unwrap_or(false)
+    };
+    let build_milestone_effector =
+        || -> Result<(tokio::runtime::Runtime, modesty_core::RuntimeMilestoneEffector)> {
+            let mut cfg = modesty_core::ModestyConfig::load_or_default(None);
+            if let Ok(u) = std::env::var("MODESTY_BASE_URL") {
+                if !u.trim().is_empty() {
+                    cfg.base_url = u;
+                }
+            }
+            if let Ok(m) = std::env::var("MODESTY_MODEL") {
+                if !m.trim().is_empty() {
+                    cfg.model = m;
+                }
+            }
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .context("failed to build Tokio runtime for milestone effector")?;
+            let basalt = modesty_core::BasaltClient::new(&cfg);
+            let model = if cfg.model.trim().is_empty() {
+                "inkling2-mini".to_string()
+            } else {
+                cfg.model.clone()
+            };
+            let eff = modesty_core::RuntimeMilestoneEffector::new(
+                std::sync::Arc::clone(&store),
+                basalt,
+                model,
+                cfg.thinking_level,
+                rt.handle().clone(),
+            );
+            Ok((rt, eff))
+        };
     let effector = FsEffector;
     let human = Actor::new("operator", ActorRole::Human);
     let system = Actor::new("cli", ActorRole::System);
@@ -195,7 +238,12 @@ fn real_main() -> Result<()> {
             let pos = positional(rest, &["--owner", "--lease-ttl-ms"]);
             let job_id = pos.get(1).context("run needs <job_id>")?;
             let opts = run_options(rest, &args.workdir, "worker-1");
-            let outcome = run_job(&store, job_id, &effector, &opts)?;
+            let outcome = if job_has_milestones(job_id) {
+                let (_rt, eff) = build_milestone_effector()?;
+                run_job(&store, job_id, &eff, &opts)?
+            } else {
+                run_job(&store, job_id, &effector, &opts)?
+            };
             print_json(&serde_json::to_value(&outcome)?);
         }
         "resume" => {
@@ -223,7 +271,12 @@ fn real_main() -> Result<()> {
                 current_pin: current_pin(rest),
                 accept_new_version: has_flag(rest, "--accept-new-version"),
             };
-            let outcome = resume_job(&store, job_id, &effector, &opts)?;
+            let outcome = if job_has_milestones(job_id) {
+                let (_rt, eff) = build_milestone_effector()?;
+                resume_job(&store, job_id, &eff, &opts)?
+            } else {
+                resume_job(&store, job_id, &effector, &opts)?
+            };
             print_json(&serde_json::to_value(&outcome)?);
         }
         "tick" => {

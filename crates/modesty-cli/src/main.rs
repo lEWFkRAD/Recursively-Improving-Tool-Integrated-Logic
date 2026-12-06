@@ -1383,14 +1383,33 @@ fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
     let cfg = load_config(cli);
     let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
     std::fs::create_dir_all(&data_dir).context("failed to create modesty data dir")?;
-    let store = JobStore::open(&data_dir.join("jobs.db"))?;
+    let store = std::sync::Arc::new(JobStore::open(&data_dir.join("jobs.db"))?);
     let workdir = data_dir.join("job-work");
     let system = Actor::new("modesty-cli", ActorRole::System);
     let human = Actor::new("operator", ActorRole::Human);
-    let effector = FsEffector;
     let print = |v: serde_json::Value| -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&v)?);
         Ok(())
+    };
+    let build_runtime_effector = || -> Result<(tokio::runtime::Runtime, modesty_core::RuntimeMilestoneEffector)> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .context("failed to start runtime for jobs milestone effector")?;
+        let basalt = modesty_core::BasaltClient::new(&cfg);
+        let model = if cfg.model.trim().is_empty() {
+            "inkling2-mini".to_string()
+        } else {
+            cfg.model.clone()
+        };
+        let eff = modesty_core::RuntimeMilestoneEffector::new(
+            std::sync::Arc::clone(&store),
+            basalt,
+            model,
+            cfg.thinking_level,
+            rt.handle().clone(),
+        );
+        Ok((rt, eff))
     };
     let current_pin = probe_status_pin(&cfg.base_url, env!("CARGO_PKG_VERSION")).unwrap_or_else(|_| {
         let model = if cfg.model.trim().is_empty() {
@@ -1414,6 +1433,7 @@ fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
             print(serde_json::json!({ "job_id": job_id }))
         }
         JobsAction::Run { job_id } => {
+            let (_rt, effector) = build_runtime_effector()?;
             let opts = RunOptions::new(unique_owner("modesty-cli"), workdir);
             let outcome = run_job(&store, &job_id, &effector, &opts)?;
             print(serde_json::to_value(&outcome)?)
@@ -1422,6 +1442,7 @@ fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
             job_id,
             accept_new_version,
         } => {
+            let (_rt, effector) = build_runtime_effector()?;
             let opts = ResumeOptions {
                 run: RunOptions::new(unique_owner("modesty-cli"), workdir),
                 data_dir: data_dir.clone(),
@@ -1455,6 +1476,7 @@ fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
             print(serde_json::json!({ "passes": passes }))
         }
         JobsAction::Tick => {
+            let (_rt, effector) = build_runtime_effector()?;
             let opts = ResumeOptions {
                 run: RunOptions::new(unique_owner("scheduler"), workdir),
                 data_dir: data_dir.clone(),
