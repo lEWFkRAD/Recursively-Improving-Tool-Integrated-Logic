@@ -545,7 +545,12 @@ function splitStableMarkdownBlocks(raw) {
   const isContinuationLine = (ln) => {
     const t = ln.trim();
     if (!t) return false;
-    return /^(?:[-*•]|\d+[.)])\s+/.test(t) || t.startsWith('|') || /^>\s?/.test(t) || /^\s{2,}/.test(ln);
+    return (
+      /^(?:[-*•](?:\s+|$)|\d+[.)]?(?:\s+|$))/.test(t) ||
+      t.startsWith('|') ||
+      /^>\s?/.test(t) ||
+      /^\s{2,}/.test(ln)
+    );
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -927,9 +932,9 @@ const SAFE_INLINE_CLASSES = new Set([
 ]);
 
 function allowInlineHtml(s) {
-  // Strip NUL bytes before sentinel substitution, then pull whitelisted inline tags out.
+  // Strip SOH (\u0001) bytes before sentinel substitution so caller-owned NUL sentinels (e.g. \u0000CODE0\u0000) survive.
   const slots = [];
-  const withSlots = String(s ?? '').replace(/\u0000/g, '').replace(
+  const withSlots = String(s ?? '').replace(/\u0001/g, '').replace(
     /<\/?([a-zA-Z][a-zA-Z0-9]*)(?:\s[^>]*)?>/g,
     (match, tag) => {
       const t = tag.toLowerCase();
@@ -954,11 +959,11 @@ function allowInlineHtml(s) {
         safe = attrs.length ? `<${t} ${attrs.join(' ')}>` : `<${t}>`;
       }
       slots.push(safe);
-      return `\u0000HTML${slots.length - 1}\u0000`;
+      return `\u0001HTML${slots.length - 1}\u0001`;
     }
   );
   const escaped = escHtml(withSlots);
-  return escaped.replace(/\u0000HTML(\d+)\u0000/g, (_m, i) => slots[Number(i)]);
+  return escaped.replace(/\u0001HTML(\d+)\u0001/g, (_m, i) => slots[Number(i)]);
 }
 
 function safeStyleAttr(style) {
@@ -1081,6 +1086,7 @@ document.addEventListener('keydown', (e) => {
     for (const mid of ['nocturne-model-modal', 'nocturne-slash-modal', 'nocturne-artifact-modal']) {
       const m = document.getElementById(mid);
       if (m && !m.classList.contains('hidden')) {
+        m._cancelPendingSearch?.();
         m.classList.add('hidden');
         return;
       }
@@ -1497,6 +1503,8 @@ function switchView(name) {
 
 /* ── Status & Sessions ──────────────────────────────────────────────────── */
 
+let lastModelOptionsSig = '';
+
 function renderModelAndThinking() {
   const sel = $('#composer-model-select');
   if (sel) {
@@ -1505,34 +1513,40 @@ function renderModelAndThinking() {
       : [{ id: activeModel, loaded: true }];
     const hasActive = list.some((m) => m.id === activeModel);
     const items = hasActive ? list : [{ id: activeModel, loaded: false }, ...list];
-    sel.innerHTML = '';
-    const groups = { local: [], nous: [], openrouter: [], gemini: [], other: [] };
-    for (const m of items) {
-      const p = (m.provider || (m.id.startsWith('nous/') ? 'nous' : m.id.startsWith('openrouter/') ? 'openrouter' : m.id.startsWith('gemini/') ? 'gemini' : 'local')).toLowerCase();
-      (groups[p] || groups.other).push(m);
-    }
-    const labels = [
-      ['local', 'Local GPU'],
-      ['nous', 'Nous Portal'],
-      ['openrouter', 'OpenRouter'],
-      ['gemini', 'Google Gemini'],
-      ['other', 'Other'],
-    ];
-    const multiGroup = labels.filter(([k]) => groups[k].length > 0).length > 1;
-    for (const [k, lbl] of labels) {
-      if (!groups[k].length) continue;
-      const container = multiGroup ? document.createElement('optgroup') : sel;
-      if (multiGroup) container.label = lbl;
-      for (const m of groups[k]) {
-        const opt = document.createElement('option');
-        opt.value = m.id;
-        const shortName = m.id.includes('/') ? m.id.split('/').slice(-1)[0] : m.id;
-        opt.textContent = m.loaded ? `${shortName} ●` : shortName;
-        container.appendChild(opt);
+    const sig = items.map((m) => `${m.id}:${m.loaded ? 1 : 0}:${m.provider || ''}`).join('|');
+    if (sig !== lastModelOptionsSig) {
+      lastModelOptionsSig = sig;
+      sel.innerHTML = '';
+      const groups = { local: [], nous: [], openrouter: [], gemini: [], other: [] };
+      for (const m of items) {
+        const p = (m.provider || (m.id.startsWith('nous/') ? 'nous' : m.id.startsWith('openrouter/') ? 'openrouter' : m.id.startsWith('gemini/') ? 'gemini' : 'local')).toLowerCase();
+        (groups[p] || groups.other).push(m);
       }
-      if (multiGroup) sel.appendChild(container);
+      const labels = [
+        ['local', 'Local GPU'],
+        ['nous', 'Nous Portal'],
+        ['openrouter', 'OpenRouter'],
+        ['gemini', 'Google Gemini'],
+        ['other', 'Other'],
+      ];
+      const multiGroup = labels.filter(([k]) => groups[k].length > 0).length > 1;
+      for (const [k, lbl] of labels) {
+        if (!groups[k].length) continue;
+        const container = multiGroup ? document.createElement('optgroup') : sel;
+        if (multiGroup) container.label = lbl;
+        for (const m of groups[k]) {
+          const opt = document.createElement('option');
+          opt.value = m.id;
+          const shortName = m.id.includes('/') ? m.id.split('/').slice(-1)[0] : m.id;
+          opt.textContent = m.loaded ? `${shortName} ●` : shortName;
+          container.appendChild(opt);
+        }
+        if (multiGroup) sel.appendChild(container);
+      }
     }
-    sel.value = activeModel;
+    if (document.activeElement !== sel || sel.value !== activeModel) {
+      sel.value = activeModel;
+    }
   }
   $$('#composer-think-seg .think-opt').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.think === activeThinkingLevel);
@@ -1975,7 +1989,7 @@ async function selectSession(id, label) {
       name: `image-${idx + 1}`,
       dataUrl: resolveAssetSrc(url),
     }));
-    const row = addMessage(m.role === 'user' ? 'user' : 'assistant', rawText, false, atts);
+    const row = addMessage(m.role === 'user' ? 'user' : 'assistant', rawText, false, atts, { deferLayout: true });
     if (m.role === 'user' && body) {
       lastUserPrompt = body;
     }
@@ -2087,20 +2101,23 @@ function scrollChat(force = false) {
 /* ── Reactive Synthwave Hairline & Liquid-Ink DOM Prism Helpers ──────────── */
 
 let hairlineRippleTimer = null;
+let cachedMsgWidth = 680;
 function triggerHairlineRipple(ta) {
   const hl = $('#composer-hairline');
   if (!hl) return;
   const pos = ta?.selectionStart ?? 0;
   const lineStart = (ta?.value || '').lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
   const col = Math.max(0, pos - lineStart);
-  const estCols = Math.max(24, Math.floor(((ta?.clientWidth || 680) - 16) / 8.2));
+  const estCols = Math.max(24, Math.floor((cachedMsgWidth - 16) / 8.2));
   const pct = Math.max(4, Math.min(96, (col / estCols) * 100));
   hl.style.setProperty('--ripple-x', `${pct.toFixed(1)}%`);
-  hl.classList.remove('ripple');
-  void hl.offsetWidth;
-  hl.classList.add('ripple');
-  clearTimeout(hairlineRippleTimer);
-  hairlineRippleTimer = setTimeout(() => hl.classList.remove('ripple'), 440);
+  if (typeof hl.animate === 'function') {
+    hl.animate([{ opacity: 1 }, { opacity: 0.35 }], { duration: 420, easing: 'ease-out' });
+  } else {
+    hl.classList.add('ripple');
+    clearTimeout(hairlineRippleTimer);
+    hairlineRippleTimer = setTimeout(() => hl.classList.remove('ripple'), 440);
+  }
 }
 
 let hairlineSweepTimer = null;
@@ -2274,7 +2291,7 @@ function attachRetryButton(foot, promptText) {
   foot.appendChild(retryBtn);
 }
 
-function addMessage(role, content, animate = false, attachments = []) {
+function addMessage(role, content, animate = false, attachments = [], opts = {}) {
   const empty = $('#empty-state');
   if (empty) empty.classList.add('hidden');
   const chat = $('#chat');
@@ -2348,8 +2365,10 @@ function addMessage(role, content, animate = false, attachments = []) {
   }
 
   chat.appendChild(row);
-  syncEmptyChatLayout();
-  scrollChat(animate || role === 'user');
+  if (!opts.deferLayout) {
+    syncEmptyChatLayout();
+    scrollChat(animate || role === 'user');
+  }
   if (animate) {
     setTimeout(() => row.classList.remove('entering'), 620);
   }
@@ -2551,7 +2570,8 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
 
   let lastPaintTs = 0;
   let lastRenderedLen = 0;
-  let committedBlocks = 0;
+  let finalizedMarkdown = false;
+  let committedBlockTexts = [];
   let inkRaf = null;
   let inkTimer = null;
   const STREAM_FRAME_MS = 33; // ~30Hz calm incremental paint cadence
@@ -2573,6 +2593,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
 
   const paintMarkdownFrame = (isStreaming, cooling = false) => {
     if (!rawMarkdown) return;
+    if (!isStreaming) finalizedMarkdown = true;
     const bub = row.querySelector('.bubble');
     bub.classList.remove('hidden');
 
@@ -2588,14 +2609,27 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     const { stableWrap, tailWrap } = ensureStreamContainers(bub);
     const { stable, tail } = splitStableMarkdownBlocks(rawMarkdown);
 
-    // Append newly completed top-level blocks once; never overwrite existing blocks
-    while (committedBlocks < stable.length) {
+    // Reconcile committed blocks monotonically from the first divergent index so a
+    // mid-stream block merge (e.g. partial list marker) can never duplicate or drop content.
+    let divergeIdx = 0;
+    while (
+      divergeIdx < committedBlockTexts.length &&
+      divergeIdx < stable.length &&
+      committedBlockTexts[divergeIdx] === stable[divergeIdx]
+    ) {
+      divergeIdx++;
+    }
+    while (stableWrap.children.length > divergeIdx) {
+      stableWrap.removeChild(stableWrap.lastElementChild);
+    }
+    committedBlockTexts.length = divergeIdx;
+    for (let idx = divergeIdx; idx < stable.length; idx++) {
       const blockEl = document.createElement('div');
       blockEl.className = 'md-block';
-      blockEl.dataset.mdIdx = String(committedBlocks);
-      blockEl.innerHTML = renderMarkdown(stable[committedBlocks], false);
+      blockEl.dataset.mdIdx = String(idx);
+      blockEl.innerHTML = renderMarkdown(stable[idx], false);
       stableWrap.appendChild(blockEl);
-      committedBlocks++;
+      committedBlockTexts.push(stable[idx]);
     }
 
     if (tail.trim()) {
@@ -3050,6 +3084,15 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       if (isStaleStream()) break;
     }
     if (start > 0) buf = buf.slice(start);
+    if (isEof && buf.trim() && !isStaleStream()) {
+      for (const tailFrame of buf.split('\n\n')) {
+        if (tailFrame.trim()) {
+          await dispatchSseFrame(tailFrame);
+          if (isStaleStream()) break;
+        }
+      }
+      buf = '';
+    }
   };
 
   try {
@@ -3072,7 +3115,9 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     if (inkRaf) { cancelAnimationFrame(inkRaf); inkRaf = null; }
     if (inkTimer) { clearTimeout(inkTimer); inkTimer = null; }
     if (!isStaleStream()) {
-      if (rawMarkdown && lastRenderedLen < rawMarkdown.length) flushMarkdown(false);
+      if (rawMarkdown && (!finalizedMarkdown || lastRenderedLen < rawMarkdown.length)) {
+        flushMarkdown(false);
+      }
       const totalSec = ((performance.now() - startedAt) / 1000).toFixed(1);
       if (!rawReasoning.trim() && hopCount === 0 && subagentCount === 0 && reasoning.el.parentNode) {
         reasoning.el.remove();
@@ -3171,6 +3216,9 @@ function makeApprovalCard(ap, container) {
 
 async function send() {
   if (busy) {
+    if (currentSession) {
+      apiFetch(`/api/sessions/${encodeURIComponent(currentSession)}/cancel`, { method: 'POST' }).catch(() => {});
+    }
     if (activeAbort) activeAbort.abort();
     return;
   }
@@ -3875,6 +3923,9 @@ async function init() {
     addMessage,
     scrollChat,
     showToast,
+    buildSandboxedSrcdoc,
+    copyToClipboard,
+    splitStableMarkdownBlocks,
     on: studioOn,
     emit: studioEmit,
   };
@@ -4215,10 +4266,25 @@ async function init() {
     uiScaleSelect.onchange = onScaleSelectChange;
   }
 
-  // Shift + Scroll up/down: smoothly auto-scale BOTH UI size and text size live
+  // Shift + Scroll (when not over horizontally scrollable code/tables) or Ctrl/Cmd + Scroll:
+  // smoothly live-scale UI without double-scaling font size quadratically.
+  const hasHorizontalScrollAncestor = (el) => {
+    let cur = el instanceof Element ? el : null;
+    while (cur && cur !== document.body) {
+      if (cur.scrollWidth > cur.clientWidth + 2) {
+        const ox = getComputedStyle(cur).overflowX;
+        if (ox === 'auto' || ox === 'scroll') return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  };
   let lastWheelScaleAt = 0;
   window.addEventListener('wheel', (e) => {
-    if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    const isShiftZoom = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+    const isCtrlZoom = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey;
+    if (!isShiftZoom && !isCtrlZoom) return;
+    if (isShiftZoom && hasHorizontalScrollAncestor(e.target)) return;
     const rawDelta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
     if (!rawDelta || Math.abs(rawDelta) < 2) return;
     e.preventDefault();
@@ -4226,7 +4292,6 @@ async function init() {
     if (now - lastWheelScaleAt < 65) return;
     lastWheelScaleAt = now;
     const dir = rawDelta < 0 ? 1 : -1;
-    commitFontPx(activeFontPx + dir * 0.5, false);
     commitUiScale(activeUiScale + dir * 0.05, true);
   }, { passive: false });
 

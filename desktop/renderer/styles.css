@@ -1554,7 +1554,7 @@ body[data-sys-state="alert"] .condition-pill {
 
 .composer-card:focus-within {
   border-color: var(--border-strong);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), var(--shadow);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent), var(--shadow);
 }
 
 .composer-card textarea {
@@ -1578,8 +1578,8 @@ body[data-sys-state="alert"] .condition-pill {
 .composer-card textarea:focus-visible,
 #msg:focus,
 #msg:focus-visible,
-.split-pane-composer textarea:focus,
-.split-pane-composer textarea:focus-visible,
+.split-msg-input:focus,
+.split-msg-input:focus-visible,
 .omnibox-input:focus,
 .omnibox-input:focus-visible,
 .nocturne-search:focus,
@@ -2134,7 +2134,7 @@ body[data-theme="synthwave"] .reasoning-panel {
 }
 .composer-card:focus-within {
   border-color: var(--border-strong);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), var(--shadow);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent), var(--shadow);
 }
 body[data-theme="synthwave"] .composer-card {
   backdrop-filter: blur(20px);
@@ -7886,7 +7886,7 @@ body.is-resizing-split iframe {
 /* Right-click context menu for closing / swapping either pane */
 .split-ctx-menu {
   position: fixed;
-  z-index: 90;
+  z-index: 220;
   min-width: 210px;
   padding: 5px;
   border-radius: 12px;
@@ -7935,7 +7935,8 @@ body.is-resizing-split iframe {
   inset: 10px;
   z-index: 60;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
   gap: 12px;
   pointer-events: none;
 }
@@ -9896,7 +9897,7 @@ body[data-theme="nocturne"]:not([data-active-view="chat"]) .workspace {
 }
 
 /* Matte OLED-matched Composer Deck (default on Rack & Nocturne) */
-:is(body[data-theme="rack"], body[data-theme="nocturne"]) #composer-card {
+:is(body[data-theme="rack"], body[data-theme="nocturne"]) .composer-card {
   background: linear-gradient(180deg, #212123 0%, #1a1a1c 100%);
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow:
@@ -9904,7 +9905,7 @@ body[data-theme="nocturne"]:not([data-active-view="chat"]) .workspace {
     inset 0 1px 0 rgba(255, 255, 255, 0.08),
     0 8px 24px rgba(0, 0, 0, 0.42);
 }
-:is(body[data-theme="rack"], body[data-theme="nocturne"]) #composer-card:focus-within {
+:is(body[data-theme="rack"], body[data-theme="nocturne"]) .composer-card:focus-within {
   border-color: rgba(108, 242, 234, 0.44);
   box-shadow:
     0 0 0 1px #0d0d0e,
@@ -9912,7 +9913,7 @@ body[data-theme="nocturne"]:not([data-active-view="chat"]) .workspace {
     inset 0 1px 0 rgba(255, 255, 255, 0.11),
     0 8px 24px rgba(0, 0, 0, 0.46);
 }
-:is(body[data-theme="rack"], body[data-theme="nocturne"]) #composer-card .composer-bar {
+:is(body[data-theme="rack"], body[data-theme="nocturne"]) .composer-card .composer-bar {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
@@ -10359,6 +10360,8 @@ body.glassen-on[data-theme="nocturne"] #composer-card:focus-within {
 button:focus-visible,
 a:focus-visible,
 select:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
 [role="button"]:focus-visible,
 [role="tab"]:focus-visible,
 [role="menuitem"]:focus-visible,
@@ -10380,11 +10383,11 @@ select:focus-visible,
 }
 
 /* Live text-size propagation across Settings, split panes, and composer */
-.settings-card,
+.panel-card,
 .page-intro,
 .toggle-title,
-.split-pane-messages .bubble,
-.split-pane-composer textarea {
+.split-chat-messages .bubble,
+.split-msg-input {
   font-size: var(--chat-font-size, 15px);
 }
 .form-grid input,
@@ -10492,7 +10495,8 @@ body[data-theme="glassos-light"] {
 .msg-row.assistant .bubble li,
 .msg-row.assistant .bubble blockquote,
 .msg-row.user .bubble,
-.composer-input,
+.composer-card textarea,
+.split-msg-input,
 #msg {
   text-shadow: var(--ink-emboss-body);
   letter-spacing: 0.012em;
@@ -10502,12 +10506,12 @@ body[data-theme="glassos-light"] {
 .msg-row.assistant .bubble h1,
 .msg-row.assistant .bubble h2,
 .msg-row.assistant .bubble h3,
-.brand-title,
+.brand-word,
 .empty-heading,
 .topbar-title,
-.page-title,
-.nocturne-modal-title,
-.m01-title {
+.view-head h1,
+.nocturne-modal-head h3,
+.m01-brand {
   text-shadow: var(--ink-emboss-display);
   letter-spacing: 0.02em;
 }

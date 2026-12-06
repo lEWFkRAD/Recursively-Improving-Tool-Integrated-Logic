@@ -15,7 +15,22 @@ const BIND_ADDR = process.env.MODESTY_BIND || '127.0.0.1:8790';
 let API_BASE = String(process.env.MODESTY_URL || `http://${BIND_ADDR}`).replace(/\/+$/, '');
 let API_TOKEN = process.env.MODESTY_TOKEN || '';
 const BIN_NAME = process.platform === 'win32' ? 'modesty.exe' : 'modesty';
-const BIN_PATH = process.env.MODESTY_BIN || path.resolve(__dirname, '..', 'target', 'release', BIN_NAME);
+const BIN_PATH = (() => {
+  if (process.env.MODESTY_BIN) return process.env.MODESTY_BIN;
+  const candidates = [
+    path.resolve(__dirname, '..', 'target', 'release', BIN_NAME),
+    path.join(os.homedir(), '.local', 'bin', BIN_NAME),
+  ];
+  if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+    candidates.push(path.join(process.env.LOCALAPPDATA, 'Modesty', 'bin', BIN_NAME));
+  }
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) return c;
+    } catch {}
+  }
+  return candidates[0];
+})();
 const INDEX_HTML_PATH = path.join(__dirname, 'renderer', 'index.html');
 const INDEX_HTML_REAL = (() => {
   try {
@@ -211,6 +226,7 @@ async function ensureBackend() {
   const proc = spawn(BIN_PATH, ['serve', '--bind', spawnBind], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env },
+    windowsHide: true,
   });
   backendProc = proc;
   proc.stdout.on('data', (d) => process.stdout.write(`[modesty] ${d}`));
@@ -319,7 +335,7 @@ if (!gotSingleInstanceLock) {
   function normalizeUiScale(raw) {
     const n = Number(raw);
     if (!Number.isFinite(n) || n <= 0) return 1;
-    return Math.min(2, Math.max(0.75, n));
+    return Math.min(1.6, Math.max(0.8, n));
   }
 
   function createWindow() {
@@ -450,14 +466,35 @@ if (!gotSingleInstanceLock) {
     return { ok: true, glassenUiSaved: saved.glassenUi !== false };
   });
 
+  let uiScaleSaveTimer = null;
+  let pendingUiScaleSave = null;
+  app.on('will-quit', () => {
+    if (uiScaleSaveTimer) {
+      clearTimeout(uiScaleSaveTimer);
+      uiScaleSaveTimer = null;
+    }
+    if (pendingUiScaleSave !== null) {
+      saveDesktopPrefs({ uiScale: pendingUiScaleSave });
+      pendingUiScaleSave = null;
+    }
+  });
+
   ipcMain.handle('modesty:set-ui-scale', (event, raw) => {
     assertTrustedSender(event);
     const scale = normalizeUiScale(raw);
-    const saved = saveDesktopPrefs({ uiScale: scale });
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.setZoomFactor(scale);
     }
-    return { ok: true, uiScale: saved.uiScale };
+    pendingUiScaleSave = scale;
+    if (uiScaleSaveTimer) clearTimeout(uiScaleSaveTimer);
+    uiScaleSaveTimer = setTimeout(() => {
+      uiScaleSaveTimer = null;
+      if (pendingUiScaleSave !== null) {
+        saveDesktopPrefs({ uiScale: pendingUiScaleSave });
+        pendingUiScaleSave = null;
+      }
+    }, 300);
+    return { ok: true, uiScale: scale };
   });
 
   ipcMain.handle('modesty:relaunch', async (event) => {

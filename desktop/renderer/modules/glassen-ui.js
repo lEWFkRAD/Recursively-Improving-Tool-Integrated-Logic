@@ -39,7 +39,7 @@
   let live = false;
   let initInFlight = null;
   let sessionSeq = 0;
-  let softwareGL = false;
+  let softwareGL = null;
   let mounts = [];
   let tracked = new Map(); // el -> rec
   let surfaces = [];
@@ -668,24 +668,41 @@
     if (live || !enabled) return;
     if (initInFlight) return initInFlight;
     const gen = ++sessionSeq;
+    if (softwareGL === true) {
+      const box = $('#set-glassen-ui');
+      if (box) {
+        box.checked = false;
+        box.disabled = true;
+        box.title = 'Unavailable in software WebGL2 mode; set MODESTY_ENABLE_GPU=1 to opt in';
+      }
+      return;
+    }
     initInFlight = (async () => {
       try {
         G = window.__glassen;
         if (!G) throw new Error('glassen bundle not loaded');
-        const probeGl = document.createElement('canvas').getContext('webgl2');
-        if (!probeGl) {
-          throw new Error('WebGL 2 unavailable in this renderer');
+        if (softwareGL === null) {
+          const probeGl = document.createElement('canvas').getContext('webgl2');
+          if (!probeGl) {
+            throw new Error('WebGL 2 unavailable in this renderer');
+          }
+          try {
+            const dbg = probeGl.getExtension('WEBGL_debug_renderer_info');
+            const renderer = String(dbg ? probeGl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : probeGl.getParameter(probeGl.RENDERER) || '');
+            softwareGL = /swiftshader|llvmpipe|software|mesa offscreen/i.test(renderer);
+          } catch { softwareGL = false; }
+          try { probeGl.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* ignore */ }
         }
-        try {
-          const dbg = probeGl.getExtension('WEBGL_debug_renderer_info');
-          const renderer = String(dbg ? probeGl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : probeGl.getParameter(probeGl.RENDERER) || '');
-          softwareGL = /swiftshader|llvmpipe|software|mesa offscreen/i.test(renderer);
-        } catch { softwareGL = false; }
-        try { probeGl.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* ignore */ }
         if (softwareGL) {
           // Software WebGL2 (SwiftShader/llvmpipe) triggers synchronous ReadPixels stalls
           // and 200%+ CPU spikes on every keypress/mouse move, freezing composer typing.
           console.info('[glassen] software WebGL2 detected — skipping WebGL2 lens to keep composer input responsive');
+          const box = $('#set-glassen-ui');
+          if (box) {
+            box.checked = false;
+            box.disabled = true;
+            box.title = 'Unavailable in software WebGL2 mode; set MODESTY_ENABLE_GPU=1 to opt in';
+          }
           teardown();
           return;
         }
@@ -740,6 +757,15 @@
   }
 
   function syncForTheme() {
+    if (softwareGL === true) {
+      const box = $('#set-glassen-ui');
+      if (box) {
+        box.checked = false;
+        box.disabled = true;
+        box.title = 'Unavailable in software WebGL2 mode; set MODESTY_ENABLE_GPU=1 to opt in';
+      }
+      return;
+    }
     const want = shouldEnableForCurrentTheme();
     enabled = want;
     const box = $('#set-glassen-ui');

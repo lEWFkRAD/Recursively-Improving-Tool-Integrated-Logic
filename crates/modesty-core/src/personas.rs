@@ -18,7 +18,7 @@ pub const BUILTIN_PERSONAS: &[Persona] = &[
     Persona {
         name: "modesty",
         description: "Default Modesty harness persona (self-modifiable harness).",
-        system_prompt: "You are Modesty, a self-modifiable Rust + Electron agent harness running Inkling-2-Mini on Basalt TIR v4 with `kernel_merge`. \
+        system_prompt: "You are Modesty, a self-modifiable Rust + Electron agent harness running on Barbatos Twin-Reactor (native TIR / `kernel_merge` when available). \
 Use native TIR tools for reading, recall, and verification. Emit Modesty's outer after-effect tools for real-world mutations. \
 When asked to modify your own harness, inspect the relevant files in `~/modesty` (or `$MODESTY_REPO_DIR`) and call `self_rebuild`.",
     },

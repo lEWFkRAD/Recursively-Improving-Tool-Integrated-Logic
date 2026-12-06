@@ -79,13 +79,24 @@
     dialBtn?.addEventListener('click', (e) => {
       stepEffort(e.shiftKey ? -1 : 1);
     });
+    let dialWheelTs = 0;
     dialBtn?.addEventListener('wheel', (e) => {
       e.preventDefault();
+      e.stopPropagation();
+      const now = performance.now();
+      if (now - dialWheelTs < 120) return;
+      dialWheelTs = now;
       stepEffort(e.deltaY > 0 ? -1 : 1);
     }, { passive: false });
 
     execBtn?.addEventListener('click', () => {
-      sendBtn?.click();
+      const focusedPane = document.activeElement?.closest?.('.split-chat-pane');
+      const splitBtn = focusedPane?.querySelector?.('.split-send-btn');
+      if (splitBtn) {
+        splitBtn.click();
+      } else {
+        sendBtn?.click();
+      }
     });
 
     if (autoBtn) {

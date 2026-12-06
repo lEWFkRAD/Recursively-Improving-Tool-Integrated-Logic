@@ -504,12 +504,37 @@ async fn build_runtime(
                 if plugins_in_background {
                     let rt_bg = runtime.clone();
                     tokio::spawn(async move {
-                        let mut reg = rt_bg.plugins.lock().await;
-                        let vault_guard = rt_bg.vault.read().await;
-                        let results = reg.start_all(&vault_guard).await;
-                        for (name, res) in results {
+                        // Snapshot manifests + secrets under short locks, then drop BOTH locks
+                        // before running 30-45s MCP handshakes so turns and vault writes never stall.
+                        let (ready, early) = {
+                            let reg = rt_bg.plugins.lock().await;
+                            let vault_guard = rt_bg.vault.read().await;
+                            reg.prepare_enabled_connections(&vault_guard)
+                        };
+                        for (name, res) in early {
                             if let Err(err) = res {
-                                tracing::warn!("plugin '{}' failed to start: {}", name, err);
+                                if err != "disabled" {
+                                    tracing::warn!("plugin '{}' failed to prepare: {}", name, err);
+                                }
+                            }
+                        }
+                        let mut join_set = tokio::task::JoinSet::new();
+                        for (m, resolved) in ready {
+                            join_set.spawn(modesty_plugins::PluginRegistry::connect_prepared(
+                                m, resolved,
+                            ));
+                        }
+                        while let Some(joined) = join_set.join_next().await {
+                            if let Ok((name, res)) = joined {
+                                match res {
+                                    Ok((client, tools)) => {
+                                        let mut reg = rt_bg.plugins.lock().await;
+                                        reg.register_connected(name, client, tools);
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!("plugin '{}' failed to start: {}", name, err);
+                                    }
+                                }
                             }
                         }
                     });
@@ -937,12 +962,13 @@ async fn cmd_ask(
             while let Some(ev) = crx.recv().await {
                 match ev {
                     StreamEvent::ContentDelta { text } => {
-                        stdout.write_all(text.as_bytes())?;
+                        let safe = sanitize_terminal_text(&runtime.scrub(&text));
+                        stdout.write_all(safe.as_bytes())?;
                         stdout.flush()?;
                     }
                     StreamEvent::ReasoningDelta { text } => {
                         if show_thinking {
-                            eprint!("{}", text);
+                            eprint!("{}", sanitize_terminal_text(&runtime.scrub(&text)));
                         }
                     }
                     StreamEvent::TirHop {
@@ -953,7 +979,8 @@ async fn cmd_ask(
                         ..
                     } => {
                         let mark = if ok { "⚡" } else { "⚠" };
-                        eprintln!("\n[TIR {mark} {tool} {latency_ms:.1}ms] {summary}");
+                        let safe = sanitize_terminal_text(&runtime.scrub(&summary));
+                        eprintln!("\n[TIR {mark} {tool} {latency_ms:.1}ms] {safe}");
                     }
                     StreamEvent::KvRollback {
                         tokens_reclaimed,
@@ -1598,7 +1625,7 @@ fn main() -> Result<()> {
             session,
             show_thinking,
             no_plugins,
-        }) => current_thread_rt()?.block_on(cmd_ask(
+        }) => tui_rt()?.block_on(cmd_ask(
             &cli,
             prompt,
             session,

@@ -773,21 +773,21 @@ if (location.pathname === '/modesty') {
     --ink-emboss-body: -0.45px -0.65px 0 rgba(255,255,255,.84), 0.6px 1px 0.75px rgba(18,16,14,.24);
     --ink-emboss-display: -0.65px -0.95px 0 rgba(255,255,255,.92), 0.85px 1.35px 1.05px rgba(18,16,14,.30);
   }
-  .msg.asst .md, .msg.user, #msg {
+  .msg.assistant .body, .msg.user, #msg {
     text-shadow: var(--ink-emboss-body);
     letter-spacing: 0.012em;
     font-variant-numeric: tabular-nums;
   }
-  .msg.asst .md h1, .msg.asst .md h2, .msg.asst .md h3, .brand-name, #brand-title {
+  .msg.assistant .body h1, .msg.assistant .body h2, .msg.assistant .body h3, .brand-word, .empty-title {
     text-shadow: var(--ink-emboss-display);
     letter-spacing: 0.02em;
   }
-  .msg.asst .md code, .msg.asst .md pre, .msg.asst .md pre * {
+  .msg.assistant .body code, .msg.assistant .body pre, .msg.assistant .body pre * {
     text-shadow: none;
     letter-spacing: normal;
   }
   @media (prefers-reduced-transparency: reduce) {
-    .msg.asst .md, .msg.user, #msg, .msg.asst .md h1, .msg.asst .md h2, .msg.asst .md h3, .brand-name, #brand-title {
+    .msg.assistant .body, .msg.user, #msg, .msg.assistant .body h1, .msg.assistant .body h2, .msg.assistant .body h3, .brand-word, .empty-title {
       text-shadow: none;
     }
   }
@@ -948,7 +948,7 @@ if (location.pathname === '/modesty') {
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 let currentSession = null;
-let activeModel = 'inkling2-mini';
+let activeModel = null;
 let activeThink = 'high';
 let activeScope = 'default';
 let activeAbort = null;
@@ -1108,12 +1108,24 @@ const SRCDOC_CSP_META = '<meta http-equiv="Content-Security-Policy" content="def
 
 function wrapSandboxedSrcdoc(code) {
   const s = String(code || '');
-  if (/<head[\s>]/i.test(s)) {
-    return s.replace(/<head([^>]*)>/i, '<head$1>' + SRCDOC_CSP_META);
-  }
-  if (/<html[\s>]/i.test(s)) {
-    return s.replace(/<html([^>]*)>/i, '<html$1><head>' + SRCDOC_CSP_META + '</head>');
-  }
+  // Parse via DOMParser when available so `<!-- <head> -->` comments can never hijack CSP injection.
+  try {
+    if (typeof DOMParser === 'function') {
+      const doc = new DOMParser().parseFromString(s, 'text/html');
+      if (doc && doc.documentElement) {
+        let head = doc.head;
+        if (!head) {
+          head = doc.createElement('head');
+          doc.documentElement.insertBefore(head, doc.documentElement.firstChild);
+        }
+        const meta = doc.createElement('meta');
+        meta.setAttribute('http-equiv', 'Content-Security-Policy');
+        meta.setAttribute('content', "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;");
+        head.insertBefore(meta, head.firstChild);
+        return '<!DOCTYPE html>' + doc.documentElement.outerHTML;
+      }
+    }
+  } catch {}
   return '<!DOCTYPE html><html><head>' + SRCDOC_CSP_META + '</head><body>' + s + '</body></html>';
 }
 
@@ -1128,8 +1140,33 @@ function safeImageSrc(raw) {
 }
 
 function encodeRawPath(p) {
-  const norm = String(p || '').replace(/^\/+/, '');
+  const s = String(p || '').trim();
+  if (!s.startsWith('/')) {
+    return API_PREFIX + '/api/file?path=' + encodeURIComponent(s);
+  }
+  const norm = s.replace(/^\/+/, '');
   return API_PREFIX + '/api/raw/' + norm.split('/').map(seg => encodeURIComponent(seg)).join('/');
+}
+
+function copyTextSafe(text, onOk) {
+  const val = String(text ?? '');
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    navigator.clipboard.writeText(val).then(() => { if (onOk) onOk(); }, () => fallbackCopy(val, onOk));
+    return;
+  }
+  fallbackCopy(val, onOk);
+}
+function fallbackCopy(val, onOk) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = val;
+    ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    if (ok && onOk) onOk();
+  } catch {}
 }
 
 function renderCodeBlock(lang, code, closed) {
@@ -1174,10 +1211,11 @@ function renderMd(raw) {
   if (!raw) return '';
   const blocks = [];
   let text = String(raw).replace(/\u0000/g, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  text = text.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+  text = text.replace(/```([^\n]*)\n([\s\S]*?)```/g, (_, info, code) => {
+    const lang = String(info || '').trim().split(/\s+/)[0] || '';
     const id = blocks.length;
     blocks.push(renderCodeBlock(lang, code, true));
-    return `\u0000B${id}\u0000`;
+    return `\n\u0000B${id}\u0000\n`;
   });
   const liftDoc = (doc) => {
     const id = blocks.length;
@@ -1186,11 +1224,12 @@ function renderMd(raw) {
   };
   text = text.replace(/<!DOCTYPE html[\s\S]*?<\/html>/gi, liftDoc);
   text = text.replace(/<html[\s\S]*?<\/html>/gi, liftDoc);
-  const openFence = text.match(/```([a-zA-Z0-9_+-]*)\n([\s\S]*)$/);
+  const openFence = text.match(/```([^\n]*)\n([\s\S]*)$/);
   if (openFence) {
+    const lang = String(openFence[1] || '').trim().split(/\s+/)[0] || '';
     const id = blocks.length;
-    blocks.push(renderCodeBlock(openFence[1], openFence[2], false));
-    text = text.slice(0, openFence.index) + `\u0000B${id}\u0000`;
+    blocks.push(renderCodeBlock(lang, openFence[2], false));
+    text = text.slice(0, openFence.index) + `\n\u0000B${id}\u0000\n`;
   }
   const inline = s => {
     const spans = [];
@@ -1203,7 +1242,15 @@ function renderMd(raw) {
       .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
       .replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
     let cur = String(s).replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${esc(code)}</code>`));
-    cur = cur.replace(/\[([^\]]+)\]\(([^\s)]+)\)/g, (_, label, href) => {
+    cur = cur.replace(/!\[([^\]]*)\]\(([^\s)]+(?:\([^\s)]*\)[^\s)]*)*)\)/g, (_, alt, href) => {
+      const rawUrl = String(href || '').trim();
+      const src = /^(?:~\/|\/(?!\/))/.test(rawUrl)
+        ? (API_PREFIX + '/api/file?path=' + encodeURIComponent(rawUrl))
+        : safeImageSrc(rawUrl);
+      if (!src) return stash(esc(alt || rawUrl));
+      return stash(`<img class="inline-img" src="${escAttr(src)}" alt="${escAttr(alt)}" loading="lazy" onclick="openImgModal(this.src)"/>`);
+    });
+    cur = cur.replace(/\[([^\]]+)\]\(([^\s)]+(?:\([^\s)]*\)[^\s)]*)*)\)/g, (_, label, href) => {
       const rawUrl = String(href || '').trim();
       const fmtLabel = emph(label);
       if (/^(?:~\/|\/(?!\/))/.test(rawUrl)) {
@@ -1222,21 +1269,24 @@ function renderMd(raw) {
   };
 
   const out = [];
-  let inUl = false;
+  let listTag = null;
+  const closeList = () => { if (listTag) { out.push(`</${listTag}>`); listTag = null; } };
   for (const line of text.split('\n')) {
     const t = line.trim();
     const bm = t.match(/^\u0000B(\d+)\u0000$/);
-    if (bm) { if (inUl) { out.push('</ul>'); inUl = false; } out.push(blocks[Number(bm[1])]); continue; }
-    if (!t) { if (inUl) { out.push('</ul>'); inUl = false; } continue; }
-    const hm = t.match(/^(#{1,3})\s+(.+)$/);
-    if (hm) { if (inUl) { out.push('</ul>'); inUl = false; } out.push(`<h${hm[1].length}>${inline(hm[2])}</h${hm[1].length}>`); continue; }
-    if (t.startsWith('> ')) { if (inUl) { out.push('</ul>'); inUl = false; } out.push(`<blockquote>${inline(t.slice(2))}</blockquote>`); continue; }
+    if (bm) { closeList(); out.push(blocks[Number(bm[1])]); continue; }
+    if (!t) { closeList(); continue; }
+    const hm = t.match(/^(#{1,6})\s+(.+)$/);
+    if (hm) { closeList(); const lvl = Math.min(6, hm[1].length); out.push(`<h${lvl}>${inline(hm[2])}</h${lvl}>`); continue; }
+    if (t.startsWith('> ')) { closeList(); out.push(`<blockquote>${inline(t.slice(2))}</blockquote>`); continue; }
     const lm = t.match(/^[-*•]\s+(.+)$/);
-    if (lm) { if (!inUl) { out.push('<ul>'); inUl = true; } out.push(`<li>${inline(lm[1])}</li>`); continue; }
-    if (inUl) { out.push('</ul>'); inUl = false; }
+    if (lm) { if (listTag !== 'ul') { closeList(); out.push('<ul>'); listTag = 'ul'; } out.push(`<li>${inline(lm[1])}</li>`); continue; }
+    const om = t.match(/^\d+[.)]\s+(.+)$/);
+    if (om) { if (listTag !== 'ol') { closeList(); out.push('<ol>'); listTag = 'ol'; } out.push(`<li>${inline(om[1])}</li>`); continue; }
+    closeList();
     out.push(`<p>${inline(line)}</p>`);
   }
-  if (inUl) out.push('</ul>');
+  closeList();
   return out.join('').replace(/<li>\[ \]\s*/g, '<li class="task">☐ ').replace(/<li>\[x\]\s*/gi, '<li class="task">☑ ').replace(/<li>\[~\]\s*/g, '<li class="task">◐ ').replace(/<li>\[-\]\s*/g, '<li class="task">✖ ');
 }
 
@@ -1246,10 +1296,11 @@ function wireCodeCopies(root) {
     btn.dataset.wired = '1';
     btn.onclick = () => {
       const code = btn.closest('.code-block')?.querySelector('code')?.textContent || '';
-      navigator.clipboard?.writeText(code);
-      haptic(8);
-      btn.textContent = 'Copied ✓';
-      setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
+      copyTextSafe(code, () => {
+        haptic(8);
+        btn.textContent = 'Copied ✓';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
+      });
     };
   });
 }
@@ -1519,7 +1570,9 @@ async function resolveSessionByText(text) {
       for (let i = msgs.length - 1; i >= 0; i--) {
         if (msgs[i].role === 'user') {
           const parsed = extractMsgContent(msgs[i].content);
-          if (parsed.text.trim() === (text || '').trim()) return s.id;
+          const pt = parsed.text.trim();
+          const want = (text || '').trim();
+          if (want ? (pt === want || pt.startsWith(want + '\n\n[Attached ')) : pt.startsWith('Please inspect the attached')) return s.id;
           break;
         }
       }
@@ -1563,7 +1616,10 @@ async function pollRecovery() {
     const sid = st.sid;
     recoveryState = null;
     noteRecovery(st.assistantDiv, 'Answer recovered — reloading the conversation.');
-    if (currentSession === sid) { try { await selectSession(sid); } catch (e) {} }
+    if (!currentSession || currentSession === sid) {
+      currentSession = sid;
+      try { await selectSession(sid); } catch (e) {}
+    }
     try { refresh(); } catch (e) {}
     refreshGoalPlan(false);
     return;
@@ -1881,7 +1937,7 @@ async function pollStatus(syncCountOnly = false) {
     }
   } catch(e) {}
 }
-setInterval(() => pollStatus(false), 3500); pollStatus(true);
+setInterval(() => { if (!document.hidden && !authPromptOpen) pollStatus(false); }, 3500); pollStatus(true);
 
 async function loadSessions() {
   const r = await apiFetch('/api/sessions');
@@ -1913,14 +1969,7 @@ async function loadSessions() {
       e.stopPropagation();
       if (!confirm('Delete "' + (s.title || s.id) + '"?')) return;
       await apiFetch('/api/sessions/' + encodeURIComponent(s.id), { method:'DELETE' });
-      if (currentSession === s.id) { currentSession = null; $('#chat-inner').innerHTML = ''; renderTodos([]); document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape') return;
-  if ($('#img-modal')?.classList.contains('show')) { $('#img-modal').classList.remove('show'); return; }
-  if ($('#control-sheet')?.classList.contains('open')) { toggleSheet(false); return; }
-  if ($('#gp-sheet')?.classList.contains('open')) { toggleGpSheet(false); return; }
-  if ($('#sidebar')?.classList.contains('open')) { toggleSidebar(false); }
-});
-showEmpty(); }
+      if (currentSession === s.id) { currentSession = null; $('#chat-inner').innerHTML = ''; renderTodos([]); showEmpty(); }
       loadSessions();
     };
     row.appendChild(title); row.appendChild(ren); row.appendChild(del);
@@ -1940,14 +1989,7 @@ $('#new-session').onclick = async () => {
   const r = await apiFetch('/api/sessions', {method:'POST'});
   if (!r.ok) return;
   const d = await r.json();
-  currentSession = d.id; $('#chat-inner').innerHTML = ''; renderTodos([]); document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape') return;
-  if ($('#img-modal')?.classList.contains('show')) { $('#img-modal').classList.remove('show'); return; }
-  if ($('#control-sheet')?.classList.contains('open')) { toggleSheet(false); return; }
-  if ($('#gp-sheet')?.classList.contains('open')) { toggleGpSheet(false); return; }
-  if ($('#sidebar')?.classList.contains('open')) { toggleSidebar(false); }
-});
-showEmpty(); toggleSidebar(false); await refresh();
+  currentSession = d.id; $('#chat-inner').innerHTML = ''; renderTodos([]); showEmpty(); toggleSidebar(false); await refresh();
 };
 
 function attachReasoningBox(msgDiv, labelText, fullReasoning) {
@@ -1960,17 +2002,24 @@ function attachReasoningBox(msgDiv, labelText, fullReasoning) {
   msgDiv.insertBefore(box, msgDiv.querySelector('.body'));
 }
 
+let selectSessionEpoch = 0;
+
 async function selectSession(id, silent = false) {
-  currentSession = id; if (!silent) toggleSidebar(false); await refresh(); refreshGoalPlan(false);
+  const myEpoch = ++selectSessionEpoch;
+  currentSession = id; if (!silent) toggleSidebar(false); await refresh();
+  if (myEpoch !== selectSessionEpoch) return;
+  refreshGoalPlan(false);
   const r = await apiFetch('/api/sessions/' + encodeURIComponent(id) + '/messages');
-  if (!r.ok) return;
+  if (!r.ok || myEpoch !== selectSessionEpoch) return;
   const msgs = await r.json();
+  if (myEpoch !== selectSessionEpoch) return;
   lastRenderedSessionId = id;
   lastRenderedMsgCount = Array.isArray(msgs) ? msgs.length : 0;
   try {
     const tr = await apiFetch('/api/todos/' + encodeURIComponent(id));
-    if (tr.ok) { const td = await tr.json(); renderTodos(td.items || []); }
+    if (tr.ok && myEpoch === selectSessionEpoch) { const td = await tr.json(); renderTodos(td.items || []); }
   } catch (e) {}
+  if (myEpoch !== selectSessionEpoch) return;
   const inner = $('#chat-inner'); inner.innerHTML = '';
   const attachedOk = new Set();
   for (const m of msgs) {
@@ -2004,14 +2053,7 @@ async function selectSession(id, silent = false) {
       attachReasoningBox(div, `Thought (${reasoning.length} chars · tap to view)`, reasoning);
     }
   }
-  document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape') return;
-  if ($('#img-modal')?.classList.contains('show')) { $('#img-modal').classList.remove('show'); return; }
-  if ($('#control-sheet')?.classList.contains('open')) { toggleSheet(false); return; }
-  if ($('#gp-sheet')?.classList.contains('open')) { toggleGpSheet(false); return; }
-  if ($('#sidebar')?.classList.contains('open')) { toggleSidebar(false); }
-});
-showEmpty();
+  showEmpty();
   scrollChat(true);
 }
 
@@ -2318,6 +2360,7 @@ function addApproval(ap) {
   const ok = document.createElement('button'); ok.className = 'approve'; ok.textContent = 'Approve';
   const no = document.createElement('button'); no.className = 'deny'; no.textContent = 'Deny';
   const decide = async (approve) => {
+    if (isBusy) return;
     unlockTtsAudio();
     ok.disabled = no.disabled = true; haptic(12);
     card.textContent = (approve ? '✓ Approved — resuming turn…' : '✗ Denied — resuming turn…');
@@ -2326,6 +2369,17 @@ function addApproval(ap) {
     contDiv.classList.add('thinking');
     body.innerHTML = '<span class="think-orb"></span><span class="think-whisper">continuing…</span>';
     let rawText = '', rawReason = '', hopCount = 0, reasonAttached = false, turnCp = null, finalTrace = null;
+    let contRaf = null;
+    const scheduleContPaint = () => {
+      if (contRaf) return;
+      contRaf = requestAnimationFrame(() => {
+        contRaf = null;
+        livePaint = true;
+        body.innerHTML = renderMd(rawText);
+        wireCodeCopies(body); wireHtmlCards(body);
+        scrollChat(false);
+      });
+    };
     const startedAt = performance.now();
     const foldReason = () => {
       if (reasonAttached || !rawReason.trim()) return;
@@ -2333,10 +2387,13 @@ function addApproval(ap) {
       const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
       attachReasoningBox(contDiv, `Thought ${sec}s${hopCount ? ' · ' + hopCount + ' TIR' : ''} · tap to view`, rawReason);
     };
+    activeAbort = new AbortController();
+    setBusyUi(true);
     try {
       const r = await apiFetch('/api/approvals/' + encodeURIComponent(ap.id) + '/decide-stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: activeAbort.signal,
         body: JSON.stringify({ approve })
       });
       if (!r.ok || !r.body) {
@@ -2349,10 +2406,7 @@ function addApproval(ap) {
         if (kind === 'content_delta') {
           if (contDiv.classList.contains('thinking')) { contDiv.classList.remove('thinking'); foldReason(); }
           rawText += ev.text || '';
-          livePaint = true;
-          body.innerHTML = renderMd(rawText);
-          wireCodeCopies(body); wireHtmlCards(body);
-          scrollChat(false);
+          scheduleContPaint();
         } else if (kind === 'reasoning_delta') {
           rawReason += ev.text || '';
         } else if (kind === 'tir_hop') {
@@ -2398,7 +2452,10 @@ function addApproval(ap) {
       contDiv.classList.remove('thinking');
       body.textContent = '[Error] ' + (e.message || e);
     } finally {
+      if (contRaf) { cancelAnimationFrame(contRaf); contRaf = null; }
       livePaint = false;
+      activeAbort = null;
+      setBusyUi(false);
     }
     refresh(); pollStatus(true);
   };
@@ -2411,9 +2468,10 @@ function addFeedback(parent, sessionId, rawReply, statsTxt, checkpointEv) {
   const row = document.createElement('div'); row.className = 'feedback';
   const cp = document.createElement('button'); cp.textContent = 'Copy';
   cp.onclick = () => {
-    navigator.clipboard?.writeText(rawReply || '');
-    haptic(8); cp.textContent = 'Copied ✓';
-    setTimeout(() => { cp.textContent = 'Copy'; }, 1200);
+    copyTextSafe(rawReply || '', () => {
+      haptic(8); cp.textContent = 'Copied ✓';
+      setTimeout(() => { cp.textContent = 'Copy'; }, 1200);
+    });
   };
   const spk = document.createElement('button'); spk.className = 'speak-btn'; spk.textContent = '🔊'; spk.title = 'Speak reply';
   spk.onclick = () => speakText(rawReply || '', spk);
@@ -2503,18 +2561,24 @@ function renderAttachTray() {
   });
 }
 async function ingestFiles(fileList) {
+  let totalBytes = pendingAttachments.reduce((s, a) => s + (a.rawSize || 0), 0);
+  const MAX_TOTAL_BYTES = 100 * 1024 * 1024;
   for (const file of Array.from(fileList || [])) {
     if (pendingAttachments.length >= 8) break;
-    if (file.size > 100 * 1024 * 1024) { alert(file.name + ' is larger than 100 MB.'); continue; }
+    if (file.size > MAX_TOTAL_BYTES || totalBytes + file.size > MAX_TOTAL_BYTES) {
+      alert(file.name + ' exceeds the 100 MB total attachment limit.');
+      continue;
+    }
     try {
       const rawUrl = await readAsDataUrl(file);
       const isImg = (file.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
       if (isImg) {
         const { dataUrl, mime } = await compressImageIfLarge(file, rawUrl);
-        pendingAttachments.push({ kind: 'image', name: file.name || 'photo.jpg', mime, dataUrl, sizeLabel: fmtSize(file.size) });
+        pendingAttachments.push({ kind: 'image', name: file.name || 'photo.jpg', mime, dataUrl, rawSize: file.size, sizeLabel: fmtSize(file.size) });
       } else {
-        pendingAttachments.push({ kind: 'file', name: file.name || 'file.bin', mime: file.type || 'application/octet-stream', dataUrl: rawUrl, sizeLabel: fmtSize(file.size) });
+        pendingAttachments.push({ kind: 'file', name: file.name || 'file.bin', mime: file.type || 'application/octet-stream', dataUrl: rawUrl, rawSize: file.size, sizeLabel: fmtSize(file.size) });
       }
+      totalBytes += file.size;
     } catch (e) {}
   }
   renderAttachTray();
@@ -2539,6 +2603,9 @@ function autoGrowInput() {
 async function send() {
   unlockTtsAudio();
   if (isBusy) {
+    if (currentSession) {
+      apiFetch('/api/sessions/' + encodeURIComponent(currentSession) + '/cancel', { method: 'POST' }).catch(() => {});
+    }
     if (activeAbort) { haptic(12); activeAbort.abort(); }
     return;
   }
@@ -2675,7 +2742,7 @@ async function send() {
       body: JSON.stringify({
         session_id: currentSession,
         message: text,
-        model: activeModel,
+        ...(activeModel ? { model: activeModel } : {}),
         thinking_level: activeThink,
         images: payloadImages,
         files: payloadFiles
@@ -2696,8 +2763,11 @@ async function send() {
     streamDone = true;
     foldReasoning();
     if (rawText) {
-      if (revealedPos < rawText.length && rawText.length - revealedPos <= 160) {
-        await new Promise(r => { onDoneReveal = r; scheduleInk(); });
+      if (!document.hidden && revealedPos < rawText.length && rawText.length - revealedPos <= 160) {
+        await Promise.race([
+          new Promise(r => { onDoneReveal = r; scheduleInk(); }),
+          new Promise(r => setTimeout(r, 600))
+        ]);
       }
       if (raf) { cancelAnimationFrame(raf); raf = null; }
       revealedPos = rawText.length; lastLen = rawText.length;

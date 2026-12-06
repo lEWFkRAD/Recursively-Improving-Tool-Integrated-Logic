@@ -16,6 +16,86 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
+/// Build an async OS-appropriate shell command (`sh -c` on Unix, PowerShell on
+/// Windows with `CREATE_NO_WINDOW` so background commands do not flash consoles).
+pub fn build_shell_command(command: &str) -> tokio::process::Command {
+    #[cfg(unix)]
+    {
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c").arg(command).process_group(0);
+        cmd
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = tokio::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            command,
+        ])
+        .creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+}
+
+/// Build a synchronous OS-appropriate shell command (`sh -c` on Unix,
+/// PowerShell on Windows with `CREATE_NO_WINDOW`).
+pub fn build_sync_shell_command(command: &str) -> std::process::Command {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c").arg(command).process_group(0);
+        cmd
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            command,
+        ])
+        .creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+}
+
+/// Terminate a spawned process and its descendants cleanly across platforms.
+pub fn kill_process_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        if pid <= i32::MAX as u32 {
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("taskkill.exe")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Decision / risk types
 // ---------------------------------------------------------------------------
@@ -1690,19 +1770,25 @@ impl EffectEngine {
                 let effective_timeout = timeout_secs
                     .unwrap_or(DEFAULT_EXEC_TIMEOUT_SECS)
                     .clamp(1, MAX_EXEC_TIMEOUT_SECS);
-                let mut cmd = tokio::process::Command::new("sh");
-                cmd.arg("-c")
-                    .arg(command)
-                    .stdout(Stdio::piped())
+                let mut cmd = build_shell_command(command);
+                cmd.stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .kill_on_drop(true);
-                #[cfg(unix)]
-                cmd.process_group(0);
                 if let Some(c) = cwd {
                     cmd.current_dir(c);
                 }
                 let mut child = cmd.spawn().context("spawn shell command")?;
-                let child_pid = child.id();
+                struct ProcessGroupGuard {
+                    pid: Option<u32>,
+                }
+                impl Drop for ProcessGroupGuard {
+                    fn drop(&mut self) {
+                        if let Some(pid) = self.pid.take() {
+                            kill_process_tree(pid);
+                        }
+                    }
+                }
+                let mut pg_guard = ProcessGroupGuard { pid: child.id() };
                 let stdout_pipe = child.stdout.take();
                 let stderr_pipe = child.stderr.take();
 
@@ -1744,16 +1830,12 @@ impl EffectEngine {
 
                 let (status, stdout_bytes, out_drop, stderr_bytes, err_drop) =
                     match tokio::time::timeout(std::time::Duration::from_secs(effective_timeout), run_fut).await {
-                        Ok(r) => r?,
+                        Ok(r) => {
+                            pg_guard.pid = None;
+                            r?
+                        }
                         Err(_) => {
-                            #[cfg(unix)]
-                            if let Some(pid) = child_pid {
-                                if pid > 0 && pid <= i32::MAX as u32 {
-                                    unsafe {
-                                        libc::kill(-(pid as i32), libc::SIGKILL);
-                                    }
-                                }
-                            }
+                            drop(pg_guard);
                             let _ = child.kill().await;
                             let _ = child.wait().await;
                             return Err(anyhow!(
@@ -1804,16 +1886,45 @@ impl EffectEngine {
                 let repo_dir = std::env::var("MODESTY_REPO_DIR")
                     .map(PathBuf::from)
                     .unwrap_or_else(|_| {
-                        std::env::var("HOME")
-                            .map(|h| PathBuf::from(h).join("modesty"))
-                            .unwrap_or_else(|_| PathBuf::from("."))
+                        dirs::home_dir()
+                            .map(|h| h.join("modesty"))
+                            .unwrap_or_else(|| PathBuf::from("."))
                     });
-                let script = repo_dir.join("scripts/self_rebuild.sh");
-                let mut cmd = tokio::process::Command::new(&script);
-                cmd.arg(commit_message)
+                #[cfg(unix)]
+                let mut cmd = {
+                    let script = repo_dir.join("scripts/self_rebuild.sh");
+                    let mut c = tokio::process::Command::new(&script);
+                    c.arg(commit_message)
+                        .arg(if *restart { "true" } else { "false" })
+                        .arg(if *ui_only { "true" } else { "false" });
+                    c
+                };
+                #[cfg(windows)]
+                let mut cmd = {
+                    let script = repo_dir.join("scripts").join("self_rebuild.ps1");
+                    if !script.is_file() {
+                        return Err(anyhow!(
+                            "self_rebuild is not configured on this Windows workstation (missing {})",
+                            script.display()
+                        ));
+                    }
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    let mut c = tokio::process::Command::new("powershell.exe");
+                    c.args([
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                    ])
+                    .arg(&script)
+                    .arg(commit_message)
                     .arg(if *restart { "true" } else { "false" })
                     .arg(if *ui_only { "true" } else { "false" })
-                    .kill_on_drop(true);
+                    .creation_flags(CREATE_NO_WINDOW);
+                    c
+                };
+                cmd.kill_on_drop(true);
                 let output = tokio::time::timeout(
                     std::time::Duration::from_secs(240),
                     cmd.output(),
@@ -3059,7 +3170,7 @@ async fn search_ddg_html(
         }
     }
     let client = shared_ssrf_client()?;
-    let resp = client
+    let mut resp = client
         .get(&url)
         .timeout(Duration::from_secs(15))
         .send()
@@ -3068,7 +3179,17 @@ async fn search_ddg_html(
     if !resp.status().is_success() {
         return Err(anyhow!("DuckDuckGo returned HTTP {}", resp.status()));
     }
-    let html = resp.text().await.context("read DuckDuckGo response")?;
+    const MAX_DDG_BYTES: usize = 2 * 1024 * 1024;
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.context("read DuckDuckGo response")? {
+        if buf.len().saturating_add(chunk.len()) > MAX_DDG_BYTES {
+            let take = MAX_DDG_BYTES.saturating_sub(buf.len());
+            buf.extend_from_slice(&chunk[..take]);
+            break;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    let html = String::from_utf8_lossy(&buf);
     Ok(parse_ddg_html(&html, limit))
 }
 
@@ -3369,7 +3490,11 @@ async fn run_python_web_extract(
         .filter(|c| !c.is_control())
         .take(256)
         .collect();
-    let mut cmd = tokio::process::Command::new("python3");
+    #[cfg(windows)]
+    let python_bin = "python";
+    #[cfg(not(windows))]
+    let python_bin = "python3";
+    let mut cmd = tokio::process::Command::new(python_bin);
     cmd.arg("-I")
         .arg(script)
         .arg(format!("--content-type={safe_ctype}"))
@@ -3379,7 +3504,26 @@ async fn run_python_web_extract(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    for key in ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR"] {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    for key in [
+        "PATH",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "TMPDIR",
+        "SYSTEMROOT",
+        "WINDIR",
+        "USERPROFILE",
+        "TEMP",
+        "TMP",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "PATHEXT",
+    ] {
         if let Ok(v) = std::env::var(key) {
             cmd.env(key, v);
         }
@@ -3902,10 +4046,8 @@ impl HookEngine {
                 hook.timeout_secs.min(30)
             };
 
-            let mut cmd = tokio::process::Command::new("sh");
-            cmd.arg("-c")
-                .arg(&hook.command)
-                .env("MODESTY_HOOK_EVENT", event.as_str())
+            let mut cmd = build_shell_command(&hook.command);
+            cmd.env("MODESTY_HOOK_EVENT", event.as_str())
                 .env("MODESTY_HOOK_TOOL", tool_name)
                 .env("MODESTY_HOOK_PATH", target_path.unwrap_or(""))
                 .env("MODESTY_HOOK_SCOPE", scope.unwrap_or(""))
@@ -3916,20 +4058,65 @@ impl HookEngine {
 
             let run_outcome = match cmd.spawn() {
                 Ok(mut child) => {
+                    use tokio::io::AsyncReadExt;
+                    const MAX_HOOK_CAPTURE_BYTES: usize = 64 * 1024;
+                    struct HookPgGuard(Option<u32>);
+                    impl Drop for HookPgGuard {
+                        fn drop(&mut self) {
+                            if let Some(pid) = self.0.take() {
+                                kill_process_tree(pid);
+                            }
+                        }
+                    }
+                    let mut pg_guard = HookPgGuard(child.id());
                     let stdin_opt = child.stdin.take();
+                    let stdout_pipe = child.stdout.take();
+                    let stderr_pipe = child.stderr.take();
                     let payload_bytes = stdin_bytes.clone();
-                    let io_fut = async move {
+                    async fn read_hook_pipe<R: tokio::io::AsyncRead + Unpin>(
+                        mut r: Option<R>,
+                        cap: usize,
+                    ) -> Vec<u8> {
+                        let mut out = Vec::new();
+                        let Some(reader) = r.as_mut() else { return out; };
+                        let mut buf = [0u8; 4096];
+                        loop {
+                            match reader.read(&mut buf).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    if out.len() < cap {
+                                        let take = n.min(cap - out.len());
+                                        out.extend_from_slice(&buf[..take]);
+                                    }
+                                }
+                            }
+                        }
+                        out
+                    }
+                    let io_fut = async {
                         let write_fut = async move {
                             if let Some(mut stdin) = stdin_opt {
                                 let _ = stdin.write_all(&payload_bytes).await;
                                 let _ = stdin.shutdown().await;
                             }
                         };
-                        let wait_fut = child.wait_with_output();
-                        let (_, wait_res) = tokio::join!(write_fut, wait_fut);
-                        wait_res
+                        let (_, status_res, stdout, stderr) = tokio::join!(
+                            write_fut,
+                            child.wait(),
+                            read_hook_pipe(stdout_pipe, MAX_HOOK_CAPTURE_BYTES),
+                            read_hook_pipe(stderr_pipe, MAX_HOOK_CAPTURE_BYTES),
+                        );
+                        status_res.map(|status| std::process::Output { status, stdout, stderr })
                     };
-                    tokio::time::timeout(Duration::from_secs(timeout_secs), io_fut).await
+                    let res = tokio::time::timeout(Duration::from_secs(timeout_secs), io_fut).await;
+                    if res.is_ok() {
+                        pg_guard.0 = None;
+                    } else {
+                        drop(pg_guard);
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                    }
+                    res
                 }
                 Err(e) => {
                     audits.push(HookAuditEntry {

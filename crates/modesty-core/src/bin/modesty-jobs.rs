@@ -207,7 +207,7 @@ fn real_main() -> Result<()> {
                 .context("failed to build Tokio runtime for milestone effector")?;
             let basalt = modesty_core::BasaltClient::new(&cfg);
             let model = if cfg.model.trim().is_empty() {
-                "inkling2-mini".to_string()
+                "qwen4-35b-a3b".to_string()
             } else {
                 cfg.model.clone()
             };
@@ -333,7 +333,11 @@ fn real_main() -> Result<()> {
                     current_pin: current_pin(rest),
                     accept_new_version: has_flag(rest, "--accept-new-version"),
                 };
-                let report = scheduler_tick(&store, "systemd-timer", &effector, &opts)?;
+                let report = if let Ok((_rt, mile_eff)) = build_milestone_effector() {
+                    scheduler_tick(&store, "systemd-timer", &mile_eff, &opts)?
+                } else {
+                    scheduler_tick(&store, "systemd-timer", &effector, &opts)?
+                };
                 print_json(&serde_json::to_value(&report)?);
             }
         }
@@ -387,7 +391,12 @@ fn real_main() -> Result<()> {
             // Emit a single valid JSON object (including completion outcome when passes=true).
             if passes {
                 let opts = run_options(rest, &args.workdir, "worker-1");
-                let outcome = run_job(&store, job_id, &effector, &opts)?;
+                let outcome = if job_has_milestones(job_id) {
+                    let (_rt, mile_eff) = build_milestone_effector()?;
+                    run_job(&store, job_id, &mile_eff, &opts)?
+                } else {
+                    run_job(&store, job_id, &effector, &opts)?
+                };
                 print_json(&json!({
                     "passes": true,
                     "outcome": serde_json::to_value(&outcome)?,

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -82,7 +83,9 @@ test('Renderer HTML CSP, Build Watch sandbox, Split-Chat scope, and Glassen orth
   const app = read('renderer/app.js');
   assert.match(app, /e\.deltaY\s*!==\s*0\s*\?\s*e\.deltaY\s*:\s*e\.deltaX/, 'Shift+scroll must support both deltaY and Shift-remapped deltaX');
   assert.match(app, /commitUiScale\(activeUiScale/, 'Shift+scroll must live-scale UI');
-  assert.match(app, /commitFontPx\(activeFontPx/, 'Shift+scroll must live-scale text size');
+  assert.match(app, /hasHorizontalScrollAncestor/, 'Shift+scroll must not hijack horizontal scrolling over wide code/tables');
+  const nuSrc = read('renderer/modules/nocturne-upgrades.js');
+  assert.match(nuSrc, /buildSandboxedSrcdoc/, 'Artifact Library HTML preview must apply CSP via buildSandboxedSrcdoc');
 });
 
 test('No Ctrl+Shift+A collision between Subagents and Artifacts', () => {
@@ -156,4 +159,75 @@ test('Embedded PWA web_ui.html exists, passes JS syntax & WCAG tokens', () => {
   const html = fs.readFileSync(pwaPath, 'utf8');
   assert.match(html, /--ink-emboss-body/, 'PWA must include embossed typewriter typography');
   assert.match(html, /Content-Security-Policy/, 'PWA srcdoc previews must inject CSP');
+});
+
+test('Renderer inlineMd and widget renderSimpleMarkdown preserve sentinels and restore inline code', () => {
+  const appSrc = read('renderer/app.js');
+  const start = appSrc.indexOf('const INLINE_HTML_TAGS = new Set');
+  const end = appSrc.indexOf('\n/* ── Global Event Delegation', start);
+  assert.ok(start > 0 && end > start, 'Could not locate inlineMd block in app.js');
+
+  const ctx = {
+    escHtml: (s) =>
+      String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;'),
+    escAttr: (s) => ctx.escHtml(s),
+    unescapeBasicEntities: (s) =>
+      String(s || '')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&amp;/g, '&'),
+    resolveAssetSrc: (s) => String(s || ''),
+  };
+  vm.runInNewContext(appSrc.slice(start, end) + '\nthis.inlineMd = inlineMd;', ctx);
+
+  const rendered = ctx.inlineMd(
+    'Job (`daily-theme`, id `e648077ee4d6`) writes `daily-<date>.yaml` with <span class="badge">ok</span>'
+  );
+  assert.doesNotMatch(rendered, /CODE\d+/, 'inlineMd must never leak CODE0/CODE1 placeholders');
+  assert.match(rendered, /<code>daily-theme<\/code>/);
+  assert.match(rendered, /<code>e648077ee4d6<\/code>/);
+  assert.match(rendered, /<code>daily-&lt;date&gt;\.yaml<\/code>/);
+  assert.match(rendered, /<span class="badge">ok<\/span>/);
+
+  const spoofed = ctx.inlineMd('hello \u0000CODE0\u0000 \u0001HTML0\u0001 `real` <b>bold</b>');
+  assert.match(spoofed, /<code>real<\/code>/);
+  assert.match(spoofed, /<b>bold<\/b>/);
+  assert.ok(!spoofed.includes('\u0000') && !spoofed.includes('\u0001'), 'Control sentinels must not remain in output');
+
+  const widgetSrc = read('widget/widget.js');
+  const wStart = widgetSrc.indexOf('  function escHtml(s)');
+  const wEnd = widgetSrc.indexOf('\n  function parseSseDataPayload', wStart);
+  assert.ok(wStart > 0 && wEnd > wStart, 'Could not locate widget markdown helpers');
+  const wCtx = {};
+  vm.runInNewContext(widgetSrc.slice(wStart, wEnd) + '\nthis.renderSimpleMarkdown = renderSimpleMarkdown;', wCtx);
+
+  const wHtml = wCtx.renderSimpleMarkdown('Before `inline_ok`\n```js\nconst x = 1;\n```\nAfter `also_ok`');
+  assert.doesNotMatch(wHtml, /CODE_\d+|BLOCK_\d+/, 'widget markdown must never leak CODE_ or BLOCK_ placeholders');
+  assert.match(wHtml, /<code>inline_ok<\/code>/);
+  assert.match(wHtml, /<pre><code>const x = 1;<\/code><\/pre>/);
+  assert.match(wHtml, /<code>also_ok<\/code>/);
+  assert.doesNotMatch(wHtml, /<p>[^<]*<pre>/, 'fenced block must not nest <pre> inside <p>');
+});
+
+test('splitStableMarkdownBlocks never loses or duplicates list items across partial streaming tokens', () => {
+  const appSrc = read('renderer/app.js');
+  const sIdx = appSrc.indexOf('function splitStableMarkdownBlocks(raw)');
+  const eIdx = appSrc.indexOf('\n/* ── Sandboxed HTML/SVG Preview', sIdx);
+  assert.ok(sIdx > 0 && eIdx > sIdx, 'Could not locate splitStableMarkdownBlocks');
+  const ctx = {};
+  vm.runInNewContext(appSrc.slice(sIdx, eIdx) + '\nthis.splitStableMarkdownBlocks = splitStableMarkdownBlocks;', ctx);
+
+  // Simulate incremental chunks: "Hello\n\n-" -> "Hello\n\n- item" -> "Hello\n\n- item\n\nNext"
+  const step1 = ctx.splitStableMarkdownBlocks('Hello\n\n-');
+  const step2 = ctx.splitStableMarkdownBlocks('Hello\n\n- item');
+  const step3 = ctx.splitStableMarkdownBlocks('Hello\n\n- item\n\nNext');
+  assert.deepEqual([...step1.stable], [], 'Partial list marker "-" must not prematurely commit preceding paragraph');
+  assert.deepEqual([...step2.stable], []);
+  assert.deepEqual([...step3.stable], ['Hello\n\n- item']);
+  assert.equal(step3.tail, 'Next');
 });

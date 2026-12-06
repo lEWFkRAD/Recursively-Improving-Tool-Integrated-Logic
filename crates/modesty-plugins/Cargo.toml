@@ -11,6 +11,7 @@ toml.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 libc.workspace = true
+dirs.workspace = true
 tracing.workspace = true
 modesty-secrets = { path = "../modesty-secrets" }
 

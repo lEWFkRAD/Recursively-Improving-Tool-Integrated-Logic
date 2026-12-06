@@ -798,6 +798,14 @@
 
       document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
+          const higherModal = Boolean(document.querySelector(
+            '.nocturne-modal-backdrop.open, .nocturne-modal-backdrop:not(.hidden), '
+            + '#omnibox-backdrop.open, #omnibox-backdrop:not(.hidden), '
+            + '#jobs-modal.open, #jobs-modal:not(.hidden), '
+            + '#subagents-modal.open, #subagents-modal:not(.hidden), '
+            + '#modesty-lightbox.open'
+          ));
+          if (higherModal) return;
           if (lensActive) {
             e.preventDefault();
             e.stopPropagation();
@@ -822,7 +830,7 @@
           + '#omnibox-backdrop.open, #omnibox-backdrop:not(.hidden), '
           + '#jobs-modal.open, #jobs-modal:not(.hidden), '
           + '#subagents-modal.open, #subagents-modal:not(.hidden), '
-          + '#lightbox.open'
+          + '#modesty-lightbox.open'
         ));
         if (modalOpen) return;
         const activeEl = document.activeElement;

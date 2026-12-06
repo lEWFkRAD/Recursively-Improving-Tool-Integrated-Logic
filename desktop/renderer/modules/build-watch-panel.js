@@ -474,7 +474,7 @@
                 <button type="button" class="bw-icon-btn" data-bw-act="popout" title="Open page in browser" aria-label="Open page in browser">${ICONS.popout}</button>
               </div>
             </div>
-            <iframe class="bw-frame" id="bw-preview-iframe" sandbox="allow-scripts allow-forms allow-popups allow-modals" allow="clipboard-write; fullscreen"></iframe>
+            <iframe class="bw-frame" id="bw-preview-iframe" sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals" allow="clipboard-write; fullscreen"></iframe>
           </div>
         `;
         wireContainer(container);
@@ -597,11 +597,13 @@
         title: 'Preview Pane',
         subtitle: 'Live preview, code & diffs',
       });
-      probe().then(() => {
-        if (host.getSplitState?.()?.tab === 'build-watch') {
-          renderInto(document.getElementById('split-inspector-body'));
-        }
-      });
+      if (!state.probedOnce) {
+        probe().then(() => {
+          if (host.getSplitState?.()?.tab === 'build-watch') {
+            renderInto(document.getElementById('split-inspector-body'));
+          }
+        });
+      }
     }
 
     function toggle() {

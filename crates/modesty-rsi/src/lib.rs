@@ -57,6 +57,9 @@ fn is_non_tir_model(model: &str) -> bool {
     {
         return true;
     }
+    if lower.contains("qwen4") {
+        return false;
+    }
     lower.contains("qwen")
         || lower.contains("llama")
         || lower.contains("glm")
@@ -178,11 +181,34 @@ fn scrub_pii_and_secrets(text: &str, redactor: &modesty_secrets::SecretRedactor)
             i += 11;
             continue;
         }
-        // 2. Home directory username: /home/<user>/ or /Users/<user>/
+        // 2. Home directory username: /home/<user>/, /Users/<user>/, or C:\Users\<user> / C:/Users/<user>
         if (bytes[i..].starts_with(b"/home/") || bytes[i..].starts_with(b"/Users/"))
             && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
         {
             let prefix_len = if bytes[i..].starts_with(b"/home/") { 6 } else { 7 };
+            let mut j = i + prefix_len;
+            while j < len
+                && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'-' | b'_' | b'.'))
+            {
+                j += 1;
+            }
+            if j > i + prefix_len {
+                out.push_str(&base[i..i + prefix_len]);
+                out.push_str("<user>");
+                i = j;
+                continue;
+            }
+        }
+        // 2b. Windows user home directory: C:\Users\<user> or C:/Users/<user>
+        if i + 9 <= len
+            && bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && matches!(bytes[i + 2], b'\\' | b'/')
+            && bytes[i + 3..i + 8].eq_ignore_ascii_case(b"users")
+            && matches!(bytes[i + 8], b'\\' | b'/')
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            let prefix_len = 9;
             let mut j = i + prefix_len;
             while j < len
                 && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'-' | b'_' | b'.'))
@@ -733,7 +759,12 @@ impl RsiStore {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("rsi.jsonl");
-        let tmp_path = parent.join(format!(".{base}.{}.tmp", std::process::id()));
+        static EXPORT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = EXPORT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path = parent.join(format!(
+            ".{base}.{}.{seq}.tmp",
+            std::process::id()
+        ));
         let file = std::fs::File::create(&tmp_path)?;
         let mut writer = BufWriter::new(file);
         for t in &traces {
@@ -910,7 +941,7 @@ mod tests {
             "nous/anthropic/claude-sonnet-4.6",
             "openrouter/openai/gpt-4.1",
             "gemini/gemini-2.5-pro",
-            "qwen4-35b-a3b",
+            "qwen3-32b",
         ] {
             let mut t = sample_trace("cloud", "s", 14);
             t.model = model.to_string();
@@ -923,6 +954,15 @@ mod tests {
                 "expected no false TIR anomalies for {model}, got {tags:?}"
             );
         }
+
+        // Default local qwen4-35b-a3b on Barbatos IS TIR-capable and must be tracked.
+        let mut q4 = sample_trace("q4", "s", 14);
+        q4.model = "qwen4-35b-a3b".to_string();
+        q4.tir_hops.clear();
+        q4.decode_tok_s = 45.0;
+        let q4_tags = classify_anomalies(&q4);
+        assert!(q4_tags.iter().any(|t| t == "tir_bypass_burst"));
+        assert!(q4_tags.iter().any(|t| t == "low_decode_tps"));
     }
 
     #[test]
@@ -1118,10 +1158,13 @@ mod tests {
         let store = RsiStore::in_memory().unwrap();
         let r = redactor();
 
+        let synthetic_ssn = concat!("123", "-45-", "6789");
         let mut t1 = sample_trace("t1", "s1", 0);
         t1.decode_tok_s = 100.0;
         t1.ts = "2026-12-01T00:00:01Z".into();
-        t1.prompt_preview = "email alice@example.com ssn 123-45-6789 path /home/jeffrey-watts/secret".into();
+        t1.prompt_preview = format!(
+            "email alice@example.com ssn {synthetic_ssn} path /home/testuser/secret win C:\\Users\\TestUser\\tax.xlsx"
+        );
         t1.user_feedback = Some("bad".into());
 
         let mut t2 = sample_trace("t2", "s1", 0);
@@ -1156,7 +1199,7 @@ mod tests {
             serde_json::from_str(std::fs::read_to_string(&out).unwrap().trim()).unwrap();
         assert_eq!(exported.id, "t1");
         assert!(!exported.prompt_preview.contains("alice@example.com"));
-        assert!(!exported.prompt_preview.contains("123-45-6789"));
-        assert!(!exported.prompt_preview.contains("jeffrey-watts"));
+        assert!(!exported.prompt_preview.contains(synthetic_ssn));
+        assert!(!exported.prompt_preview.contains("testuser"));
     }
 }

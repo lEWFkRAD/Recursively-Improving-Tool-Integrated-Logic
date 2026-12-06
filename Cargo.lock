@@ -1356,6 +1356,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "dirs",
  "libc",
  "modesty-secrets",
  "reqwest",
@@ -1401,6 +1402,7 @@ name = "modesty-plugins"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dirs",
  "libc",
  "modesty-secrets",
  "reqwest",

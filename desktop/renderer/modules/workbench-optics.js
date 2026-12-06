@@ -394,7 +394,7 @@
       }
 
       renderSidenote(row, true);
-      refreshTapeRail();
+      scheduleRefreshTapeRail();
     }
 
     function recordEffect(row, info) {
@@ -466,6 +466,15 @@
       meta.tokS = trace?.decode_tok_s ?? null;
       meta.elapsedSec = elapsedSec || null;
       syncChat();
+    }
+
+    let tapeRailRaf = null;
+    function scheduleRefreshTapeRail() {
+      if (tapeRailRaf) return;
+      tapeRailRaf = requestAnimationFrame(() => {
+        tapeRailRaf = null;
+        refreshTapeRail();
+      });
     }
 
     function refreshTapeRail() {
@@ -561,7 +570,7 @@
       if (chat && !chat.querySelector('.msg-row') && changesOnly) {
         setChangesOnly(false);
       }
-      refreshTapeRail();
+      scheduleRefreshTapeRail();
     }
 
     document.addEventListener('keydown', (e) => {

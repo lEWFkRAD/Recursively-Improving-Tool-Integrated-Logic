@@ -1017,11 +1017,11 @@ pub fn fold_state(job_id: &str, plan: &JobPlan, events: &[JournalEvent]) -> JobS
             "version_mismatch" | "scope_revalidation_failed" => {
                 block_reason = Some(ev.kind.clone());
             }
-            "job_repinned" | "scope_revalidated"
-                if matches!(
-                    block_reason.as_deref(),
-                    Some("version_mismatch" | "scope_revalidation_failed")
-                ) =>
+            "job_repinned" if matches!(block_reason.as_deref(), Some("version_mismatch")) => {
+                block_reason = None;
+            }
+            "scope_revalidated"
+                if matches!(block_reason.as_deref(), Some("scope_revalidation_failed")) =>
             {
                 block_reason = None;
             }
@@ -2080,7 +2080,11 @@ fn kill_pgid(pgid: i32) {
             .args(["-KILL", "--", &target])
             .status();
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        modesty_effects::kill_process_tree(pgid as u32);
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pgid;
     }
@@ -2179,17 +2183,10 @@ impl Effector for FsEffector {
                 Ok(())
             }
             StepAction::Shell { command } => {
-                let mut cmd = std::process::Command::new("sh");
-                cmd.arg("-c")
-                    .arg(command)
-                    .current_dir(&ctx.workdir)
+                let mut cmd = modesty_effects::build_sync_shell_command(command);
+                cmd.current_dir(&ctx.workdir)
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped());
-                #[cfg(unix)]
-                {
-                    use std::os::unix::process::CommandExt;
-                    cmd.process_group(0);
-                }
                 let mut child = cmd
                     .spawn()
                     .with_context(|| format!("failed to spawn shell step: {command}"))?;
@@ -2403,10 +2400,14 @@ pub fn run_job(
                     json!({ "reason": format!("narrative overflow on takeover: {e}") }),
                     Some(&fence),
                 );
+                let _ = store.release_lease(job_id, &fence);
+                let _ = store.rebuild_cache(job_id);
                 return Ok(RunOutcome::NeedsAttention {
                     reason: "narrative_overflow".to_string(),
                 });
             }
+            let _ = store.release_lease(job_id, &fence);
+            let _ = store.rebuild_cache(job_id);
             return Err(e);
         }
     }
@@ -2995,6 +2996,7 @@ pub fn return_handoff(
         json!({ "step": step_id, "result": result, "late": late }),
         None,
     )?;
+    let _ = store.rebuild_cache(job_id);
     Ok(late)
 }
 
@@ -3140,9 +3142,7 @@ pub fn verify_job(
     // Forward-execution verification command run directly against the world.
     if passes {
         if let Some(cmd_str) = expect.command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let out = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(cmd_str)
+            let out = modesty_effects::build_sync_shell_command(cmd_str)
                 .current_dir(&workdir)
                 .output()
                 .with_context(|| format!("failed to run verify command: {cmd_str}"))?;
@@ -3194,6 +3194,12 @@ pub fn amend_plan(
         anyhow::bail!("amend_plan requires at least one new step");
     }
     let state = store.get_state(job_id)?;
+    if state.status.is_terminal() {
+        anyhow::bail!(
+            "amend_plan: cannot amend terminal job '{job_id}' (status {:?})",
+            state.status
+        );
+    }
     let Some(pos) = state.plan.steps.iter().position(|s| s.id == insert_after_step) else {
         anyhow::bail!("amend_plan: unknown anchor step '{insert_after_step}'");
     };
@@ -3213,13 +3219,23 @@ pub fn amend_plan(
             anyhow::bail!("amend_plan: duplicate step id '{}'", s.id);
         }
     }
-    store.append_event(
+    let mut candidate_plan = state.plan.clone();
+    let insert_at = pos + 1;
+    for (idx, step) in new_steps.iter().cloned().enumerate() {
+        candidate_plan.steps.insert(insert_at + idx, step);
+    }
+    candidate_plan
+        .validate()
+        .context("amend_plan: amended plan violates step invariants")?;
+    let seq = store.append_event(
         job_id,
         actor,
         "plan_amended",
         json!({ "insert_after": insert_after_step, "steps": new_steps }),
         fence,
-    )
+    )?;
+    let _ = store.rebuild_cache(job_id);
+    Ok(seq)
 }
 
 /// Create (or reuse) an isolated `git worktree` for a durable job on branch
@@ -3601,15 +3617,19 @@ pub fn resume_job(
             json!({ "reason": msg }),
             None,
         )?;
+        let _ = store.rebuild_cache(job_id);
         return Ok(RunOutcome::Blocked { reason: msg });
     }
-    store.append_event(job_id, &system, "scope_revalidated", json!({}), None)?;
-    // If the job was blocked by a non-scope reason (e.g. version_mismatch), still require
-    // explicit `--accept-new-version` unless it was only blocked by scope revalidation.
     let was_scope_blocked = state
         .block_reason
         .as_deref()
         .is_some_and(|r| r.contains("scope") || r.contains("denied") || r.contains("outside"));
+    if was_scope_blocked {
+        store.append_event(job_id, &system, "scope_revalidated", json!({}), None)?;
+        let _ = store.rebuild_cache(job_id);
+    }
+    // If the job was blocked by a non-scope reason (e.g. version_mismatch), still require
+    // explicit `--accept-new-version` unless it was only blocked by scope revalidation.
     if state.status == JobStatus::Blocked && !was_scope_blocked && !opts.accept_new_version {
         return Ok(RunOutcome::Blocked {
             reason: state.block_reason.clone().unwrap_or_default(),
@@ -3639,6 +3659,7 @@ pub fn resume_job(
             None,
         )?;
         if !opts.accept_new_version {
+            let _ = store.rebuild_cache(job_id);
             return Ok(RunOutcome::Blocked {
                 reason: format!("version mismatch in fields: {}", diff.join(", ")),
             });
@@ -3650,6 +3671,7 @@ pub fn resume_job(
             json!({ "new_pin": opts.current_pin }),
             None,
         )?;
+        let _ = store.rebuild_cache(job_id);
     }
     // Checkpoint hint validation.
     if let Some(cp) = store.latest_checkpoint(job_id)? {

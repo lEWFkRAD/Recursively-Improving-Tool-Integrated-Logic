@@ -31,6 +31,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::Mutex as TokioMutex;
 
+mod doc_reader;
+mod excel;
 mod push;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
@@ -55,6 +57,8 @@ struct ChatRequest {
     model: Option<String>,
     #[serde(default)]
     thinking_level: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
     #[serde(default)]
     images: Vec<String>,
     #[serde(default)]
@@ -1330,6 +1334,9 @@ async fn api_save_settings(
         cfg.base_url = v;
     }
     if let Some(v) = req.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        if let Err(err) = rt.basalt.validate_model_route(&v) {
+            return Err((StatusCode::BAD_REQUEST, err));
+        }
         rt.set_model(&v).await;
         cfg.model = v;
     } else {
@@ -1517,6 +1524,82 @@ fn extract_openai_images(content: &Value) -> Vec<String> {
     images
 }
 
+#[derive(Debug, Deserialize)]
+struct OneshotMessage {
+    role: String,
+    content: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct OneshotReq {
+    prompt: String,
+    #[serde(default)]
+    system: Option<String>,
+    #[serde(default)]
+    history: Vec<OneshotMessage>,
+    #[serde(default)]
+    max_tokens: Option<u32>,
+}
+
+/// Stateless zero-tool LLM completion for inline UI tools (e.g. Word Peek).
+/// Never mutates chat sessions and never exposes host tools or TIR.
+async fn api_oneshot(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(req): Json<OneshotReq>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let prompt = req.prompt.trim();
+    if prompt.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "prompt is required".into()));
+    }
+    if prompt.len() > 64_000 {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "prompt exceeds 64 KB limit".into()));
+    }
+    let system = req
+        .system
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("You are a concise, accurate reading assistant. Answer directly using only the provided passage and general knowledge. Do not invent URLs or cite unseen documents.");
+
+    let mk = |role: &str, content: String| ChatMessage {
+        role: role.to_string(),
+        content,
+        reasoning_content: None,
+        tool_call_id: None,
+        name: None,
+        tool_calls: None,
+        images: None,
+    };
+
+    let mut messages = vec![mk("system", system.to_string())];
+    for m in req.history.iter().rev().take(10).rev() {
+        if matches!(m.role.as_str(), "user" | "assistant") && !m.content.trim().is_empty() {
+            messages.push(mk(&m.role, m.content.trim().to_string()));
+        }
+    }
+    messages.push(mk("user", prompt.to_string()));
+
+    let model = rt.live_model.read().await.clone();
+    let opts = modesty_core::BasaltRequestOptions {
+        disable_tir: true,
+        max_tokens_override: Some(req.max_tokens.unwrap_or(1024).clamp(64, 4096)),
+        temperature: Some(0.2),
+        ..Default::default()
+    };
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+    let completion = rt
+        .basalt
+        .stream_chat_with_options(&model, ThinkingLevel::Off, &messages, &[], &opts, tx)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "reply": completion.content.trim(),
+        "model": model,
+    })))
+}
+
 /// OpenAI-compatible models list (proxies live backend models + active model).
 async fn api_openai_models(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     let models = rt.list_models().await;
@@ -1599,7 +1682,13 @@ async fn api_openai_chat_completions(
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
     if let Some(m) = req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        rt.set_model(m).await;
+        let lower = m.to_ascii_lowercase();
+        if !matches!(lower.as_str(), "hermes-agent" | "modesty" | "default" | "auto") {
+            if let Err(err) = rt.basalt.validate_model_route(m) {
+                return Err((StatusCode::BAD_REQUEST, err));
+            }
+            rt.set_model(m).await;
+        }
     }
     if let Some(lvl) = req
         .reasoning_effort
@@ -1632,7 +1721,10 @@ async fn api_openai_chat_completions(
     } else {
         content
     };
-    let model = req.model.unwrap_or_else(|| rt.config.model.clone());
+    let model = match req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(m) => m.to_string(),
+        None => rt.active_model().await,
+    };
     let mut message = json!({
         "role": "assistant",
         "content": reply,
@@ -2145,11 +2237,26 @@ fn sse_response_headers() -> HeaderMap {
     headers
 }
 
+async fn api_cancel_session_turn(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    let cancelled = rt.cancel_active_turn(&id);
+    Json(json!({ "ok": true, "session_id": id, "cancelled": cancelled }))
+}
+
 async fn api_chat(
     State(rt): State<Arc<ModestyRuntime>>,
     Json(body): Json<ChatRequest>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     if let Some(m) = body.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Err(err) = rt.basalt.validate_model_route(m) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": err })),
+            )
+                .into_response();
+        }
         rt.set_model(m).await;
     }
     if let Some(lvl) = body.thinking_level.as_deref().and_then(ThinkingLevel::parse_str) {
@@ -2159,6 +2266,15 @@ async fn api_chat(
         Some(id) if !id.is_empty() => id,
         _ => rt.create_session().await,
     };
+    if let Some(sc) = body.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Err(err) = rt.set_active_scope(Some(sc), Some(&sid)).await {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    }
 
     let data_dir = ModestyConfig::expand_path(&rt.config.data_dir);
     let images_in = body.images;
@@ -2233,7 +2349,7 @@ async fn api_chat(
             .interval(Duration::from_secs(15))
             .text("keepalive"),
     );
-    (sse_response_headers(), sse)
+    (sse_response_headers(), sse).into_response()
 }
 
 #[derive(Deserialize)]
@@ -2365,7 +2481,17 @@ fn is_public_host(headers: &HeaderMap) -> bool {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let normalized = normalize_host(host);
-    !normalized.is_empty() && normalized.eq_ignore_ascii_case(&public_host_name())
+    if normalized.is_empty() {
+        return false;
+    }
+    if normalized.eq_ignore_ascii_case(&public_host_name()) {
+        return true;
+    }
+    // Fail-closed: any non-loopback, non-private/Tailscale host explicitly permitted via
+    // MODESTY_ALLOWED_HOSTS must still go through public_host_token_gate.
+    !(is_loopback_host(normalized)
+        || is_private_or_tailscale_ip(normalized)
+        || normalized.to_ascii_lowercase().ends_with(".ts.net"))
 }
 
 struct CachedToken {
@@ -2460,17 +2586,11 @@ fn auth_client_key(headers: &HeaderMap) -> String {
     "local".to_string()
 }
 
-fn is_auth_rate_limited(key: &str) -> bool {
+fn is_auth_per_key_rate_limited(key: &str) -> bool {
     let now = std::time::Instant::now();
     let Ok(mut state) = auth_rate_limiter().lock() else {
         return false;
     };
-    state
-        .global
-        .retain(|ts| now.saturating_duration_since(*ts) < AUTH_RATE_WINDOW);
-    if state.global.len() >= AUTH_RATE_GLOBAL_MAX {
-        return true;
-    }
     if let Some(entries) = state.per_key.get_mut(key) {
         entries.retain(|ts| now.saturating_duration_since(*ts) < AUTH_RATE_WINDOW);
         if entries.len() >= AUTH_RATE_PER_KEY_MAX {
@@ -2478,6 +2598,27 @@ fn is_auth_rate_limited(key: &str) -> bool {
         }
     }
     false
+}
+
+fn is_auth_global_rate_limited() -> bool {
+    let now = std::time::Instant::now();
+    let Ok(mut state) = auth_rate_limiter().lock() else {
+        return false;
+    };
+    state
+        .global
+        .retain(|ts| now.saturating_duration_since(*ts) < AUTH_RATE_WINDOW);
+    state.global.len() >= AUTH_RATE_GLOBAL_MAX
+}
+
+fn build_scoped_session_cookie(token: &str, secure: bool, path: &str) -> String {
+    if secure {
+        format!(
+            "{SESSION_COOKIE_NAME}={token}; HttpOnly; Secure; SameSite=Lax; Path={path}; Max-Age=2592000"
+        )
+    } else {
+        format!("{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path={path}; Max-Age=2592000")
+    }
 }
 
 fn record_auth_failure(key: &str) {
@@ -2622,7 +2763,7 @@ async fn api_auth_login(
     Json(req): Json<AuthLoginReq>,
 ) -> axum::response::Response {
     let client_key = auth_client_key(&headers);
-    if is_auth_rate_limited(&client_key) {
+    if is_auth_per_key_rate_limited(&client_key) {
         return rate_limited_response();
     }
     let provided = req.token.trim();
@@ -2631,6 +2772,9 @@ async fn api_auth_login(
         Some(exp) => {
             if !constant_time_eq(exp.as_bytes(), provided.as_bytes()) {
                 record_auth_failure(&client_key);
+                if is_auth_global_rate_limited() {
+                    return rate_limited_response();
+                }
                 return (
                     StatusCode::UNAUTHORIZED,
                     [(header::CACHE_CONTROL, "no-store")],
@@ -2683,26 +2827,38 @@ async fn api_auth_logout(headers: HeaderMap) -> impl IntoResponse {
 async fn api_auth_check(
     State(rt): State<Arc<ModestyRuntime>>,
     headers: HeaderMap,
-) -> Json<Value> {
+) -> axum::response::Response {
     let pub_host = is_public_host(&headers);
     if !pub_host {
         return Json(json!({
             "authenticated": true,
             "public_host": false,
             "auth_required": false,
-        }));
+        }))
+        .into_response();
+    }
+    let client_key = auth_client_key(&headers);
+    let provided = extract_bearer_token(&headers).or_else(|| extract_cookie_token(&headers));
+    if provided.is_some() && is_auth_per_key_rate_limited(&client_key) {
+        return rate_limited_response();
     }
     let expected = load_gateway_token(&rt.data_dir_path());
-    let provided = extract_bearer_token(&headers).or_else(|| extract_cookie_token(&headers));
     let authenticated = match (&expected, &provided) {
         (Some(e), Some(p)) => constant_time_eq(e.as_bytes(), p.as_bytes()),
         _ => false,
     };
+    if provided.is_some() && !authenticated {
+        record_auth_failure(&client_key);
+        if is_auth_global_rate_limited() {
+            return rate_limited_response();
+        }
+    }
     Json(json!({
         "authenticated": authenticated,
         "public_host": true,
         "auth_required": true,
     }))
+    .into_response()
 }
 
 /// Token gate for the public Cloudflare hostname.
@@ -2740,7 +2896,7 @@ async fn public_host_token_gate(
     // Initial bootstrap redirect: GET /?token=<valid> sets HttpOnly cookie and strips ?token= from URL
     if path == "/" && req.method() == Method::GET {
         if let Some(qtok) = extract_query_token(req.uri().query()) {
-            if is_auth_rate_limited(&client_key) {
+            if is_auth_per_key_rate_limited(&client_key) {
                 return rate_limited_response();
             }
             let valid = expected
@@ -2758,6 +2914,9 @@ async fn public_host_token_gate(
                 return (StatusCode::FOUND, headers).into_response();
             }
             record_auth_failure(&client_key);
+            if is_auth_global_rate_limited() {
+                return rate_limited_response();
+            }
             return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
         }
         // Serve static PWA shell so Safari can show the clean cookie-login modal
@@ -2768,8 +2927,9 @@ async fn public_host_token_gate(
         return next.run(req).await;
     }
 
-    let mut provided =
-        extract_bearer_token(req.headers()).or_else(|| extract_cookie_token(req.headers()));
+    let bearer_tok = extract_bearer_token(req.headers());
+    let cookie_tok = extract_cookie_token(req.headers());
+    let mut provided = bearer_tok.clone().or_else(|| cookie_tok.clone());
     let mut used_query_token = false;
     if provided.is_none() && is_media_path(path) {
         if let Some(qt) = extract_query_token(req.uri().query()) {
@@ -2778,7 +2938,7 @@ async fn public_host_token_gate(
         }
     }
 
-    if used_query_token && is_auth_rate_limited(&client_key) {
+    if provided.is_some() && is_auth_per_key_rate_limited(&client_key) {
         return rate_limited_response();
     }
 
@@ -2787,14 +2947,35 @@ async fn public_host_token_gate(
         _ => false,
     };
     if !ok {
-        if used_query_token || provided.is_some() {
+        if provided.is_some() {
             record_auth_failure(&client_key);
+            if is_auth_global_rate_limited() {
+                return rate_limited_response();
+            }
         }
         return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     }
 
-    // Never mint a root-scoped `modesty_session` cookie from Build Watch `?token=` requests.
-    next.run(req).await
+    // Mint a Build Watch path-scoped cookie (Path=/api/build-watch/) when authenticated via
+    // Bearer or ?token= on the Build Watch shell so subresources (./web/app.js, /api/state)
+    // authenticate inside WKWebView/iframes without leaking a root `/` cookie.
+    let should_mint_bw_cookie = (path == "/api/build-watch" || path == "/api/build-watch/")
+        && cookie_tok.is_none()
+        && (used_query_token || bearer_tok.is_some());
+    let bw_token = if should_mint_bw_cookie {
+        provided.clone()
+    } else {
+        None
+    };
+    let https = is_https_request(req.headers());
+    let mut resp = next.run(req).await;
+    if let Some(tok) = bw_token {
+        let cookie = build_scoped_session_cookie(&tok, https, "/api/build-watch/");
+        if let Ok(val) = HeaderValue::from_str(&cookie) {
+            resp.headers_mut().append(header::SET_COOKIE, val);
+        }
+    }
+    resp
 }
 
 fn is_allowed_origin(origin_raw: &str) -> bool {
@@ -2896,6 +3077,33 @@ async fn csrf_origin_guard(
             is_loopback_host(host) && is_electron_ua
         };
 
+        let is_same_origin_with_host = |orig: &str| -> bool {
+            if sec_fetch_site.is_some_and(|s| s.eq_ignore_ascii_case("cross-site")) {
+                return false;
+            }
+            let Some(host_hdr) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+                return false;
+            };
+            let trimmed = orig.trim().trim_end_matches('/');
+            let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+                ("https", r)
+            } else if let Some(r) = trimmed.strip_prefix("http://") {
+                ("http", r)
+            } else {
+                return false;
+            };
+            let authority = rest.split('/').next().unwrap_or("");
+            let orig_host = normalize_host(authority);
+            let req_host = normalize_host(host_hdr);
+            if orig_host.is_empty() || !orig_host.eq_ignore_ascii_case(req_host) {
+                return false;
+            }
+            if is_public_host(headers) && scheme != "https" {
+                return false;
+            }
+            authority.eq_ignore_ascii_case(host_hdr.trim())
+        };
+
         if let Some(orig) = origin {
             let is_null_or_file =
                 orig.eq_ignore_ascii_case("null") || orig.eq_ignore_ascii_case("file://");
@@ -2904,7 +3112,7 @@ async fn csrf_origin_guard(
                     return (StatusCode::FORBIDDEN, "forbidden cross-origin request")
                         .into_response();
                 }
-            } else if !is_allowed_origin(orig) {
+            } else if !(is_allowed_origin(orig) || is_same_origin_with_host(orig)) {
                 return (StatusCode::FORBIDDEN, "forbidden cross-origin request").into_response();
             }
         } else if sec_fetch_site.is_some_and(|s| s.eq_ignore_ascii_case("cross-site"))
@@ -3093,7 +3301,7 @@ async fn api_decide_stream(
             .interval(Duration::from_secs(15))
             .text("keepalive"),
     );
-    (sse_response_headers(), sse)
+    (sse_response_headers(), sse).into_response()
 }
 
 async fn api_audit(State(rt): State<Arc<ModestyRuntime>>) -> Json<Vec<AuditRecord>> {
@@ -3841,14 +4049,14 @@ async fn handle_discord_message(
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         return match runtime.decide_approval(id, true, tx).await {
             Ok(out) => format!("✅ Approved: {}", out.output),
-            Err(e) => format!("⚠️ Approve failed: {e}"),
+            Err(e) => format!("⚠️ Approve failed: {}", runtime.scrub(&e.to_string())),
         };
     }
     if let Some(id) = text.strip_prefix("!deny ").map(str::trim) {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         return match runtime.decide_approval(id, false, tx).await {
             Ok(_) => "❌ Denied.".to_string(),
-            Err(e) => format!("⚠️ Deny failed: {e}"),
+            Err(e) => format!("⚠️ Deny failed: {}", runtime.scrub(&e.to_string())),
         };
     }
     if text == "!new" {
@@ -3888,7 +4096,7 @@ async fn handle_discord_message(
                 }
             }
             let pending = runtime.effects.list_pending();
-            if let Some(ap) = pending.first() {
+            if let Some(ap) = pending.iter().find(|p| p.session_id == sid) {
                 format!(
                     "{reply}\n\n> **Approval required ({:?})**: {}\n> Reply `!approve {}` or `!deny {}`",
                     ap.risk, ap.summary, ap.id, ap.id
@@ -4157,7 +4365,7 @@ async fn api_speculate(
             .interval(Duration::from_secs(15))
             .text("keepalive"),
     );
-    (sse_response_headers(), sse)
+    (sse_response_headers(), sse).into_response()
 }
 
 async fn api_speculate_apply(
@@ -4781,7 +4989,7 @@ async fn api_sentinels_stream(
             .interval(Duration::from_secs(15))
             .text("keepalive"),
     );
-    (sse_response_headers(), sse)
+    (sse_response_headers(), sse).into_response()
 }
 
 async fn api_sentinel_approve(
@@ -5581,7 +5789,8 @@ fn build_watch_upstream_base() -> String {
 }
 
 /// Forward live streaming HTML drafts from `write_file` tool progress to local Build Watch
-/// (`POST /api/draft`) so iOS, iPad, Desktop, and standalone browsers all show live HTML builds.
+/// (`POST /api/draft`) through a coalesced single-worker queue so drafts stay strictly ordered
+/// and never spawn unbounded concurrent HTTP POSTs.
 fn forward_build_watch_draft(sid: &str, ev: &StreamEvent) {
     let payload = match ev {
         StreamEvent::ToolCallProgress {
@@ -5611,15 +5820,48 @@ fn forward_build_watch_draft(sid: &str, ev: &StreamEvent) {
         }),
         _ => return,
     };
-    let url = format!("{}/api/draft", build_watch_upstream_base());
-    tokio::spawn(async move {
-        let _ = build_watch_http_client()
-            .post(&url)
-            .timeout(Duration::from_millis(600))
-            .json(&payload)
-            .send()
-            .await;
+
+    static DRAFT_QUEUE: OnceLock<(
+        Arc<std::sync::Mutex<HashMap<String, Value>>>,
+        Arc<tokio::sync::Notify>,
+    )> = OnceLock::new();
+    let (pending, notify) = DRAFT_QUEUE.get_or_init(|| {
+        let map: Arc<std::sync::Mutex<HashMap<String, Value>>> =
+            Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let n = Arc::new(tokio::sync::Notify::new());
+        let map_bg = Arc::clone(&map);
+        let n_bg = Arc::clone(&n);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                loop {
+                    n_bg.notified().await;
+                    loop {
+                        let batch: Vec<Value> = {
+                            let mut g = map_bg.lock().unwrap_or_else(|e| e.into_inner());
+                            if g.is_empty() {
+                                break;
+                            }
+                            g.drain().map(|(_, v)| v).collect()
+                        };
+                        let url = format!("{}/api/draft", build_watch_upstream_base());
+                        for item in batch {
+                            let _ = build_watch_http_client()
+                                .post(&url)
+                                .timeout(Duration::from_millis(600))
+                                .json(&item)
+                                .send()
+                                .await;
+                        }
+                    }
+                }
+            });
+        }
+        (map, n)
     });
+    if let Ok(mut g) = pending.lock() {
+        g.insert(sid.to_string(), payload);
+    }
+    notify.notify_one();
 }
 
 fn build_watch_server_path() -> Option<PathBuf> {
@@ -5893,7 +6135,15 @@ fn normalize_build_watch_rel_path(rel_path: &str) -> String {
 }
 
 const BUILD_WATCH_MAX_BODY_BYTES: usize = 25 * 1024 * 1024;
-const BUILD_WATCH_SANDBOX_CSP: &str = "sandbox allow-scripts allow-forms; default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'self' file:";
+// Trusted Build Watch app shell needs `allow-same-origin` so module scripts (`./web/app.js`),
+// `fetch('/api/state')`, `localStorage`, and iOS `postMessage` work; untrusted user preview
+// sub-documents (`view/*`, `rewind/*`) stay in a strict opaque-origin sandbox.
+const BUILD_WATCH_SHELL_CSP: &str = "sandbox allow-scripts allow-forms allow-same-origin; default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'self' file:";
+const BUILD_WATCH_PREVIEW_CSP: &str = "sandbox allow-scripts allow-forms; default-src data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'self' file:";
+
+fn is_build_watch_untrusted_preview(clean_rel: &str) -> bool {
+    clean_rel.starts_with("view/") || clean_rel.starts_with("rewind/")
+}
 
 fn is_build_watch_active_markup(content_type: &str) -> bool {
     let lower = content_type.to_ascii_lowercase();
@@ -5974,9 +6224,14 @@ async fn proxy_build_watch_inner(
                 HeaderValue::from_static("nosniff"),
             );
             if is_build_watch_active_markup(&ct) {
+                let csp = if is_build_watch_untrusted_preview(&clean_rel) {
+                    BUILD_WATCH_PREVIEW_CSP
+                } else {
+                    BUILD_WATCH_SHELL_CSP
+                };
                 headers.insert(
                     header::CONTENT_SECURITY_POLICY,
-                    HeaderValue::from_static(BUILD_WATCH_SANDBOX_CSP),
+                    HeaderValue::from_static(csp),
                 );
             }
             if clean_rel.starts_with("api/")
@@ -6006,7 +6261,7 @@ async fn proxy_build_watch_inner(
                     StatusCode::SERVICE_UNAVAILABLE,
                     [
                         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                        (header::CONTENT_SECURITY_POLICY, BUILD_WATCH_SANDBOX_CSP),
+                        (header::CONTENT_SECURITY_POLICY, BUILD_WATCH_SHELL_CSP),
                     ],
                     Html(html),
                 )
@@ -6087,21 +6342,25 @@ async fn api_subagent_stream(
         if is_active {
             tokio::spawn(async move {
                 loop {
-                    match bcast.recv().await {
-                        Ok(ev) => {
-                            let is_done =
-                                matches!(ev, modesty_core::SubagentLiveEvent::Done { .. });
-                            if let Ok(s) = serde_json::to_string(&ev) {
-                                if tx.send(s).is_err() {
+                    tokio::select! {
+                        biased;
+                        _ = tx.closed() => break,
+                        res = bcast.recv() => match res {
+                            Ok(ev) => {
+                                let is_done =
+                                    matches!(ev, modesty_core::SubagentLiveEvent::Done { .. });
+                                if let Ok(s) = serde_json::to_string(&ev) {
+                                    if tx.send(s).is_err() {
+                                        break;
+                                    }
+                                }
+                                if is_done {
                                     break;
                                 }
                             }
-                            if is_done {
-                                break;
-                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
             });
@@ -6587,17 +6846,14 @@ async fn serve_file(
     let in_uploads = is_path_inside_dir(&resolved, &uploads_dir)
         || is_path_inside_dir(&resolved, &home_uploads);
 
-    // Derive active scope server-side from session/runtime; never let client `?scope=default`
-    // widen out of a compartmented session.
+    // Derive active scope strictly server-side from session/runtime; never let a client-supplied
+    // `?scope=` widen file access outside workspace roots or out of a compartmented session.
     let server_scope = rt.active_scope_name(session_hint).await;
-    let active_scope = match server_scope {
-        Some(ref s) if !s.eq_ignore_ascii_case("default") => Some(s.clone()),
-        _ => scope_hint
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .or(server_scope),
-    };
+    let active_scope = server_scope.clone();
+    let client_scope_hint = scope_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        .map(ToString::to_string);
 
     let scope_def = active_scope
         .as_deref()
@@ -6620,14 +6876,25 @@ async fn serve_file(
             }
         }
     } else {
-        // Must satisfy scope path policy
+        // Must satisfy server-derived scope path policy (and if caller passed a narrower
+        // `?scope=`, satisfy that too without ever widening beyond server_scope/workspace).
         if rt
             .enforce_scope_path(active_scope.as_deref(), &resolved)
             .is_err()
         {
             return (StatusCode::FORBIDDEN, "forbidden by active scope").into_response();
         }
-        // Must also be inside an allowed root: scope's allowed_roots (if non-empty) OR workspace roots
+        if let Some(ref extra_scope) = client_scope_hint {
+            if active_scope.as_deref() != Some(extra_scope.as_str())
+                && rt.scopes().get(extra_scope.as_str()).is_some()
+                && rt
+                    .enforce_scope_path(Some(extra_scope.as_str()), &resolved)
+                    .is_err()
+            {
+                return (StatusCode::FORBIDDEN, "forbidden by requested scope").into_response();
+            }
+        }
+        // Must also be inside an allowed root: server scope's allowed_roots (if non-empty) OR workspace roots
         let scope_has_roots = scope_def
             .as_ref()
             .is_some_and(|sc| !sc.allowed_roots.is_empty());
@@ -6884,6 +7151,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/scopes/active", post(api_set_scope_active))
         .route("/api/sessions", get(api_sessions).post(api_create_session))
         .route("/api/sessions/:id", patch(api_rename_session).delete(api_delete_session))
+        .route("/api/sessions/:id/cancel", post(api_cancel_session_turn))
         .route("/api/sessions/:id/messages", get(api_messages))
         .route("/api/chat", post(api_chat))
         .route("/api/push/register", post(api_push_register))
@@ -6926,6 +7194,15 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/plugins", get(api_plugins))
         .route("/v1/models", get(api_openai_models))
         .route("/v1/chat/completions", post(api_openai_chat_completions))
+        .route("/api/oneshot", post(api_oneshot))
+        .route("/api/excel/health", get(excel::api_excel_health))
+        .route("/api/excel/activity", get(excel::api_excel_activity))
+        .route("/api/excel/cancel", post(excel::api_excel_cancel))
+        .route("/api/excel/ingest", post(excel::api_excel_ingest))
+        .route("/api/doc-reader/status", get(doc_reader::api_doc_reader_status))
+        .route("/api/doc-reader/upload", post(doc_reader::api_doc_reader_upload))
+        .route("/api/doc-reader/asset/:job_id/:filename", get(doc_reader::api_doc_reader_asset))
+        .route("/api/doc-reader/cancel/:job_id", post(doc_reader::api_doc_reader_cancel))
         .route("/api/secrets", get(api_secrets_list).post(api_secrets_set))
         .route("/api/secrets/:scope/:name", delete(api_secrets_delete))
         .route("/api/audit", get(api_audit))
@@ -7152,30 +7429,32 @@ fn wrap_pairs(s: &str, marker: &str, open: &str, close: &str) -> String {
 
 /// Apply links + bold + italic to an already-escaped line.
 fn fmt_emphasis(s: &str) -> String {
-    let mut s = s.to_string();
-    // [text](url) links
-    while let Some(i) = s.find('[') {
-        let mut done = false;
-        if let Some(j_rel) = s[i..].find(']') {
-            let j = i + j_rel;
-            if let Some(k_rel) = s[j..].find('(') {
-                let k = j + k_rel;
-                if let Some(l_rel) = s[k..].find(')') {
-                    let l = k + l_rel;
-                    let text = &s[i + 1..j];
-                    let url = &s[k + 1..l];
-                    if !url.is_empty() && !url.contains(' ') && !text.is_empty() {
-                        s = format!("{}<a href=\"{url}\">{text}</a>{}", &s[..i], &s[l + 1..]);
-                        done = true;
-                    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    // [text](url) links: require `(` immediately after `]` so `[INFO] ok (3.2s)` is never corrupted.
+    while let Some(i) = rest.find('[') {
+        out.push_str(&rest[..i]);
+        let after_l = &rest[i + 1..];
+        let mut matched = false;
+        if let Some(j) = after_l.find("](") {
+            let link_text = &after_l[..j];
+            let after_mid = &after_l[j + 2..];
+            if let Some(k) = after_mid.find(')') {
+                let url = &after_mid[..k];
+                if !url.is_empty() && !url.contains(' ') && !link_text.is_empty() && !link_text.contains('[') {
+                    out.push_str(&format!("<a href=\"{url}\">{link_text}</a>"));
+                    rest = &after_mid[k + 1..];
+                    matched = true;
                 }
             }
         }
-        if !done {
-            break;
+        if !matched {
+            out.push('[');
+            rest = after_l;
         }
     }
-    s = wrap_pairs(&s, "**", "<b>", "</b>");
+    out.push_str(rest);
+    let mut s = wrap_pairs(&out, "**", "<b>", "</b>");
     s = wrap_pairs(&s, "__", "<b>", "</b>");
     s = wrap_pairs(&s, "*", "<i>", "</i>");
     s
@@ -7312,26 +7591,52 @@ async fn resolve_mode(
 }
 
 async fn send_telegram(client: &reqwest::Client, base: &str, chat_id: i64, text: &str, keyboard: Option<Value>, thread_id: Option<i64>, mode: TgMode) {
-    // Rich-format the text before chunking (chunking raw text could split a pre block).
-    let formatted = match mode {
-        TgMode::Html => rich_format_html(text),
-        _ => text.to_string(),
+    // Chunk raw markdown on line boundaries BEFORE HTML formatting so tags (`<pre>`, `<b>`, `<a>`)
+    // are never sliced in half, and keep raw chunk text for clean plain-text fallback on 400.
+    let raw_chunks: Vec<String> = if text.is_empty() {
+        vec!["(empty)".to_string()]
+    } else {
+        let mut chunks = Vec::new();
+        let mut cur = String::new();
+        let raw_limit = 3400usize;
+        for line in text.split_inclusive('\n') {
+            if !cur.is_empty() && cur.chars().count() + line.chars().count() > raw_limit {
+                chunks.push(std::mem::take(&mut cur));
+            }
+            if line.chars().count() > raw_limit {
+                let line_chars: Vec<char> = line.chars().collect();
+                for part in line_chars.chunks(raw_limit) {
+                    if !cur.is_empty() {
+                        chunks.push(std::mem::take(&mut cur));
+                    }
+                    chunks.push(part.iter().collect());
+                }
+            } else {
+                cur.push_str(line);
+            }
+        }
+        if !cur.is_empty() {
+            chunks.push(cur);
+        }
+        chunks
     };
-    // Chunk messages to stay safely under Telegram's 4096-char limit
-    let chars: Vec<char> = formatted.chars().collect();
-    let chunk_size = 3900;
-    let total_chunks = chars.len().div_ceil(chunk_size).max(1);
-    for idx in 0..total_chunks {
-        let start = idx * chunk_size;
-        let end = ((idx + 1) * chunk_size).min(chars.len());
-        let piece: String = if chars.is_empty() {
-            "(empty)".to_string()
-        } else {
-            chars[start..end].iter().collect()
+    let total_chunks = raw_chunks.len();
+    for (idx, raw_piece) in raw_chunks.into_iter().enumerate() {
+        let formatted = match mode {
+            TgMode::Html => rich_format_html(&raw_piece),
+            _ => raw_piece.clone(),
         };
+        let piece: String = if formatted.chars().count() > 4000 {
+            raw_piece.chars().take(3900).collect()
+        } else {
+            formatted
+        };
+        let use_parse_mode = piece.len() != raw_piece.len() || mode != TgMode::Html;
         let mut payload = json!({"chat_id": chat_id, "text": piece});
-        if let Some(pm) = mode.parse_mode_str() {
-            payload["parse_mode"] = json!(pm);
+        if use_parse_mode {
+            if let Some(pm) = mode.parse_mode_str() {
+                payload["parse_mode"] = json!(pm);
+            }
         }
         if let Some(tid) = thread_id {
             payload["message_thread_id"] = json!(tid);
@@ -7345,9 +7650,10 @@ async fn send_telegram(client: &reqwest::Client, base: &str, chat_id: i64, text:
             Ok(resp) if !resp.status().is_success() => {
                 let st = resp.status();
                 let body = resp.text().await.unwrap_or_default();
-                // Markdown parse errors (400) — retry as plain text
+                // HTML/Markdown parse errors (400) — retry with clean raw plain text (not raw HTML tags)
                 if st.as_u16() == 400 {
-                    let mut plain = json!({"chat_id": chat_id, "text": piece});
+                    let plain_text: String = raw_piece.chars().take(3900).collect();
+                    let mut plain = json!({"chat_id": chat_id, "text": plain_text});
                     if let Some(tid) = thread_id {
                         plain["message_thread_id"] = json!(tid);
                     }
@@ -8351,7 +8657,9 @@ mod tests {
             .unwrap();
         assert_eq!(restored["ok"], true);
         assert_eq!(
-            std::fs::read_to_string(repo_dir.join("notes.txt")).unwrap(),
+            std::fs::read_to_string(repo_dir.join("notes.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "initial\n"
         );
 

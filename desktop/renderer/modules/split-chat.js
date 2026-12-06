@@ -490,11 +490,20 @@
         </div>
       `;
       const decide = async (approved) => {
+        if (pane.busy) {
+          host.showToast?.('Wait for the current turn in this pane to finish first.', 'warn');
+          return;
+        }
         card.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+        pane.busy = true;
+        pane.abort = new AbortController();
+        const sendBtn = pane.el.querySelector('.split-send-btn');
+        if (sendBtn) sendBtn.textContent = 'Stop';
         try {
           const res = await host.apiFetch(`/api/approvals/${encodeURIComponent(ap.id)}/decide-stream`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: pane.abort.signal,
             body: JSON.stringify({ approve: Boolean(approved) }),
           });
           if (!res.ok) {
@@ -512,8 +521,14 @@
             await consumePaneStream(pane, res, performance.now());
           }
         } catch (err) {
-          card.querySelectorAll('button').forEach((b) => { b.disabled = false; });
-          host.showToast?.(`Approval failed: ${err.message}`, 'warn');
+          if (err.name !== 'AbortError') {
+            card.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+            host.showToast?.(`Approval failed: ${err.message}`, 'warn');
+          }
+        } finally {
+          pane.busy = false;
+          pane.abort = null;
+          if (sendBtn) sendBtn.textContent = 'Send';
         }
       };
       card.querySelector('[data-ap="approve"]').onclick = () => decide(true);
@@ -537,23 +552,92 @@
 
       let rawMd = '';
       let rawReason = '';
+      let pendingReason = '';
+      let reasonRaf = null;
       let hopCount = 0;
       let lastPaint = 0;
       let raf = null;
+      let paintTimer = null;
+      let finalized = false;
+      let committedBlockTexts = [];
+
+      const flushPendingReason = () => {
+        reasonRaf = null;
+        if (!pendingReason) return;
+        rpBody.appendChild(document.createTextNode(pendingReason));
+        pendingReason = '';
+      };
+      const queueReasonDelta = (chunk) => {
+        rawReason += chunk;
+        pendingReason += chunk;
+        if (!reasonRaf) {
+          reasonRaf = requestAnimationFrame(flushPendingReason);
+        }
+      };
+
+      const cancelPaintTimers = () => {
+        if (raf) { cancelAnimationFrame(raf); raf = null; }
+        if (paintTimer) { clearTimeout(paintTimer); paintTimer = null; }
+      };
+
+      const ensurePaneStreamContainers = () => {
+        let stableWrap = bub.querySelector(':scope > .md-stable');
+        let tailWrap = bub.querySelector(':scope > .md-tail');
+        if (!stableWrap) {
+          bub.innerHTML = '';
+          stableWrap = document.createElement('div');
+          stableWrap.className = 'md-stable';
+          tailWrap = document.createElement('div');
+          tailWrap.className = 'md-tail';
+          bub.appendChild(stableWrap);
+          bub.appendChild(tailWrap);
+        }
+        return { stableWrap, tailWrap };
+      };
 
       const paint = (streaming) => {
         if (!bub || !rawMd) return;
         bub.classList.remove('hidden');
-        bub.innerHTML = host.renderMarkdown(rawMd, streaming);
+        if (!streaming) finalized = true;
+        if (typeof host.splitStableMarkdownBlocks === 'function') {
+          const { stableWrap, tailWrap } = ensurePaneStreamContainers();
+          const { stable, tail } = host.splitStableMarkdownBlocks(rawMd);
+          let divergeIdx = 0;
+          while (
+            divergeIdx < committedBlockTexts.length &&
+            divergeIdx < stable.length &&
+            committedBlockTexts[divergeIdx] === stable[divergeIdx]
+          ) {
+            divergeIdx++;
+          }
+          while (stableWrap.children.length > divergeIdx) {
+            stableWrap.removeChild(stableWrap.lastElementChild);
+          }
+          committedBlockTexts.length = divergeIdx;
+          for (let idx = divergeIdx; idx < stable.length; idx++) {
+            const blockEl = document.createElement('div');
+            blockEl.className = 'md-block';
+            blockEl.innerHTML = host.renderMarkdown(stable[idx], false);
+            stableWrap.appendChild(blockEl);
+            committedBlockTexts.push(stable[idx]);
+          }
+          tailWrap.innerHTML = tail.trim() ? host.renderMarkdown(tail, streaming) : '';
+        } else {
+          bub.innerHTML = host.renderMarkdown(rawMd, streaming);
+        }
         scrollPaneBottom(pane, false);
       };
 
       const schedulePaint = () => {
-        if (raf) return;
+        if (finalized || raf || paintTimer) return;
         raf = requestAnimationFrame((ts) => {
           raf = null;
+          if (finalized) return;
           if (ts - lastPaint < 40) {
-            setTimeout(schedulePaint, 36);
+            paintTimer = setTimeout(() => {
+              paintTimer = null;
+              schedulePaint();
+            }, 36);
             return;
           }
           lastPaint = ts;
@@ -578,8 +662,7 @@
           try { ev = JSON.parse(rawPayload); } catch { return; }
           const kind = ev.event || ev.type;
           if (kind === 'reasoning_delta' && ev.text) {
-            rawReason += ev.text;
-            rpBody.textContent += ev.text;
+            queueReasonDelta(ev.text);
           } else if (kind === 'content_delta' && ev.text) {
             rp.classList.remove('thinking');
             rawMd += ev.text;
@@ -640,7 +723,8 @@
               rp.classList.remove('thinking');
               rpLabel.textContent = `Thought for ${sec}s${hopCount ? ` · ${hopCount} steps` : ''}`;
             }
-            if (raf) { cancelAnimationFrame(raf); raf = null; }
+            cancelPaintTimers();
+            flushPendingReason();
             paint(false);
 
             const foot = document.createElement('div');
@@ -655,9 +739,15 @@
               cp.className = 'fb-btn';
               cp.textContent = 'Copy';
               cp.onclick = () => {
-                navigator.clipboard?.writeText(rawMd);
-                cp.textContent = 'Copied';
-                setTimeout(() => { cp.textContent = 'Copy'; }, 1200);
+                const onCopied = () => {
+                  cp.textContent = 'Copied';
+                  setTimeout(() => { cp.textContent = 'Copy'; }, 1200);
+                };
+                if (typeof host.copyToClipboard === 'function') {
+                  host.copyToClipboard(rawMd, onCopied);
+                } else {
+                  navigator.clipboard?.writeText(rawMd).then(onCopied, () => {});
+                }
               };
               foot.appendChild(cp);
             }
@@ -697,12 +787,20 @@
           rpLabel.textContent = 'Stopped';
         }
       } finally {
-        if (raf) { cancelAnimationFrame(raf); raf = null; }
+        cancelPaintTimers();
+        if (reasonRaf) { cancelAnimationFrame(reasonRaf); reasonRaf = null; }
+        flushPendingReason();
+        if (!finalized && rawMd) {
+          paint(false);
+        }
       }
     }
 
     async function sendInPane(pane) {
       if (pane.busy) {
+        if (pane.sessionId) {
+          host.apiFetch(`/api/sessions/${encodeURIComponent(pane.sessionId)}/cancel`, { method: 'POST' }).catch(() => {});
+        }
         pane.abort?.abort();
         return;
       }

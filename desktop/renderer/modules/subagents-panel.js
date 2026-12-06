@@ -717,7 +717,10 @@
       const pane = backdrop.querySelector('#sa-modal-detail');
       if (!pane) return;
       if (state.spawnOpen) {
-        pane.innerHTML = renderSpawnForm();
+        // Never wipe the user's in-progress Spawn Subagent form during 2.5s–9s background polls.
+        if (!pane.querySelector('#sa-spawn-form')) {
+          pane.innerHTML = renderSpawnForm();
+        }
         return;
       }
       const d = state.detail;

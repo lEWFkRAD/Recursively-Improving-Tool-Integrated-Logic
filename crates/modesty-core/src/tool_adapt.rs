@@ -730,6 +730,22 @@ fn sanitize_schema_node(node: &Value, gemini_strict: bool, is_root: bool) -> Val
 /// `ATTACHMENTS:`, `WEB:`, `SHARING:`, `GOALS AND PLANS:`).
 pub fn adapt_system_prompt_for_profile(base_prompt: &str, profile: &ModelProfile) -> String {
     if profile.is_tir {
+        let model_label = profile.raw_model.trim();
+        if !model_label.is_empty() && !model_label.to_ascii_lowercase().contains("inkling") {
+            let replaced = base_prompt
+                .replace("running Inkling-2-Mini on", &format!("running `{model_label}` on"))
+                .replace("Inkling-2-Mini", model_label);
+            if replaced != base_prompt {
+                return replaced;
+            }
+            if base_prompt.contains("running on Barbatos Twin-Reactor") {
+                return base_prompt.replacen(
+                    "running on Barbatos Twin-Reactor",
+                    &format!("running `{model_label}` on Barbatos Twin-Reactor"),
+                    1,
+                );
+            }
+        }
         return base_prompt.to_string();
     }
 
@@ -1504,18 +1520,29 @@ fn is_strict_string_param(key: &str) -> bool {
     matches!(
         key,
         "content"
+            | "contents"
             | "old_str"
             | "new_str"
+            | "old_string"
+            | "new_string"
+            | "old_text"
+            | "new_text"
+            | "replace"
+            | "replacement"
             | "diff"
             | "command"
             | "cmd"
+            | "shell_command"
             | "text"
             | "message"
             | "prompt"
             | "path"
             | "file_path"
+            | "filepath"
+            | "filename"
             | "repo_dir"
             | "cwd"
+            | "workdir"
             | "query"
             | "pattern"
             | "summary"

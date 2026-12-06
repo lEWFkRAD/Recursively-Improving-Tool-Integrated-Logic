@@ -48,6 +48,49 @@ jobs:
           ./target/release/modesty --version
           ./target/release/modesty personas
 
+  rust-windows:
+    name: Rust Windows Test & Release Build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry & build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Run Windows workspace unit tests
+        run: cargo test --workspace --lib
+
+      - name: Build Windows release binary
+        run: cargo build --release --bin modesty
+
+      - name: Verify modesty.exe CLI smoke test
+        shell: pwsh
+        run: |
+          Get-Item target\release\modesty.exe | Select-Object Name, Length
+          .\target\release\modesty.exe --version
+          .\target\release\modesty.exe personas
+
+      - name: Upload Windows binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: modesty-windows-x64
+          path: target/release/modesty.exe
+          if-no-files-found: error
+
   desktop:
     name: Desktop GUI Syntax Check
     runs-on: ubuntu-latest

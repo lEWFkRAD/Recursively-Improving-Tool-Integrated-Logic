@@ -398,13 +398,17 @@ def _bwrap_sensitive_overlays(*, hide_ledger: bool = True) -> list[str]:
 
 
 def _bwrap_minimal_env_args(extra: dict[str, str] | None = None) -> list[str]:
+    base_path = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+    cargo_bin = str(HOME / ".cargo" / "bin")
+    if cargo_bin not in base_path.split(":"):
+        base_path = f"{cargo_bin}:{base_path}"
     args = [
         "--clearenv",
-        "--setenv", "PATH", os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "--setenv", "PATH", base_path,
         "--setenv", "HOME", str(HOME),
         "--setenv", "LANG", os.environ.get("LANG", "C.UTF-8"),
     ]
-    for k in ("CARGO_HOME", "RUSTUP_HOME"):
+    for k in ("CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"):
         v = os.environ.get(k)
         if v:
             args.extend(["--setenv", k, v])
@@ -483,7 +487,11 @@ def check_rust_repo_readonly(repo_dir: Path) -> dict[str, Any]:
             "--new-session",
             "--die-with-parent",
             *_bwrap_minimal_env_args(
-                {"CARGO_TARGET_DIR": tmp_target, "CARGO_NET_OFFLINE": "true"}
+                {
+                    "CARGO_TARGET_DIR": tmp_target,
+                    "CARGO_NET_OFFLINE": "true",
+                    "TMPDIR": tmp_target,
+                }
             ),
             "--chdir", str(repo_dir),
             "--",
@@ -688,7 +696,22 @@ def check_fleet_and_services(basalt_url: str) -> list[dict[str, Any]]:
                 check=False,
             )
             if lst.returncode == 0:
-                failed_units = [ln.split()[0] for ln in lst.stdout.splitlines() if ln.strip()]
+                default_ignored = {
+                    "update-notifier-release.service",
+                    "update-notifier-crash.service",
+                    "ubuntu-report.service",
+                }
+                env_ignored = {
+                    u.strip()
+                    for u in os.environ.get("MODESTY_SENTINEL_IGNORE_UNITS", "").split(",")
+                    if u.strip()
+                }
+                ignored_units = default_ignored | env_ignored
+                failed_units = [
+                    ln.split()[0]
+                    for ln in lst.stdout.splitlines()
+                    if ln.strip() and ln.split()[0] not in ignored_units
+                ]
                 if failed_units:
                     findings.append({
                         "watcher": "fleet",
@@ -697,7 +720,10 @@ def check_fleet_and_services(basalt_url: str) -> list[dict[str, Any]]:
                         "severity": "error",
                         "target": "systemd-user",
                         "summary": f"Failed systemd user unit(s): {', '.join(failed_units[:6])}",
-                        "details": lst.stdout.strip()[:800],
+                        "details": "\n".join(
+                            ln for ln in lst.stdout.splitlines()
+                            if ln.strip() and ln.split()[0] not in ignored_units
+                        )[:800],
                         "reproduced_in_sandbox": True,
                     })
         except Exception:

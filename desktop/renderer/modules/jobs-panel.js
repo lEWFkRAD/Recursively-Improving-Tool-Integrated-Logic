@@ -116,8 +116,12 @@
         schedulePoll();
         return;
       }
-      if (state.refreshInFlight) return;
+      if (state.refreshInFlight) {
+        if (force) state.refreshQueued = true;
+        return;
+      }
       state.refreshInFlight = true;
+      state.refreshQueued = false;
       if (force) state.pollErrorCount = 0;
       try {
         const r = await host.apiFetch('/api/jobs');
@@ -147,7 +151,12 @@
         state.pollErrorCount = Math.min(state.pollErrorCount + 1, 5);
       } finally {
         state.refreshInFlight = false;
-        schedulePoll();
+        if (state.refreshQueued) {
+          state.refreshQueued = false;
+          refreshList(true);
+        } else {
+          schedulePoll();
+        }
       }
     }
 
@@ -179,7 +188,7 @@
         const d = await r.json().catch(() => ({}));
         if (r.ok && d.ok) {
           host.showToast(`Job control set to ${control}.`, 'ok');
-          await refreshList();
+          await refreshList(true);
         } else {
           host.showToast(d.error || `Failed to set control (${r.status})`, 'warn');
         }
@@ -206,7 +215,7 @@
             approve ? `Approved step ${d.step_id || ''}.` : `Denied step ${d.step_id || ''}.`,
             approve ? 'ok' : 'warn'
           );
-          await refreshList();
+          await refreshList(true);
         } else {
           host.showToast(d.error || `Decision failed (${r.status})`, 'warn');
         }
@@ -223,6 +232,9 @@
         modal = document.createElement('div');
         modal.id = 'jobs-modal';
         modal.className = 'nocturne-modal-backdrop hidden';
+        modal.setAttribute('role', 'dialog');
+        modal.setAttribute('aria-modal', 'true');
+        modal.setAttribute('aria-label', 'Durable Long-Running Jobs');
         modal.onclick = (e) => {
           if (e.target === modal) close();
         };
@@ -356,6 +368,18 @@
     function renderModal() {
       const modal = ensureModal();
       const selected = state.detail?.state || state.jobs.find((j) => j.job_id === state.selectedId) || null;
+      const sig = JSON.stringify({
+        tab: state.tab,
+        selectedId: state.selectedId,
+        jobs: state.jobs,
+        detail: state.detail,
+      });
+      if (modal.dataset.renderSig === sig && modal.firstElementChild) {
+        return;
+      }
+      const prevListScroll = modal.querySelector('.jobs-list-col')?.scrollTop || 0;
+      const prevBodyScroll = modal.querySelector('.jobs-tab-body')?.scrollTop || 0;
+      modal.dataset.renderSig = sig;
 
       modal.innerHTML = `
         <div class="nocturne-modal wide jobs-modal-shell">
@@ -414,6 +438,10 @@
       modal.querySelector('#job-deny-btn')?.addEventListener('click', (e) => {
         if (selected) decideStep(selected.job_id, e.currentTarget.dataset.step, false);
       });
+      const listCol = modal.querySelector('.jobs-list-col');
+      if (listCol && prevListScroll > 0) listCol.scrollTop = prevListScroll;
+      const tabBody = modal.querySelector('.jobs-tab-body');
+      if (tabBody && prevBodyScroll > 0) tabBody.scrollTop = prevBodyScroll;
     }
 
     function open(jobId) {

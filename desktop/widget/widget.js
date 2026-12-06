@@ -82,17 +82,17 @@
   }
 
   function formatInline(raw) {
-    const clean = String(raw ?? '').replace(/\u0000/g, '');
+    const clean = String(raw ?? '').replace(/\u0001/g, '');
     const codeSlots = [];
     const withSlots = clean.replace(/`([^`\n]+)`/g, (_m, inner) => {
       const idx = codeSlots.length;
       codeSlots.push(`<code>${escHtml(inner)}</code>`);
-      return `\u0000CODE_${idx}\u0000`;
+      return `\u0001CODE_${idx}\u0001`;
     });
     let s = escHtml(withSlots);
     s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
     s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-    return s.replace(/\u0000CODE_(\d+)\u0000/g, (_m, idx) => codeSlots[Number(idx)] || '');
+    return s.replace(/\u0001CODE_(\d+)\u0001/g, (_m, idx) => codeSlots[Number(idx)] || '');
   }
 
   function renderSimpleMarkdown(md) {
@@ -100,11 +100,17 @@
     if (!text) return '';
 
     const blocks = [];
-    const fenced = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
+    let fenced = text.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
       const idx = blocks.length;
       blocks.push(`<pre><code>${escHtml(code.replace(/\n$/, ''))}</code></pre>`);
-      return `\u0000BLOCK_${idx}\u0000`;
+      return `\n\n\u0000BLOCK_${idx}\u0000\n\n`;
     });
+    const openFence = fenced.match(/```([a-zA-Z0-9_+-]*)\n([\s\S]*)$/);
+    if (openFence) {
+      const idx = blocks.length;
+      blocks.push(`<pre><code>${escHtml(openFence[2].replace(/\n$/, ''))}</code></pre>`);
+      fenced = fenced.slice(0, openFence.index) + `\n\n\u0000BLOCK_${idx}\u0000\n\n`;
+    }
 
     const parts = fenced.split(/\n{2,}/).map((para) => {
       const trimmed = para.trim();
@@ -258,12 +264,19 @@
       let activeJobs = 0;
       if (jobsRes && jobsRes.ok) {
         const jData = await jobsRes.json().catch(() => ({}));
-        const list = Array.isArray(jData.jobs) ? jData.jobs : [];
-        activeJobs = list.filter((j) =>
-          ['running', 'in_progress', 'active', 'waiting_approval'].includes(
-            String(j.status || '').toLowerCase()
-          )
-        ).length;
+        if (jData && jData.summary && typeof jData.summary === 'object') {
+          activeJobs =
+            Number(jData.summary.running || 0) +
+            Number(jData.summary.awaiting_approval || 0) +
+            Number(jData.summary.pending || 0);
+        } else {
+          const list = Array.isArray(jData.jobs) ? jData.jobs : [];
+          activeJobs = list.filter((j) =>
+            ['running', 'pending', 'awaiting_approval', 'awaiting_handoff', 'awaiting_verification'].includes(
+              String(j.status || '').toLowerCase()
+            )
+          ).length;
+        }
       }
 
       const pendingApprovals = Number(health.pending_approvals || 0);
@@ -367,12 +380,12 @@
     scrollFeed(false);
   }
 
-  async function ensureSession(expectedEpoch) {
+  async function ensureSession(expectedEpoch, signal) {
     if (expectedEpoch !== sessionEpoch) {
       throw new DOMException('Session reset', 'AbortError');
     }
     if (currentSession) return currentSession;
-    const res = await apiFetch('/api/sessions', { method: 'POST' });
+    const res = await apiFetch('/api/sessions', { method: 'POST', signal });
     if (expectedEpoch !== sessionEpoch) {
       throw new DOMException('Session reset', 'AbortError');
     }
@@ -429,6 +442,9 @@
     if (!text || isStreaming) return false;
 
     const myEpoch = sessionEpoch;
+    const myAbort = new AbortController();
+    activeAbort = myAbort;
+    setStreaming(true);
 
     // If user sends from compact pill mode, expand smoothly so they see the answer.
     if (prefs.compact) {
@@ -441,10 +457,6 @@
     const assistantEl = appendMessage('assistant', '', { thinking: 'Thinking...' });
     const thinkEl = assistantEl.querySelector('.msg-thinking');
     const bodyEl = assistantEl.querySelector('.msg-body');
-
-    const myAbort = new AbortController();
-    activeAbort = myAbort;
-    setStreaming(true);
 
     let rawMarkdown = '';
     const startedAt = performance.now();
@@ -488,7 +500,7 @@
     };
 
     try {
-      const sid = await ensureSession(myEpoch);
+      const sid = await ensureSession(myEpoch, myAbort.signal);
       const res = await apiFetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -571,6 +583,12 @@
           dispatchFrame(frame);
         }
         if (start > 0) buf = buf.slice(start);
+        if (isEof && buf.trim()) {
+          for (const tailFrame of buf.split('\n\n')) {
+            if (tailFrame.trim()) dispatchFrame(tailFrame);
+          }
+          buf = '';
+        }
       };
 
       while (true) {
@@ -710,6 +728,9 @@
     });
 
     $('btn-stop').addEventListener('click', () => {
+      if (currentSession) {
+        apiFetch(`/api/sessions/${encodeURIComponent(currentSession)}/cancel`, { method: 'POST' }).catch(() => {});
+      }
       if (activeAbort) activeAbort.abort();
     });
 

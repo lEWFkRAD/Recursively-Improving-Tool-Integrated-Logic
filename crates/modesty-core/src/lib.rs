@@ -80,7 +80,7 @@ fn default_true() -> bool {
     true
 }
 
-const SYSTEM_PROMPT: &str = "You are Modesty, a self-modifiable Rust + Electron agent harness running Inkling-2-Mini on Barbatos Twin-Reactor (native TIR / `kernel_merge` when available). \
+const SYSTEM_PROMPT: &str = "You are Modesty, a self-modifiable Rust + Electron agent harness running on Barbatos Twin-Reactor (native TIR / `kernel_merge` when available). \
 Use native TIR tools (`fs_inspect`, `kb_recall`, `sys_probe`, `fork_think`, `python_calc`, `tax_lookup`, \
 `sandbox_shell`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`) for reading, recall, and isolated verification — native TIR hops run inside a single GPU turn and cost zero outer tool rounds. \
 For large logs or datasets (>500 lines), multi-file inspections, or shell checks, batch related commands into ONE `sandbox_shell`, `exec`, or `python_calc` call instead of firing many separate tiny `grep`/`sed`/`cat` tool rounds. \
@@ -841,6 +841,33 @@ pub fn enforce_scope_path_for_def(scope: Option<&ScopeDefinition>, path: &Path) 
         }
     }
     Ok(())
+}
+
+/// Like `enforce_scope_path_for_def`, but permits read-only inspection of offloaded
+/// tool outputs inside `<data_dir>/scratch` when an `allowed_roots` scope is active
+/// (while still enforcing any explicit `denied_subpaths`).
+fn enforce_scope_read_path_for_def(
+    scope: Option<&ScopeDefinition>,
+    data_dir: &Path,
+    path: &Path,
+) -> Result<()> {
+    match enforce_scope_path_for_def(scope, path) {
+        Ok(()) => Ok(()),
+        Err(orig_err) => {
+            let Some(sc) = scope else {
+                return Ok(());
+            };
+            let resolved = resolve_path_for_scope(path);
+            let scratch_root = resolve_path_for_scope(&data_dir.join("scratch"));
+            if !resolved.starts_with(&scratch_root) {
+                return Err(orig_err);
+            }
+            // Still enforce explicit denied_subpaths even inside scratch
+            let mut read_only_sc = sc.clone();
+            read_only_sc.allowed_roots.clear();
+            enforce_scope_path_for_def(Some(&read_only_sc), path)
+        }
+    }
 }
 
 /// Enforce a `ScopeDefinition`'s `enabled_plugins` allow-list against `plugin_name`.
@@ -3147,6 +3174,8 @@ pub struct TurnCompletion {
     pub kiln_loop_passes: u64,
     pub kiln_overlay_id: Option<u32>,
     pub kiln_loop_mode: Option<String>,
+    #[serde(default)]
+    pub finish_reason: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -3257,6 +3286,8 @@ struct SseDelta<'a> {
 struct SseChoice<'a> {
     #[serde(borrow, default)]
     delta: Option<SseDelta<'a>>,
+    #[serde(borrow, default)]
+    finish_reason: Option<Cow<'a, str>>,
 }
 
 #[derive(Deserialize)]
@@ -4113,7 +4144,14 @@ impl BasaltClient {
         let mut kiln_loop_passes = 0u64;
         let mut kiln_overlay_id: Option<u32> = None;
         let mut kiln_loop_mode: Option<String> = None;
+        let mut finish_reason: Option<String> = None;
         let mut tc_acc: std::collections::BTreeMap<usize, ToolCall> = std::collections::BTreeMap::new();
+        // Text-channel tool extraction & stream-time `<tool_call>` gating are only enabled on
+        // local engines so cloud structured-tool models never lose prose containing `<tool_call>`.
+        let allow_text_tool_calls = matches!(
+            profile.provider,
+            tool_adapt::ProviderKind::BasaltTir | tool_adapt::ProviderKind::LocalOpenAi
+        );
         let mut content_gate = tool_adapt::ContentGate::new();
         let mut tc_last_progress: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
         let mut tc_last_preview: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
@@ -4166,11 +4204,16 @@ impl BasaltClient {
                         kiln_loop_mode = Some(lm);
                     }
                 }
-                if let Some(d) = parsed
+                if let Some(choice) = parsed
                     .choices
                     .and_then(|mut c| if c.is_empty() { None } else { Some(c.swap_remove(0)) })
-                    .and_then(|c| c.delta)
                 {
+                    if let Some(fr) = choice.finish_reason {
+                        if !fr.is_empty() {
+                            finish_reason = Some(fr.into_owned());
+                        }
+                    }
+                    if let Some(d) = choice.delta {
                     if let Some(r) = d.reasoning_content.or(d.reasoning) {
                         if !r.is_empty() {
                             if t_first_tok.is_none() {
@@ -4199,14 +4242,16 @@ impl BasaltClient {
                                 t_first_tok = Some(Instant::now());
                             }
                             content.push_str(&c);
-                            // Stream-time suppression (2026-12-05): once a
-                            // text <tool_call> opener appears, forward no
-                            // further content this turn; end-of-turn
-                            // extraction (or the flush below) settles it.
-                            let fwd = content_gate.next_forward(&content);
-                            if !fwd.is_empty() {
+                            if allow_text_tool_calls {
+                                let fwd = content_gate.next_forward(&content);
+                                if !fwd.is_empty() {
+                                    let _ = tx.send(StreamEvent::ContentDelta {
+                                        text: fwd.to_string(),
+                                    });
+                                }
+                            } else {
                                 let _ = tx.send(StreamEvent::ContentDelta {
-                                    text: fwd.to_string(),
+                                    text: c.into_owned(),
                                 });
                             }
                         }
@@ -4314,6 +4359,7 @@ impl BasaltClient {
                             }
                         }
                     }
+                    }
                 }
             }
         };
@@ -4366,12 +4412,6 @@ impl BasaltClient {
             })
             .collect();
 
-        // Text-channel fallback: only enabled on local engines (never cloud structured-tool
-        // providers like Claude/GPT/Gemini, preventing prompt-injection text tool execution).
-        let allow_text_tool_calls = matches!(
-            profile.provider,
-            tool_adapt::ProviderKind::BasaltTir | tool_adapt::ProviderKind::LocalOpenAi
-        );
         let (content, tool_calls) = if tool_calls.is_empty() && allow_text_tool_calls {
             match tool_adapt::extract_text_tool_calls(&content) {
                 Some((cleaned, calls)) => {
@@ -4395,10 +4435,10 @@ impl BasaltClient {
             (content, tool_calls)
         };
 
-        // Stream-gate flush: whenever the turn produced no text-converted tool calls,
-        // release any withheld tail (including trailing proper prefixes like "<t") so
-        // the live view always matches the stored transcript.
-        if content_gate.has_pending(&content) && tool_calls.is_empty() {
+        // Stream-gate flush: release any withheld tail in `content` (both when no tool calls
+        // were extracted AND when cleaned post-extraction prose extends past what was streamed)
+        // so the live view always matches the stored transcript.
+        if allow_text_tool_calls && content_gate.has_pending(&content) {
             let withheld = content_gate.withheld(&content);
             if !withheld.is_empty() {
                 let _ = tx.send(StreamEvent::ContentDelta {
@@ -4442,6 +4482,7 @@ impl BasaltClient {
             kiln_loop_passes,
             kiln_overlay_id,
             kiln_loop_mode,
+            finish_reason,
         })
     }
 
@@ -5719,19 +5760,12 @@ impl BackgroundTaskManager {
             .await;
         }
 
-        let mut cmd = tokio::process::Command::new("sh");
-        cmd.arg("-c")
-            .arg(command)
-            .current_dir(cwd)
+        let mut cmd = modesty_effects::build_shell_command(command);
+        cmd.current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        #[cfg(unix)]
-        {
-            // Isolate child + grandchildren in a dedicated process group so -pgid kill cleans the tree.
-            cmd.process_group(0);
-        }
         let mut child = cmd
             .spawn()
             .with_context(|| format!("failed to spawn background command: {command}"))?;
@@ -5832,9 +5866,8 @@ impl BackgroundTaskManager {
                     .await
                     .is_ok();
                     if !exited_gracefully {
-                        #[cfg(unix)]
                         if let Some(p) = pgid {
-                            signal_process_group(p, POSIX_SIGKILL);
+                            modesty_effects::kill_process_tree(p);
                         }
                         let _ = child.kill().await;
                         let _ = child.wait().await;
@@ -7241,8 +7274,11 @@ impl SubagentManager {
                 }
 
                 // Prepare preserved transcript with follow-up directive appended.
+                // Sanitize first so an interrupted mid-tool subagent never resumes with
+                // dangling assistant.tool_calls (which causes HTTP 400).
                 let mut seed_msgs = prev_messages;
                 if !seed_msgs.is_empty() {
+                    sanitize_tool_call_history(&mut seed_msgs);
                     seed_msgs.push(ChatMessage {
                         role: "user".to_string(),
                         content: format!("[Follow-up from {sender}]: {scrubbed_msg}"),
@@ -8335,17 +8371,26 @@ async fn run_subagent_worker(
                 )
             {
                 if let Some(ref cp) = ctx.checkpoints {
-                    let turn_id = format!("sub-{id}-{}", Utc::now().timestamp());
-                    let label = format!("before subagent {role} ({id}) {}", tc.name);
-                    if let Ok(Some(info)) = cp.create_checkpoint(&ctx.parent_session_id, &turn_id, &label) {
-                        checkpoint_taken = true;
-                        if let Some(ref ptx) = parent_tx {
-                            let _ = ptx.send(StreamEvent::CheckpointCreated {
-                                session_id: info.session_id,
-                                turn_id: info.turn_id,
-                                tree_hash: info.tree_hash,
-                                label: info.label,
-                            });
+                    if enforce_scope_path_for_def(ctx.active_scope.as_ref(), cp.repo_dir()).is_ok()
+                    {
+                        let cp_clone = cp.clone();
+                        let psid = ctx.parent_session_id.clone();
+                        let turn_id = format!("sub-{id}-{}", Utc::now().timestamp());
+                        let label = format!("before subagent {role} ({id}) {}", tc.name);
+                        if let Ok(Ok(Some(info))) = tokio::task::spawn_blocking(move || {
+                            cp_clone.create_checkpoint(&psid, &turn_id, &label)
+                        })
+                        .await
+                        {
+                            checkpoint_taken = true;
+                            if let Some(ref ptx) = parent_tx {
+                                let _ = ptx.send(StreamEvent::CheckpointCreated {
+                                    session_id: info.session_id,
+                                    turn_id: info.turn_id,
+                                    tree_hash: info.tree_hash,
+                                    label: info.label,
+                                });
+                            }
                         }
                     }
                 }
@@ -8395,8 +8440,15 @@ async fn run_subagent_worker(
                     tc.name
                 )
             } else {
-                execute_subagent_tool(&ctx, &tc, scope_name.as_deref(), &mut last_verify_passed)
-                    .await
+                match tokio::time::timeout_at(
+                    deadline,
+                    execute_subagent_tool(&ctx, &tc, scope_name.as_deref(), &mut last_verify_passed),
+                )
+                .await
+                {
+                    Ok(out) => out,
+                    Err(_) => format!("error: subagent tool '{}' timed out at step deadline", tc.name),
+                }
             };
             let tool_ok = !tool_out.starts_with("DENIED:")
                 && !tool_out.starts_with("Blocked by")
@@ -8539,27 +8591,305 @@ async fn subagent_list_dir(ctx: &SubagentWorkerCtx, args: &Value) -> String {
 async fn subagent_read_file(ctx: &SubagentWorkerCtx, args: &Value) -> String {
     let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
     let full_path = resolve_tool_path(&ctx.config.cwd, raw_path);
-    if let Err(e) = enforce_scope_path_for_def(ctx.active_scope.as_ref(), &full_path) {
+    let data_dir = ModestyConfig::expand_path(&ctx.config.data_dir);
+    if let Err(e) = enforce_scope_read_path_for_def(ctx.active_scope.as_ref(), &data_dir, &full_path) {
         return format!("DENIED: {e}");
     }
     let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
     let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(200).clamp(1, 500) as usize;
-    match tokio::task::spawn_blocking(move || std::fs::read_to_string(&full_path))
+    match tokio::task::spawn_blocking(move || read_file_lines_bounded(&full_path, offset, limit))
         .await
         .unwrap_or_else(|e| Err(std::io::Error::other(e)))
     {
-        Ok(content) => {
-            let mut out_buf = String::new();
-            for (i, l) in content.lines().enumerate().skip(offset - 1).take(limit) {
-                if !out_buf.is_empty() {
-                    out_buf.push('\n');
-                }
-                use std::fmt::Write;
-                let _ = write!(&mut out_buf, "{:>4}| {}", i + 1, l);
-            }
-            out_buf
-        }
+        Ok(out_buf) => out_buf,
         Err(e) => format!("read_file error: {e}"),
+    }
+}
+
+fn read_file_lines_bounded(path: &Path, offset: usize, limit: usize) -> std::io::Result<String> {
+    use std::fmt::Write as _;
+    use std::io::{BufRead, BufReader};
+    const MAX_LINE_BYTES: usize = 16 * 1024;
+    const MAX_TOTAL_BYTES: usize = 512 * 1024;
+    let file = std::fs::File::open(path)?;
+    let mut reader = BufReader::new(file);
+    let mut raw_buf = Vec::with_capacity(512);
+    let mut out_buf = String::new();
+    let mut line_no = 0usize;
+    let mut emitted = 0usize;
+    loop {
+        raw_buf.clear();
+        let n = reader.read_until(b'\n', &mut raw_buf)?;
+        if n == 0 {
+            break;
+        }
+        line_no += 1;
+        if line_no < offset {
+            continue;
+        }
+        if emitted >= limit || out_buf.len() >= MAX_TOTAL_BYTES {
+            break;
+        }
+        if raw_buf.ends_with(b"\n") {
+            raw_buf.pop();
+            if raw_buf.ends_with(b"\r") {
+                raw_buf.pop();
+            }
+        }
+        let truncated_line = raw_buf.len() > MAX_LINE_BYTES;
+        let slice = if truncated_line {
+            &raw_buf[..MAX_LINE_BYTES]
+        } else {
+            &raw_buf[..]
+        };
+        let line_str = String::from_utf8_lossy(slice);
+        if !out_buf.is_empty() {
+            out_buf.push('\n');
+        }
+        let _ = write!(&mut out_buf, "{:>4}| {}", line_no, line_str);
+        if truncated_line {
+            out_buf.push_str(" ...[line truncated]");
+        }
+        emitted += 1;
+    }
+    Ok(out_buf)
+}
+
+fn simple_glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            pi += 1;
+            star_t = ti;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn should_skip_search_dir(name: &str) -> bool {
+    matches!(name, ".git" | "target" | "node_modules" | ".cache" | "__pycache__")
+}
+
+fn walk_files_matching(root: &Path, glob: &str, max_depth: usize, max_hits: usize) -> Vec<String> {
+    fn recurse(
+        dir: &Path,
+        glob: &str,
+        depth: usize,
+        max_depth: usize,
+        max_hits: usize,
+        out: &mut Vec<String>,
+    ) {
+        if out.len() >= max_hits || depth > max_depth {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            if out.len() >= max_hits {
+                break;
+            }
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if is_dir && should_skip_search_dir(&name_str) {
+                continue;
+            }
+            if simple_glob_match(glob, &name_str) {
+                out.push(path.to_string_lossy().to_string());
+            }
+            if is_dir {
+                recurse(&path, glob, depth + 1, max_depth, max_hits, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if root.is_file() {
+        let name = root.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+        if simple_glob_match(glob, &name) {
+            out.push(root.to_string_lossy().to_string());
+        }
+        return out;
+    }
+    recurse(root, glob, 1, max_depth, max_hits, &mut out);
+    out
+}
+
+fn walk_content_matching(
+    root: &Path,
+    pattern: &str,
+    glob: Option<&str>,
+    ignore_case: bool,
+    max_hits: usize,
+) -> Vec<String> {
+    const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+    let needle_lower = if ignore_case {
+        pattern.to_lowercase()
+    } else {
+        String::new()
+    };
+    fn scan_file(
+        path: &Path,
+        pattern: &str,
+        needle_lower: &str,
+        ignore_case: bool,
+        max_hits: usize,
+        out: &mut Vec<String>,
+    ) {
+        if out.len() >= max_hits {
+            return;
+        }
+        let Ok(meta) = std::fs::metadata(path) else {
+            return;
+        };
+        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+            return;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        if bytes.iter().take(4096).any(|&b| b == 0) {
+            return; // skip binary files
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let disp = path.to_string_lossy();
+        for (idx, line) in text.lines().enumerate() {
+            if out.len() >= max_hits {
+                break;
+            }
+            let matched = if ignore_case {
+                line.to_lowercase().contains(needle_lower)
+            } else {
+                line.contains(pattern)
+            };
+            if matched {
+                let clipped: String = line.chars().take(400).collect();
+                out.push(format!("{disp}:{}:{clipped}", idx + 1));
+            }
+        }
+    }
+    fn recurse(
+        dir: &Path,
+        pattern: &str,
+        needle_lower: &str,
+        glob: Option<&str>,
+        ignore_case: bool,
+        depth: usize,
+        max_hits: usize,
+        out: &mut Vec<String>,
+    ) {
+        if out.len() >= max_hits || depth > 8 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            if out.len() >= max_hits {
+                break;
+            }
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if is_dir {
+                if !should_skip_search_dir(&name_str) {
+                    recurse(&path, pattern, needle_lower, glob, ignore_case, depth + 1, max_hits, out);
+                }
+                continue;
+            }
+            if let Some(g) = glob {
+                if !simple_glob_match(g, &name_str) {
+                    continue;
+                }
+            }
+            scan_file(&path, pattern, needle_lower, ignore_case, max_hits, out);
+        }
+    }
+    let mut out = Vec::new();
+    if root.is_file() {
+        scan_file(root, pattern, &needle_lower, ignore_case, max_hits, &mut out);
+        return out;
+    }
+    recurse(root, pattern, &needle_lower, glob, ignore_case, 0, max_hits, &mut out);
+    out
+}
+
+async fn run_search_files_cross_platform(
+    full_path: PathBuf,
+    pattern: String,
+    target: String,
+    glob_arg: Option<String>,
+    ignore_case: bool,
+) -> std::io::Result<String> {
+    if target == "files" || (pattern.is_empty() && glob_arg.is_some()) {
+        let g = glob_arg
+            .unwrap_or_else(|| if pattern.is_empty() { "*".to_string() } else { pattern.clone() });
+        let hits = tokio::task::spawn_blocking(move || walk_files_matching(&full_path, &g, 5, 120))
+            .await
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+        return Ok(hits.join("\n"));
+    }
+
+    let mut c = tokio::process::Command::new("rg");
+    c.arg("-n")
+        .arg("--no-heading")
+        .arg("--hidden")
+        .arg("--max-columns")
+        .arg("400")
+        .arg("-g")
+        .arg("!**/target/**")
+        .arg("-g")
+        .arg("!**/.cache/**");
+    if ignore_case {
+        c.arg("-i");
+    }
+    if let Some(ref g) = glob_arg {
+        c.arg("-g").arg(g);
+    }
+    c.arg("-e").arg(&pattern).arg(&full_path).kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(25), c.output()).await {
+        Ok(Ok(o)) => Ok(String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .take(120)
+            .collect::<Vec<_>>()
+            .join("\n")),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Ripgrep is not installed on this workstation; run bounded pure-Rust search.
+            let hits = tokio::task::spawn_blocking(move || {
+                walk_content_matching(&full_path, &pattern, glob_arg.as_deref(), ignore_case, 120)
+            })
+            .await
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err.to_string()))?;
+            Ok(hits.join("\n"))
+        }
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "search_files timed out after 25s - narrow the path or add a glob filter",
+        )),
     }
 }
 
@@ -8567,53 +8897,23 @@ async fn subagent_search_files(ctx: &SubagentWorkerCtx, args: &Value) -> String 
     let pattern = args.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
     let base_raw = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
     let full_path = resolve_tool_path(&ctx.config.cwd, base_raw);
-    if let Err(e) = enforce_scope_path_for_def(ctx.active_scope.as_ref(), &full_path) {
+    let data_dir = ModestyConfig::expand_path(&ctx.config.data_dir);
+    if let Err(e) = enforce_scope_read_path_for_def(ctx.active_scope.as_ref(), &data_dir, &full_path) {
         return format!("DENIED: {e}");
     }
     let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("content");
-    let glob_arg = args.get("glob").and_then(|v| v.as_str());
-    let mut cmd = if target == "files" || (pattern.is_empty() && glob_arg.is_some()) {
-        let g = glob_arg.unwrap_or(if pattern.is_empty() { "*" } else { pattern });
-        let mut c = tokio::process::Command::new("find");
-        c.arg(&full_path).arg("-maxdepth").arg("5").arg("-name").arg(g);
-        c
-    } else {
-        // ripgrep, not grep -rn: it skips binary file contents and walks
-        // in parallel. The 25s timeout + kill_on_drop below mean a search
-        // over a huge tree can never stall a turn again.
-        let mut c = tokio::process::Command::new("rg");
-        c.arg("-n")
-            .arg("--no-heading")
-            .arg("--hidden")
-            .arg("--max-columns")
-            .arg("400")
-            .arg("-g")
-            .arg("!**/target/**")
-            .arg("-g")
-            .arg("!**/.cache/**");
-        if args.get("ignore_case").and_then(|v| v.as_bool()).unwrap_or(false) {
-            c.arg("-i");
-        }
-        if let Some(g) = glob_arg {
-            c.arg("-g").arg(g);
-        }
-        c.arg("-e").arg(pattern).arg(&full_path);
-        c
-    };
-    cmd.kill_on_drop(true);
-    let out = match tokio::time::timeout(std::time::Duration::from_secs(25), cmd.output()).await {
-        Ok(r) => r,
-        Err(_) => Err(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            "search_files timed out after 25s - narrow the path or add a glob filter",
-        )),
-    };
-    match out {
-        Ok(o) => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .take(120)
-            .collect::<Vec<_>>()
-            .join("\n"),
+    let glob_arg = args.get("glob").and_then(|v| v.as_str()).map(ToString::to_string);
+    let ignore_case = args.get("ignore_case").and_then(|v| v.as_bool()).unwrap_or(false);
+    match run_search_files_cross_platform(
+        full_path,
+        pattern.to_string(),
+        target.to_string(),
+        glob_arg,
+        ignore_case,
+    )
+    .await
+    {
+        Ok(s) => s,
         Err(e) => format!("search_files error: {e}"),
     }
 }
@@ -8698,20 +8998,64 @@ async fn subagent_mcp_plugin(
                                 ctx.active_scope.as_ref(),
                                 &res_plugin,
                             ) {
+                                let _ = ctx.effects.record_custom_audit(
+                                    &ctx.parent_session_id,
+                                    "plugin_tool",
+                                    &format!("plugin {res_plugin}.{res_tool}"),
+                                    "scope_denied",
+                                    false,
+                                    &e.to_string(),
+                                );
                                 return format!("DENIED: {e}");
                             }
+                            let effective_args = ModestyRuntime::inject_kindle_page_origin(
+                                &res_plugin,
+                                &res_tool,
+                                args,
+                                &ctx.parent_session_id,
+                                None,
+                            );
+                            let args_preview = scrub_with_rwlock(
+                                &ctx.redactor,
+                                &effective_args.to_string(),
+                            );
+                            let summary = format!(
+                                "plugin {res_plugin}.{res_tool} args={}",
+                                &args_preview[..args_preview
+                                    .floor_char_boundary(args_preview.len().min(300))]
+                            );
                             match PluginRegistry::call_tool_detached(
                                 client,
                                 &res_tool,
-                                args.clone(),
+                                effective_args,
                             )
                             .await
                             {
-                                Ok(out) => scrub_with_rwlock(&ctx.redactor, &out),
-                                Err(e) => format!(
-                                    "plugin error: {}",
-                                    scrub_with_rwlock(&ctx.redactor, &e.to_string())
-                                ),
+                                Ok(out) => {
+                                    let scrubbed = scrub_with_rwlock(&ctx.redactor, &out);
+                                    let _ = ctx.effects.record_custom_audit(
+                                        &ctx.parent_session_id,
+                                        "plugin_tool",
+                                        &summary,
+                                        "subagent_auto",
+                                        true,
+                                        &scrubbed,
+                                    );
+                                    scrubbed
+                                }
+                                Err(e) => {
+                                    let scrubbed =
+                                        scrub_with_rwlock(&ctx.redactor, &e.to_string());
+                                    let _ = ctx.effects.record_custom_audit(
+                                        &ctx.parent_session_id,
+                                        "plugin_tool",
+                                        &summary,
+                                        "subagent_auto",
+                                        false,
+                                        &scrubbed,
+                                    );
+                                    format!("plugin error: {scrubbed}")
+                                }
                             }
                         }
                         Err(e) => format!(
@@ -9004,14 +9348,28 @@ fn plan_steps_to_todos(steps: &[PlanStep]) -> Vec<TodoItem> {
 
 fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectRequest {
     let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+    let resolve_non_empty = |raw: &str| -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            String::new()
+        } else {
+            resolve_tool_path(default_cwd, trimmed)
+                .to_string_lossy()
+                .into_owned()
+        }
+    };
     match tc.name.as_str() {
         "apply_verified_diff" => {
-            let repo_dir = args
+            let raw_repo = args
                 .get("repo_dir")
                 .or_else(|| args.get("path"))
                 .and_then(|v| v.as_str())
-                .unwrap_or(default_cwd)
-                .to_string();
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(".");
+            let repo_dir = resolve_tool_path(default_cwd, raw_repo)
+                .to_string_lossy()
+                .into_owned();
             let diff = args
                 .get("diff")
                 .and_then(|v| v.as_str())
@@ -9027,11 +9385,9 @@ fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectReque
             }
         }
         "write_file" => EffectRequest::WriteFile {
-            path: args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
+            path: resolve_non_empty(
+                args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+            ),
             content: args
                 .get("content")
                 .and_then(|v| v.as_str())
@@ -9039,11 +9395,9 @@ fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectReque
                 .to_string(),
         },
         "edit_file" => EffectRequest::EditFile {
-            path: args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
+            path: resolve_non_empty(
+                args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+            ),
             old_str: args
                 .get("old_str")
                 .and_then(|v| v.as_str())
@@ -9055,25 +9409,34 @@ fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectReque
                 .unwrap_or("")
                 .to_string(),
         },
-        "terminal" | "exec" => EffectRequest::ExecCommand {
-            command: args
-                .get("command")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            cwd: args
+        "terminal" | "exec" => {
+            let raw_cwd = args
                 .get("workdir")
                 .or_else(|| args.get("cwd"))
                 .and_then(|v| v.as_str())
-                .map(|s| s.to_string()),
-            timeout_secs: args.get("timeout_secs").and_then(|v| v.as_u64()),
-        },
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let resolved_cwd = match raw_cwd {
+                Some(c) => Some(resolve_tool_path(default_cwd, c).to_string_lossy().into_owned()),
+                None if !default_cwd.trim().is_empty() => {
+                    Some(resolve_tool_path(default_cwd, ".").to_string_lossy().into_owned())
+                }
+                None => None,
+            };
+            EffectRequest::ExecCommand {
+                command: args
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                cwd: resolved_cwd,
+                timeout_secs: args.get("timeout_secs").and_then(|v| v.as_u64()),
+            }
+        }
         "file_attach" => EffectRequest::FileAttach {
-            path: ModestyConfig::expand_path(
+            path: resolve_non_empty(
                 args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
-            )
-            .to_string_lossy()
-            .to_string(),
+            ),
             label: args
                 .get("label")
                 .and_then(|v| v.as_str())
@@ -10376,8 +10739,8 @@ impl ModestyRuntime {
         let target_repo = repo_dir
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(ModestyConfig::expand_path)
-            .unwrap_or_else(|| PathBuf::from(&self.config.cwd));
+            .map(|r| resolve_tool_path(&self.config.cwd, r))
+            .unwrap_or_else(|| resolve_tool_path(&self.config.cwd, "."));
         let active_scope = if scope_id.is_some() {
             self.resolve_scope_sync(scope_id)?
         } else {
@@ -12524,10 +12887,57 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
         let mut pending_tir_nudge: Option<String> = None;
         let mut loop_guard = ToolLoopGuard::default();
 
+        let estimate_msg_tokens = |msgs: &[ChatMessage]| -> usize {
+            msgs.iter()
+                .map(|m| {
+                    (m.content.len()
+                        + m.reasoning_content.as_deref().map_or(0, str::len)
+                        + m.tool_calls
+                            .as_ref()
+                            .map_or(0, |v| v.to_string().len()))
+                        / 4
+                })
+                .sum()
+        };
+        let compact_intra_turn = |msgs: &mut [ChatMessage], keep_tail: usize| -> usize {
+            let cutoff = msgs.len().saturating_sub(keep_tail);
+            let mut saved_chars = 0usize;
+            for msg in msgs.iter_mut().take(cutoff).skip(1) {
+                if let Some(r) = msg.reasoning_content.take() {
+                    saved_chars += r.len();
+                }
+                if msg.role == "tool" && msg.content.len() > 800 {
+                    let old_len = msg.content.len();
+                    let head_end = msg.content.floor_char_boundary(360.min(old_len));
+                    let tail_start = msg.content.ceil_char_boundary(old_len.saturating_sub(240));
+                    let head = &msg.content[..head_end];
+                    let tail = &msg.content[tail_start..];
+                    let compacted = format!(
+                        "{head}\n... [compacted {old_len} chars from earlier round to stay within context window] ...\n{tail}"
+                    );
+                    saved_chars += old_len.saturating_sub(compacted.len());
+                    msg.content = compacted;
+                }
+            }
+            saved_chars
+        };
+
         for round in 0..max_rounds {
             if *cancel_rx.borrow() {
                 cancelled = true;
                 break;
+            }
+            // Proactive intra-turn compaction before hitting model context ceiling (~180K est. tokens)
+            if round > 0 && estimate_msg_tokens(&messages) > 180_000 {
+                let saved = compact_intra_turn(&mut messages, 6);
+                if saved > 0 {
+                    let _ = tx.send(StreamEvent::ReasoningDelta {
+                        text: format!(
+                            "\n[Harness: compacted ~{} tokens from earlier tool rounds to prevent context overflow]\n",
+                            saved / 4
+                        ),
+                    });
+                }
             }
             let base_len = messages.len();
             if let Some(nudge) = pending_tir_nudge.take() {
@@ -12555,6 +12965,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
             let round_tools: &[Value] = filtered_tools_buf.as_deref().unwrap_or(&tools);
 
             let mut image_fallback_attempted = false;
+            let mut overflow_compaction_attempted = false;
             let completion = loop {
                 let res = tokio::select! {
                     biased;
@@ -12576,6 +12987,26 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 match res {
                     Ok(c) => break Some(c),
                     Err(e) => {
+                        let err_lower = e.to_string().to_ascii_lowercase();
+                        let is_context_overflow = err_lower.contains("max_context_tokens")
+                            || err_lower.contains("context_length")
+                            || err_lower.contains("context length")
+                            || err_lower.contains("prompt length")
+                            || err_lower.contains("maximum context")
+                            || err_lower.contains("too many tokens");
+                        if is_context_overflow && !overflow_compaction_attempted {
+                            overflow_compaction_attempted = true;
+                            let saved = compact_intra_turn(&mut messages, 4);
+                            if saved > 0 {
+                                let _ = tx.send(StreamEvent::ReasoningDelta {
+                                    text: format!(
+                                        "\n[Harness: context limit hit — compacted ~{} tokens and retrying round]\n",
+                                        saved / 4
+                                    ),
+                                });
+                                continue;
+                            }
+                        }
                         let has_inline_images = messages
                             .iter()
                             .any(|m| m.images.as_ref().is_some_and(|v| !v.is_empty()));
@@ -12632,17 +13063,21 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
 
             let empty_reply =
                 completion.tool_calls.is_empty() && completion.content.trim().is_empty();
-            let actual_tir_cap_hop = completion
-                .tir_hops
-                .iter()
-                .any(|h| !h.ok && h.latency_ms == 0.0);
+            let actual_tir_cap_hop = completion.tir_hops.iter().any(|h| {
+                !h.ok
+                    && h.latency_ms == 0.0
+                    && (empty_reply
+                        || h.summary.to_ascii_lowercase().contains("cap")
+                        || h.summary.to_ascii_lowercase().contains("limit")
+                        || h.summary.to_ascii_lowercase().contains("budget"))
+            });
             let hit_tir_cap = completion.tool_calls.is_empty()
+                && empty_reply
                 && model_profile.is_tir
                 && (actual_tir_cap_hop
-                    || (empty_reply
-                        && completion
-                            .reasoning
-                            .contains("maximum TIR calls reached")));
+                    || completion
+                        .reasoning
+                        .contains("maximum TIR calls reached"));
 
             if empty_reply && !hit_tir_cap {
                 if empty_continuations < 2 && round + 1 < max_rounds {
@@ -12748,20 +13183,37 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 .collect();
             let round_verify_passed = last_verify_passed;
 
-            // Pre-check each tool call against ToolLoopGuard BEFORE parallel execution so
-            // repeated stuck calls are short-circuited cleanly without burning backend/MCP calls.
+            // Pre-check each tool call for truncated/malformed JSON arguments and against
+            // ToolLoopGuard BEFORE parallel execution so stuck or truncated calls fail fast cleanly.
+            let round_finish_reason = completion.finish_reason.clone();
             let mut guarded_calls: Vec<(ToolCall, String, Option<String>)> =
                 Vec::with_capacity(completion.tool_calls.len());
             let mut round_loop_tripped = false;
             for raw_tc in completion.tool_calls {
                 let wire_name = raw_tc.name.clone();
                 let norm_tc = tool_adapt::normalize_tool_call(&raw_tc);
-                let parsed_args: Value =
-                    serde_json::from_str(&norm_tc.arguments).unwrap_or_else(|_| json!({}));
-                let block_msg = loop_guard.check_before_exec(&norm_tc.name, &parsed_args);
-                if block_msg.is_some() {
-                    round_loop_tripped = true;
-                }
+                let trimmed_args = norm_tc.arguments.trim();
+                let parse_res = if trimmed_args.is_empty() {
+                    Ok(json!({}))
+                } else {
+                    serde_json::from_str::<Value>(trimmed_args)
+                };
+                let block_msg = match parse_res {
+                    Ok(parsed_args) if parsed_args.is_object() => {
+                        let bm = loop_guard.check_before_exec(&norm_tc.name, &parsed_args);
+                        if bm.is_some() {
+                            round_loop_tripped = true;
+                        }
+                        bm
+                    }
+                    _ => {
+                        let fr = round_finish_reason.as_deref().unwrap_or("unknown");
+                        Some(format!(
+                            "Error: malformed or truncated JSON arguments for tool '{}' (finish_reason={fr}). Retry with valid JSON or split large edits into smaller calls.",
+                            norm_tc.name
+                        ))
+                    }
+                };
                 guarded_calls.push((raw_tc, wire_name, block_msg));
             }
             if round_loop_tripped {
@@ -12773,7 +13225,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 );
             }
 
-            let needs_serial = batch_has_conflicting_mutations(&guarded_calls);
+            let needs_serial =
+                batch_has_conflicting_mutations_with_cwd(&self.config.cwd, &guarded_calls);
             let futs: Vec<_> = guarded_calls.into_iter().map(|(raw_tc, wire_name, loop_block_msg)| {
                 let scope_ref = active_scope.as_ref();
                 let scope_name_ref = scope_name.as_deref();
@@ -13985,15 +14438,25 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
 /// Returns true if an outer tool-call batch contains mutations that could race
 /// (lost-update on the same file, edit+read on the same file, or shell/diff calls
 /// racing with file writes) and therefore must execute sequentially in emitted order.
+#[cfg(test)]
 fn batch_has_conflicting_mutations(calls: &[(ToolCall, String, Option<String>)]) -> bool {
+    batch_has_conflicting_mutations_with_cwd(".", calls)
+}
+
+fn batch_has_conflicting_mutations_with_cwd(
+    default_cwd: &str,
+    calls: &[(ToolCall, String, Option<String>)],
+) -> bool {
     if calls.len() <= 1 {
         return false;
     }
-    let mut write_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut read_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut write_paths: Vec<PathBuf> = Vec::new();
+    let mut read_paths: Vec<PathBuf> = Vec::new();
     let mut has_any_file_write = false;
     let mut has_any_file_read = false;
     let mut global_mut_count = 0usize;
+
+    let paths_overlap = |a: &Path, b: &Path| -> bool { a == b || a.starts_with(b) || b.starts_with(a) };
 
     for (raw_tc, _, block_msg) in calls {
         if block_msg.is_some() {
@@ -14001,30 +14464,28 @@ fn batch_has_conflicting_mutations(calls: &[(ToolCall, String, Option<String>)])
         }
         let tc = tool_adapt::normalize_tool_call(raw_tc);
         let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
-        let norm_path = args
+        let raw_path_opt = args
             .get("path")
             .or_else(|| args.get("file_path"))
             .or_else(|| args.get("repo_dir"))
             .and_then(|v| v.as_str())
-            .map(|s| {
-                let trimmed = s.trim();
-                let p = Path::new(trimmed);
-                std::fs::canonicalize(p)
-                    .map(|c| c.to_string_lossy().into_owned())
-                    .unwrap_or_else(|_| trimmed.to_string())
-            })
-            .unwrap_or_default();
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
         match tc.name.as_str() {
             "edit_file" | "write_file" => {
                 has_any_file_write = true;
-                if norm_path.is_empty() || !write_paths.insert(norm_path.clone()) {
-                    // Two writes to the same file (or unknown path): serialize!
+                let Some(raw) = raw_path_opt else {
+                    return true;
+                };
+                let norm = resolve_path_for_scope(&resolve_tool_path(default_cwd, raw));
+                if write_paths.iter().any(|w| paths_overlap(w, &norm)) {
                     return true;
                 }
-                if read_paths.contains(&norm_path) {
+                if read_paths.iter().any(|r| paths_overlap(r, &norm)) {
                     return true;
                 }
+                write_paths.push(norm);
             }
             "apply_verified_diff" | "terminal" | "self_rebuild" => {
                 global_mut_count += 1;
@@ -14034,12 +14495,16 @@ fn batch_has_conflicting_mutations(calls: &[(ToolCall, String, Option<String>)])
             }
             "read_file" | "search_files" | "list_dir" => {
                 has_any_file_read = true;
-                if !norm_path.is_empty() {
-                    if write_paths.contains(&norm_path) {
-                        return true;
-                    }
-                    read_paths.insert(norm_path);
+                let effective_raw = match raw_path_opt {
+                    Some(r) => r,
+                    None if matches!(tc.name.as_str(), "search_files" | "list_dir") => ".",
+                    None => continue,
+                };
+                let norm = resolve_path_for_scope(&resolve_tool_path(default_cwd, effective_raw));
+                if write_paths.iter().any(|w| paths_overlap(w, &norm)) {
+                    return true;
                 }
+                read_paths.push(norm);
             }
             _ => {}
         }
@@ -14198,14 +14663,42 @@ impl jobs::Effector for RuntimeMilestoneEffector {
                 messages.push(mk_msg("user", nudge));
             }
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-            let completion = self.handle.block_on(self.basalt.stream_chat_with_options(
-                &self.model,
-                self.thinking,
-                &messages,
-                &[],
-                &opts,
-                tx,
-            ))?;
+            let cancel_flag = Arc::clone(&ctx.cancel);
+            let completion = self.handle.block_on(async {
+                let llm_fut = self.basalt.stream_chat_with_options(
+                    &self.model,
+                    self.thinking,
+                    &messages,
+                    &[],
+                    &opts,
+                    tx,
+                );
+                let cancel_poll = async {
+                    let mut iv = tokio::time::interval(std::time::Duration::from_millis(150));
+                    loop {
+                        iv.tick().await;
+                        if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                            break;
+                        }
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    _ = cancel_poll => Err(anyhow::anyhow!("milestone '{}' cancelled mid-execution", step.id)),
+                    res = llm_fut => res,
+                }
+            });
+            let completion = match completion {
+                Ok(c) => c,
+                Err(e) => {
+                    if ctx.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                        if let Some(ref sha) = pre_sha {
+                            let _ = jobs::rollback_worktree_to(&ctx.workdir, sha);
+                        }
+                    }
+                    return Err(e);
+                }
+            };
             messages.truncate(base_len);
             let passes = if completion.kiln_loop_passes > 0 {
                 completion.kiln_loop_passes
@@ -14227,26 +14720,59 @@ impl jobs::Effector for RuntimeMilestoneEffector {
             }
             last_summary = completion.content.trim().chars().take(400).collect();
             messages.push(mk_msg("assistant", completion.content));
-            if completion.tool_calls.is_empty() {
-                break;
-            }
+            // Milestone effector executes with `&[]` outer tools (native TIR only); never spin
+            // additional empty rounds if text `<tool_call>` tags were parsed without an executor.
+            break;
         }
 
         if let Some(cmd_str) = verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let out = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(cmd_str)
-                .current_dir(&ctx.workdir)
-                .output()
+            let mut cmd = modesty_effects::build_sync_shell_command(cmd_str);
+            cmd.current_dir(&ctx.workdir)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            let mut child = cmd
+                .spawn()
                 .with_context(|| format!("milestone verify_cmd failed to spawn: {cmd_str}"))?;
-            if !out.status.success() {
+            let child_pid = child.id();
+            ctx.active_pgid
+                .store(child_pid as i32, std::sync::atomic::Ordering::SeqCst);
+            let verify_deadline = Instant::now() + std::time::Duration::from_secs(180);
+            let status = loop {
+                if ctx.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    modesty_effects::kill_process_tree(child_pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    ctx.active_pgid.store(0, std::sync::atomic::Ordering::SeqCst);
+                    if let Some(ref sha) = pre_sha {
+                        let _ = jobs::rollback_worktree_to(&ctx.workdir, sha);
+                    }
+                    anyhow::bail!("milestone '{}' verify_cmd cancelled", step.id);
+                }
+                if let Some(st) = child.try_wait()? {
+                    break st;
+                }
+                if Instant::now() >= verify_deadline {
+                    modesty_effects::kill_process_tree(child_pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    ctx.active_pgid.store(0, std::sync::atomic::Ordering::SeqCst);
+                    if let Some(ref sha) = pre_sha {
+                        let _ = jobs::rollback_worktree_to(&ctx.workdir, sha);
+                    }
+                    anyhow::bail!("milestone '{}' verify_cmd timed out after 180s", step.id);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            };
+            ctx.active_pgid.store(0, std::sync::atomic::Ordering::SeqCst);
+            let out = child.wait_with_output()?;
+            if !status.success() {
                 if let Some(ref sha) = pre_sha {
                     let _ = jobs::rollback_worktree_to(&ctx.workdir, sha);
                 }
                 anyhow::bail!(
                     "milestone '{}' verify_cmd exited {}: {}",
                     step.id,
-                    out.status,
+                    status,
                     String::from_utf8_lossy(&out.stderr).trim()
                 );
             }
@@ -14904,7 +15430,7 @@ impl ModestyRuntime {
             "read_file" => {
                 let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
                 let full_path = resolve_tool_path(&self.config.cwd, raw_path);
-                if let Err(e) = enforce_scope_path_for_def(scope, &full_path) {
+                if let Err(e) = enforce_scope_read_path_for_def(scope, &self.data_dir_path(), &full_path) {
                     let msg = e.to_string();
                     let audit_id = self.effects.record_custom_audit(
                         session_id,
@@ -14923,26 +15449,16 @@ impl ModestyRuntime {
                 }
                 let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
                 let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(200).clamp(1, 500) as usize;
-                let read_res = tokio::task::spawn_blocking(move || std::fs::read_to_string(&full_path))
+                let read_res = tokio::task::spawn_blocking(move || read_file_lines_bounded(&full_path, offset, limit))
                     .await
                     .unwrap_or_else(|e| Err(std::io::Error::other(e)));
                 match read_res {
-                    Ok(content) => {
-                        let mut out_buf = String::new();
-                        for (i, l) in content.lines().enumerate().skip(offset - 1).take(limit) {
-                            if !out_buf.is_empty() {
-                                out_buf.push('\n');
-                            }
-                            use std::fmt::Write;
-                            let _ = write!(&mut out_buf, "{:>4}| {}", i + 1, l);
-                        }
-                        Some(EffectOutcome {
-                            ok: true,
-                            status: "ok".to_string(),
-                            output: self.scrub(&out_buf),
-                            audit_id: Uuid::new_v4().to_string(),
-                        })
-                    }
+                    Ok(out_buf) => Some(EffectOutcome {
+                        ok: true,
+                        status: "ok".to_string(),
+                        output: self.scrub(&out_buf),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
                     Err(e) => Some(EffectOutcome {
                         ok: false,
                         status: "error".to_string(),
@@ -14955,7 +15471,7 @@ impl ModestyRuntime {
                 let pattern = args.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
                 let base_raw = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
                 let full_path = resolve_tool_path(&self.config.cwd, base_raw);
-                if let Err(e) = enforce_scope_path_for_def(scope, &full_path) {
+                if let Err(e) = enforce_scope_read_path_for_def(scope, &self.data_dir_path(), &full_path) {
                     let msg = e.to_string();
                     let audit_id = self.effects.record_custom_audit(
                         session_id,
@@ -14973,53 +15489,23 @@ impl ModestyRuntime {
                     });
                 }
                 let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("content");
-                let glob_arg = args.get("glob").and_then(|v| v.as_str());
-                let mut cmd = if target == "files" || (pattern.is_empty() && glob_arg.is_some()) {
-                    let g = glob_arg.unwrap_or(if pattern.is_empty() { "*" } else { pattern });
-                    let mut c = tokio::process::Command::new("find");
-                    c.arg(&full_path).arg("-maxdepth").arg("5").arg("-name").arg(g);
-                    c
-                } else {
-                    // ripgrep + 25s timeout with kill_on_drop (see the other
-                    // search_files dispatch): a search can no longer stall a turn.
-                    let mut c = tokio::process::Command::new("rg");
-                    c.arg("-n")
-                        .arg("--no-heading")
-                        .arg("--hidden")
-                        .arg("--max-columns")
-                        .arg("400")
-                        .arg("-g")
-                        .arg("!**/target/**")
-                        .arg("-g")
-                        .arg("!**/.cache/**");
-                    if args.get("ignore_case").and_then(|v| v.as_bool()).unwrap_or(false) {
-                        c.arg("-i");
-                    }
-                    if let Some(g) = glob_arg {
-                        c.arg("-g").arg(g);
-                    }
-                    c.arg("-e").arg(pattern).arg(&full_path);
-                    c
-                };
-                cmd.kill_on_drop(true);
-                let out = match tokio::time::timeout(std::time::Duration::from_secs(25), cmd.output()).await {
-                    Ok(r) => r,
-                    Err(_) => Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "search_files timed out after 25s - narrow the path or add a glob filter",
-                    )),
-                };
-                match out {
-                    Ok(o) => {
-                        let s = String::from_utf8_lossy(&o.stdout);
-                        let clipped: String = s.lines().take(120).collect::<Vec<_>>().join("\n");
-                        Some(EffectOutcome {
-                            ok: true,
-                            status: "ok".to_string(),
-                            output: self.scrub(&clipped),
-                            audit_id: Uuid::new_v4().to_string(),
-                        })
-                    }
+                let glob_arg = args.get("glob").and_then(|v| v.as_str()).map(ToString::to_string);
+                let ignore_case = args.get("ignore_case").and_then(|v| v.as_bool()).unwrap_or(false);
+                match run_search_files_cross_platform(
+                    full_path,
+                    pattern.to_string(),
+                    target.to_string(),
+                    glob_arg,
+                    ignore_case,
+                )
+                .await
+                {
+                    Ok(clipped) => Some(EffectOutcome {
+                        ok: true,
+                        status: "ok".to_string(),
+                        output: self.scrub(&clipped),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
                     Err(e) => Some(EffectOutcome {
                         ok: false,
                         status: "error".to_string(),

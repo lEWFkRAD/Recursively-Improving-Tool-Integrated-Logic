@@ -61,6 +61,13 @@ pub struct PluginManifest {
     /// array rather than deferred to the compact catalog + `mcp_plugin` tool.
     #[serde(default)]
     pub eager: bool,
+    /// Optional working directory for stdio MCP processes (supports `~` expansion).
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Optional closed allowlist of MCP tool names to expose from this plugin.
+    /// When non-empty, only listed tools are registered and callable.
+    #[serde(default)]
+    pub tools_include: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,6 +156,21 @@ pub struct McpStdioClient {
     next_id: u64,
 }
 
+#[cfg(windows)]
+fn kill_windows_process_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if pid == 0 {
+        return;
+    }
+    let _ = std::process::Command::new("taskkill.exe")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 impl Drop for McpStdioClient {
     fn drop(&mut self) {
         #[cfg(unix)]
@@ -158,6 +180,10 @@ impl Drop for McpStdioClient {
                     libc::kill(-(pid as i32), libc::SIGKILL);
                 }
             }
+        }
+        #[cfg(windows)]
+        if let Some(pid) = self.child.id() {
+            kill_windows_process_tree(pid);
         }
         let _ = self.child.start_kill();
     }
@@ -170,6 +196,19 @@ impl McpStdioClient {
     ) -> Result<Self> {
         let mut cmd = tokio::process::Command::new(&manifest.command);
         cmd.args(&manifest.args);
+        if let Some(ref raw_cwd) = manifest.cwd {
+            let trimmed = raw_cwd.trim();
+            if !trimmed.is_empty() {
+                let expanded = if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+                    dirs::home_dir()
+                        .map(|h| h.join(rest))
+                        .unwrap_or_else(|| PathBuf::from(trimmed))
+                } else {
+                    PathBuf::from(trimmed)
+                };
+                cmd.current_dir(expanded);
+            }
+        }
         // Clear inherited host environment so secret_scopes isolation cannot be bypassed
         // by leaked parent API keys/tokens; forward only minimal OS runtime vars.
         cmd.env_clear();
@@ -189,6 +228,23 @@ impl McpStdioClient {
             "SSH_AUTH_SOCK",
             "MODESTY_REPO_DIR",
             "MODESTY_DATA_DIR",
+            // Essential Windows OS runtime vars (Winsock, TLS, Python, AppData, Temp).
+            "SYSTEMROOT",
+            "WINDIR",
+            "COMSPEC",
+            "USERPROFILE",
+            "USERNAME",
+            "USERDOMAIN",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "PROGRAMDATA",
+            "TEMP",
+            "TMP",
+            "PATHEXT",
+            "PROCESSOR_ARCHITECTURE",
+            "NUMBER_OF_PROCESSORS",
         ] {
             if let Ok(v) = std::env::var(safe_var) {
                 cmd.env(safe_var, v);
@@ -203,6 +259,11 @@ impl McpStdioClient {
             .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
 
         let mut child = cmd
             .spawn()
@@ -350,6 +411,10 @@ impl McpStdioClient {
                     libc::kill(-(pid as i32), libc::SIGTERM);
                 }
             }
+        }
+        #[cfg(windows)]
+        if let Some(pid) = self.child.id() {
+            kill_windows_process_tree(pid);
         }
         let _ = self.child.kill().await;
         let _ = tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await;
@@ -719,45 +784,107 @@ impl PluginRegistry {
         self.manifests.push(manifest);
     }
 
-    pub async fn start_all(&mut self, vault: &SecretVault) -> Vec<(String, Result<usize, String>)> {
-        let mut results = Vec::new();
-        let manifests = self.manifests.clone();
-        // Resolve secrets up front (fast, in-memory) and spawn enabled plugins concurrently
-        let mut join_set = tokio::task::JoinSet::new();
-        for manifest in manifests {
+    fn resolve_manifest_kv(
+        vault: &SecretVault,
+        entries: &BTreeMap<String, String>,
+        allowed_scopes: &[String],
+    ) -> Result<BTreeMap<String, String>, String> {
+        let mut out = BTreeMap::new();
+        for (k, v) in entries {
+            if v.starts_with("secret://") {
+                let resolved = vault
+                    .resolve_handle(v, allowed_scopes)
+                    .map_err(|e| e.to_string())?;
+                out.insert(k.clone(), resolved);
+            } else if let Some(idx) = v.find("secret://") {
+                // Support inline handles such as "Bearer secret://firm/token".
+                let prefix = &v[..idx];
+                let rest = &v[idx..];
+                let end = rest
+                    .find(|c: char| c.is_whitespace())
+                    .unwrap_or(rest.len());
+                let handle = &rest[..end];
+                let suffix = &rest[end..];
+                let resolved = vault
+                    .resolve_handle(handle, allowed_scopes)
+                    .map_err(|e| e.to_string())?;
+                out.insert(k.clone(), format!("{prefix}{resolved}{suffix}"));
+            } else {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Snapshot enabled manifests with resolved secrets so callers can drop both
+    /// `plugins.lock()` and `vault.read()` before running slow MCP handshakes.
+    pub fn prepare_enabled_connections(
+        &self,
+        vault: &SecretVault,
+    ) -> (
+        Vec<(PluginManifest, BTreeMap<String, String>)>,
+        Vec<(String, Result<usize, String>)>,
+    ) {
+        let mut ready = Vec::new();
+        let mut early_results = Vec::new();
+        for manifest in &self.manifests {
             if !manifest.enabled {
-                results.push((manifest.name.clone(), Err("disabled".to_string())));
+                early_results.push((manifest.name.clone(), Err("disabled".to_string())));
                 continue;
             }
             let prep = match manifest.transport {
-                PluginTransport::Stdio => vault
-                    .resolve_env_map(&manifest.env, &manifest.secret_scopes)
-                    .map(|env| (manifest.clone(), env))
-                    .map_err(|e| e.to_string()),
-                PluginTransport::Http => vault
-                    .resolve_env_map(&manifest.headers, &manifest.secret_scopes)
-                    .map(|hdrs| (manifest.clone(), hdrs))
-                    .map_err(|e| e.to_string()),
+                PluginTransport::Stdio => {
+                    Self::resolve_manifest_kv(vault, &manifest.env, &manifest.secret_scopes)
+                        .map(|env| (manifest.clone(), env))
+                }
+                PluginTransport::Http => {
+                    Self::resolve_manifest_kv(vault, &manifest.headers, &manifest.secret_scopes)
+                        .map(|hdrs| (manifest.clone(), hdrs))
+                }
             };
             match prep {
-                Err(err) => results.push((manifest.name, Err(err))),
-                Ok((m, resolved)) => {
-                    join_set.spawn(async move {
-                        let name = m.name.clone();
-                        let res = Self::connect_one(&m, &resolved).await;
-                        (name, res)
-                    });
-                }
+                Err(err) => early_results.push((manifest.name.clone(), Err(err))),
+                Ok(pair) => ready.push(pair),
             }
+        }
+        (ready, early_results)
+    }
+
+    /// Connect a single prepared plugin without holding any `PluginRegistry` lock.
+    pub async fn connect_prepared(
+        manifest: PluginManifest,
+        resolved: BTreeMap<String, String>,
+    ) -> (String, Result<(McpClient, Vec<PluginToolDef>), String>) {
+        let name = manifest.name.clone();
+        let res = Self::connect_one(&manifest, &resolved).await;
+        (name, res)
+    }
+
+    /// Register an already-connected plugin client and its discovered tools under a short lock.
+    pub fn register_connected(
+        &mut self,
+        name: String,
+        client: McpClient,
+        tools: Vec<PluginToolDef>,
+    ) -> usize {
+        let count = tools.len();
+        self.tools.retain(|t| t.plugin != name);
+        self.tools.extend(tools);
+        self.clients.insert(name, Arc::new(AsyncMutex::new(client)));
+        count
+    }
+
+    pub async fn start_all(&mut self, vault: &SecretVault) -> Vec<(String, Result<usize, String>)> {
+        let (ready, mut results) = self.prepare_enabled_connections(vault);
+        let mut join_set = tokio::task::JoinSet::new();
+        for (m, resolved) in ready {
+            join_set.spawn(Self::connect_prepared(m, resolved));
         }
         while let Some(joined) = join_set.join_next().await {
             if let Ok((name, res)) = joined {
                 match res {
                     Ok((client, tools)) => {
-                        let count = tools.len();
-                        self.tools.retain(|t| t.plugin != name);
-                        self.tools.extend(tools);
-                        self.clients.insert(name.clone(), Arc::new(AsyncMutex::new(client)));
+                        let count = self.register_connected(name.clone(), client, tools);
                         results.push((name, Ok(count)));
                     }
                     Err(err) => results.push((name, Err(err))),
@@ -787,7 +914,11 @@ impl PluginRegistry {
             }
         };
         client.initialize().await.map_err(|e| e.to_string())?;
-        let tools = client.list_tools().await.map_err(|e| e.to_string())?;
+        let mut tools = client.list_tools().await.map_err(|e| e.to_string())?;
+        if !manifest.tools_include.is_empty() {
+            let allowed: HashSet<&str> = manifest.tools_include.iter().map(String::as_str).collect();
+            tools.retain(|t| allowed.contains(t.name.as_str()));
+        }
         Ok((client, tools))
     }
 
@@ -842,6 +973,15 @@ impl PluginRegistry {
         Err(anyhow!("no plugin found for '{}'", qualified_name))
     }
 
+    pub fn is_tool_allowed(&self, plugin: &str, tool: &str) -> bool {
+        if let Some(m) = self.manifests.iter().find(|m| m.name == plugin) {
+            if !m.tools_include.is_empty() {
+                return m.tools_include.iter().any(|allowed| allowed == tool);
+            }
+        }
+        true
+    }
+
     /// Resolve a qualified tool name and return `(plugin, tool, client_arc)` so callers
     /// can execute the RPC without holding any outer `PluginRegistry` lock.
     pub fn resolve_qualified_client(
@@ -849,6 +989,13 @@ impl PluginRegistry {
         qualified_name: &str,
     ) -> Result<(String, String, Arc<AsyncMutex<McpClient>>)> {
         let (plugin, tool) = self.resolve_qualified(qualified_name)?;
+        if !self.is_tool_allowed(&plugin, &tool) {
+            return Err(anyhow!(
+                "tool '{}' on plugin '{}' is not in tools_include allowlist",
+                tool,
+                plugin
+            ));
+        }
         let client = self
             .get_client(&plugin)
             .ok_or_else(|| anyhow!("plugin '{}' not started", plugin))?;
@@ -871,6 +1018,13 @@ impl PluginRegistry {
     }
 
     pub async fn call_tool(&mut self, plugin: &str, tool: &str, arguments: Value) -> Result<String> {
+        if !self.is_tool_allowed(plugin, tool) {
+            return Err(anyhow!(
+                "tool '{}' on plugin '{}' is not in tools_include allowlist",
+                tool,
+                plugin
+            ));
+        }
         let client = self
             .clients
             .get(plugin)
@@ -1229,7 +1383,7 @@ for line in sys.stdin:
         let manifest = PluginManifest {
             name: "mock".into(),
             transport: PluginTransport::Stdio,
-            command: "python3".into(),
+            command: if cfg!(windows) { "python" } else { "python3" }.into(),
             args: vec!["-u".into(), "-c".into(), script.into()],
             url: None,
             headers: BTreeMap::new(),
@@ -1238,6 +1392,8 @@ for line in sys.stdin:
             description: "mock".into(),
             enabled: true,
             eager: false,
+            cwd: None,
+            tools_include: vec![],
         };
 
         let mut client = McpStdioClient::spawn(&manifest, &BTreeMap::new()).await.unwrap();
@@ -1270,6 +1426,8 @@ for line in sys.stdin:
             description: "short".into(),
             enabled: true,
             eager: false,
+            cwd: None,
+            tools_include: vec![],
         });
         reg.register_manifest(PluginManifest {
             name: "fs__local".into(),
@@ -1283,6 +1441,8 @@ for line in sys.stdin:
             description: "longer prefix".into(),
             enabled: true,
             eager: false,
+            cwd: None,
+            tools_include: vec![],
         });
 
         let (p1, t1) = reg.resolve_qualified("mcp__fs__local__read").unwrap();
@@ -1324,6 +1484,8 @@ for line in sys.stdin:
             description: "Fleet relay tools".into(),
             enabled: true,
             eager: false,
+            cwd: None,
+            tools_include: vec![],
         });
         reg.register_manifest(PluginManifest {
             name: "heavy".into(),
@@ -1337,6 +1499,8 @@ for line in sys.stdin:
             description: "Big document parser".into(),
             enabled: true,
             eager: false,
+            cwd: None,
+            tools_include: vec![],
         });
         reg.tools.push(PluginToolDef {
             plugin: "fleet".into(),

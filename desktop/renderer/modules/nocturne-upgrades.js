@@ -495,7 +495,12 @@
         `;
         if (isHtml) {
           const iframe = modal.querySelector('#art-iframe');
-          if (iframe) iframe.srcdoc = previewItem.content;
+          if (iframe) {
+            const safeDoc = typeof host?.buildSandboxedSrcdoc === 'function'
+              ? host.buildSandboxedSrcdoc(previewItem.content, 'art_preview')
+              : '<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:;"></head><body>' + String(previewItem.content || '') + '</body></html>';
+            iframe.srcdoc = safeDoc;
+          }
         } else {
           const code = modal.querySelector('pre code');
           if (code) code.textContent = previewItem.content;

@@ -157,6 +157,61 @@ fn decrypt_payload(
         .map_err(|_| SecretError::BadPassphrase)
 }
 
+/// Best-effort owner-only file/directory permission hardening.
+/// On Unix, applies `0o600` to files and `0o700` to directories.
+/// On Windows, strips inherited ACLs and grants Full Control only to the current user SID.
+pub fn restrict_path_to_owner(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if path.is_dir() { 0o700 } else { 0o600 };
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::sync::OnceLock;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        static USER_SID: OnceLock<Option<String>> = OnceLock::new();
+        let sid = USER_SID.get_or_init(|| {
+            let out = std::process::Command::new("whoami")
+                .args(["/user", "/fo", "csv", "/nh"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let text = String::from_utf8_lossy(&out.stdout);
+            let line = text.lines().next()?.trim();
+            let last = line.rsplit(',').next()?.trim().trim_matches('"');
+            if last.starts_with("S-1-")
+                && last
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'S' | b'-'))
+            {
+                Some(last.to_string())
+            } else {
+                None
+            }
+        });
+        if let Some(sid) = sid {
+            let grant = if path.is_dir() {
+                format!("*{sid}:(OI)(CI)(F)")
+            } else {
+                format!("*{sid}:(F)")
+            };
+            let _ = std::process::Command::new("icacls")
+                .arg(path)
+                .args(["/inheritance:r", "/grant:r", &grant, "/Q"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
 fn write_atomic_private(path: &Path, data: &[u8]) -> Result<(), SecretError> {
     use std::io::Write;
     let parent = path
@@ -215,6 +270,8 @@ fn write_atomic_private(path: &Path, data: &[u8]) -> Result<(), SecretError> {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(SecretError::Io(e));
     }
+    #[cfg(windows)]
+    restrict_path_to_owner(path);
     // POSIX crash-consistency: fsync parent directory so rename survives power loss.
     if let Ok(dir) = std::fs::File::open(parent) {
         let _ = dir.sync_all();
@@ -351,11 +408,7 @@ impl SecretVault {
     ) -> Result<Self, SecretError> {
         let data_dir = data_dir.as_ref();
         std::fs::create_dir_all(data_dir)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700));
-        }
+        restrict_path_to_owner(data_dir);
         let vault_path = data_dir.join("vault.enc");
 
         if let Some(pw) = passphrase {
@@ -382,6 +435,8 @@ impl SecretVault {
                         return Err(SecretError::Io(e));
                     }
                     drop(f);
+                    #[cfg(windows)]
+                    restrict_path_to_owner(&key_path);
                     if let Ok(dir) = std::fs::File::open(data_dir) {
                         let _ = dir.sync_all();
                     }

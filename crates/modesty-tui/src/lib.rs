@@ -2176,8 +2176,11 @@ impl AppState {
         (code, ledger, fleet)
     }
 
-    fn cancel_active_turn(&mut self) {
-        let was_active = self.is_streaming();
+    fn cancel_active_turn(&mut self, runtime: Option<&ModestyRuntime>) {
+        let was_active = self.is_streaming() || !self.pending_queue.is_empty();
+        if let (Some(rt), Some(sid)) = (runtime, self.session_id.as_deref()) {
+            let _ = rt.cancel_active_turn(sid);
+        }
         if let Some(h) = self.active_turn.take() {
             h.abort();
         }
@@ -2187,6 +2190,9 @@ impl AppState {
         if let Some(race) = &mut self.ghost_race {
             race.active = false;
         }
+        self.pending_queue.clear();
+        self.pending_opened_at = None;
+        self.pending_auto_confirm = false;
         self.turn_active = false;
         self.live_status = None;
         self.live_status_expires = None;
@@ -2268,8 +2274,23 @@ async fn load_session_into_state(
     state.active_todos = runtime
         .get_session_todos(session_id)
         .await
-        .unwrap_or_default();
-    state.session_subagents = runtime.list_subagents(Some(session_id)).await;
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut t| {
+            t.content = sanitize_single_line(&runtime.scrub(&t.content));
+            t
+        })
+        .collect();
+    state.session_subagents = runtime
+        .list_subagents(Some(session_id))
+        .await
+        .into_iter()
+        .map(|mut s| {
+            s.last_activity = sanitize_single_line(&runtime.scrub(&s.last_activity));
+            s.summary = sanitize_terminal_text(&runtime.scrub(&s.summary));
+            s
+        })
+        .collect();
     let rt_cp = runtime.clone();
     let sid_cp = session_id.to_string();
     state.latest_checkpoint = tokio::task::spawn_blocking(move || {
@@ -3063,6 +3084,9 @@ pub async fn run_tui(
     melange_play_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let mut last_title_sid: Option<String> = state.session_id.clone();
+    // Background non-blocking Basalt status poll channel so slow/offline Basalt never freezes TUI input.
+    let (basalt_tx, mut basalt_rx) = tokio::sync::mpsc::channel::<BasaltStatus>(2);
+    let basalt_poll_in_flight = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 
     let result = loop {
         state.clear_expired_toast();
@@ -3177,6 +3201,9 @@ pub async fn run_tui(
             _ = idle_tick.tick(), if welcome_breathe => {
                 state.frame_tick = state.frame_tick.wrapping_add(1);
             }
+            Some(bs) = basalt_rx.recv() => {
+                state.basalt = Some(bs);
+            }
             _ = subagent_tick.tick() => {
                 let modal_open = matches!(state.modal, Some(ActiveModal::Subagents { .. }));
                 let any_active = state
@@ -3186,7 +3213,16 @@ pub async fn run_tui(
                     || runtime.subagents.active_count().await > 0;
                 if modal_open || any_active {
                     let sid = state.session_id.as_deref();
-                    state.session_subagents = runtime.list_subagents(sid).await;
+                    state.session_subagents = runtime
+                        .list_subagents(sid)
+                        .await
+                        .into_iter()
+                        .map(|mut s| {
+                            s.last_activity = sanitize_single_line(&runtime.scrub(&s.last_activity));
+                            s.summary = sanitize_terminal_text(&runtime.scrub(&s.summary));
+                            s
+                        })
+                        .collect();
                     if let Some(ActiveModal::Subagents {
                         ref mut items,
                         ref mut selected,
@@ -3195,12 +3231,27 @@ pub async fn run_tui(
                         ..
                     }) = state.modal
                     {
+                        let prev_selected_id = items.get(*selected).map(|s| s.id.clone());
                         let filter = if scope_all { None } else { sid };
-                        *items = runtime.list_subagents(filter).await;
+                        *items = runtime
+                            .list_subagents(filter)
+                            .await
+                            .into_iter()
+                            .map(|mut s| {
+                                s.last_activity = sanitize_single_line(&runtime.scrub(&s.last_activity));
+                                s.summary = sanitize_terminal_text(&runtime.scrub(&s.summary));
+                                s
+                            })
+                            .collect();
                         if items.is_empty() {
                             *selected = 0;
                             *detail = None;
                         } else {
+                            if let Some(ref pid) = prev_selected_id {
+                                if let Some(pos) = items.iter().position(|s| &s.id == pid) {
+                                    *selected = pos;
+                                }
+                            }
                             if *selected >= items.len() {
                                 *selected = items.len() - 1;
                             }
@@ -3209,15 +3260,40 @@ pub async fn run_tui(
                                     .inspect_subagent(&sel.id, 120, true)
                                     .await
                                     .ok()
-                                    .map(Box::new);
+                                    .map(|mut d| {
+                                        d.info.last_activity = sanitize_single_line(&runtime.scrub(&d.info.last_activity));
+                                        d.info.summary = sanitize_terminal_text(&runtime.scrub(&d.info.summary));
+                                        for m in &mut d.messages {
+                                            m.content = sanitize_terminal_text(&runtime.scrub(&m.content));
+                                        }
+                                        Box::new(d)
+                                    });
                             }
                         }
                     }
                 }
             }
             _ = basalt_tick.tick() => {
-                state.basalt = Some(runtime.basalt.fetch_status().await);
-                state.session_subagents = runtime.list_subagents(state.session_id.as_deref()).await;
+                if !basalt_poll_in_flight.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let rt_b = runtime.clone();
+                    let btx = basalt_tx.clone();
+                    let flag = basalt_poll_in_flight.clone();
+                    tokio::spawn(async move {
+                        let st = rt_b.basalt.fetch_status().await;
+                        let _ = btx.try_send(st);
+                        flag.store(false, std::sync::atomic::Ordering::SeqCst);
+                    });
+                }
+                state.session_subagents = runtime
+                    .list_subagents(state.session_id.as_deref())
+                    .await
+                    .into_iter()
+                    .map(|mut s| {
+                        s.last_activity = sanitize_single_line(&runtime.scrub(&s.last_activity));
+                        s.summary = sanitize_terminal_text(&runtime.scrub(&s.summary));
+                        s
+                    })
+                    .collect();
             }
             _ = audit_tick.tick() => {
                 state.audit_report = audit_verify_async(&runtime).await;
@@ -3225,7 +3301,7 @@ pub async fn run_tui(
         }
     };
 
-    state.cancel_active_turn();
+    state.cancel_active_turn(Some(&runtime));
     drop(terminal);
     drop(_restore_guard);
 
@@ -3261,11 +3337,11 @@ async fn handle_key(
             KeyCode::Char('c') | KeyCode::Char('C') => {
                 if let Some(ActiveModal::AskUser { id, .. }) = state.modal.take() {
                     let _ = runtime.resolve_ask_user(&id, String::new(), Vec::new()).await;
-                    state.cancel_active_turn();
+                    state.cancel_active_turn(Some(runtime));
                     return;
                 }
-                if state.is_streaming() {
-                    state.cancel_active_turn();
+                if state.is_streaming() || state.pending().is_some() {
+                    state.cancel_active_turn(Some(runtime));
                 } else {
                     state.should_quit = true;
                 }
@@ -3278,6 +3354,10 @@ async fn handle_key(
     // 1. Approval modal takes top priority (with 350ms arming delay & safe confirmation).
     if state.pending().is_some() {
         if !state.is_approval_armed() {
+            return;
+        }
+        // Never spawn overlapping `decide_and_continue` tasks on the same session.
+        if state.active_turn.as_ref().is_some_and(|h| !h.is_finished()) {
             return;
         }
         match key.code {
@@ -4174,7 +4254,7 @@ async fn handle_key(
         match key.code {
             KeyCode::Char('c') => {
                 if state.is_streaming() {
-                    state.cancel_active_turn();
+                    state.cancel_active_turn(Some(runtime));
                 } else {
                     state.should_quit = true;
                 }
@@ -4305,7 +4385,7 @@ async fn handle_key(
     match key.code {
         KeyCode::Esc => {
             if state.is_streaming() {
-                state.cancel_active_turn();
+                state.cancel_active_turn(Some(runtime));
             } else if !state.input.is_empty() {
                 state.clear_input();
             } else if state.ghost_race.is_some() {
@@ -7221,11 +7301,9 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
                 Span::styled(step_str, Style::default().fg(pal.dim)),
             ])));
             if !sa.last_activity.trim().is_empty() {
+                let clean_act: String = sanitize_single_line(&sa.last_activity).chars().take(22).collect();
                 items.push(ListItem::from(Line::from(Span::styled(
-                    format!(
-                        "    {}",
-                        sa.last_activity.chars().take(22).collect::<String>()
-                    ),
+                    format!("    {clean_act}"),
                     Style::default().fg(pal.dim),
                 ))));
             }
@@ -7732,9 +7810,15 @@ fn render_picker_modal(f: &mut Frame, area: Rect, modal: &ActiveModal, state: &A
     let pal = state.palette();
     let (title, items): (&str, Vec<ListItem>) = match modal {
         ActiveModal::ModelPicker { models, selected } => {
+            let max_visible = 15usize;
+            let start = selected
+                .saturating_sub(max_visible.saturating_sub(1))
+                .min(models.len().saturating_sub(max_visible));
             let list = models
                 .iter()
                 .enumerate()
+                .skip(start)
+                .take(max_visible)
                 .map(|(i, m)| {
                     let is_sel = i == *selected;
                     let is_active = m.id == state.active_model;
@@ -7846,9 +7930,15 @@ fn render_scope_modal(
         .map(|s| s.name.as_str())
         .unwrap_or("default");
 
+    let max_visible = (chunks[0].height as usize).max(1);
+    let start = selected
+        .saturating_sub(max_visible.saturating_sub(1))
+        .min(scopes.len().saturating_sub(max_visible));
     let items: Vec<ListItem> = scopes
         .iter()
         .enumerate()
+        .skip(start)
+        .take(max_visible)
         .map(|(i, s)| {
             let is_sel = i == selected;
             let is_cur = s.name.eq_ignore_ascii_case(active_name);
@@ -7987,9 +8077,15 @@ fn render_sentinel_drawer(
         ])
         .split(rows[0]);
 
+        let max_visible = (body[0].height as usize).max(1);
+        let start = selected
+            .saturating_sub(max_visible.saturating_sub(1))
+            .min(cases.len().saturating_sub(max_visible));
         let list_items: Vec<ListItem> = cases
             .iter()
             .enumerate()
+            .skip(start)
+            .take(max_visible)
             .map(|(i, c)| {
                 let is_sel = i == selected;
                 let style = if is_sel {
@@ -8159,7 +8255,7 @@ fn render_morning_desk_modal(
             .add_modifier(Modifier::BOLD),
     )));
     if let Some(latest) = snapshot.dream_entries.first() {
-        for l in latest.lines().take(4) {
+        for l in sanitize_terminal_text(latest).lines().take(4) {
             lines.push(Line::from(Span::styled(
                 format!("   {l}"),
                 Style::default().fg(pal.text),
@@ -8172,17 +8268,18 @@ fn render_morning_desk_modal(
         )));
     }
     if let Some(pack) = &snapshot.staged_pack {
-        let pack_name = pack
-            .get("pack")
-            .or_else(|| pack.get("pack_name"))
-            .or_else(|| pack.get("candidate_pack"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("staged candidate");
-        let gate_summary = format_staged_pack_gates(pack);
+        let pack_name = sanitize_single_line(
+            pack.get("pack")
+                .or_else(|| pack.get("pack_name"))
+                .or_else(|| pack.get("candidate_pack"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("staged candidate"),
+        );
+        let gate_summary = sanitize_single_line(&format_staged_pack_gates(pack));
         lines.push(Line::from(vec![
             Span::styled("   Staged Pack: ", Style::default().fg(pal.dim)),
             Span::styled(
-                pack_name.to_string(),
+                pack_name,
                 Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
             ),
             Span::styled(format!(" — {gate_summary}"), Style::default().fg(pal.muted)),
@@ -8222,8 +8319,8 @@ fn render_morning_desk_modal(
     } else {
         for p in pending_proposals.iter().take(6) {
             lines.push(Line::from(vec![
-                Span::styled(format!("   • [{}] ", p.layer), Style::default().fg(pal.tir)),
-                Span::styled(p.title.clone(), Style::default().fg(pal.text)),
+                Span::styled(format!("   • [{}] ", sanitize_single_line(&p.layer)), Style::default().fg(pal.tir)),
+                Span::styled(sanitize_single_line(&p.title), Style::default().fg(pal.text)),
             ]));
         }
     }
@@ -8252,10 +8349,10 @@ fn render_morning_desk_modal(
     ]));
     for item in snapshot.frontier_queue.iter().take(4) {
         let mark = if item.included { "✓" } else { "○" };
-        let preview: String = item.prompt_preview.chars().take(58).collect();
+        let preview: String = sanitize_single_line(&item.prompt_preview).chars().take(58).collect();
         lines.push(Line::from(vec![
             Span::styled(
-                format!("   {mark} [{}] ", item.domain),
+                format!("   {mark} [{}] ", sanitize_single_line(&item.domain)),
                 Style::default().fg(if item.included { pal.ok } else { pal.dim }),
             ),
             Span::styled(preview, Style::default().fg(pal.muted)),
@@ -8303,7 +8400,7 @@ fn render_morning_desk_modal(
         if let Some(reason) = dr.get("reason").and_then(|v| v.as_str()) {
             if !reason.trim().is_empty() {
                 lines.push(Line::from(Span::styled(
-                    format!("   {reason}"),
+                    format!("   {}", sanitize_single_line(reason)),
                     Style::default().fg(pal.muted),
                 )));
             }
@@ -8315,7 +8412,9 @@ fn render_morning_desk_modal(
         )));
     }
 
-    let max_scroll = lines.len().saturating_sub(inner.height as usize);
+    let inner_w = (inner.width as usize).max(1);
+    let total_rows: usize = lines.iter().map(|l| wrapped_line_rows(l, inner_w)).sum();
+    let max_scroll = total_rows.saturating_sub(inner.height as usize);
     *scroll = (*scroll).min(max_scroll);
     let scroll_y = (*scroll).min(u16::MAX as usize) as u16;
     let para = Paragraph::new(lines)
@@ -8581,9 +8680,15 @@ fn render_bg_tasks_modal(
     ])
     .split(inner);
 
+    let max_visible = (chunks[0].height as usize).max(1);
+    let start = selected
+        .saturating_sub(max_visible.saturating_sub(1))
+        .min(tasks.len().saturating_sub(max_visible));
     let list_items: Vec<ListItem> = tasks
         .iter()
         .enumerate()
+        .skip(start)
+        .take(max_visible)
         .map(|(i, t)| {
             let is_sel = i == selected;
             let badge = if t.running {
@@ -8652,7 +8757,9 @@ fn render_bg_tasks_modal(
                 )));
             }
         }
-        let max_scroll = lines.len().saturating_sub(chunks[2].height as usize);
+        let out_w = (chunks[2].width as usize).max(1);
+        let total_rows: usize = lines.iter().map(|l| wrapped_line_rows(l, out_w)).sum();
+        let max_scroll = total_rows.saturating_sub(chunks[2].height as usize);
         *output_scroll = (*output_scroll).min(max_scroll);
         let scroll_y = (*output_scroll).min(u16::MAX as usize) as u16;
         f.render_widget(
@@ -8765,9 +8872,15 @@ fn render_subagents_modal(
         ]);
         f.render_widget(empty, list_inner);
     } else {
+        let max_visible = ((list_inner.height as usize) / 2).max(1);
+        let start = selected
+            .saturating_sub(max_visible.saturating_sub(1))
+            .min(items.len().saturating_sub(max_visible));
         let list_items: Vec<ListItem> = items
             .iter()
             .enumerate()
+            .skip(start)
+            .take(max_visible)
             .map(|(i, s)| {
                 let is_sel = i == selected;
                 let (glyph, col) = match s.status.as_str() {
@@ -8784,7 +8897,7 @@ fn render_subagents_modal(
                 };
                 let ro = if s.read_only { " RO" } else { "" };
                 let row_bg = if is_sel { pal.code_bg } else { pal.bg };
-                let act: String = s.last_activity.chars().take(28).collect();
+                let act: String = sanitize_single_line(&s.last_activity).chars().take(28).collect();
                 ListItem::new(vec![
                     Line::from(vec![
                         Span::styled(format!(" {glyph} "), Style::default().fg(col)),
@@ -8942,7 +9055,7 @@ fn render_subagents_modal(
                 let text = if sel.summary.trim().is_empty() {
                     "(No summary yet — subagent is still working.)".to_string()
                 } else {
-                    sel.summary.clone()
+                    sanitize_terminal_text(&sel.summary)
                 };
                 for line in text.lines() {
                     body.push(Line::from(Span::styled(
@@ -8971,7 +9084,7 @@ fn render_subagents_modal(
                             format!(" ── {label} ──"),
                             Style::default().fg(role_col).add_modifier(Modifier::BOLD),
                         )));
-                        for l in msg.content.lines().take(24) {
+                        for l in sanitize_terminal_text(&msg.content).lines().take(24) {
                             body.push(Line::from(Span::styled(
                                 format!(" {l}"),
                                 Style::default().fg(pal.text),
@@ -8986,7 +9099,9 @@ fn render_subagents_modal(
             .borders(Borders::TOP)
             .border_style(Style::default().fg(pal.border));
         let view_h = right_rows[2].height.saturating_sub(1) as usize;
-        let max_scroll = body.len().saturating_sub(view_h);
+        let view_w = (right_rows[2].width as usize).max(1);
+        let total_rows: usize = body.iter().map(|l| wrapped_line_rows(l, view_w)).sum();
+        let max_scroll = total_rows.saturating_sub(view_h);
         *scroll = (*scroll).min(max_scroll);
         f.render_widget(
             Paragraph::new(body)
@@ -10316,7 +10431,7 @@ mod tests {
 
         // Also test /goal is forwarded (not rejected as Unknown command)
         handle_command(&mut state, "/goal ship audit fixes", &runtime, &ev_tx, &spec_tx).await;
-        state.cancel_active_turn();
+        state.cancel_active_turn(Some(&runtime));
         assert!(
             !state
                 .messages
