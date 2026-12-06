@@ -10071,6 +10071,453 @@ body.glassen-on[data-theme="nocturne"] #composer-card:focus-within {
     0 8px 26px rgba(0, 0, 0, 0.52);
 }
 
+/* ── Photorealistic M-01 CNC Hardware Chassis & Interactive Control Fascia ───
+   Brings the physical anodized 6061-T6 aluminum frame, flush recessed OLED
+   display, counterbored 6-lobe Torx M2 fasteners, deep CNC vertical trench,
+   slotted PRIV GATEWAY slide switch, concentric lathe-turned knurled rotary
+   encoder w/ split cyan-mint phosphor ring, twin LED eyes, and deep-dish
+   crimson-coral EXECUTE actuator directly into Rack & Nocturne themes. */
+.m01-rail {
+  display: none;
+}
+
+body[data-theme="rack"] .app,
+body[data-theme="nocturne"] .app {
+  background-color: #262524;
+  background-image:
+    var(--m01-grain),
+    linear-gradient(145deg, #353433 0%, #2a2928 48%, #1e1d1c 100%);
+  background-size: 96px 96px, 100% 100%;
+  padding: 6px;
+  gap: 0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -1px 0 rgba(0, 0, 0, 0.85);
+}
+
+/* Left CNC sidebar wing seated flush in anodized unibody */
+body[data-theme="rack"] .sidebar,
+body[data-theme="nocturne"] .sidebar {
+  border-radius: 9px 0 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-right: 2px solid #0e0e0f;
+  background-image:
+    var(--m01-grain),
+    linear-gradient(165deg, #2b2a29 0%, #21201f 55%, #1a1918 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    inset -1px 0 0 rgba(255, 255, 255, 0.06);
+}
+
+/* Flush velvety OLED glass display panel recessed inside the CNC aluminum housing */
+body[data-theme="rack"] .workspace,
+body[data-theme="nocturne"] .workspace {
+  border-radius: 10px;
+  margin: 2px 4px 2px 6px;
+  overflow: hidden;
+  border: 1.5px solid #0a0a0b;
+  background-color: #161618;
+  background-image:
+    radial-gradient(110% 75% at 18% 0%, rgba(255, 255, 255, 0.032) 0%, transparent 56%),
+    linear-gradient(180deg, #1b1b1d 0%, #151517 55%, #121214 100%);
+  background-size: 100% 100%, 100% 100%;
+  box-shadow:
+    inset 0 2px 10px rgba(0, 0, 0, 0.72),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.04),
+    0 1px 0 rgba(255, 255, 255, 0.12),
+    0 6px 20px rgba(0, 0, 0, 0.45);
+}
+body[data-theme="rack"] #chat-pane,
+body[data-theme="nocturne"] #chat-pane {
+  background-color: transparent;
+  background-image:
+    var(--m01-scale-v),
+    radial-gradient(95% 60% at 50% 0%, rgba(108, 242, 234, 0.025) 0%, transparent 65%);
+  background-repeat: repeat-y, no-repeat;
+  background-position: 0 48px, 0 0;
+  background-size: 14px 120px, 100% 100%;
+}
+body[data-theme="rack"] .topbar,
+body[data-theme="nocturne"] .topbar {
+  background-color: #1b1b1d;
+  background-image:
+    var(--m01-scale-h),
+    linear-gradient(180deg, #212123 0%, #18181a 100%);
+  background-repeat: no-repeat, no-repeat;
+  background-position: center 4px, 0 0;
+  background-size: 200px 14px, 100% 100%;
+  border-bottom: 1.5px solid #0c0c0d;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+/* Right-hand physical M-01 CNC Hardware Control Fascia */
+body[data-theme="rack"] .m01-rail,
+body[data-theme="nocturne"] .m01-rail {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  flex: none;
+  width: 96px;
+  padding: 6px 8px 6px 6px;
+  border-radius: 0 9px 9px 0;
+  background-color: #2b2a29;
+  background-image:
+    var(--m01-grain),
+    linear-gradient(160deg, #393836 0%, #2c2b2a 48%, #222120 100%);
+  background-size: 96px 96px, 100% 100%;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-left: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset -1px 0 0 rgba(255, 255, 255, 0.06),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.55);
+  user-select: none;
+  -webkit-user-select: none;
+}
+@media (max-width: 980px) {
+  body[data-theme="rack"] .m01-rail,
+  body[data-theme="nocturne"] .m01-rail {
+    display: none;
+  }
+}
+
+/* Deep milled vertical CNC separation trench (exact macro render groove) */
+.m01-rail-groove {
+  width: 8px;
+  flex: none;
+  margin: 14px 8px 14px 1px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0d0d0e 0%, #191818 58%, #252423 100%);
+  box-shadow:
+    inset 2px 3px 5px rgba(0, 0, 0, 0.92),
+    inset -1px 0 1px rgba(255, 255, 255, 0.08),
+    1px 0 0 rgba(255, 255, 255, 0.11);
+}
+
+.m01-rail-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 0;
+  position: relative;
+}
+
+.m01-rail-head,
+.m01-rail-foot {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.m01-rail-model {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: rgba(236, 232, 224, 0.56);
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.72);
+}
+
+/* Real counterbored 6-lobe black-oxide Torx M2 fastener */
+.m01-torx {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  border-radius: 50%;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cdefs%3E%3CradialGradient id='b' cx='35%25' cy='30%25' r='70%25'%3E%3Cstop offset='0%25' stop-color='%23545250'/%3E%3Cstop offset='55%25' stop-color='%23232221'/%3E%3Cstop offset='100%25' stop-color='%230c0c0d'/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle cx='12' cy='12' r='11' fill='%23101011' stroke='rgba(255,255,255,0.16)' stroke-width='1'/%3E%3Ccircle cx='12' cy='12' r='8.5' fill='url(%23b)'/%3E%3Cpath d='M12 6.4 L13.4 8.8 L16.2 8.9 L14.8 11.4 L16.2 14.0 L13.4 14.1 L12 16.6 L10.6 14.1 L7.8 14.0 L9.2 11.4 L7.8 8.9 L10.6 8.8 Z' fill='%2309090a' stroke='rgba(255,255,255,0.12)' stroke-width='0.5'/%3E%3C/svg%3E");
+  background-size: contain;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.m01-module {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.m01-silk {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.12em;
+  text-align: center;
+  text-transform: uppercase;
+  color: rgba(236, 232, 224, 0.48);
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.78);
+}
+
+/* 1. Slotted PRIV GATEWAY Mechanical Slide Switch w/ Embedded Coral LED */
+.m01-slide-switch {
+  position: relative;
+  width: 28px;
+  height: 48px;
+  padding: 0;
+  border-radius: 14px;
+  border: 1px solid #0d0d0e;
+  background: linear-gradient(180deg, #0b0b0c 0%, #171616 100%);
+  box-shadow:
+    inset 0 4px 8px rgba(0, 0, 0, 0.94),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.7),
+    0 1px 0 rgba(255, 255, 255, 0.15);
+  cursor: pointer;
+}
+.m01-slide-cap {
+  position: absolute;
+  left: 3px;
+  top: 21px;
+  width: 20px;
+  height: 22px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #54524f 0%, #312f2e 55%, #1d1c1c 100%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 3px 5px rgba(0, 0, 0, 0.85),
+    inset 0 1px 1px rgba(255, 255, 255, 0.34),
+    inset 0 -2px 3px rgba(0, 0, 0, 0.6);
+  display: grid;
+  place-items: center;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.m01-slide-switch.is-on .m01-slide-cap {
+  transform: translateY(-17px);
+}
+.m01-slide-led {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #1d1a19;
+  box-shadow: inset 0 1px 1.5px rgba(0, 0, 0, 0.85);
+  transition: background 0.16s ease, box-shadow 0.16s ease;
+}
+.m01-slide-switch.is-on .m01-slide-led {
+  background: radial-gradient(circle at 42% 38%, #fff6f3 0%, #ff5a47 48%, #d62b1c 100%);
+  box-shadow:
+    0 0 6px #ff5442,
+    0 0 14px rgba(255, 84, 66, 0.85),
+    0 0 22px rgba(255, 84, 66, 0.45);
+}
+
+/* 2. Concentric Lathe-Turned Knurled Rotary Encoder w/ Split Cyan-Mint Ring */
+.m01-encoder-socket {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid #0b0b0c;
+  background: radial-gradient(circle, #0b0b0c 60%, #1c1b1b 100%);
+  box-shadow:
+    inset 0 4px 10px rgba(0, 0, 0, 0.95),
+    0 1px 0 rgba(255, 255, 255, 0.16);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.m01-encoder-ring {
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 180deg,
+    transparent 0deg 26deg,
+    rgba(108, 242, 234, 0.92) 32deg 148deg,
+    transparent 154deg 206deg,
+    rgba(108, 242, 234, 0.92) 212deg 328deg,
+    transparent 334deg 360deg
+  );
+  filter: drop-shadow(0 0 5px rgba(108, 242, 234, 0.82));
+  opacity: 0.92;
+  pointer-events: none;
+}
+.m01-encoder-knob {
+  position: relative;
+  z-index: 1;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  /* Outer knurled teeth + inner concentric CNC lathe-turned anodized aluminum */
+  background:
+    repeating-conic-gradient(
+      from 0deg,
+      rgba(255, 255, 255, 0.16) 0deg 4deg,
+      rgba(0, 0, 0, 0.72) 4deg 10deg
+    );
+  box-shadow:
+    0 5px 10px rgba(0, 0, 0, 0.88),
+    0 0 0 1px #111010;
+  display: grid;
+  place-items: center;
+  transform: rotate(var(--m01-dial-angle, 60deg));
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.m01-encoder-knob::before {
+  content: "";
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background:
+    conic-gradient(
+      from 310deg,
+      rgba(255, 255, 255, 0.18) 0deg,
+      rgba(255, 255, 255, 0.03) 75deg,
+      rgba(0, 0, 0, 0.25) 180deg,
+      rgba(255, 255, 255, 0.14) 290deg,
+      rgba(255, 255, 255, 0.18) 360deg
+    ),
+    repeating-radial-gradient(
+      circle at 50% 50%,
+      #353433 0px,
+      #2b2a29 1.2px,
+      #333231 2.4px
+    );
+  border: 1px solid rgba(255, 255, 255, 0.20);
+  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.22);
+}
+.m01-encoder-pip {
+  position: absolute;
+  top: 5px;
+  left: 50%;
+  width: 2px;
+  height: 8px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: #c8fffb;
+  box-shadow: 0 0 5px #6cf2ea, 0 0 10px rgba(108, 242, 234, 0.85);
+}
+.m01-effort-readout {
+  color: rgba(108, 242, 234, 0.82);
+  text-shadow: 0 0 8px rgba(108, 242, 234, 0.35);
+}
+
+/* Twin Glowing Cyan-Mint Status LEDs (M-01 icon eyes) */
+.m01-eyes {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin-top: 2px;
+}
+.m01-eye {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #172020;
+  border: 1px solid #0b0d0d;
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.9),
+    0 1px 0 rgba(255, 255, 255, 0.12);
+  transition: background 0.2s ease, box-shadow 0.2s ease;
+}
+.m01-eye.lit {
+  background: radial-gradient(circle at 40% 35%, #ffffff 0%, #7ff8f0 48%, #34c9c0 100%);
+  box-shadow:
+    0 0 6px #6cf2ea,
+    0 0 14px rgba(108, 242, 234, 0.80),
+    0 0 22px rgba(108, 242, 234, 0.35);
+}
+
+/* Recessed vertical etched calibration ruler strip */
+.m01-ruler-plate {
+  width: 100%;
+  flex: 1;
+  min-height: 28px;
+  max-height: 150px;
+  margin: 6px 0;
+  border-radius: 6px;
+  background-color: #252423;
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='120' viewBox='0 0 64 120'%3E%3Cg stroke='rgba(236,232,224,0.26)' stroke-width='1'%3E%3Cline x1='38' y1='10' x2='54' y2='10'/%3E%3Cline x1='45' y1='20' x2='54' y2='20'/%3E%3Cline x1='45' y1='30' x2='54' y2='30'/%3E%3Cline x1='45' y1='40' x2='54' y2='40'/%3E%3Cline x1='45' y1='50' x2='54' y2='50'/%3E%3Cline x1='34' y1='60' x2='54' y2='60' stroke='rgba(255,84,66,0.68)' stroke-width='1.5'/%3E%3Cline x1='45' y1='70' x2='54' y2='70'/%3E%3Cline x1='45' y1='80' x2='54' y2='80'/%3E%3Cline x1='45' y1='90' x2='54' y2='90'/%3E%3Cline x1='45' y1='100' x2='54' y2='100'/%3E%3Cline x1='38' y1='110' x2='54' y2='110'/%3E%3C/g%3E%3C/svg%3E"),
+    linear-gradient(180deg, #21201f 0%, #2a2928 100%);
+  background-repeat: repeat-y, no-repeat;
+  background-position: center center, 0 0;
+  border: 1px solid rgba(0, 0, 0, 0.55);
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.72),
+    0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+/* 3. Deep-Dish Crimson-Coral Anodized EXECUTE Actuator + Adjacent Coral LED */
+.m01-exec-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+}
+.m01-exec-led {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: #241716;
+  border: 1px solid #0d0a0a;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.9);
+  transition: background 0.2s ease, box-shadow 0.2s ease;
+}
+.m01-exec-led.lit {
+  background: radial-gradient(circle at 40% 35%, #fff5f0 0%, #ff5a47 50%, #d42b1c 100%);
+  box-shadow:
+    0 0 6px #ff5442,
+    0 0 14px rgba(255, 84, 66, 0.85);
+}
+.m01-exec-led.hot {
+  box-shadow:
+    0 0 8px #ff5442,
+    0 0 18px rgba(255, 84, 66, 1.0);
+}
+
+.m01-exec-socket {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid #0b0a0a;
+  background: radial-gradient(circle, #0a0909 62%, #1e1c1c 100%);
+  box-shadow:
+    inset 0 4px 8px rgba(0, 0, 0, 0.95),
+    0 1px 0 rgba(255, 255, 255, 0.16);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.m01-exec-cap {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 38% 32%, rgba(255, 215, 205, 0.34) 0%, transparent 45%),
+    radial-gradient(circle at 50% 50%, #b83428 0%, #d94133 62%, #ff6c5c 82%, #8e1e15 100%);
+  border: 1px solid rgba(255, 168, 156, 0.42);
+  box-shadow:
+    0 3px 6px rgba(0, 0, 0, 0.85),
+    0 0 14px rgba(255, 84, 66, 0.34),
+    inset 0 2px 3px rgba(0, 0, 0, 0.32),
+    inset 0 -1px 2px rgba(255, 190, 178, 0.28);
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+.m01-exec-socket:hover .m01-exec-cap {
+  filter: brightness(1.08);
+  box-shadow:
+    0 3px 6px rgba(0, 0, 0, 0.85),
+    0 0 18px rgba(255, 84, 66, 0.52),
+    inset 0 2px 3px rgba(0, 0, 0, 0.28);
+}
+.m01-exec-socket:active .m01-exec-cap {
+  transform: scale(0.95) translateY(1.5px);
+  box-shadow: inset 0 3px 6px rgba(0, 0, 0, 0.65);
+}
+.m01-exec-socket.is-streaming .m01-exec-cap {
+  background:
+    radial-gradient(circle at 38% 32%, rgba(255, 230, 225, 0.45) 0%, transparent 45%),
+    radial-gradient(circle at 50% 50%, #e62b22 0%, #ff473a 68%, #9e1610 100%);
+  box-shadow: 0 0 20px rgba(255, 68, 56, 0.72);
+}
+
 /* ── Glassen Composer-Only Lens (2026-12-05, renderer/modules/glassen-ui.js) ──
    Real optical WebGL2 glass exclusively on #composer-card while body.glassen-on.
    Chat text bubbles and buttons remain crisp 3D hardware surfaces. */

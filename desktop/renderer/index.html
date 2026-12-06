@@ -1061,6 +1061,55 @@
         </div>
       </section>
     </main>
+
+    <!-- M-01 HARDWARE CONTROL FASCIA (Rack & Nocturne physical instrument strip) -->
+    <aside class="m01-rail" id="m01-rail" aria-label="M-01 Hardware Control Fascia">
+      <div class="m01-rail-groove" aria-hidden="true"></div>
+      <div class="m01-rail-body">
+        <div class="m01-rail-head">
+          <span class="m01-rail-model">M-01</span>
+          <span class="m01-torx" aria-hidden="true"></span>
+        </div>
+
+        <div class="m01-module m01-module-toggle">
+          <button type="button" class="m01-slide-switch" id="m01-priv-toggle" role="switch" aria-checked="false" title="Toggle Auto-Approve execution policy">
+            <span class="m01-slide-cap">
+              <span class="m01-slide-led" aria-hidden="true"></span>
+            </span>
+          </button>
+          <span class="m01-silk">PRIV<br/>GATEWAY</span>
+        </div>
+
+        <div class="m01-module m01-module-dial">
+          <button type="button" class="m01-encoder-socket" id="m01-effort-dial" title="Click or scroll to adjust Thinking Effort">
+            <span class="m01-encoder-ring" aria-hidden="true"></span>
+            <span class="m01-encoder-knob" id="m01-effort-knob">
+              <span class="m01-encoder-pip" aria-hidden="true"></span>
+            </span>
+          </button>
+          <div class="m01-eyes" aria-label="Gateway and stream indicators">
+            <span class="m01-eye" id="m01-eye-online" title="Gateway Online"></span>
+            <span class="m01-eye" id="m01-eye-stream" title="Model Active / Streaming"></span>
+          </div>
+          <span class="m01-silk m01-effort-readout" id="m01-effort-readout">HIGH</span>
+        </div>
+
+        <div class="m01-ruler-plate" aria-hidden="true"></div>
+
+        <div class="m01-module m01-module-exec">
+          <div class="m01-exec-row">
+            <span class="m01-exec-led" id="m01-exec-led" aria-hidden="true"></span>
+            <button type="button" class="m01-exec-socket" id="m01-execute-btn" title="Execute / Send prompt (or Stop streaming)">
+              <span class="m01-exec-cap"></span>
+            </button>
+          </div>
+          <div class="m01-rail-foot">
+            <span class="m01-silk">EXECUTE</span>
+            <span class="m01-torx" aria-hidden="true"></span>
+          </div>
+        </div>
+      </div>
+    </aside>
   </div>
 
   <!-- UNIVERSAL CTRL+K OMNIBOX -->
@@ -1104,6 +1153,7 @@
   <script src="app.js"></script>
   <script src="glassen-bundle.js"></script>
   <script src="modules/glassen-ui.js"></script>
+  <script src="modules/m01-console.js"></script>
   <script src="modules/nocturne-upgrades.js"></script>
 </body>
 </html>
