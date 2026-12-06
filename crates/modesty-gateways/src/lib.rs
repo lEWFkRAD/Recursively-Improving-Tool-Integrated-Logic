@@ -1700,15 +1700,46 @@ async fn api_openai_chat_completions(
 
     // If the caller passed an existing Modesty sessions.db ID (e.g. Kindle Scribe
     // GamePad send-back to the originating Modesty chat), attach directly to that
-    // exact session; otherwise resolve a durable external_key mapping in SQLite so
-    // Kindle journaling threads keep continuity across daemon restarts.
+    // exact session unless the requested scope crosses a `no_rsi_export` privacy
+    // boundary (in which case private journal sends fork cleanly into a private
+    // session and downgrades from private -> non-private fail closed with 409).
     let sid = if rt.sessions.session_exists(&session_key).await.unwrap_or(false) {
-        session_key.clone()
+        let existing_scope = rt.sessions.get_session_scope(&session_key).await.ok().flatten();
+        let scopes_map = rt.scopes();
+        let existing_private = existing_scope
+            .as_deref()
+            .and_then(|s| scopes_map.get(s))
+            .is_some_and(|d| d.no_rsi_export);
+        let req_private = req_scope
+            .as_deref()
+            .and_then(|s| scopes_map.get(s))
+            .is_some_and(|d| d.no_rsi_export);
+        if existing_private && req_scope.is_some() && !req_private {
+            return Err((
+                StatusCode::CONFLICT,
+                "cannot downgrade a private (no_rsi_export) session to a non-private scope"
+                    .to_string(),
+            ));
+        }
+        if !existing_private && req_private {
+            let fork_key = format!("kindle-journal-fork-{}", session_key.trim());
+            match rt
+                .sessions
+                .get_or_create_by_external_key(&fork_key, "Kindle Scribe Journal")
+                .await
+            {
+                Ok((id, _)) => id,
+                Err(_) => rt.create_session().await,
+            }
+        } else {
+            session_key.clone()
+        }
     } else {
         let default_title = if session_key
             .trim()
             .to_ascii_lowercase()
             .starts_with("kindle-journal-")
+            || req_scope.as_deref() == Some("personal")
         {
             "Kindle Scribe Journal"
         } else {
@@ -1736,23 +1767,10 @@ async fn api_openai_chat_completions(
             .await;
     }
 
+    // Never mutate global rt.live_model / rt.live_thinking_level from external
+    // OpenAI-compatible bridge requests (prevents Kindle Scribe from hijacking
+    // concurrent Desktop/PWA sessions or switching to unloaded legacy model IDs).
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-    if let Some(m) = req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let lower = m.to_ascii_lowercase();
-        if !matches!(lower.as_str(), "hermes-agent" | "modesty" | "default" | "auto") {
-            if let Err(err) = rt.basalt.validate_model_route(m) {
-                return Err((StatusCode::BAD_REQUEST, err));
-            }
-            rt.set_model(m).await;
-        }
-    }
-    if let Some(lvl) = req
-        .reasoning_effort
-        .as_deref()
-        .and_then(ThinkingLevel::parse_str)
-    {
-        rt.set_thinking_level(lvl).await;
-    }
     let images_opt = if user_images.is_empty() {
         None
     } else {
@@ -2326,7 +2344,19 @@ async fn api_chat(
         _ => rt.create_session().await,
     };
     if let Some(sc) = body.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if let Err(err) = rt.set_active_scope(Some(sc), Some(&sid)).await {
+        let existing_scope = rt.sessions.get_session_scope(&sid).await.ok().flatten();
+        let scopes_map = rt.scopes();
+        let existing_private = existing_scope
+            .as_deref()
+            .and_then(|s| scopes_map.get(s))
+            .is_some_and(|d| d.no_rsi_export);
+        let req_private = scopes_map
+            .get(&sc.to_ascii_lowercase())
+            .is_some_and(|d| d.no_rsi_export);
+        if existing_private && !req_private {
+            // Preserve private (no_rsi_export) session isolation instead of letting
+            // a Desktop/PWA default scope silently downgrade a personal journal session.
+        } else if let Err(err) = rt.set_active_scope(Some(sc), Some(&sid)).await {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "ok": false, "error": err.to_string() })),

@@ -12240,6 +12240,22 @@ impl ModestyRuntime {
         session_id: &str,
         session_title: Option<&str>,
     ) -> Value {
+        if tool == "kindle_journal_log" {
+            let mut out = args.clone();
+            if let Some(obj) = out.as_object_mut() {
+                let has_sid = obj
+                    .get("source_session_id")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.trim().is_empty());
+                if !has_sid && !session_id.trim().is_empty() {
+                    obj.insert(
+                        "source_session_id".to_string(),
+                        Value::String(session_id.trim().to_string()),
+                    );
+                }
+            }
+            return out;
+        }
         let is_kindle_publish = matches!(
             tool,
             "kindle_page_publish"
@@ -12371,21 +12387,31 @@ impl ModestyRuntime {
                 session_id,
                 session_title.as_deref(),
             );
-            let args_scrubbed = self.scrub(&effective_args.to_string());
-            let args_preview = &args_scrubbed
-                [..args_scrubbed.floor_char_boundary(args_scrubbed.len().min(300))];
-            let audit_summary = format!("plugin {res_plugin}.{res_tool} args={args_preview}");
+            let is_private_scope = scope.is_some_and(|s| s.no_rsi_export);
+            let audit_summary = if is_private_scope {
+                format!("plugin {res_plugin}.{res_tool} (redacted: private scope)")
+            } else {
+                let args_scrubbed = self.scrub(&effective_args.to_string());
+                let args_preview = &args_scrubbed
+                    [..args_scrubbed.floor_char_boundary(args_scrubbed.len().min(300))];
+                format!("plugin {res_plugin}.{res_tool} args={args_preview}")
+            };
 
             match PluginRegistry::call_tool_detached(client, &res_tool, effective_args).await {
                 Ok(out) => {
                     let scrubbed = self.scrub(&out);
+                    let audit_out = if is_private_scope {
+                        "[redacted: private scope]".to_string()
+                    } else {
+                        scrubbed.clone()
+                    };
                     let audit_id = self.effects.record_custom_audit(
                         session_id,
                         "plugin_tool",
                         &audit_summary,
                         decision_label,
                         true,
-                        &scrubbed,
+                        &audit_out,
                     );
                     return EffectOutcome {
                         ok: true,
@@ -12396,13 +12422,18 @@ impl ModestyRuntime {
                 }
                 Err(e) => {
                     let scrubbed = self.scrub(&e.to_string());
+                    let audit_out = if is_private_scope {
+                        "[error redacted: private scope]".to_string()
+                    } else {
+                        scrubbed.clone()
+                    };
                     let audit_id = self.effects.record_custom_audit(
                         session_id,
                         "plugin_tool",
                         &audit_summary,
                         decision_label,
                         false,
-                        &scrubbed,
+                        &audit_out,
                     );
                     return EffectOutcome {
                         ok: false,
@@ -14273,7 +14304,9 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
         // Uses the fast local model (thinking=off, TIR=off, max_tokens=32) so it never delays the
         // user's reply and never overwrites a manual rename.
         let user_turn_count = messages.iter().filter(|m| m.role == "user").count();
+        let is_private_scope = active_scope.as_ref().is_some_and(|s| s.no_rsi_export);
         if !cancelled
+            && !is_private_scope
             && user_turn_count == 1
             && !final_content.trim().is_empty()
             && prompt_label != "[continued after approval]"
@@ -16438,6 +16471,17 @@ impl ModestyRuntime {
                 }
             }
             "memory_update" => {
+                if scope.is_some_and(|s| s.no_rsi_export) {
+                    let sname = scope.map(|s| s.name.as_str()).unwrap_or("private");
+                    return Some(EffectOutcome {
+                        ok: false,
+                        status: "scope_denied".to_string(),
+                        output: format!(
+                            "DENIED: cannot write to global MEMORY.md/USER.md/SOUL.md from private scope '{sname}' (no_rsi_export=true); use hindsight_retain or private journal storage instead."
+                        ),
+                        audit_id: Uuid::new_v4().to_string(),
+                    });
+                }
                 let file = args.get("file").and_then(|v| v.as_str()).unwrap_or("MEMORY.md");
                 let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("append");
                 let raw_content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");

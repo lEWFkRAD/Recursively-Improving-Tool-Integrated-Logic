@@ -2,6 +2,7 @@
 """Zero-dependency MCP stdio bridge connecting Modesty to Jeff's Kindle Scribe Pages app (:8792)."""
 from __future__ import annotations
 
+import fcntl
 import html as html_lib
 import ipaddress
 import json
@@ -174,6 +175,7 @@ def _publish_live_html(
     session_id: str | None = None,
     session_title: str | None = None,
     preserve_origin: bool = False,
+    expected_revision: str | None = None,
 ) -> dict[str, Any]:
     if not isinstance(html, str) or not html.strip():
         raise ValueError("html must be a non-empty string")
@@ -191,6 +193,8 @@ def _publish_live_html(
         os.fsync(tf.fileno())
         tmp = Path(tf.name)
     body: dict[str, Any] = {"html": html}
+    if expected_revision and expected_revision.strip():
+        body["baseRevision"] = expected_revision.strip()
     src = (source or "").strip()
     sid = (session_id or "").strip()
     stitle = (session_title or "").strip()
@@ -292,12 +296,38 @@ def _clean_tag_list(raw: Any, limit: int = 12) -> list[str]:
     return out
 
 
+def _append_private_text(path: Path, text: str) -> bool:
+    """Atomically create (0600) and append text under caller's flock. Returns True if file was empty."""
+    fd = os.open(str(path), os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+    try:
+        was_empty = os.fstat(fd).st_size == 0
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            fd = -1
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    _ensure_private_file(path)
+    return was_empty
+
+
 def _load_journal_entries() -> list[dict[str, Any]]:
-    jsonl = _journal_root() / "entries.jsonl"
+    root = _journal_root()
+    jsonl = root / "entries.jsonl"
     if not jsonl.exists():
         return []
+    lock_path = root / ".journal.lock"
+    lfd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lfd, fcntl.LOCK_SH)
+        raw_lines = jsonl.read_text(encoding="utf-8", errors="replace").splitlines()
+    finally:
+        fcntl.flock(lfd, fcntl.LOCK_UN)
+        os.close(lfd)
     entries: list[dict[str, Any]] = []
-    for raw_line in jsonl.read_text(encoding="utf-8", errors="replace").splitlines():
+    for raw_line in raw_lines:
         line = raw_line.strip()
         if not line:
             continue
@@ -358,15 +388,8 @@ def _journal_log(args: dict[str, Any]) -> dict[str, Any]:
 
     root = _journal_root()
     jsonl_path = root / "entries.jsonl"
-    with jsonl_path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(record, ensure_ascii=False) + "\n")
-        f.flush()
-        os.fsync(f.fileno())
-    _ensure_private_file(jsonl_path)
-
-    # Human-readable private daily Markdown mirror
     md_path = root / f"{date_str}.md"
-    is_new_day = not md_path.exists()
+    lock_path = root / ".journal.lock"
     metrics: list[str] = []
     if record["mood"] is not None:
         metrics.append(f"Mood: {record['mood']}/5")
@@ -376,32 +399,49 @@ def _journal_log(args: dict[str, Any]) -> dict[str, Any]:
         metrics.append(f"Anxiety: {record['anxiety']}/5")
     if record["sleep_hours"] is not None:
         metrics.append(f"Sleep: {record['sleep_hours']}h")
-    md_lines: list[str] = []
-    if is_new_day:
-        md_lines.append(f"# Journal — {date_str}\n")
-    md_lines.append(f"## {now_local.strftime('%H:%M')} · {kind}")
+
+    body_lines: list[str] = [f"## {now_local.strftime('%H:%M')} · {kind}"]
     if metrics:
-        md_lines.append(f"- **Check-in:** {' · '.join(metrics)}")
+        body_lines.append(f"- **Check-in:** {' · '.join(metrics)}")
     if record["themes"]:
-        md_lines.append(f"- **Themes:** {', '.join(record['themes'])}")
+        body_lines.append(f"- **Themes:** {', '.join(record['themes'])}")
     if record["triggers"]:
-        md_lines.append(f"- **Triggers:** {', '.join(record['triggers'])}")
+        body_lines.append(f"- **Triggers:** {', '.join(record['triggers'])}")
     if record["wins"]:
-        md_lines.append(f"- **Wins:** {', '.join(record['wins'])}")
-    md_lines.append("")
-    md_lines.append(record["entry_text"])
+        body_lines.append(f"- **Wins:** {', '.join(record['wins'])}")
+    body_lines.append("")
+    body_lines.append(record["entry_text"])
     if record["ai_reflection"]:
-        md_lines.append("")
-        md_lines.append(f"> **Reflection:** {record['ai_reflection']}")
+        body_lines.append("")
+        body_lines.append(f"> **Reflection:** {record['ai_reflection']}")
     if record["next_step"]:
-        md_lines.append("")
-        md_lines.append(f"- **Small step:** {record['next_step']}")
-    md_lines.append("\n---\n")
-    with md_path.open("a", encoding="utf-8") as mf:
-        mf.write("\n".join(md_lines))
-        mf.flush()
-        os.fsync(mf.fileno())
-    _ensure_private_file(md_path)
+        body_lines.append("")
+        body_lines.append(f"- **Small step:** {record['next_step']}")
+    body_lines.append("\n---\n")
+    entry_block = "\n".join(body_lines)
+
+    lfd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lfd, fcntl.LOCK_EX)
+        _append_private_text(jsonl_path, json.dumps(record, ensure_ascii=False) + "\n")
+        # Open Markdown with 0600 and check size under exclusive lock to prevent duplicate day headers
+        mfd = os.open(str(md_path), os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+        try:
+            is_new_day = os.fstat(mfd).st_size == 0
+            with os.fdopen(mfd, "a", encoding="utf-8") as mf:
+                mfd = -1
+                if is_new_day:
+                    mf.write(f"# Journal — {date_str}\n\n")
+                mf.write(entry_block)
+                mf.flush()
+                os.fsync(mf.fileno())
+        finally:
+            if mfd >= 0:
+                os.close(mfd)
+        _ensure_private_file(md_path)
+    finally:
+        fcntl.flock(lfd, fcntl.LOCK_UN)
+        os.close(lfd)
 
     return {
         "ok": True,
@@ -1054,7 +1094,13 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
         return _request("/api/live-page").get("page", {})
     if name == "kindle_page_read":
         meta = _request("/api/live-page")
-        html = SOURCE_FILE.read_text(encoding="utf-8") if SOURCE_FILE.exists() else ""
+        html = ""
+        try:
+            src_resp = _request("/api/live-page/source")
+            html = str(src_resp.get("html") or "")
+        except Exception:
+            if SOURCE_FILE.exists():
+                html = SOURCE_FILE.read_text(encoding="utf-8")
         return {"page": meta.get("page", {}), "html": html}
     if name == "kindle_page_publish":
         return _publish_live_html(
@@ -1064,14 +1110,22 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
             session_title=str(args.get("session_title") or args.get("sessionTitle") or ""),
         )
     if name == "kindle_page_patch":
-        if not SOURCE_FILE.exists():
-            raise FileNotFoundError("No editable live-page-source.html exists yet; use kindle_page_publish first.")
         find = str(args.get("find", ""))
         replace = str(args.get("replace", ""))
         count = max(1, int(args.get("count", 1) if args.get("count") is not None else 1))
         if not find:
             raise ValueError("find must be non-empty")
-        html = SOURCE_FILE.read_text(encoding="utf-8")
+        expected_rev = ""
+        html = ""
+        try:
+            src_resp = _request("/api/live-page/source")
+            html = str(src_resp.get("html") or "")
+            expected_rev = str(src_resp.get("revision") or "")
+        except Exception:
+            if SOURCE_FILE.exists():
+                html = SOURCE_FILE.read_text(encoding="utf-8")
+        if not html:
+            raise FileNotFoundError("No editable live page source exists yet; use kindle_page_publish first.")
         occ = html.count(find)
         if occ < count:
             raise ValueError(f"find text occurs {occ} times, fewer than requested count {count}")
@@ -1083,6 +1137,7 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
             session_id=str(args.get("session_id") or args.get("sessionId") or ""),
             session_title=str(args.get("session_title") or args.get("sessionTitle") or ""),
             preserve_origin=True,
+            expected_revision=expected_rev or None,
         )
     if name == "kindle_webpage_publish":
         url = _validate_public_http_url(str(args.get("url", "")).strip())
