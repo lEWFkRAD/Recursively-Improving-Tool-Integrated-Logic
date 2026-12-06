@@ -1291,7 +1291,7 @@ impl Default for AppState {
             smooth_reveal: false,
             no_color: false,
             theme: TuiTheme::Brand,
-            active_model: "inkling2-mini".to_string(),
+            active_model: "qwen4-35b-a3b".to_string(),
             thinking_level: ThinkingLevel::High,
             active_scope: None,
             audit_report: None,

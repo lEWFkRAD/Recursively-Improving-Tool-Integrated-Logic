@@ -31,7 +31,7 @@
     function getPrimaryPane() { return document.getElementById('chat-pane'); }
 
     function shortModel(m) {
-      const s = String(m || 'inkling2-mini');
+      const s = String(m || 'qwen4-35b-a3b');
       return s.includes('/') ? s.split('/').pop() : s;
     }
 
@@ -767,7 +767,7 @@
               <h1 class="empty-heading">What shall we build?</h1>
               <div class="synth-horizon" aria-hidden="true"><span class="horizon-core">◈</span></div>
               <p class="empty-sub">
-                Running <strong class="split-empty-model">inkling2-mini</strong> · drag any thread here or start typing.
+                Running <strong class="split-empty-model">qwen4-35b-a3b</strong> · drag any thread here or start typing.
               </p>
             </div>
           </div>
@@ -780,7 +780,7 @@
               <div class="composer-left">
                 <button type="button" class="composer-effort-pill split-meta-chip split-model-chip" title="Uses active model (click to switch)">
                   <span class="pill-spark">✦</span>
-                  <span class="split-model-label">inkling2-mini</span>
+                  <span class="split-model-label">qwen4-35b-a3b</span>
                 </button>
                 <button type="button" class="composer-effort-pill split-meta-chip split-effort-chip" title="Click to cycle thinking effort">
                   <span class="effort-prefix">Thinking:</span>

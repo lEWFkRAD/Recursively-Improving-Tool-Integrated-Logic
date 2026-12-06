@@ -40,7 +40,7 @@ pub use tool_adapt::{ModelFamily, ModelProfile, ProviderKind};
 // ---------------------------------------------------------------------------
 
 const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8010/v1";
-const DEFAULT_MODEL: &str = "inkling2-mini";
+const DEFAULT_MODEL: &str = "qwen4-35b-a3b";
 const DEFAULT_KERNEL_TOKEN_FILE: &str =
     "~/model-tests/basalt-inkling-20261121/.tir_kernel_token";
 const DEFAULT_TIR_MODE: &str = "kernel_merge";
@@ -16058,7 +16058,7 @@ mod tests {
     fn config_default() {
         let cfg = ModestyConfig::default();
         assert_eq!(cfg.base_url, "http://127.0.0.1:8010/v1");
-        assert_eq!(cfg.model, "inkling2-mini");
+        assert_eq!(cfg.model, "qwen4-35b-a3b");
         assert_eq!(cfg.tir_mode, "kernel_merge");
         assert!(cfg.system_prompt.contains("Modesty"));
     }
@@ -17706,16 +17706,16 @@ no_rsi_export = true
                 .unwrap_or("");
             assert!(
                 tir_header.to_ascii_lowercase().contains("off"),
-                "expected X-Basalt-TIR: off for qwen4-35b-a3b, got headers:\n{headers}"
+                "expected X-Basalt-TIR: off for llama3-70b, got headers:\n{headers}"
             );
             let req: Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(req["model"], "qwen4-35b-a3b");
+            assert_eq!(req["model"], "llama3-70b");
             assert!(req["messages"][0]["content"]
                 .as_str()
                 .unwrap()
                 .contains("NOT Basalt TIR"));
 
-            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"qwen ready\"}}]}\n\ndata: [DONE]\n\n";
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"llama ready\"}}]}\n\ndata: [DONE]\n\n";
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 sse.len(),
@@ -17741,18 +17741,18 @@ no_rsi_export = true
             .await;
         assert!(sys_tir.contains("Barbatos Twin-Reactor"));
 
-        // Switch active model to local non-TIR qwen4-35b-a3b: prompt cache MUST refresh!
-        rt.set_model("qwen4-35b-a3b").await;
-        let qwen_profile = rt.basalt.model_profile("qwen4-35b-a3b");
-        let (sys_qwen, _) = rt
-            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &qwen_profile)
+        // Switch active model to local non-TIR llama3-70b: prompt cache MUST refresh!
+        rt.set_model("llama3-70b").await;
+        let llama_profile = rt.basalt.model_profile("llama3-70b");
+        let (sys_llama, _) = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &llama_profile)
             .await;
-        assert!(sys_qwen.contains("NOT Basalt TIR"));
+        assert!(sys_llama.contains("NOT Basalt TIR"));
 
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let trace = rt.run_turn(&sid, "hi qwen", tx).await.unwrap();
+        let trace = rt.run_turn(&sid, "hi llama", tx).await.unwrap();
         server.await.unwrap();
-        assert_eq!(trace.response_preview, "qwen ready");
+        assert_eq!(trace.response_preview, "llama ready");
     }
 
     #[tokio::test]

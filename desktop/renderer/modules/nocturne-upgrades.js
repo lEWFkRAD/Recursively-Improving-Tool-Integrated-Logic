@@ -738,7 +738,7 @@
   }
 
   const modelState = {
-    active: 'inkling2-mini',
+    active: 'qwen4-35b-a3b',
     thinking: 'high',
     models: [],
     favorites: [],

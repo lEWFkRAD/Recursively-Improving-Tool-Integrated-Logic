@@ -1,5 +1,5 @@
 base_url = "http://127.0.0.1:8010/v1"
-model = "inkling2-mini"
+model = "qwen4-35b-a3b"
 kernel_token_file = "~/model-tests/basalt-inkling-20261121/.tir_kernel_token"
 tir_mode = "kernel_merge"
 data_dir = "~/.modesty"

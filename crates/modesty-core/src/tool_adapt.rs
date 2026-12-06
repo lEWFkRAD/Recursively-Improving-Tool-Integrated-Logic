@@ -100,7 +100,7 @@ impl ModelProfile {
             Self {
                 raw_model: trimmed.to_string(),
                 provider: ProviderKind::BasaltTir,
-                family: ModelFamily::InklingTir,
+                family: detect_model_family(&lower),
                 is_tir: true,
                 is_cloud: false,
             }
@@ -169,6 +169,7 @@ pub fn is_tir_capable_local_model(lower_model: &str) -> bool {
         || m.contains("basalt_tir")
         || m.contains("-tir")
         || m.contains("_tir")
+        || m.contains("qwen4")
 }
 
 pub fn detect_model_family(lower_slug: &str) -> ModelFamily {
@@ -1133,9 +1134,9 @@ mod tests {
         assert!(!tir_off.is_tir);
 
         let qwen = ModelProfile::from_model_and_tir_mode("qwen4-35b-a3b", "kernel_merge");
-        assert_eq!(qwen.provider, ProviderKind::LocalOpenAi);
+        assert_eq!(qwen.provider, ProviderKind::BasaltTir);
         assert_eq!(qwen.family, ModelFamily::Qwen);
-        assert!(!qwen.is_tir);
+        assert!(qwen.is_tir);
         assert!(!qwen.is_cloud);
 
         let claude =
