@@ -688,19 +688,14 @@ pub struct JournalEvent {
     pub payload: Value,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Control {
+    #[default]
     Run,
     Pause,
     StopAtCheckpoint,
     Kill,
-}
-
-impl Default for Control {
-    fn default() -> Self {
-        Control::Run
-    }
 }
 
 impl Control {
@@ -999,12 +994,13 @@ pub fn fold_state(job_id: &str, plan: &JobPlan, events: &[JournalEvent]) -> JobS
             "version_mismatch" | "scope_revalidation_failed" => {
                 block_reason = Some(ev.kind.clone());
             }
-            "job_repinned" | "scope_revalidated" => {
-                if block_reason.as_deref() == Some("version_mismatch")
-                    || block_reason.as_deref() == Some("scope_revalidation_failed")
-                {
-                    block_reason = None;
-                }
+            "job_repinned" | "scope_revalidated"
+                if matches!(
+                    block_reason.as_deref(),
+                    Some("version_mismatch" | "scope_revalidation_failed")
+                ) =>
+            {
+                block_reason = None;
             }
             _ => {}
         }
@@ -2402,6 +2398,9 @@ pub fn run_job(
     if let Some(h) = hb_handle {
         let _ = h.join();
     }
+    // Keep derived `job_records` cache synchronized with the journal on exit
+    // (terminal or parked) so external readers & DB queries never see stale `pending`.
+    let _ = store.rebuild_cache(job_id);
     // Always release the lease on exit (terminal OR parked), so immediate
     // resume after approval/unpause from another client doesn't stall on a
     // leftover TTL. (A fenced-out worker's release is a harmless no-op.)
@@ -3634,6 +3633,8 @@ pub struct TickReport {
     pub skipped: Vec<(String, String)>,
 }
 
+pub type TickCandidates = (i64, Vec<String>, Vec<(String, String)>);
+
 /// Write the scheduler heartbeat first, then partition all resumable jobs into
 /// `(eligible_job_ids, skipped_reasons)`. Expired `AwaitingHandoff` jobs are
 /// included in `eligible_job_ids` so their `on_expire` policy fires promptly
@@ -3641,7 +3642,7 @@ pub struct TickReport {
 pub fn collect_tick_candidates(
     store: &JobStore,
     scheduler_id: &str,
-) -> Result<(i64, Vec<String>, Vec<(String, String)>)> {
+) -> Result<TickCandidates> {
     let scheduler = Actor::new(scheduler_id, ActorRole::Scheduler);
     let hb = store.scheduler_heartbeat(scheduler_id, "tick")?;
     let _ = store.append_event(
@@ -3933,6 +3934,27 @@ mod tests {
         // State always folds the journal regardless of cache contents.
         let state = store.get_state(&job).unwrap();
         assert_eq!(state.steps[0].status, StepStatus::Started);
+    }
+
+    #[test]
+    fn run_job_syncs_job_records_cache_on_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::open(&dir.path().join("jobs.db")).unwrap();
+        let p = plan(vec![step(
+            "s1",
+            StepClass::Plain,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        )]);
+        let job = store.create_job(&p, &sys()).unwrap();
+        let eff = CountingEffector::default();
+        let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
+        assert!(matches!(outcome, RunOutcome::Completed));
+        let report = store.reconcile(&job).unwrap();
+        assert!(!report.drifted, "job_records cache should stay in sync on run_job exit");
+        let (cached_json, _) = store.cached_state(&job).unwrap().unwrap();
+        let cached: Value = serde_json::from_str(&cached_json).unwrap();
+        assert_eq!(cached["status"], "completed");
     }
 
     #[test]
