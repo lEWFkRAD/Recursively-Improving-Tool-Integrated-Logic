@@ -682,6 +682,13 @@
           softwareGL = /swiftshader|llvmpipe|software|mesa offscreen/i.test(renderer);
         } catch { softwareGL = false; }
         try { probeGl.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* ignore */ }
+        if (softwareGL) {
+          // Software WebGL2 (SwiftShader/llvmpipe) triggers synchronous ReadPixels stalls
+          // and 200%+ CPU spikes on every keypress/mouse move, freezing composer typing.
+          console.info('[glassen] software WebGL2 detected — skipping WebGL2 lens to keep composer input responsive');
+          teardown();
+          return;
+        }
         await G.initGlass(G.wasmBytes);
         if (gen !== sessionSeq || !enabled) return;
 

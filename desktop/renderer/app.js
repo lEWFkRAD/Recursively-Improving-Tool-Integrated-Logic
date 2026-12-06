@@ -3935,6 +3935,12 @@ async function init() {
   $('#scroll-latest-btn')?.addEventListener('click', () => scrollChat(true));
 
   const ta = $('#msg');
+  $('#composer-card')?.addEventListener('mousedown', (e) => {
+    if (e.target === ta) return;
+    if (e.target.closest('button, a, input, select, textarea, label, [role="button"], .composer-popover')) return;
+    e.preventDefault();
+    ta?.focus();
+  });
   ta.addEventListener('input', () => {
     ta.style.height = 'auto';
     ta.style.height = Math.min(ta.scrollHeight, 180) + 'px';

@@ -10301,7 +10301,7 @@ body[data-theme="nocturne"]:not([data-active-view="chat"]) .workspace {
   padding: 0 !important;
 }
 .glassen-slot.glassen-interactive {
-  pointer-events: auto;
+  pointer-events: none;
 }
 #composer-card > .glassen-slot {
   left: -0.4% !important;
