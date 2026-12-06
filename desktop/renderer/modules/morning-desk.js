@@ -30,9 +30,17 @@
       return 'fail';
     }
 
+    function toFiniteNum(v) {
+      if (v == null || v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    }
+
     function renderSparkline(points) {
-      const arr = Array.isArray(points) && points.length >= 2 ? points.map(Number) : null;
-      if (!arr) {
+      const arr = Array.isArray(points)
+        ? points.map(Number).filter((v) => Number.isFinite(v))
+        : [];
+      if (arr.length < 2) {
         return '<div class="drafter-spark-empty">No recent drafter trend samples yet.</div>';
       }
       const w = 220;
@@ -66,6 +74,16 @@
       badge.classList.toggle('hidden', total === 0);
     }
 
+    function cleanBriefSummary(raw) {
+      return String(raw || '')
+        .replace(/^\s*[-*•]\s+/, '')
+        .replace(/\*\*(.+?)\*\*/g, '$1')
+        .replace(/__(.+?)__/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
     function renderHomeBanner() {
       const banner = $('#morning-brief-banner');
       if (!banner) return;
@@ -85,17 +103,18 @@
       const esc = host.escHtml;
       const hasPack = Boolean(brief.staged_pack);
       const title = hasPack ? 'Morning Briefing · Update Ready' : 'Morning Briefing';
-      const summary = brief.summary || 'Overnight review completed.';
+      const rawSummary = brief.summary || 'Overnight review completed.';
+      const cleanSummary = cleanBriefSummary(rawSummary);
 
       banner.innerHTML = `
         <div class="morning-banner-inner">
           <div class="morning-banner-ico">${hasPack ? '✦' : '☀'}</div>
           <div class="morning-banner-copy">
             <div class="morning-banner-title">${esc(title)}</div>
-            <div class="morning-banner-sub">${esc(summary)}</div>
+            <div class="morning-banner-sub">${esc(cleanSummary)}</div>
           </div>
           <div class="morning-banner-actions">
-            <button type="button" class="btn-primary btn-xs" id="morning-banner-open">Open Briefing</button>
+            <button type="button" class="${hasPack ? 'btn-primary' : 'btn-ghost'} btn-xs" id="morning-banner-open">Open Briefing</button>
             <button type="button" class="icon-btn-xs" id="morning-banner-dismiss" title="Dismiss banner" aria-label="Dismiss">×</button>
           </div>
         </div>
@@ -134,35 +153,47 @@
         ?? staged?.draft_tok_s ?? staged?.decode_tok_s
         ?? deskData?.drafter?.decode_tok_s ?? null;
 
+      const fmtGatePct = (raw) => {
+        const n = toFiniteNum(raw);
+        if (n != null) return `${n.toFixed(1)}%`;
+        return (typeof raw === 'string' && raw.trim()) ? raw.trim() : '—';
+      };
+      const fmtGateInt = (raw) => {
+        const n = toFiniteNum(raw);
+        if (n != null) return `${Math.round(n)}`;
+        return (typeof raw === 'string' && raw.trim()) ? raw.trim() : '—';
+      };
+
       const gateCards = [
         {
           name: 'TIR-v4.1',
-          val: tirVal != null ? `${Number(tirVal).toFixed(1)}%` : '—',
+          val: fmtGatePct(tirVal),
           sub: 'Target ≥ baseline',
           tone: gateTone(tirVal, 95),
         },
         {
           name: 'BFCL-600',
-          val: bfclVal != null ? `${Number(bfclVal).toFixed(1)}%` : '—',
+          val: fmtGatePct(bfclVal),
           sub: 'Gate ≥ 92%',
           tone: gateTone(bfclVal, 92),
         },
         {
           name: 'Blind192',
-          val: blindVal != null ? `${Number(blindVal).toFixed(1)}%` : '—',
+          val: fmtGatePct(blindVal),
           sub: 'Gate ≥ 94% · 0% rep',
           tone: gateTone(blindVal, 94),
         },
         {
           name: 'Draft tok/s',
-          val: draftVal != null ? `${Math.round(Number(draftVal))}` : '—',
+          val: fmtGateInt(draftVal),
           sub: 'Basalt local decode',
           tone: gateTone(draftVal, 450),
         },
       ];
 
       const summaryText = brief?.summary
-        || (deskData
+        ? cleanBriefSummary(brief.summary)
+        : (deskData
           ? 'No overnight update is staged yet. Complete more sessions to generate a briefing.'
           : 'Connecting to briefing service…');
 
@@ -306,8 +337,8 @@
         : '<div class="triage-empty">No learning pairs staged for tonight yet.</div>';
 
       // Lane 3: Drafter & Speed
-      const avgDl = drafter.avg_dl ?? drafter.dl ?? null;
-      const hitRate = drafter.bng_hit_pct ?? drafter.hit_rate_pct ?? null;
+      const avgDl = toFiniteNum(drafter.avg_dl ?? drafter.dl);
+      const hitRate = toFiniteNum(drafter.bng_hit_pct ?? drafter.hit_rate_pct);
       const freshness = drafter.bng_freshness || drafter.updated_at || 'Not refreshed recently';
       const sparkPoints = drafter.history || drafter.dl_history || null;
 
@@ -464,11 +495,12 @@
       }));
 
       const dq = raw.drafter || triage.drafter || raw.drafter_queue || {};
+      const rawHitPct = toFiniteNum(dq.bng_hit_pct ?? dq.hit_rate_pct);
       const drafter = {
         ...dq,
         decode_tok_s: dq.decode_tok_s ?? dq.avg_tok_s ?? dq.median_tok_s ?? null,
         avg_dl: dq.avg_dl ?? dq.dl ?? null,
-        bng_hit_pct: dq.bng_hit_pct ?? dq.hit_rate_pct ?? (dq.low_speed_ratio != null ? (1 - Number(dq.low_speed_ratio)) * 100 : null),
+        bng_hit_pct: rawHitPct != null ? Math.max(0, Math.min(100, rawHitPct)) : null,
         bng_freshness: dq.bng_freshness || (dq.needs_bng_refresh ? 'Refresh recommended' : (dq.updated_at ? 'Fresh' : 'Not refreshed recently')),
         reason: dq.reason || '',
       };

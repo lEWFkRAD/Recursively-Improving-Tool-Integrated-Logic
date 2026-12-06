@@ -92,17 +92,26 @@ fn current_pin(rest: &[String]) -> VersionPin {
     let status_url = flag(rest, "--status-url")
         .or_else(|| std::env::var("MODESTY_JOBS_STATUS_URL").ok())
         .filter(|s| !s.trim().is_empty());
-    let mut pin = status_url
-        .as_deref()
-        .and_then(|url| probe_status_pin(url, &engine_build).ok())
-        .unwrap_or_else(|| {
-            VersionPin::current(
-                &engine_build,
-                "inkling2-mini-rsi-v7",
-                "core6-18/passes3",
-                "nvfp4",
-            )
-        });
+    let mut pin = match status_url.as_deref() {
+        Some(url) => match probe_status_pin(url, &engine_build) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("warning: failed to probe status URL '{url}': {e:#}; falling back to default version pin");
+                VersionPin::current(
+                    &engine_build,
+                    "inkling2-mini-rsi-v7",
+                    "core6-18/passes3",
+                    "nvfp4",
+                )
+            }
+        },
+        None => VersionPin::current(
+            &engine_build,
+            "inkling2-mini-rsi-v7",
+            "core6-18/passes3",
+            "nvfp4",
+        ),
+    };
     if let Some(w) = flag(rest, "--weights") {
         pin.weights_id = w;
     }
@@ -130,11 +139,11 @@ fn current_pin(rest: &[String]) -> VersionPin {
     pin
 }
 
-fn run_options(rest: &[String], workdir: &PathBuf, default_owner: &str) -> RunOptions {
+fn run_options(rest: &[String], workdir: &std::path::Path, default_owner: &str) -> RunOptions {
     let owner = flag(rest, "--owner")
         .or_else(|| std::env::var("MODESTY_JOBS_OWNER").ok())
         .unwrap_or_else(|| unique_owner(default_owner));
-    let mut opts = RunOptions::new(owner, workdir.clone());
+    let mut opts = RunOptions::new(owner, workdir.to_path_buf());
     if let Some(ttl) = flag(rest, "--lease-ttl-ms").and_then(|v| v.parse().ok()) {
         opts.lease_ttl_ms = ttl;
     }
@@ -321,12 +330,16 @@ fn real_main() -> Result<()> {
             let job_id = pos.get(1).context("verify needs <job_id>")?;
             let verifier = Actor::new("verifier", ActorRole::Verifier);
             let passes = verify_job(&store, job_id, &verifier, &args.workdir)?;
-            print_json(&json!({ "passes": passes }));
-            // Finish the job (completion + report) after a passing verify.
+            // Emit a single valid JSON object (including completion outcome when passes=true).
             if passes {
                 let opts = run_options(rest, &args.workdir, "worker-1");
                 let outcome = run_job(&store, job_id, &effector, &opts)?;
-                print_json(&serde_json::to_value(&outcome)?);
+                print_json(&json!({
+                    "passes": true,
+                    "outcome": serde_json::to_value(&outcome)?,
+                }));
+            } else {
+                print_json(&json!({ "passes": false }));
             }
         }
         "narrate" => {

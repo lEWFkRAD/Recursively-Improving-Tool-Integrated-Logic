@@ -125,11 +125,12 @@
 
       const elapsed = startedAt ? ((performance.now() - startedAt) / 1000).toFixed(1) : '0.0';
       const kvText = kvHitPct != null ? ` · Shared prefix cached (${Math.round(kvHitPct)}% KV hit)` : '';
-      const headStatus = running
-        ? `Speculating across 4 GPU slots${kvText} · ${elapsed}s`
+      const headPrefix = running
+        ? `Speculating across 4 GPU slots${kvText} · `
         : (winnerId
-          ? `Winner promoted: Ghost ${winnerId}${kvText} · ${elapsed}s`
-          : (lastError ? 'Speculative run unavailable' : `Tournament complete${kvText} · ${elapsed}s`));
+          ? `Winner promoted: Ghost ${winnerId}${kvText} · `
+          : (lastError ? 'Speculative run unavailable' : `Tournament complete${kvText} · `));
+      const showElapsed = Boolean(running || winnerId || !lastError);
 
       const cardsHtml = lanes.map((lane) => {
         const isWinner = lane.status === 'winner' || lane.id === winnerId;
@@ -193,7 +194,7 @@
         <div class="ghost-race-head">
           <div class="ghost-race-title">
             <span class="ghost-spark">⚡</span>
-            <span>${esc(headStatus)}</span>
+            <span>${esc(headPrefix)}${showElapsed ? `<span data-ghost-elapsed>${esc(elapsed)}s</span>` : ''}</span>
           </div>
           <div class="ghost-race-head-btns">
             ${running ? '<button type="button" class="btn-ghost btn-xs" id="ghost-abort-btn">Stop</button>' : ''}
@@ -446,7 +447,12 @@
 
       clearInterval(timerHandle);
       timerHandle = setInterval(() => {
-        if (running) renderStrip();
+        if (!running || document.hidden) return;
+        const el = document.querySelector('#ghost-race-strip [data-ghost-elapsed]');
+        if (el) {
+          const elapsedNow = startedAt ? ((performance.now() - startedAt) / 1000).toFixed(1) : '0.0';
+          el.textContent = `${elapsedNow}s`;
+        }
       }, 250);
 
       host.addMessage('user', promptText);

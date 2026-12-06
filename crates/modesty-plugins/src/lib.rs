@@ -102,14 +102,24 @@ async fn read_line_bounded<R: AsyncBufRead + Unpin>(
     max_bytes: usize,
 ) -> Result<usize> {
     out.clear();
+    let mut exceeded = false;
     loop {
         let available = reader.fill_buf().await?;
         if available.is_empty() {
+            if exceeded {
+                return Err(anyhow!(
+                    "MCP stdio response exceeded {} byte limit",
+                    max_bytes
+                ));
+            }
             return Ok(out.len());
         }
         if let Some(pos) = available.iter().position(|&b| b == b'\n') {
             let take = pos + 1;
-            if out.len() + take > max_bytes {
+            if exceeded || out.len() + take > max_bytes {
+                // Consume through newline so subsequent RPC frames stay aligned.
+                reader.consume(take);
+                out.clear();
                 return Err(anyhow!(
                     "MCP stdio response exceeded {} byte limit",
                     max_bytes
@@ -120,11 +130,11 @@ async fn read_line_bounded<R: AsyncBufRead + Unpin>(
             return Ok(out.len());
         }
         let avail_len = available.len();
-        if out.len() + avail_len > max_bytes {
-            return Err(anyhow!(
-                "MCP stdio response exceeded {} byte limit",
-                max_bytes
-            ));
+        if exceeded || out.len() + avail_len > max_bytes {
+            exceeded = true;
+            out.clear();
+            reader.consume(avail_len);
+            continue;
         }
         out.extend_from_slice(available);
         reader.consume(avail_len);
@@ -141,6 +151,14 @@ pub struct McpStdioClient {
 
 impl Drop for McpStdioClient {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            if pid > 0 && pid <= i32::MAX as u32 {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
+            }
+        }
         let _ = self.child.start_kill();
     }
 }
@@ -152,6 +170,30 @@ impl McpStdioClient {
     ) -> Result<Self> {
         let mut cmd = tokio::process::Command::new(&manifest.command);
         cmd.args(&manifest.args);
+        // Clear inherited host environment so secret_scopes isolation cannot be bypassed
+        // by leaked parent API keys/tokens; forward only minimal OS runtime vars.
+        cmd.env_clear();
+        for safe_var in [
+            "PATH",
+            "HOME",
+            "USER",
+            "LOGNAME",
+            "LANG",
+            "LC_ALL",
+            "TMPDIR",
+            "TERM",
+            "DISPLAY",
+            "XAUTHORITY",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "SSH_AUTH_SOCK",
+            "MODESTY_REPO_DIR",
+            "MODESTY_DATA_DIR",
+        ] {
+            if let Ok(v) = std::env::var(safe_var) {
+                cmd.env(safe_var, v);
+            }
+        }
         for (k, v) in resolved_env {
             cmd.env(k, v);
         }
@@ -159,6 +201,8 @@ impl McpStdioClient {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
 
         let mut child = cmd
             .spawn()
@@ -211,13 +255,15 @@ impl McpStdioClient {
                     Ok(v) => v,
                     Err(_) => continue, // ignore non-JSON noise
                 };
-                if msg.get("id").and_then(|v| v.as_u64()) == Some(id) {
-                    if let Some(err) = msg.get("error") {
+                // Per JSON-RPC 2.0, a response has matching `id` and NO `method` field.
+                if msg.get("method").is_none() && msg.get("id").and_then(|v| v.as_u64()) == Some(id)
+                {
+                    if let Some(err) = msg.get("error").filter(|e| !e.is_null()) {
                         return Err(anyhow!("RPC error from '{}': {}", plugin_name, err));
                     }
                     return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
                 }
-                // else: notification/unrelated message, keep reading
+                // else: notification or server-initiated request, keep reading
             }
         })
         .await
@@ -265,35 +311,70 @@ impl McpStdioClient {
     }
 
     pub async fn list_tools(&mut self) -> Result<Vec<PluginToolDef>> {
-        let result = self.rpc("tools/list", json!({})).await?;
-        let tools = result.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
-        Ok(tools.iter().map(|t| PluginToolDef::new(&self.plugin_name, t)).collect())
+        let mut all = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..20 {
+            let params = match &cursor {
+                Some(c) => json!({ "cursor": c }),
+                None => json!({}),
+            };
+            let result = self.rpc("tools/list", params).await?;
+            if let Some(tools) = result.get("tools").and_then(|t| t.as_array()) {
+                for t in tools {
+                    all.push(PluginToolDef::new(&self.plugin_name, t));
+                }
+            }
+            cursor = result
+                .get("nextCursor")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(all)
     }
 
     pub async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<String> {
         let params = json!({ "name": name, "arguments": arguments });
         let result = self.rpc("tools/call", params).await?;
-        let mut text = String::new();
-        if let Some(content) = result.get("content").and_then(|c| c.as_array()) {
-            for item in content {
-                if let Some(t) = item.get("text").and_then(|t| t.as_str()) {
-                    if !text.is_empty() {
-                        text.push('\n');
-                    }
-                    text.push_str(t);
-                }
-            }
-        }
-        if text.is_empty() {
-            text = result.to_string();
-        }
-        Ok(text)
+        format_tool_call_result(&self.plugin_name, name, &result)
     }
 
     pub async fn shutdown(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            if pid > 0 && pid <= i32::MAX as u32 {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGTERM);
+                }
+            }
+        }
         let _ = self.child.kill().await;
-        let _ = self.child.wait().await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await;
     }
+}
+
+fn format_tool_call_result(plugin: &str, tool: &str, result: &Value) -> Result<String> {
+    let mut text = String::new();
+    if let Some(content) = result.get("content").and_then(|c| c.as_array()) {
+        for item in content {
+            if let Some(t) = item.get("text").and_then(|t| t.as_str()) {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(t);
+            }
+        }
+    }
+    if text.is_empty() {
+        text = result.to_string();
+    }
+    if result.get("isError").and_then(|v| v.as_bool()) == Some(true) {
+        return Err(anyhow!("MCP tool '{}.{}' failed: {}", plugin, tool, text));
+    }
+    Ok(text)
 }
 
 // ---------------------------------------------------------------------------
@@ -314,8 +395,10 @@ impl McpHttpClient {
         let client = reqwest::Client::builder()
             .connect_timeout(MCP_HTTP_CONNECT_TIMEOUT)
             .timeout(MCP_HTTP_REQUEST_TIMEOUT)
+            // Disable redirects so secret headers (API keys, Mcp-Session-Id) cannot leak cross-origin.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .expect("build MCP HTTP client");
         Self {
             plugin,
             url,
@@ -324,6 +407,20 @@ impl McpHttpClient {
             session_id: None,
             next_id: 0,
         }
+    }
+
+    async fn notify(&self, method: &str) -> Result<()> {
+        let body = json!({ "jsonrpc": "2.0", "method": method });
+        let mut req = self.client.post(&self.url).json(&body);
+        for (k, v) in &self.headers {
+            req = req.header(k, v);
+        }
+        req = req.header("Accept", "application/json, text/event-stream");
+        if let Some(sid) = &self.session_id {
+            req = req.header("Mcp-Session-Id", sid);
+        }
+        let _ = req.send().await?;
+        Ok(())
     }
 
     async fn rpc(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -350,6 +447,7 @@ impl McpHttpClient {
             .await
             .with_context(|| format!("HTTP request to plugin '{}' failed", self.plugin))?;
 
+        let status = resp.status();
         if let Some(sid) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
             self.session_id = Some(sid.to_string());
         }
@@ -372,44 +470,111 @@ impl McpHttpClient {
             }
         }
 
-        let mut raw_body: Vec<u8> = Vec::new();
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .with_context(|| format!("reading HTTP response from plugin '{}'", self.plugin))?
-        {
-            if raw_body.len().saturating_add(chunk.len()) > MAX_MCP_MESSAGE_BYTES {
-                return Err(anyhow!(
-                    "HTTP response from plugin '{}' exceeded {} byte limit",
-                    self.plugin,
-                    MAX_MCP_MESSAGE_BYTES
-                ));
-            }
-            raw_body.extend_from_slice(&chunk);
-        }
-        let text = String::from_utf8_lossy(&raw_body);
-
-        let msg: Value = if content_type.contains("text/event-stream") {
-            // Parse SSE: take the last `data:` payload
-            let mut last: Option<Value> = None;
-            for line in text.lines() {
-                if let Some(data) = line.trim().strip_prefix("data:") {
-                    let data = data.trim();
-                    if data.is_empty() {
-                        continue;
-                    }
-                    if let Ok(v) = serde_json::from_str::<Value>(data) {
-                        last = Some(v);
-                    }
+        if !status.is_success() {
+            let mut err_body = Vec::new();
+            while let Some(chunk) = resp.chunk().await.unwrap_or(None) {
+                let take = chunk.len().min(4096usize.saturating_sub(err_body.len()));
+                err_body.extend_from_slice(&chunk[..take]);
+                if err_body.len() >= 4096 {
+                    break;
                 }
             }
-            last.ok_or_else(|| anyhow!("no SSE data in response from '{}'", self.plugin))?
+            return Err(anyhow!(
+                "HTTP {} from plugin '{}': {}",
+                status,
+                self.plugin,
+                String::from_utf8_lossy(&err_body).trim()
+            ));
+        }
+
+        let msg: Value = if content_type.contains("text/event-stream") {
+            // Stream-parse SSE incrementally and return as soon as the matching JSON-RPC
+            // response `id` arrives (avoids 45s hang on open keep-alive SSE streams).
+            let mut line_buf: Vec<u8> = Vec::new();
+            let mut data_lines: Vec<String> = Vec::new();
+            let mut total_bytes: usize = 0;
+            let mut matched: Option<Value> = None;
+
+            let try_flush_event = |data_lines: &mut Vec<String>| -> Option<Value> {
+                if data_lines.is_empty() {
+                    return None;
+                }
+                let joined = data_lines.join("\n");
+                data_lines.clear();
+                let v = serde_json::from_str::<Value>(joined.trim()).ok()?;
+                if v.get("method").is_none() && v.get("id").and_then(|x| x.as_u64()) == Some(id) {
+                    Some(v)
+                } else {
+                    None
+                }
+            };
+
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .with_context(|| format!("reading SSE chunk from plugin '{}'", self.plugin))?
+            {
+                total_bytes = total_bytes.saturating_add(chunk.len());
+                if total_bytes > MAX_MCP_MESSAGE_BYTES {
+                    return Err(anyhow!(
+                        "SSE response from plugin '{}' exceeded {} byte limit",
+                        self.plugin,
+                        MAX_MCP_MESSAGE_BYTES
+                    ));
+                }
+                line_buf.extend_from_slice(&chunk);
+                while let Some(nl) = line_buf.iter().position(|&b| b == b'\n') {
+                    let raw_line: Vec<u8> = line_buf.drain(..=nl).collect();
+                    let line = String::from_utf8_lossy(&raw_line);
+                    let line = line.trim_end_matches(['\r', '\n']);
+                    if line.is_empty() {
+                        if let Some(v) = try_flush_event(&mut data_lines) {
+                            matched = Some(v);
+                            break;
+                        }
+                    } else if let Some(d) = line.strip_prefix("data:") {
+                        data_lines.push(d.strip_prefix(' ').unwrap_or(d).to_string());
+                    }
+                }
+                if matched.is_some() {
+                    break;
+                }
+            }
+            if matched.is_none() {
+                if !line_buf.is_empty() {
+                    let line = String::from_utf8_lossy(&line_buf);
+                    let line = line.trim_end_matches(['\r', '\n']);
+                    if let Some(d) = line.strip_prefix("data:") {
+                        data_lines.push(d.strip_prefix(' ').unwrap_or(d).to_string());
+                    }
+                }
+                matched = try_flush_event(&mut data_lines);
+            }
+            matched.ok_or_else(|| {
+                anyhow!("no matching JSON-RPC SSE response (id={id}) from '{}'", self.plugin)
+            })?
         } else {
+            let mut raw_body: Vec<u8> = Vec::new();
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .with_context(|| format!("reading HTTP response from plugin '{}'", self.plugin))?
+            {
+                if raw_body.len().saturating_add(chunk.len()) > MAX_MCP_MESSAGE_BYTES {
+                    return Err(anyhow!(
+                        "HTTP response from plugin '{}' exceeded {} byte limit",
+                        self.plugin,
+                        MAX_MCP_MESSAGE_BYTES
+                    ));
+                }
+                raw_body.extend_from_slice(&chunk);
+            }
+            let text = String::from_utf8_lossy(&raw_body);
             serde_json::from_str(&text)
                 .with_context(|| format!("invalid JSON response from '{}'", self.plugin))?
         };
 
-        if let Some(err) = msg.get("error") {
+        if let Some(err) = msg.get("error").filter(|e| !e.is_null()) {
             return Err(anyhow!("RPC error from '{}': {}", self.plugin, err));
         }
         Ok(msg.get("result").cloned().unwrap_or(Value::Null))
@@ -421,33 +586,41 @@ impl McpHttpClient {
             "capabilities": {},
             "clientInfo": { "name": "modesty", "version": "0.1.0" },
         });
-        self.rpc("initialize", params).await
+        let res = self.rpc("initialize", params).await?;
+        let _ = self.notify("notifications/initialized").await;
+        Ok(res)
     }
 
     pub async fn list_tools(&mut self) -> Result<Vec<PluginToolDef>> {
-        let result = self.rpc("tools/list", json!({})).await?;
-        let tools = result.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
-        Ok(tools.iter().map(|t| PluginToolDef::new(&self.plugin, t)).collect())
+        let mut all = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..20 {
+            let params = match &cursor {
+                Some(c) => json!({ "cursor": c }),
+                None => json!({}),
+            };
+            let result = self.rpc("tools/list", params).await?;
+            if let Some(tools) = result.get("tools").and_then(|t| t.as_array()) {
+                for t in tools {
+                    all.push(PluginToolDef::new(&self.plugin, t));
+                }
+            }
+            cursor = result
+                .get("nextCursor")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(all)
     }
 
     pub async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<String> {
         let params = json!({ "name": name, "arguments": arguments });
         let result = self.rpc("tools/call", params).await?;
-        let mut text = String::new();
-        if let Some(content) = result.get("content").and_then(|c| c.as_array()) {
-            for item in content {
-                if let Some(t) = item.get("text").and_then(|t| t.as_str()) {
-                    if !text.is_empty() {
-                        text.push('\n');
-                    }
-                    text.push_str(t);
-                }
-            }
-        }
-        if text.is_empty() {
-            text = result.to_string();
-        }
-        Ok(text)
+        format_tool_call_result(&self.plugin, name, &result)
     }
 }
 
@@ -778,10 +951,9 @@ impl PluginRegistry {
         let mut by_plugin: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for t in &self.tools {
             if let Some(allowed) = allowed_plugins {
-                let allow_all = allowed.is_empty()
-                    || allowed
-                        .iter()
-                        .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"));
+                let allow_all = allowed
+                    .iter()
+                    .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"));
                 if !allow_all
                     && !allowed
                         .iter()
@@ -845,10 +1017,9 @@ impl PluginRegistry {
             return Err(anyhow!("plugin name is required"));
         }
         if let Some(allowed) = allowed_plugins {
-            let allow_all = allowed.is_empty()
-                || allowed
-                    .iter()
-                    .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"));
+            let allow_all = allowed
+                .iter()
+                .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"));
             if !allow_all
                 && !allowed
                     .iter()
@@ -867,6 +1038,17 @@ impl PluginRegistry {
             let mut avail: Vec<&str> = self
                 .tools
                 .iter()
+                .filter(|t| match allowed_plugins {
+                    None => true,
+                    Some(allowed) => {
+                        allowed
+                            .iter()
+                            .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"))
+                            || allowed
+                                .iter()
+                                .any(|p| p.trim().eq_ignore_ascii_case(&t.plugin))
+                    }
+                })
                 .map(|t| t.plugin.as_str())
                 .collect::<HashSet<_>>()
                 .into_iter()
@@ -905,23 +1087,30 @@ fn compact_text(input: &str, max_chars: usize) -> String {
 }
 
 /// Strip noisy JSON Schema metadata (`$schema`, `title`, `examples`, `$id`, `$comment`)
-/// and cap deeply nested property descriptions to keep prompt tool declarations lean.
+/// while preserving actual parameter names inside `"properties"`, `"$defs"`, `"definitions"`,
+/// and `"patternProperties"`, with a recursion depth cap against hostile schemas.
 pub fn compact_tool_schema(schema: &Value) -> Value {
-    compact_schema_node(schema, 0)
+    compact_schema_node(schema, 0, false)
 }
 
-fn compact_schema_node(node: &Value, depth: usize) -> Value {
+fn compact_schema_node(node: &Value, depth: usize, in_named_map: bool) -> Value {
+    const MAX_SCHEMA_DEPTH: usize = 32;
+    if depth >= MAX_SCHEMA_DEPTH {
+        return Value::Object(serde_json::Map::new());
+    }
     match node {
         Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
-                if matches!(
-                    k.as_str(),
-                    "$schema" | "title" | "examples" | "$id" | "$comment"
-                ) {
+                if !in_named_map
+                    && matches!(
+                        k.as_str(),
+                        "$schema" | "title" | "examples" | "$id" | "$comment"
+                    )
+                {
                     continue;
                 }
-                if k == "description" {
+                if !in_named_map && k == "description" {
                     if let Some(s) = v.as_str() {
                         let limit = if depth == 0 { 200 } else { 140 };
                         let trimmed = compact_text(s, limit);
@@ -931,13 +1120,21 @@ fn compact_schema_node(node: &Value, depth: usize) -> Value {
                         continue;
                     }
                 }
-                out.insert(k.clone(), compact_schema_node(v, depth + 1));
+                let child_is_named_map = !in_named_map
+                    && matches!(
+                        k.as_str(),
+                        "properties" | "$defs" | "definitions" | "patternProperties"
+                    );
+                out.insert(
+                    k.clone(),
+                    compact_schema_node(v, depth + 1, child_is_named_map),
+                );
             }
             Value::Object(out)
         }
         Value::Array(arr) => Value::Array(
             arr.iter()
-                .map(|v| compact_schema_node(v, depth + 1))
+                .map(|v| compact_schema_node(v, depth + 1, false))
                 .collect(),
         ),
         other => other.clone(),
@@ -1099,7 +1296,7 @@ for line in sys.stdin:
 
     #[tokio::test]
     async fn read_line_bounded_rejects_oversized_messages() {
-        let oversized = vec![b'a'; 128];
+        let oversized = [b'a'; 128];
         let mut reader = BufReader::new(&oversized[..]);
         let mut out = Vec::new();
         let err = read_line_bounded(&mut reader, &mut out, 64).await.unwrap_err();
@@ -1190,5 +1387,36 @@ for line in sys.stdin:
         assert!(reg
             .describe_plugin("heavy", Some(&["fleet".to_string()]))
             .is_err());
+        // Empty Some(&[]) must fail CLOSED (not allow all)
+        assert!(reg.deferred_plugin_catalog(Some(&[]), &[]).is_empty());
+        assert!(reg.describe_plugin("heavy", Some(&[])).is_err());
+    }
+
+    #[test]
+    fn compact_tool_schema_preserves_properties_named_title_or_examples() {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "CreateIssueArgs",
+            "type": "object",
+            "required": ["title", "examples"],
+            "properties": {
+                "title": {
+                    "type": "string",
+                    "title": "IssueTitleMetadata",
+                    "description": "Short issue title"
+                },
+                "examples": {
+                    "type": "array",
+                    "examples": [["a"]],
+                    "items": { "type": "string" }
+                }
+            }
+        });
+        let compacted = compact_tool_schema(&schema);
+        assert!(compacted.get("title").is_none());
+        assert!(compacted["properties"].get("title").is_some(), "parameter named 'title' must be preserved");
+        assert!(compacted["properties"]["title"].get("title").is_none(), "metadata 'title' inside param should still be stripped");
+        assert!(compacted["properties"].get("examples").is_some(), "parameter named 'examples' must be preserved");
+        assert!(compacted["properties"]["examples"].get("examples").is_none());
     }
 }

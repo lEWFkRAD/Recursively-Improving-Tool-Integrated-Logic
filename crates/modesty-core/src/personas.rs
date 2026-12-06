@@ -46,10 +46,10 @@ When asked to modify your own harness, inspect the relevant files in `~/modesty`
 
 /// Look up a built-in persona by name (case-insensitive).
 pub fn persona_by_name(name: &str) -> Option<&'static Persona> {
-    let needle = name.trim().to_lowercase();
+    let needle = name.trim();
     BUILTIN_PERSONAS
         .iter()
-        .find(|p| p.name.eq_ignore_ascii_case(&needle))
+        .find(|p| p.name.eq_ignore_ascii_case(needle))
 }
 
 /// All built-in persona names.

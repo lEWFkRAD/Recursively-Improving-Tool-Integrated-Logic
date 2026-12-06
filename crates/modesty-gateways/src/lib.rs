@@ -36,2602 +36,7 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 /// Self-contained mobile-first single-page PWA Web UI (zero CDN/build step).
-pub const WEB_UI_HTML: &str = r##"<!DOCTYPE html>
-<html lang="en" data-theme="glassos">
-<head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
-<meta name="theme-color" content="#0a0f1a"/>
-<meta name="apple-mobile-web-app-capable" content="yes"/>
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
-<meta name="apple-mobile-web-app-title" content="Modesty"/>
-<link rel="manifest" href="./manifest.webmanifest"/>
-<link rel="apple-touch-icon" href="./apple-touch-icon.png"/>
-<link rel="icon" type="image/svg+xml" href="./icon.svg"/>
-<title>Modesty</title>
-<style>
-  :root, html[data-theme="glassos"] {
-    color-scheme:dark;
-    --bg:#0a0f1a; --bg-deep:#080d16; --panel:rgba(20,29,46,.76); --panel-2:rgba(26,38,60,.82);
-    --border:rgba(222,236,255,.12); --border-strong:rgba(222,236,255,.22);
-    --text:#f1f5fb; --muted:rgba(232,240,252,.76); --dim:rgba(214,228,248,.5);
-    --accent:#84c5ff; --accent-fg:#08121f; --secondary:#b9d7ff; --tir:#7dd3fc;
-    --green:#6ee7b7; --red:#fb7185; --amber:#f3c978;
-    --user-bg:linear-gradient(135deg, rgba(44,68,104,.62), rgba(28,44,72,.7));
-    --code-bg:rgba(9,14,24,.9); --code-fg:#a5d8ff; --code-pre:#dbeafe;
-    --shadow:0 16px 42px rgba(2,6,14,.46);
-    --glass-rim:inset 0 1px 0 0 rgba(255,255,255,.15);
-    --glow-a:rgba(110,175,255,.13); --glow-b:rgba(92,148,225,.09); --glow-c:rgba(165,210,255,.05);
-    --font:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Roboto,sans-serif;
-    --mono:'JetBrains Mono','Fira Code',ui-monospace,SFMono-Regular,Menlo,monospace;
-  }
-  html[data-theme="glassos-light"] {
-    color-scheme:light;
-    --bg:#e8eff8; --bg-deep:#dfe8f5; --panel:rgba(255,255,255,.78); --panel-2:rgba(246,250,255,.88);
-    --border:rgba(22,38,68,.11); --border-strong:rgba(22,38,68,.2);
-    --text:#0f172a; --muted:rgba(15,23,42,.7); --dim:rgba(15,23,42,.48);
-    --accent:#2563eb; --accent-fg:#ffffff; --secondary:#3b82f6; --tir:#0284c7;
-    --green:#059669; --red:#dc2626; --amber:#b45309;
-    --user-bg:linear-gradient(135deg, rgba(37,99,235,.13), rgba(59,130,246,.08));
-    --code-bg:#edf2fa; --code-fg:#1d4ed8; --code-pre:#1e293b;
-    --shadow:0 12px 32px rgba(15,28,56,.11);
-    --glass-rim:inset 0 1px 0 0 rgba(255,255,255,.85);
-    --glow-a:rgba(147,197,253,.34); --glow-b:rgba(191,219,254,.28); --glow-c:rgba(186,230,253,.2);
-  }
-  html[data-theme="fireside"] {
-    color-scheme:dark;
-    --bg:#1a1614; --bg-deep:#13100e; --panel:rgba(34,28,24,.92); --panel-2:rgba(44,37,32,.92);
-    --border:rgba(242,228,212,.1); --border-strong:rgba(242,228,212,.2);
-    --text:#efe6dd; --muted:rgba(239,230,221,.72); --dim:rgba(239,230,221,.46);
-    --accent:#e09b52; --accent-fg:#14100d; --secondary:#eb765c; --tir:#8abce6;
-    --green:#7cc496; --red:#e86b66; --amber:#eab367;
-    --user-bg:linear-gradient(135deg, rgba(50,40,33,.94), rgba(38,31,26,.94));
-    --code-bg:#110e0d; --code-fg:#e2b86b; --code-pre:#efe6dd;
-    --shadow:0 14px 36px rgba(6,4,2,.52);
-    --glass-rim:inset 0 1px 0 0 rgba(255,236,216,.08);
-    --glow-a:rgba(224,155,82,.07); --glow-b:rgba(235,118,92,.05); --glow-c:rgba(138,188,230,.04);
-  }
-  html[data-theme="daylight"] {
-    color-scheme:light;
-    --bg:#fdfcfa; --bg-deep:#f4f0e8; --panel:rgba(255,255,255,.94); --panel-2:rgba(247,244,238,.96);
-    --border:rgba(24,22,19,.1); --border-strong:rgba(24,22,19,.19);
-    --text:#1b1917; --muted:rgba(27,25,23,.68); --dim:rgba(27,25,23,.46);
-    --accent:#0f766e; --accent-fg:#ffffff; --secondary:#0d9488; --tir:#4f46e5;
-    --green:#15803d; --red:#dc2626; --amber:#b45309;
-    --user-bg:#efeae0;
-    --code-bg:#f5f2eb; --code-fg:#9a3412; --code-pre:#1b1917;
-    --shadow:0 10px 28px rgba(24,22,19,.08);
-    --glass-rim:inset 0 1px 0 0 rgba(255,255,255,.75);
-    --glow-a:rgba(15,118,110,.05); --glow-b:rgba(217,119,6,.04); --glow-c:transparent;
-  }
-  html[data-theme="synthwave"] {
-    color-scheme:dark;
-    --bg:#0c0a18; --bg-deep:#080612; --panel:rgba(18,13,35,.88); --panel-2:rgba(26,20,50,.9);
-    --border:rgba(164,158,206,.13); --border-strong:rgba(164,158,206,.24);
-    --text:#eef0fc; --muted:rgba(210,206,242,.74); --dim:rgba(164,158,206,.5);
-    --accent:#38f2ff; --accent-fg:#0b0718; --secondary:#ff3ea5; --tir:#b278ff;
-    --green:#42f5b9; --red:#ff4c7c; --amber:#ffc65c;
-    --user-bg:linear-gradient(135deg, rgba(30,22,62,.94), rgba(20,16,44,.94));
-    --code-bg:#070512; --code-fg:#7ef9ff; --code-pre:#d8e6ff;
-    --shadow:0 14px 40px rgba(4,2,14,.62);
-    --glass-rim:inset 0 1px 0 0 rgba(255,255,255,.08);
-    --glow-a:rgba(56,242,255,.09); --glow-b:rgba(255,62,165,.085); --glow-c:rgba(178,120,255,.07);
-  }
-
-  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-  html, body { height:100%; width:100%; margin:0; padding:0; overflow:hidden; overscroll-behavior:none; }
-  body {
-    position:fixed; left:0; right:0; top:var(--vvt, 0px); height:var(--vvh, 100dvh); width:100%;
-    font-family:var(--font);
-    background:
-      radial-gradient(75% 42% at 50% -6%, var(--glow-a), transparent 65%),
-      radial-gradient(58% 36% at 92% 106%, var(--glow-b), transparent 62%),
-      radial-gradient(50% 34% at 8% 100%, var(--glow-c), transparent 62%),
-      var(--bg);
-    color:var(--text); display:flex; overflow:hidden;
-    -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
-  }
-  ::-webkit-scrollbar { width:6px; height:6px; }
-  ::-webkit-scrollbar-thumb { background:var(--border-strong); border-radius:99px; }
-  ::-webkit-scrollbar-track { background:transparent; }
-
-  /* Sidebar Drawer */
-  #sidebar {
-    width:282px; background:linear-gradient(180deg, var(--panel) 0%, var(--bg-deep) 100%);
-    border-right:1px solid var(--border); display:flex; flex-direction:column; flex-shrink:0;
-    backdrop-filter:blur(24px) saturate(160%); -webkit-backdrop-filter:blur(24px) saturate(160%);
-    padding-top:env(safe-area-inset-top);
-    padding-left:env(safe-area-inset-left);
-  }
-  #sidebar h1 {
-    font-size:1.08rem; font-weight:700; letter-spacing:.01em; padding:16px 16px 12px; margin:0;
-    display:flex; align-items:center; gap:9px;
-  }
-  .brand-emblem {
-    width:28px; height:28px; border-radius:9px; display:grid; place-items:center; flex-shrink:0;
-    background:color-mix(in srgb, var(--accent) 14%, transparent);
-    border:1px solid color-mix(in srgb, var(--accent) 28%, transparent);
-    box-shadow:var(--glass-rim);
-  }
-  html[data-theme="synthwave"] .brand-emblem {
-    background:radial-gradient(circle, rgba(56,242,255,.16), rgba(255,62,165,.08));
-    border-color:rgba(56,242,255,.32); box-shadow:0 0 14px rgba(56,242,255,.22);
-  }
-  .brand-word { color:var(--text); }
-  html[data-theme="synthwave"] .brand-word {
-    background:linear-gradient(90deg, var(--accent), var(--tir), var(--secondary));
-    -webkit-background-clip:text; background-clip:text; color:transparent;
-  }
-  #sidebar h1 .dot {
-    width:7px; height:7px; border-radius:50%; background:var(--green);
-    animation:pulse-dot 2.6s ease-in-out infinite;
-  }
-  html[data-theme="synthwave"] #sidebar h1 .dot { box-shadow:0 0 10px var(--green); }
-  @keyframes pulse-dot { 0%,100% { opacity:1; transform:scale(1); } 50% { opacity:.35; transform:scale(.85); } }
-
-  #new-session {
-    margin:2px 14px 12px; padding:11px 14px; font-size:.84rem; font-weight:650;
-    background:var(--accent); color:var(--accent-fg); border:none; border-radius:12px; cursor:pointer;
-    box-shadow:var(--glass-rim);
-    transition:transform .18s cubic-bezier(.22,1,.36,1), filter .18s ease;
-  }
-  html[data-theme="synthwave"] #new-session {
-    background:linear-gradient(135deg, var(--accent) 0%, var(--secondary) 100%);
-    box-shadow:0 4px 18px color-mix(in srgb, var(--accent) 28%, transparent);
-  }
-  #new-session:active { transform:scale(.97); }
-
-  #sessions { flex:1; overflow-y:auto; padding:0 10px 10px; overscroll-behavior:contain; }
-  .session {
-    display:flex; align-items:center; gap:6px;
-    padding:9px 10px; cursor:pointer; border-radius:11px; margin-bottom:4px;
-    font-size:.84rem; color:var(--muted); border:1px solid transparent;
-    transition:background .16s ease, color .16s ease, border-color .16s ease;
-  }
-  .session:hover { background:color-mix(in srgb, var(--text) 7%, transparent); color:var(--text); }
-  .session.active {
-    background:color-mix(in srgb, var(--accent) 13%, transparent); color:var(--text);
-    border-color:color-mix(in srgb, var(--accent) 30%, transparent);
-    box-shadow:inset 2.5px 0 0 var(--accent);
-  }
-  .session-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .sess-act {
-    border:none; background:transparent; color:var(--dim); cursor:pointer;
-    width:26px; height:26px; border-radius:7px; display:grid; place-items:center;
-    font-size:.78rem; padding:0; flex-shrink:0; opacity:.72;
-    transition:background .14s ease, color .14s ease, opacity .14s ease;
-  }
-  .sess-act:hover { background:color-mix(in srgb, var(--text) 8%, transparent); color:var(--text); opacity:1; }
-  .sess-act.del:hover { color:var(--red); }
-
-  #sidebar .footer {
-    padding:12px 16px calc(12px + env(safe-area-inset-bottom));
-    border-top:1px solid var(--border);
-  }
-  #rsi { font-size:.7rem; color:var(--dim); line-height:1.5; font-family:var(--mono); }
-
-  /* Main Workspace */
-  #main { flex:1; display:flex; flex-direction:column; min-width:0; height:100%; min-height:0; position:relative; }
-  #statusbar {
-    display:flex; gap:7px; align-items:center;
-    padding:calc(10px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) 10px calc(14px + env(safe-area-inset-left));
-    border-bottom:1px solid var(--border);
-    background:color-mix(in srgb, var(--bg) 74%, transparent);
-    backdrop-filter:blur(20px) saturate(150%); -webkit-backdrop-filter:blur(20px) saturate(150%);
-    overflow:hidden; scrollbar-width:none; flex-shrink:0;
-  }
-  #statusbar::-webkit-scrollbar { display:none; }
-  .pill {
-    background:var(--panel); border:1px solid var(--border); border-radius:999px;
-    padding:4px 9px; font-size:.68rem; color:var(--muted); font-family:var(--mono);
-    display:inline-flex; align-items:center; gap:6px; white-space:nowrap; flex-shrink:0;
-    box-shadow:var(--glass-rim);
-  }
-  #statusbar .spacer { flex:1 1 auto; }
-  #basalt-pill { min-width:0; flex:0 1 auto; }
-  .pill-txt { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
-  .pill.hbtn { font-family:var(--font); font-size:.88rem; padding:4px 8px; }
-  .pill.btn { cursor:pointer; transition:border-color .16s ease, color .16s ease, transform .12s ease; }
-  .pill.btn:active { transform:scale(.96); }
-  .pill.ok { border-color:color-mix(in srgb, var(--accent) 36%, transparent); color:var(--accent); }
-  .pill.auto-on { border-color:color-mix(in srgb, var(--amber) 45%, transparent); color:var(--amber); }
-  .pill .dot { width:6px; height:6px; border-radius:50%; background:var(--green); }
-  html[data-theme="synthwave"] .pill .dot { box-shadow:0 0 8px var(--green); }
-  #ctrl-btn {
-    width:34px; height:34px; border-radius:10px; flex-shrink:0;
-    background:var(--panel); color:var(--muted); border:1px solid var(--border);
-    display:grid; place-items:center; cursor:pointer; font-size:.95rem;
-    transition:border-color .16s ease, color .16s ease;
-  }
-  #ctrl-btn:hover { border-color:var(--accent); color:var(--accent); }
-
-  /* Live Todo Checklist Strip */
-  #todo-strip {
-    display:none; border-bottom:1px solid var(--border); background:var(--panel);
-    padding:6px calc(14px + env(safe-area-inset-right)) 6px calc(14px + env(safe-area-inset-left));
-    font-size:.76rem; flex-shrink:0;
-  }
-  #todo-strip.show { display:block; }
-  #todo-toggle {
-    width:100%; border:none; background:transparent; color:var(--muted); font:inherit;
-    display:flex; align-items:center; gap:8px; cursor:pointer; padding:2px 0; text-align:left;
-  }
-  #todo-toggle .t-prog { font-family:var(--mono); color:var(--accent); font-size:.72rem; }
-  #todo-list { display:none; margin-top:6px; padding-top:6px; border-top:1px solid var(--border); max-height:140px; overflow-y:auto; }
-  #todo-strip.open #todo-list { display:block; }
-  .todo-row { display:flex; gap:7px; padding:2px 0; color:var(--text); font-size:.78rem; }
-  .todo-row.done { color:var(--dim); text-decoration:line-through; }
-
-  /* Chat Canvas */
-  #chat {
-    flex:1; min-height:0; overflow-y:auto;
-    padding:20px calc(16px + env(safe-area-inset-right)) 16px calc(16px + env(safe-area-inset-left));
-    display:flex; flex-direction:column; gap:16px;
-    overscroll-behavior:contain; -webkit-overflow-scrolling:touch;
-  }
-  .chat-inner {
-    width:100%; max-width:780px; margin:0 auto;
-    display:flex; flex-direction:column; gap:16px;
-  }
-
-  /* Jump to Latest Floating Pill */
-  #jump-bottom {
-    position:absolute; right:calc(18px + env(safe-area-inset-right)); bottom:86px; z-index:20;
-    width:38px; height:38px; border-radius:999px;
-    border:1px solid color-mix(in srgb, var(--accent) 40%, transparent);
-    background:var(--panel-2); color:var(--accent); font-size:1rem; font-weight:700;
-    display:grid; place-items:center; cursor:pointer;
-    box-shadow:var(--shadow);
-    backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
-    opacity:0; transform:translateY(10px) scale(.9); pointer-events:none;
-    transition:opacity .2s ease, transform .2s cubic-bezier(.22,1,.36,1);
-  }
-  #jump-bottom.show { opacity:1; transform:none; pointer-events:auto; }
-
-  /* Empty State */
-  .empty-hint {
-    margin:auto; padding:36px 16px; text-align:center;
-    display:flex; flex-direction:column; align-items:center; gap:12px;
-    animation:fade-in .45s cubic-bezier(.22,1,.36,1);
-  }
-  @keyframes fade-in { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
-  .empty-emblem {
-    width:68px; height:68px; border-radius:20px; display:grid; place-items:center;
-    background:color-mix(in srgb, var(--accent) 12%, transparent);
-    border:1px solid color-mix(in srgb, var(--accent) 28%, transparent);
-    box-shadow:var(--glass-rim), var(--shadow);
-    animation:emblemFloat 5s ease-in-out infinite;
-  }
-  html[data-theme="synthwave"] .empty-emblem {
-    background:radial-gradient(circle at 50% 45%, rgba(56,242,255,.16), rgba(255,62,165,.08) 72%, transparent);
-    border-color:rgba(56,242,255,.34); box-shadow:0 0 32px rgba(56,242,255,.18);
-  }
-  @keyframes emblemFloat { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-3px); } }
-  .empty-title {
-    font-size:1.35rem; font-weight:700; letter-spacing:.18em; text-transform:lowercase;
-    color:var(--text);
-  }
-  html[data-theme="synthwave"] .empty-title {
-    background:linear-gradient(90deg, var(--accent), var(--text) 48%, var(--secondary));
-    background-size:200% auto; -webkit-background-clip:text; background-clip:text; color:transparent;
-    animation:shimmer 8s linear infinite;
-  }
-  @keyframes shimmer { 0% { background-position:0% center; } 100% { background-position:200% center; } }
-  .synth-horizon { width:min(240px, 66vw); display:flex; align-items:center; gap:10px; }
-  .synth-horizon::before, .synth-horizon::after { content:''; flex:1; height:1px; background:var(--border-strong); }
-  html[data-theme="synthwave"] .synth-horizon::before { background:linear-gradient(90deg, transparent, var(--tir) 45%, var(--accent)); }
-  html[data-theme="synthwave"] .synth-horizon::after { background:linear-gradient(90deg, var(--secondary), var(--tir) 55%, transparent); }
-  .synth-horizon span { font-size:11px; color:var(--accent); animation:pulse-dot 3.4s ease-in-out infinite; }
-  html[data-theme="synthwave"] .synth-horizon span { text-shadow:0 0 12px var(--accent); }
-  .empty-sub { color:var(--dim); font-size:.86rem; font-style:italic; }
-
-  /* Messages */
-  .msg { max-width:86%; line-height:1.62; font-size:.94rem; word-wrap:break-word; }
-  .msg.user {
-    align-self:flex-end; padding:11px 16px; border-radius:18px 18px 5px 18px;
-    background:var(--user-bg); border:1px solid color-mix(in srgb, var(--accent) 24%, transparent);
-    box-shadow:var(--glass-rim), var(--shadow); position:relative; overflow:hidden; white-space:pre-wrap;
-  }
-  .msg.user.entering { animation:msg-in .32s cubic-bezier(.22,1,.36,1) both; }
-  @keyframes msg-in { from { opacity:0; transform:translateY(8px) scale(.985); } to { opacity:1; transform:none; } }
-  html[data-theme="synthwave"] .msg.user.entering::after {
-    content:''; position:absolute; inset:0; pointer-events:none;
-    background:linear-gradient(105deg, transparent 15%, rgba(56,242,255,.28) 44%, rgba(255,62,165,.28) 58%, transparent 85%);
-    transform:translateX(-115%); animation:laserSweep .55s cubic-bezier(.22,1,.36,1) forwards;
-  }
-  @keyframes laserSweep { 0% { transform:translateX(-115%); opacity:1; } 100% { transform:translateX(115%); opacity:0; } }
-
-  .msg.assistant { align-self:stretch; max-width:100%; padding:2px 2px; }
-  .msg.assistant .body { color:var(--text); }
-  .msg.assistant.thinking .body {
-    color:var(--muted); font-style:italic; font-size:.88rem; display:flex; align-items:center; gap:8px;
-  }
-  .think-orb {
-    display:inline-block; width:8px; height:8px; border-radius:50%; flex-shrink:0;
-    background:var(--accent); animation:pulse-dot 1.15s ease-in-out infinite;
-  }
-  html[data-theme="synthwave"] .think-orb {
-    background:linear-gradient(135deg, var(--accent), var(--tir), var(--secondary));
-    box-shadow:0 0 10px var(--tir);
-  }
-  .think-whisper { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dim); }
-
-  /* Collapsible Reasoning Drawer */
-  .reason-box {
-    margin-bottom:8px; border-radius:12px; border:1px solid var(--border);
-    background:var(--panel); overflow:hidden; box-shadow:var(--glass-rim);
-  }
-  .reason-toggle {
-    width:100%; border:none; background:transparent; color:var(--dim);
-    padding:7px 11px; font:inherit; font-size:.76rem; cursor:pointer;
-    display:flex; align-items:center; gap:7px; text-align:left;
-  }
-  .reason-toggle .r-dot {
-    width:6px; height:6px; border-radius:99px; background:var(--tir); flex-shrink:0; opacity:.8;
-  }
-  .reason-toggle .r-lbl { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-style:italic; }
-  .reason-toggle .r-chev { transition:transform .16s ease; font-size:.7rem; }
-  .reason-box.open .r-chev { transform:rotate(90deg); }
-  .reason-body {
-    display:none; border-top:1px solid var(--border); padding:9px 11px;
-    max-height:220px; overflow-y:auto; font-family:var(--mono); font-size:.74rem;
-    line-height:1.52; color:var(--muted); white-space:pre-wrap;
-  }
-  .reason-box.open .reason-body { display:block; }
-
-  /* Lightweight Markdown + Copyable Code Blocks */
-  .body p { margin:0 0 10px; }
-  .body p:last-child { margin-bottom:0; }
-  .body h1, .body h2, .body h3 {
-    margin:14px 0 6px; font-weight:650; line-height:1.3; width:fit-content; color:var(--text);
-  }
-  html[data-theme="synthwave"] .body h1,
-  html[data-theme="synthwave"] .body h2,
-  html[data-theme="synthwave"] .body h3 {
-    background:linear-gradient(90deg, var(--accent), var(--tir) 55%, var(--secondary));
-    -webkit-background-clip:text; background-clip:text; color:transparent;
-  }
-  .body h1 { font-size:1.22em; } .body h2 { font-size:1.1em; } .body h3 { font-size:1.02em; }
-  .body ul, .body ol { margin:4px 0 10px; padding-left:20px; }
-  .body li { margin:3px 0; }
-  .body code {
-    font-family:var(--mono); font-size:.86em; padding:1.5px 5px; border-radius:6px;
-    background:var(--panel-2); border:1px solid var(--border); color:var(--code-fg);
-  }
-  .code-block {
-    margin:10px 0; border-radius:12px; overflow:hidden;
-    background:var(--code-bg); border:1px solid var(--border);
-  }
-  .code-head {
-    display:flex; align-items:center; justify-content:space-between;
-    padding:5px 10px; border-bottom:1px solid var(--border);
-    background:color-mix(in srgb, var(--text) 3%, transparent); font-family:var(--mono); font-size:.7rem; color:var(--dim);
-  }
-  .code-copy {
-    border:1px solid var(--border); background:transparent; color:var(--muted);
-    border-radius:6px; padding:2px 8px; font-family:var(--font); font-size:.7rem; cursor:pointer;
-  }
-  .code-copy:hover { border-color:var(--accent); color:var(--accent); }
-  .code-block pre {
-    margin:0; padding:11px 13px; overflow-x:auto;
-    font-family:var(--mono); font-size:.81rem; line-height:1.5;
-  }
-  .code-block pre code { background:none; border:none; padding:0; color:var(--code-pre); font-size:inherit; }
-  .html-frame { width:100%; height:min(440px, 62dvh); border:0; display:block; }
-  .html-card.collapsed .html-preview, .html-card.collapsed .html-source { display:none; }
-  .html-close { border:1px solid var(--border); background:transparent; color:var(--muted); border-radius:6px; padding:2px 8px; font-family:var(--font); font-size:.7rem; cursor:pointer; }
-  .attach-preview { position:relative; }
-  .attach-close { position:absolute; top:6px; right:6px; z-index:3; width:28px; height:28px; border-radius:999px; border:1px solid var(--border-strong); background:rgba(10,6,24,.72); color:#fff; cursor:pointer; display:grid; place-items:center; font-size:.8rem; backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); }
-  .html-tabs { display:inline-flex; gap:6px; align-items:center; }
-  .html-tab { border:1px solid var(--border); background:transparent; color:var(--muted); border-radius:6px; padding:2px 8px; font-family:var(--font); font-size:.7rem; cursor:pointer; }
-  .html-tab.active { border-color:var(--accent); color:var(--accent); }
-  .html-source.hidden, .html-preview.hidden { display:none; }
-  .html-wait { padding:14px; color:var(--dim); font-size:.8rem; }
-  .html-attach-preview { margin:8px 0 4px; border:1px solid var(--border); border-radius:12px; overflow:hidden; }
-  .attach-preview { margin:8px 0 4px; border:1px solid var(--border); border-radius:12px; overflow:hidden; }
-  .attach-img { width:100%; display:block; }
-  .attach-video { width:100%; display:block; max-height:480px; background:#000; }
-  .attach-audio { width:calc(100% - 16px); display:block; margin:8px; }
-  .body blockquote {
-    margin:8px 0; padding:6px 12px; border-left:2.5px solid var(--accent);
-    background:var(--panel); border-radius:0 8px 8px 0; color:var(--muted);
-  }
-  .body a { color:var(--accent); text-decoration:none; border-bottom:1px solid color-mix(in srgb, var(--accent) 40%, transparent); }
-
-  /* Ink Wake & Cursor */
-  .ink-wake { color:var(--text); }
-  html[data-theme="synthwave"] .ink-wake {
-    background:linear-gradient(90deg, var(--text) 0%, var(--tir) 30%, var(--secondary) 64%, var(--accent) 88%, #fff 100%);
-    -webkit-background-clip:text; background-clip:text; color:transparent;
-    filter:drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 42%, transparent));
-  }
-  html[data-theme="synthwave"] .ink-wake.cooling { animation:inkCool .85s cubic-bezier(.22,1,.36,1) forwards; }
-  @keyframes inkCool {
-    0% { color:transparent; filter:drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 42%, transparent)); }
-    100% { color:var(--text); filter:drop-shadow(0 0 0 transparent); }
-  }
-  .ink-cursor {
-    display:inline-block; width:2.5px; height:1.05em; margin-left:2px; vertical-align:-.14em; border-radius:2px;
-    background:var(--accent); animation:curPulse .75s ease-in-out infinite;
-  }
-  html[data-theme="synthwave"] .ink-cursor {
-    background:linear-gradient(180deg, #fff, var(--accent) 45%, var(--secondary));
-    box-shadow:0 0 8px var(--accent), 0 0 14px color-mix(in srgb, var(--secondary) 65%, transparent);
-  }
-  @keyframes curPulse { 0%,100% { opacity:1; transform:scaleY(1); } 50% { opacity:.4; transform:scaleY(.82); } }
-
-  /* Meta Pills & Action Row */
-  .meta { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:7px; }
-  .meta:empty { display:none; }
-  .tir-pill {
-    background:color-mix(in srgb, var(--tir) 15%, transparent); border:1px solid color-mix(in srgb, var(--tir) 34%, transparent);
-    color:var(--tir); border-radius:999px; padding:2px 9px; font-size:.69rem; font-family:var(--mono);
-  }
-  .badge { border-radius:999px; padding:2px 9px; font-size:.69rem; font-family:var(--mono); }
-  .badge.rollback { background:color-mix(in srgb, var(--amber) 14%, transparent); color:var(--amber); border:1px solid color-mix(in srgb, var(--amber) 35%, transparent); }
-  .badge.fold { background:color-mix(in srgb, var(--green) 14%, transparent); color:var(--green); border:1px solid color-mix(in srgb, var(--green) 32%, transparent); }
-  .badge.subagent { background:color-mix(in srgb, var(--accent) 13%, transparent); color:var(--accent); border:1px solid color-mix(in srgb, var(--accent) 32%, transparent); }
-  .file-chip {
-    background:color-mix(in srgb, var(--accent) 14%, transparent);
-    border:1px solid color-mix(in srgb, var(--accent) 36%, transparent);
-    color:var(--accent); border-radius:999px; padding:2px 10px; font-size:.7rem; font-family:var(--mono);
-    text-decoration:none; cursor:pointer; transition:all .14s ease;
-  }
-  .file-chip:hover { background:color-mix(in srgb, var(--accent) 24%, transparent); }
-
-  .feedback { margin-top:8px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
-  .feedback button {
-    background:var(--panel); color:var(--dim); border:1px solid var(--border);
-    padding:4px 10px; font-size:.74rem; border-radius:999px; cursor:pointer;
-    transition:all .16s ease;
-  }
-  .feedback button:hover, .feedback button.speaking { color:var(--accent); border-color:var(--accent); }
-  .feedback .undo-btn { color:var(--amber); border-color:color-mix(in srgb, var(--amber) 36%, transparent); }
-  .feedback .meta-stats { font-family:var(--mono); font-size:.68rem; color:var(--dim); margin-left:auto; }
-
-  /* Approval & Ask-User Cards */
-  .approval, .ask-card {
-    background:var(--panel-2);
-    border:1px solid color-mix(in srgb, var(--amber) 42%, transparent); border-radius:16px; padding:13px 15px;
-    max-width:100%; align-self:stretch; backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
-    box-shadow:var(--glass-rim), var(--shadow);
-    animation:msg-in .3s cubic-bezier(.22,1,.36,1);
-  }
-  .ask-card { border-color:color-mix(in srgb, var(--accent) 42%, transparent); }
-  .approval strong { color:var(--amber); font-size:.86rem; }
-  .ask-card strong { color:var(--accent); font-size:.86rem; }
-  .approval .row, .ask-card .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
-  .approval button, .ask-card .ask-opt, .ask-card .ask-submit {
-    border:1px solid var(--border-strong); border-radius:10px; padding:9px 14px; font-weight:600; cursor:pointer; font-size:.84rem;
-    background:var(--panel); color:var(--text);
-    transition:transform .14s ease, opacity .14s ease, border-color .14s ease;
-  }
-  .approval button:active, .ask-card button:active { transform:scale(.97); }
-  .approval button.approve { background:var(--green); color:#081018; border-color:transparent; }
-  .approval button.deny { background:var(--red); color:#fff; border-color:transparent; }
-  .ask-card .ask-opt.selected { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 18%, transparent); color:var(--accent); }
-  .ask-card .ask-submit { background:var(--accent); color:var(--accent-fg); border-color:transparent; }
-  .ask-card .ask-input {
-    flex:1; min-width:140px; padding:9px 11px; border-radius:10px; border:1px solid var(--border-strong);
-    background:var(--bg-deep); color:var(--text); font:inherit; font-size:15px; outline:none;
-  }
-  .approval button:disabled, .ask-card button:disabled, .ask-card input:disabled { opacity:.5; cursor:default; }
-
-  /* Reactive Hairline Multiline Composer */
-  #inputwrap {
-    position:relative;
-    padding:8px calc(14px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));
-    background:linear-gradient(to top, var(--bg-deep) 74%, transparent);
-    flex-shrink:0;
-  }
-  body.kb-open #inputwrap { padding-bottom:8px; }
-  #inputbar {
-    position:relative; max-width:780px; margin:0 auto; overflow:hidden;
-    display:flex; gap:7px; align-items:flex-end; padding:8px 8px 8px 10px;
-    border-radius:22px; border:1px solid var(--border-strong);
-    background:var(--panel); backdrop-filter:blur(22px) saturate(165%); -webkit-backdrop-filter:blur(22px) saturate(165%);
-    box-shadow:var(--glass-rim), var(--shadow); transition:border-color .2s ease, box-shadow .22s ease;
-  }
-  #inputbar:focus-within {
-    border-color:color-mix(in srgb, var(--accent) 46%, transparent);
-    box-shadow:var(--glass-rim), 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent), var(--shadow);
-  }
-  html[data-theme="synthwave"] #inputbar:focus-within {
-    box-shadow:0 0 0 1px color-mix(in srgb, var(--secondary) 20%, transparent), 0 12px 34px color-mix(in srgb, var(--accent) 14%, transparent), var(--shadow);
-  }
-  #hairline {
-    position:absolute; top:0; left:0; right:0; height:2px; pointer-events:none;
-    background:linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 40%, transparent) 50%, transparent);
-    opacity:.45; transition:opacity .25s ease;
-  }
-  html[data-theme="synthwave"] #hairline {
-    background:linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 36%, transparent) 25%, color-mix(in srgb, var(--tir) 38%, transparent) 52%, color-mix(in srgb, var(--secondary) 36%, transparent) 78%, transparent);
-    opacity:.65;
-  }
-  #inputbar:focus-within #hairline { opacity:.95; }
-  #hairline::before, #hairline::after { content:''; position:absolute; inset:0; opacity:0; pointer-events:none; }
-  #hairline.ripple-a::before, #hairline.ripple-b::before {
-    background:radial-gradient(100px 6px at var(--rx, 25%) 50%, var(--accent) 0%, transparent 100%);
-  }
-  html[data-theme="synthwave"] #hairline.ripple-a::before,
-  html[data-theme="synthwave"] #hairline.ripple-b::before {
-    background:radial-gradient(100px 6px at var(--rx, 25%) 50%, #fff 0%, var(--accent) 28%, var(--secondary) 60%, transparent 100%);
-  }
-  #hairline.ripple-a::before { animation:hlRippleA .42s cubic-bezier(.22,1,.36,1) forwards; }
-  #hairline.ripple-b::before { animation:hlRippleB .42s cubic-bezier(.22,1,.36,1) forwards; }
-  @keyframes hlRippleA { 0% { opacity:1; transform:scaleX(.65); } 100% { opacity:0; transform:scaleX(1.35); } }
-  @keyframes hlRippleB { 0% { opacity:1; transform:scaleX(.65); } 100% { opacity:0; transform:scaleX(1.35); } }
-  #hairline.sweep::after {
-    background:linear-gradient(90deg, transparent, var(--accent) 55%, transparent);
-    animation:hlSweep .48s cubic-bezier(.22,1,.36,1) forwards;
-  }
-  html[data-theme="synthwave"] #hairline.sweep::after {
-    background:linear-gradient(90deg, transparent, var(--tir) 22%, var(--secondary) 54%, var(--accent) 82%, #fff 95%, transparent);
-  }
-  @keyframes hlSweep { 0% { opacity:1; transform:translateX(-100%); } 100% { opacity:.1; transform:translateX(100%); } }
-  body.busy #hairline, body.recording #hairline {
-    opacity:1;
-    background:linear-gradient(90deg, transparent, var(--accent) 45%, var(--tir) 65%, transparent);
-    background-size:220% 100%; animation:hlAurora 2s linear infinite;
-  }
-  html[data-theme="synthwave"] body.busy #hairline {
-    background:linear-gradient(90deg, transparent, var(--tir) 18%, var(--accent) 40%, #fff 50%, var(--secondary) 64%, var(--tir) 84%, transparent);
-    box-shadow:0 0 12px color-mix(in srgb, var(--accent) 45%, transparent);
-  }
-  body.recording #hairline {
-    background:linear-gradient(90deg, transparent, var(--red) 50%, transparent);
-    background-size:200% 100%; animation:hlAurora 1.2s linear infinite;
-  }
-  @keyframes hlAurora { 0% { background-position:200% 0; } 100% { background-position:-200% 0; } }
-  #hairline.done::after {
-    background:linear-gradient(90deg, transparent, var(--green) 35%, var(--accent) 65%, transparent);
-    animation:hlDone .65s ease-out forwards;
-  }
-  @keyframes hlDone { 0% { opacity:.95; } 100% { opacity:0; } }
-
-  /* Attachments */
-  #attach-tray { max-width:780px; margin:0 auto 8px; display:none; flex-wrap:wrap; gap:8px; align-items:center; }
-  #attach-tray.show { display:flex; }
-  .att-thumb {
-    position:relative; width:54px; height:54px; border-radius:12px; overflow:hidden;
-    border:1px solid color-mix(in srgb, var(--accent) 40%, transparent); background:var(--panel);
-  }
-  .att-thumb img { width:100%; height:100%; object-fit:cover; display:block; }
-  .att-file {
-    display:inline-flex; align-items:center; gap:7px; padding:6px 10px 6px 11px;
-    border-radius:12px; border:1px solid color-mix(in srgb, var(--tir) 35%, transparent);
-    background:var(--panel-2); color:var(--text); font-size:.78rem; max-width:220px;
-  }
-  .att-file .att-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .att-file .att-size { color:var(--dim); font-family:var(--mono); font-size:.68rem; flex-shrink:0; }
-  .att-x {
-    border:none; background:rgba(8,6,18,.82); color:#fff; cursor:pointer;
-    width:20px; height:20px; border-radius:999px; display:grid; place-items:center;
-    font-size:12px; line-height:1; padding:0; flex-shrink:0;
-  }
-  .att-thumb .att-x { position:absolute; top:3px; right:3px; }
-  .att-x:hover { background:var(--red); }
-
-  .msg-attachments { display:flex; flex-wrap:wrap; gap:7px; margin-bottom:7px; }
-  .msg-attachments:empty { display:none; }
-  .msg-att-img {
-    max-width:210px; max-height:210px; border-radius:12px; display:block; cursor:zoom-in;
-    border:1px solid color-mix(in srgb, var(--accent) 30%, transparent); object-fit:cover;
-  }
-  .msg-att-chip {
-    display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px;
-    background:var(--panel-2); border:1px solid color-mix(in srgb, var(--tir) 32%, transparent);
-    font-size:.74rem; color:var(--muted); font-family:var(--mono);
-  }
-
-  .composer-ico-btn {
-    width:38px; height:38px; border-radius:999px; border:1px solid var(--border); flex-shrink:0;
-    background:var(--panel-2); color:var(--muted); display:grid; place-items:center;
-    cursor:pointer; font-size:1.1rem; line-height:1;
-    transition:border-color .16s ease, color .16s ease, transform .14s ease, box-shadow .16s ease, background .16s ease;
-  }
-  .composer-ico-btn:hover { border-color:var(--accent); color:var(--accent); }
-  .composer-ico-btn:active { transform:scale(.93); }
-  #mic-btn.recording {
-    background:var(--red); color:#fff; border-color:transparent;
-    animation:pulse-dot 1s ease-in-out infinite;
-  }
-  #mic-btn.transcribing { border-color:var(--tir); color:var(--tir); }
-
-  #msg {
-    flex:1; min-width:0; background:transparent; border:none; color:var(--text);
-    font:inherit; font-size:16px; line-height:1.42; padding:8px 4px; outline:none;
-    resize:none; max-height:132px; overflow-y:auto;
-  }
-  #msg::placeholder { color:var(--dim); font-style:italic; }
-  #send {
-    width:38px; height:38px; border-radius:999px; border:none; flex-shrink:0;
-    background:var(--accent); color:var(--accent-fg);
-    display:grid; place-items:center; cursor:pointer; font-weight:800; font-size:1rem;
-    box-shadow:var(--glass-rim);
-    transition:transform .16s cubic-bezier(.22,1,.36,1), box-shadow .16s ease, background .16s ease;
-  }
-  html[data-theme="synthwave"] #send {
-    background:linear-gradient(135deg, var(--accent) 0%, var(--secondary) 100%);
-    box-shadow:0 4px 16px color-mix(in srgb, var(--accent) 32%, transparent);
-  }
-  #send.streaming { background:var(--red); color:#fff; }
-  #send:active { transform:scale(.94); }
-
-  /* Bottom Control Sheets & Auth Modal */
-  #sheet-scrim {
-    display:none; position:fixed; inset:0; z-index:50;
-    background:rgba(4,8,18,.58); backdrop-filter:blur(5px); -webkit-backdrop-filter:blur(5px);
-  }
-  #sheet-scrim.show { display:block; }
-  #control-sheet, #gp-sheet {
-    position:fixed; left:0; right:0; bottom:0; z-index:55; max-width:560px; margin:0 auto;
-    border-radius:24px 24px 0 0; border:1px solid var(--border-strong); border-bottom:none;
-    background:linear-gradient(180deg, var(--panel-2) 0%, var(--bg-deep) 100%);
-    backdrop-filter:blur(26px) saturate(165%); -webkit-backdrop-filter:blur(26px) saturate(165%);
-    padding:10px calc(18px + env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) calc(18px + env(safe-area-inset-left));
-    box-shadow:var(--glass-rim), 0 -18px 60px rgba(0,0,0,.55);
-    transform:translateY(105%); transition:transform .28s cubic-bezier(.22,1,.36,1);
-    max-height:82dvh; overflow-y:auto;
-  }
-  #control-sheet.open, #gp-sheet.open { transform:translateY(0); }
-  #auth-modal {
-    display:none; position:fixed; inset:0; z-index:80; place-items:center; padding:20px;
-    background:rgba(4,8,18,.78); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
-  }
-  #auth-modal.show { display:grid; }
-  .auth-card {
-    width:min(380px, 92vw); padding:22px; border-radius:20px;
-    background:var(--panel-2); border:1px solid var(--border-strong); box-shadow:var(--glass-rim), var(--shadow);
-    display:flex; flex-direction:column; gap:12px;
-  }
-  .auth-card h2 { margin:0; font-size:1.08rem; color:var(--text); }
-  .auth-card p { margin:0; font-size:.82rem; color:var(--muted); line-height:1.45; }
-  .auth-card input {
-    width:100%; padding:11px 12px; border-radius:12px; border:1px solid var(--border-strong);
-    background:var(--bg-deep); color:var(--text); font:inherit; font-size:16px; outline:none;
-  }
-  .auth-card button {
-    padding:11px 16px; border-radius:12px; border:none; font:inherit; font-weight:650;
-    background:var(--accent); color:var(--accent-fg); cursor:pointer;
-  }
-  .auth-err { font-size:.78rem; color:var(--red); min-height:1.1em; }
-  .gp-text { font-size:.92rem; line-height:1.5; color:var(--text); white-space:pre-wrap; }
-  .gp-step { display:flex; gap:10px; align-items:flex-start; width:100%; text-align:left; padding:9px 10px; margin-top:6px; border:1px solid var(--border); border-radius:10px; background:var(--panel); color:var(--text); font:inherit; font-size:.88rem; cursor:pointer; }
-  .gp-step .gp-mark { flex:0 0 auto; }
-  .gp-step.done { color:var(--muted); }
-  .gp-hint { font-size:.75rem; color:var(--dim); margin-top:10px; }
-  .sheet-handle { width:40px; height:4px; border-radius:99px; background:var(--border-strong); margin:0 auto 14px; }
-  .sheet-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
-  .sheet-title { font-size:1rem; font-weight:700; color:var(--text); }
-  html[data-theme="synthwave"] .sheet-title {
-    background:linear-gradient(90deg, var(--accent), var(--secondary));
-    -webkit-background-clip:text; background-clip:text; color:transparent;
-  }
-  .sheet-close {
-    border:1px solid var(--border); background:var(--panel); color:var(--muted);
-    width:30px; height:30px; border-radius:999px; cursor:pointer; font-size:1rem; display:grid; place-items:center;
-  }
-  .sheet-group { margin-bottom:14px; }
-  .sheet-lbl { font-size:.72rem; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); margin-bottom:7px; }
-  .sheet-select {
-    width:100%; padding:10px 12px; border-radius:12px; border:1px solid var(--border-strong);
-    background:var(--bg-deep); color:var(--text); font:inherit; font-size:.9rem; outline:none;
-  }
-  .seg-row { display:flex; flex-wrap:wrap; gap:6px; }
-  .seg-btn {
-    flex:1; min-width:54px; padding:8px 10px; border-radius:10px; border:1px solid var(--border);
-    background:var(--panel); color:var(--muted); font:inherit; font-size:.8rem; font-weight:550; cursor:pointer;
-    transition:all .15s ease;
-  }
-  .seg-btn.active {
-    border-color:var(--accent); color:var(--accent);
-    background:color-mix(in srgb, var(--accent) 14%, transparent);
-  }
-  html[data-theme="synthwave"] .seg-btn.active {
-    box-shadow:0 0 12px color-mix(in srgb, var(--accent) 18%, transparent);
-  }
-  .toggle-line {
-    display:flex; align-items:center; justify-content:space-between; gap:12px;
-    padding:10px 12px; border-radius:12px; border:1px solid var(--border);
-    background:var(--panel); margin-bottom:8px; font-size:.86rem; color:var(--text); cursor:pointer;
-  }
-  .toggle-line small { display:block; color:var(--dim); font-size:.72rem; margin-top:2px; }
-  .toggle-line input { width:18px; height:18px; accent-color:var(--accent); flex-shrink:0; }
-
-  #drop-veil {
-    display:none; position:fixed; inset:0; z-index:60; place-items:center; pointer-events:none;
-    background:rgba(8,6,18,.74); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px);
-    border:2px dashed var(--accent);
-  }
-  #drop-veil.show { display:grid; }
-  #drop-veil span {
-    font-size:1.02rem; font-weight:650; padding:14px 24px; border-radius:999px;
-    background:var(--panel-2); border:1px solid var(--accent); color:var(--accent);
-  }
-  #img-modal {
-    display:none; position:fixed; inset:0; z-index:70; place-items:center; padding:18px;
-    background:rgba(4,2,14,.88); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px);
-    cursor:zoom-out;
-  }
-  #img-modal.show { display:grid; }
-  #img-modal .modal-close { position:absolute; top:calc(12px + env(safe-area-inset-top)); right:calc(12px + env(safe-area-inset-right)); z-index:71; width:36px; height:36px; border-radius:999px; border:1px solid var(--border-strong); background:rgba(10,6,24,.78); color:#fff; font-size:1.05rem; cursor:pointer; display:grid; place-items:center; }
-  #img-modal img { max-width:94vw; max-height:88dvh; border-radius:14px; border:1px solid color-mix(in srgb, var(--accent) 32%, transparent); }
-
-  #badge { background:var(--red); color:#fff; border-radius:999px; padding:1px 7px; font-size:.68rem; margin-left:auto; font-weight:700; }
-  #menu-btn {
-    display:none; width:34px; height:34px; border-radius:10px; flex-shrink:0;
-    background:var(--panel); color:var(--text); border:1px solid var(--border);
-    font-size:1.05rem; line-height:1; cursor:pointer; place-items:center;
-  }
-  #scrim { display:none; }
-
-  /* Mobile & Tablet Slide-Out Glass Drawer */
-  @media (max-width: 820px) {
-    #sidebar {
-      position:fixed; top:0; left:0; bottom:0; width:min(300px, 84vw); z-index:40;
-      transform:translateX(-105%); transition:transform .28s cubic-bezier(.22,1,.36,1);
-      box-shadow:0 0 60px rgba(0,0,0,.6);
-    }
-    #sidebar.open { transform:translateX(0); }
-    #scrim.show {
-      display:block; position:fixed; inset:0; z-index:30;
-      background:rgba(4,8,18,.56); backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px);
-    }
-    #menu-btn { display:grid; }
-    #statusbar { padding:calc(8px + env(safe-area-inset-top)) calc(10px + env(safe-area-inset-right)) 8px calc(10px + env(safe-area-inset-left)); }
-    #chat { padding:14px calc(12px + env(safe-area-inset-right)) 12px calc(12px + env(safe-area-inset-left)); }
-    .msg.user { max-width:88%; }
-    #inputwrap { padding:8px calc(10px + env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left)); }
-    body.kb-open #inputwrap { padding-bottom:8px; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { animation:none !important; transition-duration:.01ms !important; }
-  }
-</style>
-</head>
-<body>
-<audio id="tts-player" playsinline preload="none" style="display:none"></audio>
-<div id="scrim"></div>
-<div id="sheet-scrim"></div>
-<div id="drop-veil"><span>✦ drop files or images to attach</span></div>
-<div id="img-modal" onclick="this.classList.remove('show')"><button type="button" class="modal-close" aria-label="Close">×</button><img id="img-modal-src" alt="Preview"/></div>
-
-<div id="auth-modal" role="dialog" aria-modal="true" aria-label="Sign in to Modesty">
-  <form class="auth-card" id="auth-form">
-    <h2>Sign in to Modesty</h2>
-    <p>Enter your gateway access token to establish a secure HttpOnly session cookie on this device.</p>
-    <input type="password" id="auth-token-input" autocomplete="current-password" placeholder="Access token" required/>
-    <div class="auth-err" id="auth-err"></div>
-    <button type="submit" id="auth-submit">Sign In</button>
-  </form>
-</div>
-
-<aside id="sidebar">
-  <h1>
-    <span class="brand-emblem">
-      <svg viewBox="0 0 256 256" width="20" height="20" fill="none" aria-hidden="true">
-        <path d="M 106 85 L 101 55 L 117 69 L 128 45 L 139 69 L 155 55 L 150 85 Q 128 90 106 85 Z" stroke="#ffd25a" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
-        <path d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z" stroke="var(--accent)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
-        <circle cx="104" cy="152" r="11" fill="#d7fdff"/><circle cx="152" cy="152" r="11" fill="#d7fdff"/>
-        <path d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z" fill="var(--secondary)"/>
-      </svg>
-    </span>
-    <span class="brand-word">Modesty</span>
-    <span class="dot"></span>
-    <span id="badge" style="display:none">0</span>
-  </h1>
-  <button id="new-session">+ New Session</button>
-  <div id="sessions"></div>
-  <div class="footer"><div id="rsi">RSI: loading…</div></div>
-</aside>
-
-<main id="main">
-  <header id="statusbar">
-    <button id="menu-btn" title="Sessions" aria-label="Sessions">☰</button>
-    <button type="button" class="pill ok btn" id="basalt-pill" title="Open Controls"><span class="dot"></span><span class="pill-txt">Basalt: …</span></button>
-    <span class="pill" id="think-pill" title="Thinking level">…</span>
-    <span class="spacer"></span>
-    <button type="button" class="pill btn hbtn" id="goal-pill" title="Standing goal" style="display:none">🎯</button>
-    <button type="button" class="pill btn hbtn" id="plan-pill" title="Session plan" style="display:none">📋</button>
-    <button type="button" id="ctrl-btn" title="Controls &amp; Settings" aria-label="Controls">⚙</button>
-  </header>
-
-  <div id="todo-strip" aria-label="Task checklist">
-    <button type="button" id="todo-toggle"><span id="todo-summary">Checklist</span><span class="t-prog" id="todo-prog"></span></button>
-    <div id="todo-list"></div>
-  </div>
-
-  <div id="chat"><div class="chat-inner" id="chat-inner"></div></div>
-  <button type="button" id="jump-bottom" title="Jump to latest" aria-label="Jump to latest">↓</button>
-
-  <div id="inputwrap">
-    <div id="attach-tray" aria-label="Pending attachments"></div>
-    <div id="inputbar">
-      <div id="hairline" aria-hidden="true"></div>
-      <input type="file" id="file-picker" multiple style="display:none"/>
-      <button id="attach-btn" class="composer-ico-btn" type="button" title="Attach photos or files" aria-label="Attach photos or files">+</button>
-      <textarea id="msg" rows="1" placeholder="ask modesty anything…"></textarea>
-      <button id="mic-btn" class="composer-ico-btn" type="button" title="Voice input (tap to talk)" aria-label="Voice input">
-        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
-      </button>
-      <button id="send" type="button" title="Send" aria-label="Send">↑</button>
-    </div>
-  </div>
-</main>
-
-<!-- Thumb-Friendly Bottom Control Sheet -->
-<section id="gp-sheet" aria-label="Goal and Plan">
-  <div class="sheet-handle"></div>
-  <div class="sheet-head">
-    <span class="sheet-title">🎯 Goal &amp; 📋 Plan</span>
-    <button type="button" class="sheet-close" id="gp-close" aria-label="Close">×</button>
-  </div>
-  <div class="sheet-group">
-    <div class="sheet-lbl">Standing goal</div>
-    <div id="gp-goal-body" class="gp-text">No goal set.</div>
-  </div>
-  <div class="sheet-group">
-    <div class="sheet-lbl">Session plan</div>
-    <div id="gp-plan-body" class="gp-text">No plan in this session.</div>
-    <div id="gp-steps"></div>
-    <button type="button" class="seg-btn" id="gp-go" style="display:none;margin-top:10px;width:100%">▶ Execute plan (/plan go)</button>
-    <div class="gp-hint">Tap a step to cycle its status: pending → active → done → skipped.</div>
-  </div>
-</section>
-
-<section id="control-sheet" aria-label="Modesty Controls">
-  <div class="sheet-handle"></div>
-  <div class="sheet-head">
-    <span class="sheet-title">✦ Modesty Cockpit</span>
-    <button type="button" class="sheet-close" id="sheet-close" aria-label="Close">×</button>
-  </div>
-
-  <div class="sheet-group">
-    <div class="sheet-lbl">Engine</div>
-    <div class="seg-row"><span class="pill" id="vram-pill">VRAM: …</span><span class="pill" id="temp-pill">Temp: …</span></div>
-  </div>
-  <div class="sheet-group">
-    <div class="sheet-lbl">Model</div>
-    <select id="sheet-model" class="sheet-select"></select>
-  </div>
-
-  <div class="sheet-group">
-    <div class="sheet-lbl">Thinking Effort</div>
-    <div class="seg-row" id="sheet-think">
-      <button type="button" class="seg-btn" data-think="off">Off</button>
-      <button type="button" class="seg-btn" data-think="low">Low</button>
-      <button type="button" class="seg-btn" data-think="medium">Med</button>
-      <button type="button" class="seg-btn" data-think="high">High</button>
-      <button type="button" class="seg-btn" data-think="max">Max</button>
-    </div>
-  </div>
-
-  <div class="sheet-group">
-    <div class="sheet-lbl">Scope</div>
-    <div class="seg-row" id="sheet-scope">
-      <button type="button" class="seg-btn" data-scope="default">Default</button>
-    </div>
-  </div>
-
-  <div class="sheet-group">
-    <div class="sheet-lbl">Theme</div>
-    <div class="seg-row" id="sheet-theme">
-      <button type="button" class="seg-btn" data-theme="glassos">GlassOS</button>
-      <button type="button" class="seg-btn" data-theme="glassos-light">Frost</button>
-      <button type="button" class="seg-btn" data-theme="fireside">Fireside</button>
-      <button type="button" class="seg-btn" data-theme="daylight">Daylight</button>
-      <button type="button" class="seg-btn" data-theme="synthwave">Synth</button>
-    </div>
-  </div>
-
-  <div class="sheet-group">
-    <label class="toggle-line">
-      <span>Auto-Approve Effects<small>Hard-deny safety rules always stay active</small></span>
-      <input type="checkbox" id="sheet-auto"/>
-    </label>
-    <label class="toggle-line">
-      <span>Auto-Send Voice<small>Send immediately after mic transcription finishes</small></span>
-      <input type="checkbox" id="sheet-voice-send"/>
-    </label>
-    <label class="toggle-line">
-      <span>Auto-Speak Replies<small>Read completed replies aloud via local TTS</small></span>
-      <input type="checkbox" id="sheet-voice-speak"/>
-    </label>
-  </div>
-</section>
-
-<script>
-const $ = s => document.querySelector(s);
-const $$ = s => Array.from(document.querySelectorAll(s));
-let currentSession = null;
-let activeModel = 'inkling2-mini';
-let activeThink = 'high';
-let activeScope = 'default';
-let activeAbort = null;
-let isBusy = false;
-let authPromptOpen = false;
-let autoSpeak = localStorage.getItem('modesty_mob_autospeak') === '1';
-let autoSendVoice = localStorage.getItem('modesty_mob_autosend_voice') !== '0';
-const API_PREFIX = location.pathname.startsWith('/modesty') ? '/modesty' : '';
-const IS_TOUCH = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
-const SILENT_WAV_URL = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
-
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
-}
-
-function haptic(ms) {
-  try { navigator.vibrate && navigator.vibrate(ms || 10); } catch (e) {}
-}
-
-function showAuthModal(msg) {
-  const modal = $('#auth-modal');
-  const err = $('#auth-err');
-  if (err) err.textContent = msg || '';
-  if (!modal) return;
-  authPromptOpen = true;
-  modal.classList.add('show');
-  setTimeout(() => { $('#auth-token-input')?.focus(); }, 60);
-}
-
-function hideAuthModal() {
-  authPromptOpen = false;
-  $('#auth-modal')?.classList.remove('show');
-}
-
-async function apiFetch(path, opts) {
-  const res = await fetch(API_PREFIX + path, opts);
-  if (res.status === 401 && !path.startsWith('/api/auth/')) {
-    if (!authPromptOpen) showAuthModal('Authentication required. Enter your gateway access token.');
-  }
-  return res;
-}
-
-$('#auth-form')?.addEventListener('submit', async e => {
-  e.preventDefault();
-  const inp = $('#auth-token-input');
-  const btn = $('#auth-submit');
-  const err = $('#auth-err');
-  const token = (inp?.value || '').trim();
-  if (!token) { if (err) err.textContent = 'Please enter a token.'; return; }
-  if (btn) btn.disabled = true;
-  if (err) err.textContent = '';
-  try {
-    const r = await fetch(API_PREFIX + '/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token })
-    });
-    if (r.ok) {
-      if (inp) inp.value = '';
-      hideAuthModal();
-      // Strip any ?token= from URL cleanly without leaving token in history
-      if (location.search && location.search.includes('token=')) {
-        try { history.replaceState(null, '', location.pathname); } catch (_) {}
-      }
-      location.reload();
-      return;
-    }
-    const d = await r.json().catch(() => ({}));
-    if (err) err.textContent = d.error || ('Sign-in failed (HTTP ' + r.status + ')');
-  } catch (ex) {
-    if (err) err.textContent = 'Network error: ' + (ex.message || ex);
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-});
-
-const THEME_COLORS = {
-  'glassos': '#0a0f1a',
-  'glassos-light': '#e8eff8',
-  'fireside': '#1a1614',
-  'daylight': '#fdfcfa',
-  'synthwave': '#080612'
-};
-
-function applyTheme(t) {
-  const valid = Object.keys(THEME_COLORS);
-  const name = valid.includes(t) ? t : 'glassos';
-  document.documentElement.dataset.theme = name;
-  localStorage.setItem('modesty_mob_theme', name);
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', THEME_COLORS[name] || '#0a0f1a');
-  $$('#sheet-theme .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.theme === name));
-}
-applyTheme(localStorage.getItem('modesty_mob_theme') || 'glassos');
-
-const EMPTY_HTML = `<div class="empty-hint">
-  <div class="empty-emblem">
-    <svg viewBox="0 0 256 256" width="42" height="42" fill="none" aria-hidden="true">
-      <path d="M 106 85 L 101 55 L 117 69 L 128 45 L 139 69 L 155 55 L 150 85 Q 128 90 106 85 Z" stroke="#ffd25a" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z" stroke="var(--accent)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="104" cy="152" r="10.5" fill="#d7fdff"/><circle cx="152" cy="152" r="10.5" fill="#d7fdff"/>
-      <path d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z" fill="var(--secondary)"/>
-    </svg>
-  </div>
-  <div class="empty-title">modesty</div>
-  <div class="synth-horizon"><span>◈</span></div>
-  <div class="empty-sub">type, speak, or drop a file to begin</div>
-</div>`;
-
-function esc(s) {
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-}
-
-let livePaint = false;
-
-function escAttr(s) {
-  return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-}
-
-function safeHref(raw) {
-  const s = String(raw || '').replace(/&amp;/g, '&').trim();
-  if (!s) return null;
-  if (s.startsWith('/') && !s.startsWith('//')) return escAttr(s);
-  try {
-    const u = new URL(s, location.origin);
-    if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'mailto:') {
-      return escAttr(u.href);
-    }
-  } catch (e) {}
-  return null;
-}
-
-function extractMsgContent(raw) {
-  if (typeof raw === 'string') return { text: raw, images: [] };
-  if (Array.isArray(raw)) {
-    const texts = [], images = [];
-    for (const part of raw) {
-      if (!part) continue;
-      if (typeof part === 'string') { texts.push(part); continue; }
-      if (part.type === 'text' && typeof part.text === 'string') {
-        texts.push(part.text);
-      } else if (part.type === 'image_url') {
-        const u = typeof part.image_url === 'string'
-          ? part.image_url
-          : (part.image_url && typeof part.image_url.url === 'string' ? part.image_url.url : '');
-        if (u) images.push(u);
-      }
-    }
-    return { text: texts.join('\n'), images };
-  }
-  return { text: raw == null ? '' : String(raw), images: [] };
-}
-
-function renderCodeBlock(lang, code, closed) {
-  const l = (lang || '').trim().toLowerCase();
-  if ((l === 'html' || l === 'htm') && closed !== false) {
-    const preview = livePaint
-      ? `<div class="html-wait">Preview renders when the reply finishes…</div>`
-      : `<iframe class="html-frame" sandbox="allow-scripts" srcdoc="${escAttr(code)}"></iframe>`;
-    return `<div class="code-block html-card"><div class="code-head"><span>HTML</span><span class="html-tabs"><button type="button" class="html-tab active" data-mode="preview">Preview</button><button type="button" class="html-tab" data-mode="source">Source</button><button type="button" class="code-copy">Copy</button><button type="button" class="html-close" title="Close artifact">✕</button></span></div><div class="html-preview">${preview}</div><div class="html-source hidden"><pre><code>${esc(code)}</code></pre></div></div>`;
-  }
-  const lbl = esc((lang || 'code').trim() || 'code');
-  return `<div class="code-block"><div class="code-head"><span>${lbl}</span><button type="button" class="code-copy">Copy</button></div><pre><code>${esc(code)}</code></pre></div>`;
-}
-
-function wireHtmlCards(root) {
-  root.querySelectorAll('.html-card').forEach(card => {
-    card.querySelectorAll('.html-tab').forEach(tab => {
-      if (tab.dataset.wired) return;
-      tab.dataset.wired = '1';
-      tab.onclick = () => {
-        const mode = tab.dataset.mode;
-        card.querySelectorAll('.html-tab').forEach(t => t.classList.toggle('active', t === tab));
-        card.querySelector('.html-preview')?.classList.toggle('hidden', mode !== 'preview');
-        card.querySelector('.html-source')?.classList.toggle('hidden', mode !== 'source');
-        haptic(8);
-      };
-    });
-    const closeBtn = card.querySelector('.html-close');
-    if (closeBtn && !closeBtn.dataset.wired) {
-      closeBtn.dataset.wired = '1';
-      closeBtn.onclick = () => {
-        const collapsed = card.classList.toggle('collapsed');
-        closeBtn.textContent = collapsed ? 'Open' : '✕';
-        closeBtn.title = collapsed ? 'Open artifact' : 'Close artifact';
-        haptic(8);
-      };
-    }
-  });
-}
-
-function renderMd(raw) {
-  if (!raw) return '';
-  const blocks = [];
-  let text = String(raw).replace(/\r\n/g, '\n');
-  text = text.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
-    const id = blocks.length;
-    blocks.push(renderCodeBlock(lang, code, true));
-    return `\u0000B${id}\u0000`;
-  });
-  const liftDoc = (doc) => {
-    const id = blocks.length;
-    blocks.push(renderCodeBlock('html', doc, true));
-    return `\n\u0000B${id}\u0000\n`;
-  };
-  text = text.replace(/<!DOCTYPE html[\s\S]*?<\/html>/gi, liftDoc);
-  text = text.replace(/<html[\s\S]*?<\/html>/gi, liftDoc);
-  const openFence = text.match(/```([a-zA-Z0-9_+-]*)\n([\s\S]*)$/);
-  if (openFence) {
-    const id = blocks.length;
-    blocks.push(renderCodeBlock(openFence[1], openFence[2], false));
-    text = text.slice(0, openFence.index) + `\u0000B${id}\u0000`;
-  }
-  const inline = s => esc(s)
-    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
-    .replace(/\[([^\]]+)\]\(([^\s)]+)\)/g, (_, label, href) => {
-      const rawUrl = String(href || '').replace(/&amp;/g, '&').trim();
-      if (/^(?:~\/|\/(?!\/))/.test(rawUrl)) {
-        const fileUrl = escAttr(API_PREFIX + '/api/file?path=' + encodeURIComponent(rawUrl));
-        return `<a class="file-chip" href="${fileUrl}" target="_blank" rel="noopener">📎 ${label}</a>`;
-      }
-      const safe = safeHref(rawUrl);
-      if (!safe) return `${label} (${esc(rawUrl)})`;
-      return `<a href="${safe}" target="_blank" rel="noopener">${label}</a>`;
-    });
-
-  const out = [];
-  let inUl = false;
-  for (const line of text.split('\n')) {
-    const t = line.trim();
-    const bm = t.match(/^\u0000B(\d+)\u0000$/);
-    if (bm) { if (inUl) { out.push('</ul>'); inUl = false; } out.push(blocks[Number(bm[1])]); continue; }
-    if (!t) { if (inUl) { out.push('</ul>'); inUl = false; } continue; }
-    const hm = t.match(/^(#{1,3})\s+(.+)$/);
-    if (hm) { if (inUl) { out.push('</ul>'); inUl = false; } out.push(`<h${hm[1].length}>${inline(hm[2])}</h${hm[1].length}>`); continue; }
-    if (t.startsWith('> ')) { if (inUl) { out.push('</ul>'); inUl = false; } out.push(`<blockquote>${inline(t.slice(2))}</blockquote>`); continue; }
-    const lm = t.match(/^[-*•]\s+(.+)$/);
-    if (lm) { if (!inUl) { out.push('<ul>'); inUl = true; } out.push(`<li>${inline(lm[1])}</li>`); continue; }
-    if (inUl) { out.push('</ul>'); inUl = false; }
-    out.push(`<p>${inline(line)}</p>`);
-  }
-  if (inUl) out.push('</ul>');
-  return out.join('').replace(/<li>\[ \]\s*/g, '<li class="task">☐ ').replace(/<li>\[x\]\s*/gi, '<li class="task">☑ ').replace(/<li>\[~\]\s*/g, '<li class="task">◐ ').replace(/<li>\[-\]\s*/g, '<li class="task">✖ ');
-}
-
-function wireCodeCopies(root) {
-  root.querySelectorAll('.code-copy').forEach(btn => {
-    if (btn.dataset.wired) return;
-    btn.dataset.wired = '1';
-    btn.onclick = () => {
-      const code = btn.closest('.code-block')?.querySelector('code')?.textContent || '';
-      navigator.clipboard?.writeText(code);
-      haptic(8);
-      btn.textContent = 'Copied ✓';
-      setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
-    };
-  });
-}
-
-function decorateInkTip(bodyEl, cooling) {
-  const walker = document.createTreeWalker(bodyEl, NodeFilter.SHOW_TEXT);
-  let lastInline = null, lastAny = null, n;
-  while ((n = walker.nextNode())) {
-    if (!n.nodeValue || !n.nodeValue.trim()) continue;
-    lastAny = n;
-    if (n.parentElement && !n.parentElement.closest('pre, code, button, .code-block, script, style')) lastInline = n;
-  }
-  if (lastInline && lastInline === lastAny) {
-    const v = lastInline.nodeValue;
-    const take = Math.min(28, v.length), split = v.length - take;
-    const frag = document.createDocumentFragment();
-    if (split > 0) frag.appendChild(document.createTextNode(v.slice(0, split)));
-    const wake = document.createElement('span');
-    wake.className = cooling ? 'ink-wake cooling' : 'ink-wake';
-    wake.textContent = v.slice(split);
-    frag.appendChild(wake);
-    if (!cooling) { const cur = document.createElement('span'); cur.className = 'ink-cursor'; frag.appendChild(cur); }
-    lastInline.parentNode.replaceChild(frag, lastInline);
-  } else if (!cooling && lastAny && lastAny.parentElement) {
-    const cur = document.createElement('span'); cur.className = 'ink-cursor';
-    lastAny.parentElement.appendChild(cur);
-  }
-}
-
-/* Zero-reflow alternating hairline effects */
-let hlTimers = {};
-let rippleFlip = false;
-function fireHairline(cls, ms, rx) {
-  const hl = $('#hairline'); if (!hl) return;
-  if (rx != null) hl.style.setProperty('--rx', rx + '%');
-  if (cls === 'ripple') {
-    rippleFlip = !rippleFlip;
-    hl.classList.remove(rippleFlip ? 'ripple-b' : 'ripple-a');
-    hl.classList.add(rippleFlip ? 'ripple-a' : 'ripple-b');
-    clearTimeout(hlTimers.ripple);
-    hlTimers.ripple = setTimeout(() => hl.classList.remove('ripple-a', 'ripple-b'), ms);
-    return;
-  }
-  hl.classList.remove(cls);
-  requestAnimationFrame(() => hl.classList.add(cls));
-  clearTimeout(hlTimers[cls]);
-  hlTimers[cls] = setTimeout(() => hl.classList.remove(cls), ms);
-}
-
-function updateJumpBtn() {
-  const sc = $('#chat'), jb = $('#jump-bottom');
-  if (!sc || !jb) return;
-  const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
-  jb.classList.toggle('show', dist > 160);
-}
-function scrollChat(force) {
-  const sc = $('#chat'); if (!sc) return;
-  const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
-  if (force || dist < 140) sc.scrollTop = sc.scrollHeight;
-  updateJumpBtn();
-}
-$('#chat').addEventListener('scroll', updateJumpBtn, { passive: true });
-$('#jump-bottom').onclick = () => {
-  const sc = $('#chat');
-  if (sc) sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
-};
-
-function syncViewport() {
-  const sc = $('#chat');
-  const wasBottom = !sc || (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 120);
-  const vv = window.visualViewport;
-  const h = vv ? vv.height : window.innerHeight;
-  const t = vv ? vv.offsetTop : 0;
-  document.documentElement.style.setProperty('--vvh', Math.round(h) + 'px');
-  document.documentElement.style.setProperty('--vvt', Math.round(t) + 'px');
-  const kbOpen = Boolean(vv && (window.innerHeight - vv.height) > 120);
-  document.body.classList.toggle('kb-open', kbOpen);
-  if (window.scrollY !== 0) window.scrollTo(0, 0);
-  if (wasBottom && sc) requestAnimationFrame(() => { sc.scrollTop = sc.scrollHeight; });
-}
-if (window.visualViewport) {
-  window.visualViewport.addEventListener('resize', syncViewport);
-  window.visualViewport.addEventListener('scroll', syncViewport);
-}
-window.addEventListener('resize', syncViewport);
-syncViewport();
-
-function showEmpty() {
-  const inner = $('#chat-inner');
-  if (inner && !inner.querySelector('.msg')) inner.innerHTML = EMPTY_HTML;
-}
-
-/* Live Todo Strip */
-$('#todo-toggle')?.addEventListener('click', () => {
-  $('#todo-strip')?.classList.toggle('open');
-  haptic(8);
-});
-function renderTodos(items) {
-  const strip = $('#todo-strip'), listEl = $('#todo-list'), progEl = $('#todo-prog'), sumEl = $('#todo-summary');
-  if (!strip || !listEl) return;
-  const arr = Array.isArray(items) ? items : [];
-  if (!arr.length) { strip.classList.remove('show', 'open'); listEl.innerHTML = ''; return; }
-  const done = arr.filter(x => x.status === 'done' || x.status === 'completed' || x.status === 'skipped').length;
-  const active = arr.find(x => x.status === 'active' || x.status === 'in_progress');
-  if (sumEl) sumEl.textContent = active ? ('◐ ' + (active.content || 'Working…')) : '✓ Checklist';
-  if (progEl) progEl.textContent = done + '/' + arr.length;
-  listEl.innerHTML = '';
-  const markMap = { pending: '☐', active: '◐', in_progress: '◐', done: '☑', completed: '☑', skipped: '✖' };
-  for (const it of arr) {
-    const row = document.createElement('div');
-    const st = String(it.status || 'pending').toLowerCase();
-    row.className = 'todo-row' + (st === 'done' || st === 'completed' ? ' done' : '');
-    row.textContent = (markMap[st] || '☐') + ' ' + (it.content || '');
-    listEl.appendChild(row);
-  }
-  strip.classList.add('show');
-}
-
-/* Sidebar + Edge-Swipe Gestures */
-function toggleSidebar(force) {
-  const sb = $('#sidebar'), scrim = $('#scrim');
-  const open = force !== undefined ? force : !sb.classList.contains('open');
-  sb.classList.toggle('open', open);
-  scrim.classList.toggle('show', open);
-}
-$('#menu-btn').onclick = () => toggleSidebar();
-$('#scrim').onclick = () => toggleSidebar(false);
-
-let touchStartX = null, touchStartY = null;
-window.addEventListener('touchstart', e => {
-  if (!e.touches || e.touches.length !== 1) return;
-  touchStartX = e.touches[0].clientX;
-  touchStartY = e.touches[0].clientY;
-}, { passive: true });
-window.addEventListener('touchend', e => {
-  if (touchStartX == null || !e.changedTouches || !e.changedTouches.length) return;
-  const dx = e.changedTouches[0].clientX - touchStartX;
-  const dy = Math.abs(e.changedTouches[0].clientY - touchStartY);
-  if (dy < 60) {
-    if (touchStartX < 34 && dx > 56) toggleSidebar(true);
-    else if (dx < -64 && $('#sidebar').classList.contains('open')) toggleSidebar(false);
-  }
-  touchStartX = touchStartY = null;
-}, { passive: true });
-
-/* Bottom Control Sheet */
-function toggleSheet(force) {
-  const sheet = $('#control-sheet'), scrim = $('#sheet-scrim');
-  const open = force !== undefined ? force : !sheet.classList.contains('open');
-  sheet.classList.toggle('open', open);
-  scrim.classList.toggle('show', open);
-  if (open) { loadSheetModels(); loadSheetScopes(); }
-}
-$('#basalt-pill').onclick = () => toggleSheet(true);
-$('#ctrl-btn').onclick = () => toggleSheet(true);
-$('#sheet-close').onclick = () => toggleSheet(false);
-$('#sheet-scrim').onclick = () => { toggleSheet(false); toggleGpSheet(false); };
-
-/* Goal & Plan pills + drawer */
-let gpGoal = null, gpPlan = null;
-const GP_CYCLE = { pending: 'active', active: 'done', done: 'skipped', skipped: 'pending' };
-const GP_MARK = { pending: '☐', active: '◐', done: '☑', skipped: '✖' };
-function toggleGpSheet(force) {
-  const sheet = $('#gp-sheet'), scrim = $('#sheet-scrim');
-  const open = force !== undefined ? force : !sheet.classList.contains('open');
-  if (open) toggleSheet(false);
-  sheet.classList.toggle('open', open);
-  scrim.classList.toggle('show', open);
-  if (open) refreshGoalPlan(true);
-}
-async function refreshGoalPlan(renderSheet) {
-  try {
-    const r = await apiFetch('/api/goal');
-    if (r.ok) { const d = await r.json(); gpGoal = d.goal || null; }
-  } catch (e) { gpGoal = null; }
-  gpPlan = null;
-  if (currentSession) {
-    try {
-      const r = await apiFetch('/api/sessions/' + encodeURIComponent(currentSession) + '/plan');
-      if (r.ok) { const d = await r.json(); gpPlan = d.plan || null; }
-    } catch (e) { gpPlan = null; }
-  }
-  paintGoalPlanPills();
-  if (renderSheet) paintGpSheet();
-}
-function paintGoalPlanPills() {
-  const gp = $('#goal-pill'), pp = $('#plan-pill');
-  if (!gp || !pp) return;
-  if (gpGoal && gpGoal.status === 'active') { gp.style.display = ''; gp.classList.add('ok'); }
-  else gp.style.display = 'none';
-  if (gpPlan && gpPlan.steps && gpPlan.steps.length) {
-    const done = gpPlan.steps.filter(s => s.status === 'done' || s.status === 'skipped').length;
-    pp.textContent = '📋 ' + done + '/' + gpPlan.steps.length;
-    pp.style.display = '';
-    pp.classList.toggle('ok', gpPlan.mode === 'done');
-  } else pp.style.display = 'none';
-}
-function paintGpSheet() {
-  const gb = $('#gp-goal-body');
-  if (gpGoal) {
-    let txt = gpGoal.text + '\n\n' + (gpGoal.status === 'active' ? 'Active' : 'Done') + ' · set ' + String(gpGoal.created_at || '').slice(0, 10);
-    if (gpGoal.log && gpGoal.log.length) txt += '\n' + gpGoal.log.slice(-5).map(e => '· ' + e.note).join('\n');
-    gb.textContent = txt;
-  } else gb.textContent = 'No goal set. Use /goal <text> in the chat.';
-  const pb = $('#gp-plan-body'), stepsEl = $('#gp-steps'), goBtn = $('#gp-go');
-  stepsEl.innerHTML = '';
-  if (gpPlan) {
-    pb.textContent = gpPlan.task + ' (' + gpPlan.mode + ')';
-    gpPlan.steps.forEach((s, i) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'gp-step' + (s.status === 'done' ? ' done' : '');
-      const mark = document.createElement('span');
-      mark.className = 'gp-mark';
-      mark.textContent = GP_MARK[s.status] || '☐';
-      const label = document.createElement('span');
-      label.textContent = (i + 1) + '. ' + s.text;
-      b.appendChild(mark); b.appendChild(label);
-      b.onclick = () => cycleStep(i + 1, s.status);
-      stepsEl.appendChild(b);
-    });
-    goBtn.style.display = (gpPlan.mode === 'drafting' && gpPlan.steps.length) ? '' : 'none';
-  } else {
-    pb.textContent = 'No plan in this session. Use /plan <task> in the chat.';
-    goBtn.style.display = 'none';
-  }
-}
-async function cycleStep(n, cur) {
-  if (!currentSession) return;
-  const next = GP_CYCLE[cur] || 'done';
-  try {
-    const r = await apiFetch('/api/sessions/' + encodeURIComponent(currentSession) + '/plan/step', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ step: n, status: next }) });
-    if (r.ok) {
-      const d = await r.json();
-      if (d.plan) { gpPlan = d.plan; paintGoalPlanPills(); paintGpSheet(); }
-    }
-  } catch (e) {}
-}
-$('#goal-pill').onclick = () => toggleGpSheet(true);
-$('#plan-pill').onclick = () => toggleGpSheet(true);
-$('#gp-close').onclick = () => toggleGpSheet(false);
-$('#gp-go').onclick = () => { toggleGpSheet(false); const input = $('#msg'); input.value = '/plan go'; send(); };
-refreshGoalPlan(false);
-
-/* Turn recovery */
-let recoveryState = null;
-function noteRecovery(assistantDiv, msg) {
-  let note = assistantDiv.querySelector('.recover-note');
-  if (!note) {
-    note = document.createElement('div');
-    note.className = 'recover-note';
-    note.style.cssText = 'font-size:.8rem;color:var(--amber);margin-top:8px';
-    assistantDiv.appendChild(note);
-  }
-  note.textContent = msg;
-}
-async function resolveSessionByText(text) {
-  try {
-    const r = await apiFetch('/api/sessions');
-    if (!r.ok) return null;
-    const list = await r.json();
-    const sessions = Array.isArray(list) ? list : (list.sessions || []);
-    for (const s of sessions.slice(0, 3)) {
-      const mr = await apiFetch('/api/sessions/' + encodeURIComponent(s.id) + '/messages');
-      if (!mr.ok) continue;
-      const msgs = await mr.json();
-      for (let i = msgs.length - 1; i >= 0; i--) {
-        if (msgs[i].role === 'user') {
-          const parsed = extractMsgContent(msgs[i].content);
-          if (parsed.text.trim() === (text || '').trim()) return s.id;
-          break;
-        }
-      }
-    }
-  } catch (e) {}
-  return null;
-}
-async function startRecovery(assistantDiv, body, sidHint, userText, partialText) {
-  if (partialText) { try { body.innerHTML = renderMd(partialText); } catch (e) {} }
-  noteRecovery(assistantDiv, 'Connection lost. The turn keeps running on the server — checking for its answer…');
-  recoveryState = { assistantDiv, sid: sidHint || null, userText: userText || '', tries: 0, timer: null };
-  if (!recoveryState.sid) recoveryState.sid = await resolveSessionByText(userText);
-  pollRecovery();
-}
-async function pollRecovery() {
-  const st = recoveryState;
-  if (!st) return;
-  st.timer = null;
-  st.tries++;
-  let finished = false;
-  if (st.sid) {
-    try {
-      const r = await apiFetch('/api/sessions/' + encodeURIComponent(st.sid) + '/messages');
-      if (r.ok) {
-        const msgs = await r.json();
-        let lastUser = -1;
-        msgs.forEach((m, i) => { if (m.role === 'user') lastUser = i; });
-        for (let i = msgs.length - 1; i > lastUser; i--) {
-          if (msgs[i].role === 'assistant' && extractMsgContent(msgs[i].content).text.trim()) {
-            finished = true;
-            break;
-          }
-        }
-      }
-    } catch (e) {}
-  } else if (st.tries % 4 === 0) {
-    st.sid = await resolveSessionByText(st.userText);
-  }
-  if (recoveryState !== st) return;
-  if (finished) {
-    const sid = st.sid;
-    recoveryState = null;
-    noteRecovery(st.assistantDiv, 'Answer recovered — reloading the conversation.');
-    if (currentSession === sid) { try { await selectSession(sid); } catch (e) {} }
-    try { refresh(); } catch (e) {}
-    refreshGoalPlan(false);
-    return;
-  }
-  if (st.tries >= 80) {
-    noteRecovery(st.assistantDiv, 'Still no finished answer after 4 minutes. The turn may have failed — reopen the session to see its true state.');
-    recoveryState = null;
-    return;
-  }
-  noteRecovery(st.assistantDiv, 'Connection lost. The turn keeps running on the server — checking for its answer… (' + (st.tries * 3) + 's)');
-  st.timer = setTimeout(pollRecovery, 3000);
-}
-function resumeRecovery() {
-  if (!recoveryState) return;
-  if (recoveryState.timer) { clearTimeout(recoveryState.timer); recoveryState.timer = null; }
-  pollRecovery();
-}
-document.addEventListener('visibilitychange', () => { if (!document.hidden) resumeRecovery(); });
-window.addEventListener('pageshow', resumeRecovery);
-
-async function loadSheetModels() {
-  try {
-    const r = await apiFetch('/api/models');
-    if (!r.ok) return;
-    const d = await r.json();
-    const list = Array.isArray(d) ? d : (d.models || d.data || []);
-    const sel = $('#sheet-model');
-    sel.innerHTML = '';
-    const seen = new Set();
-    for (const m of list) {
-      const id = typeof m === 'string' ? m : (m.id || m.name);
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      const opt = document.createElement('option');
-      opt.value = id; opt.textContent = id;
-      if (id === activeModel) opt.selected = true;
-      sel.appendChild(opt);
-    }
-    if (!seen.has(activeModel)) {
-      const opt = document.createElement('option');
-      opt.value = activeModel; opt.textContent = activeModel; opt.selected = true;
-      sel.appendChild(opt);
-    }
-  } catch (e) {}
-}
-
-async function loadSheetScopes() {
-  try {
-    const qs = currentSession ? ('?session_id=' + encodeURIComponent(currentSession)) : '';
-    const r = await apiFetch('/api/scopes' + qs);
-    if (!r.ok) return;
-    const d = await r.json();
-    const scopes = Array.isArray(d.scopes) ? d.scopes : [];
-    if (d.active) activeScope = d.active;
-    const row = $('#sheet-scope');
-    if (!row || !scopes.length) return;
-    row.innerHTML = '';
-    for (const sc of scopes) {
-      const name = sc.name || String(sc);
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'seg-btn' + (name === activeScope ? ' active' : '');
-      btn.dataset.scope = name;
-      btn.textContent = (sc.no_rsi_export ? '🔒 ' : '') + (sc.label || name);
-      btn.onclick = async () => {
-        activeScope = name;
-        $$('#sheet-scope .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
-        await apiFetch('/api/scopes/active', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ scope: activeScope, session_id: currentSession })
-        }).catch(() => {});
-        haptic(8); pollStatus();
-      };
-      row.appendChild(btn);
-    }
-  } catch (e) {}
-}
-
-$('#sheet-model').onchange = async e => {
-  activeModel = e.target.value;
-  await apiFetch('/api/model', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ model: activeModel }) }).catch(() => {});
-  pollStatus();
-};
-$$('#sheet-think .seg-btn').forEach(btn => {
-  btn.onclick = async () => {
-    activeThink = btn.dataset.think;
-    $$('#sheet-think .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
-    await apiFetch('/api/model', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ thinking_level: activeThink }) }).catch(() => {});
-    haptic(8); pollStatus();
-  };
-});
-$$('#sheet-theme .seg-btn').forEach(btn => {
-  btn.onclick = () => { applyTheme(btn.dataset.theme); haptic(8); };
-});
-$('#sheet-auto').onchange = async e => {
-  await apiFetch('/api/policy/auto-approve', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ enabled: e.target.checked }) }).catch(() => {});
-  haptic(10); pollStatus();
-};
-$('#sheet-voice-send').checked = autoSendVoice;
-$('#sheet-voice-send').onchange = e => { autoSendVoice = e.target.checked; localStorage.setItem('modesty_mob_autosend_voice', autoSendVoice ? '1' : '0'); };
-$('#sheet-voice-speak').checked = autoSpeak;
-$('#sheet-voice-speak').onchange = e => { autoSpeak = e.target.checked; localStorage.setItem('modesty_mob_autospeak', autoSpeak ? '1' : '0'); };
-
-/* Voice Input (Local GPU Whisper STT + Web Speech Fallback) & Spoken Replies (iOS-Unlocked TTS) */
-let mediaRec = null, recChunks = [], recStream = null, speechRec = null;
-let ttsUnlocked = false, activeAudioUrl = null;
-const ttsPlayer = $('#tts-player');
-
-function unlockTtsAudio() {
-  if (ttsUnlocked || !ttsPlayer) return;
-  try {
-    ttsPlayer.src = SILENT_WAV_URL;
-    const p = ttsPlayer.play();
-    if (p && typeof p.then === 'function') {
-      p.then(() => { ttsPlayer.pause(); ttsPlayer.currentTime = 0; ttsUnlocked = true; }).catch(() => {});
-    } else {
-      ttsUnlocked = true;
-    }
-  } catch (e) {}
-}
-
-function stopVoicePlayback() {
-  if (ttsPlayer) {
-    try { ttsPlayer.pause(); ttsPlayer.currentTime = 0; ttsPlayer.removeAttribute('src'); ttsPlayer.load(); } catch (e) {}
-  }
-  if (activeAudioUrl) {
-    try { URL.revokeObjectURL(activeAudioUrl); } catch (e) {}
-    activeAudioUrl = null;
-  }
-  try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch (e) {}
-  $$('.speak-btn.speaking').forEach(b => b.classList.remove('speaking'));
-}
-
-async function speakText(text, btn) {
-  unlockTtsAudio();
-  if (btn && btn.classList.contains('speaking')) { stopVoicePlayback(); return; }
-  stopVoicePlayback();
-  if (!text || !text.trim()) return;
-  if (btn) btn.classList.add('speaking');
-  try {
-    const r = await apiFetch('/api/voice/tts', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ text })
-    });
-    if (r.ok && ttsPlayer) {
-      const blob = await r.blob();
-      const url = URL.createObjectURL(blob);
-      activeAudioUrl = url;
-      ttsPlayer.src = url;
-      ttsPlayer.onended = ttsPlayer.onerror = () => {
-        if (activeAudioUrl === url) { URL.revokeObjectURL(url); activeAudioUrl = null; }
-        if (btn) btn.classList.remove('speaking');
-      };
-      await ttsPlayer.play();
-      return;
-    }
-  } catch (e) {}
-  if (window.speechSynthesis) {
-    const clean = text.replace(/```[\s\S]*?```/g, ' ').replace(/[#*`>_]/g, '').slice(0, 1200);
-    const u = new SpeechSynthesisUtterance(clean);
-    u.onend = u.onerror = () => { if (btn) btn.classList.remove('speaking'); };
-    window.speechSynthesis.speak(u);
-  } else if (btn) {
-    btn.classList.remove('speaking');
-  }
-}
-
-async function finishRecording(blob, mime) {
-  const mic = $('#mic-btn');
-  mic.classList.remove('recording');
-  mic.classList.add('transcribing');
-  document.body.classList.remove('recording');
-  try {
-    const dataUrl = await new Promise((resolve, reject) => {
-      const r = new FileReader();
-      r.onload = () => resolve(String(r.result || ''));
-      r.onerror = () => reject(r.error);
-      r.readAsDataURL(blob);
-    });
-    const res = await apiFetch('/api/voice/stt', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ audio: dataUrl, mime })
-    });
-    const out = await res.json();
-    if (out && out.ok && out.text) {
-      const ta = $('#msg');
-      ta.value = (ta.value ? ta.value.trimEnd() + ' ' : '') + out.text;
-      autoGrowInput();
-      if (autoSendVoice && !isBusy) send();
-    } else if (out && out.error) {
-      alert('Voice STT: ' + out.error);
-    }
-  } catch (e) {
-    alert('Voice transcription failed: ' + (e.message || e));
-  } finally {
-    mic.classList.remove('transcribing');
-  }
-}
-
-async function toggleMic() {
-  unlockTtsAudio();
-  const mic = $('#mic-btn');
-  if (mediaRec && mediaRec.state === 'recording') {
-    haptic(12);
-    mediaRec.stop();
-    return;
-  }
-  if (speechRec) {
-    try { speechRec.stop(); } catch (e) {}
-    speechRec = null;
-    mic.classList.remove('recording');
-    document.body.classList.remove('recording');
-    return;
-  }
-  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder) {
-    try {
-      recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus'
-        : (MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : '');
-      mediaRec = mime ? new MediaRecorder(recStream, { mimeType: mime }) : new MediaRecorder(recStream);
-      recChunks = [];
-      mediaRec.ondataavailable = ev => { if (ev.data && ev.data.size) recChunks.push(ev.data); };
-      mediaRec.onstop = () => {
-        const finalMime = (mediaRec && mediaRec.mimeType) || mime || 'audio/webm';
-        const blob = new Blob(recChunks, { type: finalMime });
-        if (recStream) { recStream.getTracks().forEach(t => t.stop()); recStream = null; }
-        mediaRec = null;
-        if (blob.size > 0) finishRecording(blob, finalMime);
-        else { mic.classList.remove('recording'); document.body.classList.remove('recording'); }
-      };
-      mediaRec.start(250);
-      haptic(14);
-      mic.classList.add('recording');
-      document.body.classList.add('recording');
-      return;
-    } catch (e) {
-      const name = (e && e.name) || '';
-      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
-        alert('Microphone permission was denied. Enable Microphone access for Safari/Modesty in iOS Settings and try again.');
-        return;
-      }
-      if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-        alert('No microphone device was found on this device.');
-        return;
-      }
-    }
-  }
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { alert('Microphone access requires HTTPS or Tailscale Serve, or a browser supporting audio capture.'); return; }
-  speechRec = new SR();
-  speechRec.lang = 'en-US'; speechRec.interimResults = false;
-  speechRec.onresult = ev => {
-    const txt = ev.results?.[0]?.[0]?.transcript || '';
-    if (txt) {
-      const ta = $('#msg');
-      ta.value = (ta.value ? ta.value.trimEnd() + ' ' : '') + txt;
-      autoGrowInput();
-      if (autoSendVoice && !isBusy) send();
-    }
-  };
-  speechRec.onend = speechRec.onerror = () => {
-    speechRec = null; mic.classList.remove('recording'); document.body.classList.remove('recording');
-  };
-  mic.classList.add('recording'); document.body.classList.add('recording');
-  speechRec.start();
-}
-$('#mic-btn').onclick = toggleMic;
-
-/* Status, Sessions & Controls Sync */
-let lastRenderedSessionId = null;
-let lastRenderedMsgCount = null;
-let externalSyncInFlight = false;
-async function pollStatus(syncCountOnly = false) {
-  try {
-    const qs = currentSession ? ('?session_id=' + encodeURIComponent(currentSession)) : '';
-    const r = await apiFetch('/api/status' + qs);
-    if (!r.ok) return;
-    const d = await r.json();
-    const b = d.basalt || {};
-    activeModel = d.active_model || b.model || activeModel;
-    activeThink = d.thinking_level || activeThink;
-    activeScope = d.active_scope || activeScope || 'default';
-    $('#basalt-pill').innerHTML = '<span class="dot"></span><span class="pill-txt">' + esc(activeModel) + '</span>';
-    const tp = $('#think-pill');
-    tp.textContent = activeThink + (d.auto_approve ? ' · auto' : '');
-    tp.classList.toggle('auto-on', Boolean(d.auto_approve));
-    const used = b.vram_used_mib != null ? (b.vram_used_mib / 1024).toFixed(1) : '?';
-    const tot = b.vram_total_mib != null ? (b.vram_total_mib / 1024).toFixed(0) : '?';
-    $('#vram-pill').textContent = `${used}/${tot}G`;
-    $('#temp-pill').textContent = (b.temp_c != null ? Math.round(b.temp_c) : '?') + '°C';
-    const n = d.pending_approvals || 0;
-    const badge = $('#badge');
-    badge.style.display = n ? 'inline' : 'none'; badge.textContent = n;
-    $$('#sheet-think .seg-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.think === activeThink));
-    $$('#sheet-scope .seg-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.scope === activeScope));
-    $('#sheet-auto').checked = Boolean(d.auto_approve);
-    if (currentSession && typeof d.session_message_count === 'number') {
-      if (syncCountOnly || lastRenderedSessionId !== currentSession || lastRenderedMsgCount === null) {
-        lastRenderedSessionId = currentSession;
-        lastRenderedMsgCount = d.session_message_count;
-      } else if (!activeAbort && !externalSyncInFlight && d.session_message_count !== lastRenderedMsgCount) {
-        externalSyncInFlight = true;
-        try { await selectSession(currentSession, true); } finally { externalSyncInFlight = false; }
-      }
-    }
-  } catch(e) {}
-}
-setInterval(() => pollStatus(false), 3500); pollStatus(true);
-
-async function loadSessions() {
-  const r = await apiFetch('/api/sessions');
-  if (!r.ok) return;
-  const list = await r.json();
-  const el = $('#sessions'); el.innerHTML = '';
-  for (const s of list) {
-    const row = document.createElement('div');
-    row.className = 'session' + (s.id === currentSession ? ' active' : '');
-    const title = document.createElement('span');
-    title.className = 'session-title';
-    title.textContent = s.title || s.id;
-    title.onclick = () => selectSession(s.id);
-    const ren = document.createElement('button');
-    ren.type = 'button'; ren.className = 'sess-act'; ren.title = 'Rename'; ren.textContent = '✎';
-    ren.onclick = async e => {
-      e.stopPropagation();
-      const next = prompt('Rename session:', s.title || '');
-      if (!next || !next.trim()) return;
-      await apiFetch('/api/sessions/' + encodeURIComponent(s.id), {
-        method:'PATCH', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ title: next.trim() })
-      });
-      loadSessions();
-    };
-    const del = document.createElement('button');
-    del.type = 'button'; del.className = 'sess-act del'; del.title = 'Delete'; del.textContent = '×';
-    del.onclick = async e => {
-      e.stopPropagation();
-      if (!confirm('Delete "' + (s.title || s.id) + '"?')) return;
-      await apiFetch('/api/sessions/' + encodeURIComponent(s.id), { method:'DELETE' });
-      if (currentSession === s.id) { currentSession = null; $('#chat-inner').innerHTML = ''; renderTodos([]); showEmpty(); }
-      loadSessions();
-    };
-    row.appendChild(title); row.appendChild(ren); row.appendChild(del);
-    el.appendChild(row);
-  }
-}
-async function loadRsi() {
-  try {
-    const r = await apiFetch('/api/rsi');
-    if (!r.ok) return;
-    const d = await r.json();
-    $('#rsi').textContent = `${d.total_turns || 0} turns · ${d.total_tir_hops || 0} TIR · ${(d.median_decode_tok_s || 0).toFixed(0)} t/s`;
-  } catch(e) { $('#rsi').textContent = 'RSI: n/a'; }
-}
-async function refresh() { await loadSessions(); await loadRsi(); }
-$('#new-session').onclick = async () => {
-  const r = await apiFetch('/api/sessions', {method:'POST'});
-  if (!r.ok) return;
-  const d = await r.json();
-  currentSession = d.id; $('#chat-inner').innerHTML = ''; renderTodos([]); showEmpty(); toggleSidebar(false); await refresh();
-};
-
-function attachReasoningBox(msgDiv, labelText, fullReasoning) {
-  if (!fullReasoning || !fullReasoning.trim()) return;
-  const box = document.createElement('div');
-  box.className = 'reason-box';
-  box.innerHTML = `<button type="button" class="reason-toggle"><span class="r-dot"></span><span class="r-lbl">${esc(labelText)}</span><span class="r-chev">▸</span></button><div class="reason-body"></div>`;
-  box.querySelector('.reason-body').textContent = fullReasoning;
-  box.querySelector('.reason-toggle').onclick = () => box.classList.toggle('open');
-  msgDiv.insertBefore(box, msgDiv.querySelector('.body'));
-}
-
-async function selectSession(id, silent = false) {
-  currentSession = id; if (!silent) toggleSidebar(false); await refresh(); refreshGoalPlan(false);
-  const r = await apiFetch('/api/sessions/' + encodeURIComponent(id) + '/messages');
-  if (!r.ok) return;
-  const msgs = await r.json();
-  lastRenderedSessionId = id;
-  lastRenderedMsgCount = Array.isArray(msgs) ? msgs.length : 0;
-  try {
-    const tr = await apiFetch('/api/todos/' + encodeURIComponent(id));
-    if (tr.ok) { const td = await tr.json(); renderTodos(td.items || []); }
-  } catch (e) {}
-  const inner = $('#chat-inner'); inner.innerHTML = '';
-  const attachedOk = new Set();
-  for (const m of msgs) {
-    const c = extractMsgContent(m.content).text;
-    if (m.role === 'tool' && m.name === 'file_attach' && m.tool_call_id && c.startsWith('attached')) attachedOk.add(m.tool_call_id);
-  }
-  for (const m of msgs) {
-    if (m.role === 'system' || m.role === 'tool') continue;
-    const parsed = extractMsgContent(m.content);
-    const body = parsed.text.trim();
-    const reasoning = (m.reasoning_content || '').trim();
-    const imgs = [];
-    const seenImgs = new Set();
-    for (const u of [...(Array.isArray(m.images) ? m.images : []), ...parsed.images]) {
-      if (u && !seenImgs.has(u)) { seenImgs.add(u); imgs.push(u); }
-    }
-    const hasAttach = m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.some(tc => ((tc.function && tc.function.name) || tc.name) === 'file_attach' && attachedOk.has(tc.id));
-    if (m.role === 'assistant' && !body && !reasoning && !hasAttach && !imgs.length) continue;
-    const atts = imgs.map((url, idx) => ({ kind: 'image', name: 'image-' + (idx + 1), dataUrl: url }));
-    const div = addMessage(m.role, parsed.text, m.role === 'user', false, atts);
-    if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
-      for (const tc of m.tool_calls) {
-        const nm = (tc.function && tc.function.name) || tc.name;
-        if (nm !== 'file_attach' || !attachedOk.has(tc.id)) continue;
-        let a = {};
-        try { a = JSON.parse((tc.function && tc.function.arguments) || tc.arguments || '{}'); } catch(e) {}
-        if (a.path) addFileAttach(div, { path: a.path, label: a.label || null, name: String(a.path).split('/').pop(), size: 0 });
-      }
-    }
-    if (m.role === 'assistant' && reasoning) {
-      attachReasoningBox(div, `Thought (${reasoning.length} chars · tap to view)`, reasoning);
-    }
-  }
-  showEmpty();
-  scrollChat(true);
-}
-
-function openImgModal(src) { $('#img-modal-src').src = src; $('#img-modal').classList.add('show'); }
-
-function addMessage(role, content, isUser, animate, attachments) {
-  const inner = $('#chat-inner');
-  inner.querySelector('.empty-hint')?.remove();
-  const div = document.createElement('div');
-  div.className = 'msg ' + (isUser ? 'user' : 'assistant') + (animate ? ' entering' : '');
-  const meta = document.createElement('div'); meta.className = 'meta';
-  div.appendChild(meta);
-  if (attachments && attachments.length) {
-    const attBox = document.createElement('div'); attBox.className = 'msg-attachments';
-    for (const a of attachments) {
-      if (a.kind === 'image' && a.dataUrl) {
-        const img = document.createElement('img'); img.className = 'msg-att-img'; img.src = a.dataUrl; img.alt = a.name || 'image';
-        img.onclick = () => openImgModal(a.dataUrl);
-        attBox.appendChild(img);
-      } else {
-        const chip = document.createElement('span'); chip.className = 'msg-att-chip';
-        chip.textContent = '📎 ' + (a.name || 'file') + (a.sizeLabel ? ' · ' + a.sizeLabel : '');
-        attBox.appendChild(chip);
-      }
-    }
-    div.appendChild(attBox);
-  }
-  const body = document.createElement('div'); body.className = 'body';
-  if (isUser) body.textContent = content;
-  else { body.innerHTML = renderMd(content); wireCodeCopies(body); wireHtmlCards(body); }
-  div.appendChild(body);
-  inner.appendChild(div);
-  scrollChat(animate || isUser);
-  if (animate) setTimeout(() => div.classList.remove('entering'), 600);
-  return div;
-}
-function addTirPill(parent, ev) {
-  const p = document.createElement('span'); p.className = 'tir-pill';
-  const ms = ev.latency_ms != null ? ' ' + Number(ev.latency_ms).toFixed(0) + 'ms' : '';
-  p.textContent = '⚡ ' + (ev.tool || 'tool') + ms; p.title = ev.summary || '';
-  parent.querySelector('.meta').appendChild(p);
-}
-function upsertSubagentBadge(parent, ev, isDone) {
-  const meta = parent.querySelector('.meta');
-  if (!meta) return;
-  const key = String(ev.id || ev.role || 'subagent');
-  let pill = meta.querySelector('.badge.subagent[data-sid="' + CSS.escape(key) + '"]');
-  if (!pill) {
-    pill = document.createElement('span');
-    pill.className = 'badge subagent';
-    pill.dataset.sid = key;
-    meta.appendChild(pill);
-  }
-  const role = ev.role || ev.persona || 'specialist';
-  if (isDone) {
-    const sec = ev.elapsed_ms != null ? (Number(ev.elapsed_ms) / 1000).toFixed(1) + 's' : '';
-    const hops = ev.tir_hops ? (', ' + ev.tir_hops + ' TIR') : '';
-    pill.textContent = '🤖 ' + role + ' · ' + (ev.status || 'done') + (sec ? ' (' + sec + hops + ')' : '');
-    pill.title = ev.summary || '';
-  } else {
-    pill.textContent = '🤖 ' + role + ' · running…';
-    pill.title = ev.prompt_preview || '';
-  }
-}
-function addFileAttach(parent, ev) {
-  const a = document.createElement('a');
-  a.className = 'file-chip';
-  a.href = API_PREFIX + '/api/file?path=' + encodeURIComponent(ev.path || '');
-  a.target = '_blank';
-  a.rel = 'noopener';
-  const label = ev.label || ev.name || 'file';
-  const size = ev.size != null ? ' · ' + fmtSize(ev.size) : '';
-  a.textContent = '📎 ' + label + size;
-  a.title = ev.path || '';
-  parent.querySelector('.meta').appendChild(a);
-  const fname = (ev.name || '').toLowerCase();
-  const isHtml = /\.html?$/i.test(fname);
-  if (isHtml) {
-    a.href = API_PREFIX + '/api/raw' + (String(ev.path || '').startsWith('/') ? ev.path : '/' + (ev.path || ''));
-  }
-  const buildNode = () => {
-    if (isHtml) {
-      const fr = document.createElement('iframe');
-      fr.className = 'html-frame';
-      fr.setAttribute('sandbox', 'allow-scripts');
-      fr.src = a.href;
-      return fr;
-    }
-    if (/\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(fname)) {
-      const img = document.createElement('img');
-      img.className = 'attach-img';
-      img.src = a.href;
-      img.alt = ev.name || 'image';
-      img.onclick = () => openImgModal(a.href);
-      return img;
-    }
-    if (/\.(mp4|webm|mov|m4v)$/i.test(fname)) {
-      const v = document.createElement('video');
-      v.className = 'attach-video';
-      v.controls = true;
-      v.playsInline = true;
-      v.preload = 'metadata';
-      v.src = a.href;
-      return v;
-    }
-    if (/\.(mp3|wav|m4a|ogg|flac)$/i.test(fname)) {
-      const au = document.createElement('audio');
-      au.className = 'attach-audio';
-      au.controls = true;
-      au.preload = 'metadata';
-      au.src = a.href;
-      return au;
-    }
-    return null;
-  };
-  let wrap = null;
-  const closePreview = () => { if (wrap) { wrap.remove(); wrap = null; } };
-  const openPreview = () => {
-    if (wrap) return;
-    const node = buildNode();
-    if (!node) return;
-    wrap = document.createElement('div');
-    wrap.className = 'attach-preview';
-    const x = document.createElement('button');
-    x.type = 'button';
-    x.className = 'attach-close';
-    x.textContent = '✕';
-    x.title = 'Close preview';
-    x.setAttribute('aria-label', 'Close preview');
-    x.onclick = (e) => { e.preventDefault(); e.stopPropagation(); closePreview(); haptic(8); };
-    wrap.appendChild(node);
-    wrap.appendChild(x);
-    parent.appendChild(wrap);
-  };
-  if (isHtml || /\.(png|jpe?g|gif|webp|svg|bmp|avif|mp4|webm|mov|m4v|mp3|wav|m4a|ogg|flac)$/i.test(fname)) {
-    a.addEventListener('click', (e) => {
-      e.preventDefault();
-      if (wrap) closePreview(); else openPreview();
-      haptic(8);
-    });
-    openPreview();
-  }
-}
-function addBadge(parent, kind, text) {
-  const b = document.createElement('span');
-  b.className = 'badge ' + (kind === 'rollback' ? 'rollback' : 'fold'); b.textContent = text;
-  parent.querySelector('.meta').appendChild(b);
-}
-function addAskUserCard(ev) {
-  const inner = $('#chat-inner');
-  const card = document.createElement('div'); card.className = 'ask-card';
-  const title = document.createElement('strong'); title.textContent = 'Clarification requested';
-  const q = document.createElement('div'); q.style.marginTop = '4px'; q.textContent = ev.question || 'Please clarify:';
-  card.appendChild(title); card.appendChild(q);
-  const selected = new Set();
-  const opts = Array.isArray(ev.options) ? ev.options : [];
-  const multi = Boolean(ev.multi_select);
-  const submitAnswer = async (ansText) => {
-    const selArr = Array.from(selected);
-    const answer = (ansText || '').trim() || selArr.join(', ');
-    if (!answer && !selArr.length) return;
-    card.querySelectorAll('button, input').forEach(el => { el.disabled = true; });
-    haptic(10);
-    try {
-      const r = await apiFetch('/api/ask/' + encodeURIComponent(ev.id), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ answer, selected: selArr })
-      });
-      if (r.ok) {
-        card.textContent = '✓ Answered: ' + answer;
-      } else {
-        card.textContent = '✗ Could not submit answer (HTTP ' + r.status + ')';
-      }
-    } catch (e) {
-      card.textContent = '✗ Error submitting answer: ' + (e.message || e);
-    }
-  };
-  if (opts.length) {
-    const optRow = document.createElement('div'); optRow.className = 'row';
-    for (const opt of opts) {
-      const b = document.createElement('button');
-      b.type = 'button'; b.className = 'ask-opt'; b.textContent = String(opt);
-      b.onclick = () => {
-        if (multi) {
-          if (selected.has(opt)) { selected.delete(opt); b.classList.remove('selected'); }
-          else { selected.add(opt); b.classList.add('selected'); }
-          haptic(8);
-        } else {
-          selected.clear(); selected.add(opt);
-          submitAnswer(opt);
-        }
-      };
-      optRow.appendChild(b);
-    }
-    card.appendChild(optRow);
-  }
-  const inputRow = document.createElement('div'); inputRow.className = 'row';
-  const inp = document.createElement('input');
-  inp.type = 'text'; inp.className = 'ask-input';
-  inp.placeholder = opts.length ? 'Or type a custom answer…' : 'Type your answer…';
-  const sub = document.createElement('button');
-  sub.type = 'button'; sub.className = 'ask-submit'; sub.textContent = 'Send';
-  sub.onclick = () => submitAnswer(inp.value);
-  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitAnswer(inp.value); } });
-  inputRow.appendChild(inp); inputRow.appendChild(sub);
-  card.appendChild(inputRow);
-  inner.appendChild(card); scrollChat(true);
-}
-
-/* CRLF-safe SSE Stream Consumer */
-async function consumeSseStream(res, onEvent) {
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
-  const parseFrame = (frame) => {
-    const dataLines = frame.split(/\r?\n/)
-      .filter(l => l.startsWith('data:'))
-      .map(l => l.slice(5).trim());
-    if (!dataLines.length) return;
-    let ev;
-    try { ev = JSON.parse(dataLines.join('\n')); } catch (e) { return; }
-    onEvent(ev);
-  };
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    const parts = buf.split(/\r?\n\r?\n/);
-    buf = parts.pop() || '';
-    for (const p of parts) parseFrame(p);
-  }
-  if (buf.trim()) parseFrame(buf);
-}
-
-function addApproval(ap) {
-  const inner = $('#chat-inner');
-  const card = document.createElement('div'); card.className = 'approval';
-  const title = document.createElement('strong'); title.textContent = 'Approval required · ' + (ap.risk || 'medium');
-  const desc = document.createElement('div'); desc.style.marginTop = '4px';
-  desc.textContent = ap.summary || (ap.request && ap.request.kind) || 'effect';
-  card.appendChild(title); card.appendChild(desc);
-  const row = document.createElement('div'); row.className = 'row';
-  const ok = document.createElement('button'); ok.className = 'approve'; ok.textContent = 'Approve';
-  const no = document.createElement('button'); no.className = 'deny'; no.textContent = 'Deny';
-  const decide = async (approve) => {
-    unlockTtsAudio();
-    ok.disabled = no.disabled = true; haptic(12);
-    card.textContent = (approve ? '✓ Approved — resuming turn…' : '✗ Denied — resuming turn…');
-    const contDiv = addMessage('assistant', '', false, false);
-    const body = contDiv.querySelector('.body');
-    contDiv.classList.add('thinking');
-    body.innerHTML = '<span class="think-orb"></span><span class="think-whisper">continuing…</span>';
-    let rawText = '', rawReason = '', hopCount = 0, reasonAttached = false, turnCp = null, finalTrace = null;
-    const startedAt = performance.now();
-    const foldReason = () => {
-      if (reasonAttached || !rawReason.trim()) return;
-      reasonAttached = true;
-      const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
-      attachReasoningBox(contDiv, `Thought ${sec}s${hopCount ? ' · ' + hopCount + ' TIR' : ''} · tap to view`, rawReason);
-    };
-    try {
-      const r = await apiFetch('/api/approvals/' + encodeURIComponent(ap.id) + '/decide-stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approve })
-      });
-      if (!r.ok || !r.body) {
-        contDiv.classList.remove('thinking');
-        body.textContent = '[Error] HTTP ' + r.status;
-        return;
-      }
-      await consumeSseStream(r, ev => {
-        const kind = ev.event || ev.type;
-        if (kind === 'content_delta') {
-          if (contDiv.classList.contains('thinking')) { contDiv.classList.remove('thinking'); foldReason(); }
-          rawText += ev.text || '';
-          livePaint = true;
-          body.innerHTML = renderMd(rawText);
-          wireCodeCopies(body); wireHtmlCards(body);
-          scrollChat(false);
-        } else if (kind === 'reasoning_delta') {
-          rawReason += ev.text || '';
-        } else if (kind === 'tir_hop') {
-          hopCount++; addTirPill(contDiv, ev);
-        } else if (kind === 'tool_call_pending' && ev.approval) {
-          addApproval(ev.approval); pollStatus();
-        } else if (kind === 'ask_user') {
-          addAskUserCard(ev);
-        } else if (kind === 'todo_updated') {
-          renderTodos(ev.items);
-        } else if (kind === 'subagent_start') {
-          upsertSubagentBadge(contDiv, ev, false);
-        } else if (kind === 'subagent_done') {
-          upsertSubagentBadge(contDiv, ev, true);
-        } else if (kind === 'checkpoint_created') {
-          turnCp = ev;
-        } else if (kind === 'file_attached') {
-          addFileAttach(contDiv, ev);
-        } else if (kind === 'tool_executed' && ev.outcome) {
-          addBadge(contDiv, 'fold', (ev.outcome.ok ? '✓ ' : '✗ ') + ev.tool);
-        } else if (kind === 'error') {
-          contDiv.classList.remove('thinking');
-          rawText += (rawText ? '\n\n' : '') + '> **Error:** ' + (ev.message || 'unknown');
-          livePaint = false; body.innerHTML = renderMd(rawText);
-        } else if (kind === 'done') {
-          contDiv.classList.remove('thinking'); foldReason();
-          finalTrace = ev.trace || null;
-          if (ev.trace && ev.trace.session_id) currentSession = ev.trace.session_id;
-        }
-      });
-      contDiv.classList.remove('thinking'); foldReason();
-      if (rawText) {
-        livePaint = false;
-        body.innerHTML = renderMd(rawText);
-        wireCodeCopies(body); wireHtmlCards(body);
-        const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
-        const tokS = finalTrace && finalTrace.decode_tok_s ? `${Number(finalTrace.decode_tok_s).toFixed(0)} t/s · ` : '';
-        addFeedback(contDiv, currentSession, rawText, `${tokS}${sec}s`, turnCp);
-      } else {
-        contDiv.remove();
-      }
-    } catch (e) {
-      contDiv.classList.remove('thinking');
-      body.textContent = '[Error] ' + (e.message || e);
-    }
-    refresh(); pollStatus(true);
-  };
-  ok.onclick = () => decide(true); no.onclick = () => decide(false);
-  row.appendChild(ok); row.appendChild(no); card.appendChild(row);
-  inner.appendChild(card); scrollChat(true);
-}
-
-function addFeedback(parent, sessionId, rawReply, statsTxt, checkpointEv) {
-  const row = document.createElement('div'); row.className = 'feedback';
-  const cp = document.createElement('button'); cp.textContent = 'Copy';
-  cp.onclick = () => {
-    navigator.clipboard?.writeText(rawReply || '');
-    haptic(8); cp.textContent = 'Copied ✓';
-    setTimeout(() => { cp.textContent = 'Copy'; }, 1200);
-  };
-  const spk = document.createElement('button'); spk.className = 'speak-btn'; spk.textContent = '🔊'; spk.title = 'Speak reply';
-  spk.onclick = () => speakText(rawReply || '', spk);
-  const up = document.createElement('button'); up.textContent = '👍';
-  const down = document.createElement('button'); down.textContent = '👎';
-  up.onclick = () => { sendFeedback(sessionId, 'good'); up.style.borderColor = 'var(--green)'; haptic(8); };
-  down.onclick = () => { sendFeedback(sessionId, 'bad'); down.style.borderColor = 'var(--red)'; haptic(8); };
-  row.appendChild(cp); row.appendChild(spk); row.appendChild(up); row.appendChild(down);
-  if (checkpointEv && checkpointEv.turn_id) {
-    const undo = document.createElement('button');
-    undo.className = 'undo-btn';
-    undo.textContent = '↩ Undo Turn';
-    undo.title = checkpointEv.label || 'Restore checkpoint before this turn';
-    undo.onclick = async () => {
-      if (!confirm('Revert workspace files to the checkpoint before this turn?')) return;
-      undo.disabled = true; haptic(12);
-      const sid = checkpointEv.session_id || sessionId || currentSession || '';
-      try {
-        const r = await apiFetch('/api/checkpoints/' + encodeURIComponent(sid) + '/' + encodeURIComponent(checkpointEv.turn_id) + '/restore', { method: 'POST' });
-        const d = await r.json().catch(() => ({}));
-        if (r.ok && d.ok !== false) {
-          undo.textContent = '↩ Reverted ✓';
-        } else {
-          undo.disabled = false;
-          alert('Revert failed: ' + (d.error || ('HTTP ' + r.status)));
-        }
-      } catch (e) {
-        undo.disabled = false;
-        alert('Revert error: ' + (e.message || e));
-      }
-    };
-    row.appendChild(undo);
-  }
-  if (statsTxt) {
-    const st = document.createElement('span'); st.className = 'meta-stats'; st.textContent = statsTxt;
-    row.appendChild(st);
-  }
-  parent.appendChild(row);
-  if (autoSpeak && rawReply) speakText(rawReply, spk);
-}
-async function sendFeedback(sessionId, fb) {
-  if (!sessionId) return;
-  await apiFetch('/api/rsi/feedback', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id: sessionId, feedback: fb})});
-  loadRsi();
-}
-
-/* Attachments */
-let pendingAttachments = [];
-function fmtSize(n) {
-  if (n < 1024) return n + ' B';
-  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
-  return (n / 1048576).toFixed(1) + ' MB';
-}
-function readAsDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader(); r.onload = () => resolve(String(r.result || '')); r.onerror = () => reject(r.error); r.readAsDataURL(file);
-  });
-}
-async function compressImageIfLarge(file, dataUrl) {
-  if (file.size <= 1200000 || file.type === 'image/gif') return { dataUrl, mime: file.type || 'image/png' };
-  try {
-    const img = await new Promise((resolve, reject) => { const el = new Image(); el.onload = () => resolve(el); el.onerror = reject; el.src = dataUrl; });
-    const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(img.width * scale));
-    canvas.height = Math.max(1, Math.round(img.height * scale));
-    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-    return { dataUrl: canvas.toDataURL('image/jpeg', 0.86), mime: 'image/jpeg' };
-  } catch (e) { return { dataUrl, mime: file.type || 'image/png' }; }
-}
-function renderAttachTray() {
-  const tray = $('#attach-tray'); tray.innerHTML = '';
-  tray.classList.toggle('show', pendingAttachments.length > 0);
-  pendingAttachments.forEach((a, idx) => {
-    const rm = () => { pendingAttachments.splice(idx, 1); renderAttachTray(); };
-    if (a.kind === 'image') {
-      const box = document.createElement('div'); box.className = 'att-thumb';
-      const img = document.createElement('img'); img.src = a.dataUrl; img.alt = a.name; img.onclick = () => openImgModal(a.dataUrl);
-      const x = document.createElement('button'); x.className = 'att-x'; x.type = 'button'; x.textContent = '×'; x.onclick = rm;
-      box.appendChild(img); box.appendChild(x); tray.appendChild(box);
-    } else {
-      const chip = document.createElement('div'); chip.className = 'att-file';
-      chip.innerHTML = `<span>📎</span><span class="att-name">${esc(a.name)}</span><span class="att-size">${esc(a.sizeLabel)}</span>`;
-      const x = document.createElement('button'); x.className = 'att-x'; x.type = 'button'; x.textContent = '×'; x.onclick = rm;
-      chip.appendChild(x); tray.appendChild(chip);
-    }
-  });
-}
-async function ingestFiles(fileList) {
-  for (const file of Array.from(fileList || [])) {
-    if (pendingAttachments.length >= 8) break;
-    if (file.size > 100 * 1024 * 1024) { alert(file.name + ' is larger than 100 MB.'); continue; }
-    try {
-      const rawUrl = await readAsDataUrl(file);
-      const isImg = (file.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
-      if (isImg) {
-        const { dataUrl, mime } = await compressImageIfLarge(file, rawUrl);
-        pendingAttachments.push({ kind: 'image', name: file.name || 'photo.jpg', mime, dataUrl, sizeLabel: fmtSize(file.size) });
-      } else {
-        pendingAttachments.push({ kind: 'file', name: file.name || 'file.bin', mime: file.type || 'application/octet-stream', dataUrl: rawUrl, sizeLabel: fmtSize(file.size) });
-      }
-    } catch (e) {}
-  }
-  renderAttachTray();
-}
-
-function setBusyUi(flag) {
-  isBusy = flag;
-  document.body.classList.toggle('busy', flag);
-  const btn = $('#send');
-  btn.classList.toggle('streaming', flag);
-  btn.textContent = flag ? '■' : '↑';
-  btn.title = flag ? 'Stop generation' : 'Send';
-}
-
-function autoGrowInput() {
-  const ta = $('#msg');
-  if (!ta) return;
-  ta.style.height = 'auto';
-  ta.style.height = Math.min(ta.scrollHeight, 132) + 'px';
-}
-
-async function send() {
-  unlockTtsAudio();
-  if (isBusy) {
-    if (activeAbort) { haptic(12); activeAbort.abort(); }
-    return;
-  }
-  const input = $('#msg'); const text = input.value.trim();
-  const atts = pendingAttachments.slice();
-  if (!text && atts.length === 0) return;
-  input.value = '';
-  autoGrowInput();
-  pendingAttachments = [];
-  renderAttachTray();
-  stopVoicePlayback();
-  haptic(10);
-  fireHairline('sweep', 500);
-  activeAbort = new AbortController();
-  setBusyUi(true);
-  addMessage('user', text, true, true, atts);
-
-  const payloadImages = atts.filter(a => a.kind === 'image').map(a => a.dataUrl);
-  const payloadFiles = atts.filter(a => a.kind === 'file').map(a => ({ name: a.name, mime: a.mime, data: a.dataUrl }));
-
-  const assistantDiv = addMessage('assistant', '', false, false);
-  const body = assistantDiv.querySelector('.body');
-  assistantDiv.classList.add('thinking');
-  body.innerHTML = '<span class="think-orb"></span><span class="think-whisper">thinking…</span>';
-  scrollChat(true);
-
-  const startedAt = performance.now();
-  let rawText = '', rawReason = '', hopCount = 0, reasonAttached = false, finalTrace = null, turnCheckpoint = null;
-  let revealedPos = 0, revealVel = 60, lastTs = performance.now(), lastLen = 0, raf = null;
-  let streamDone = false, onDoneReveal = null;
-  let sawDone = false, sawError = false;
-
-  const updateWhisper = () => {
-    if (!assistantDiv.classList.contains('thinking')) return;
-    const lines = rawReason.split('\n');
-    let tail = 'thinking…';
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const s = lines[i].trim();
-      if (s) { tail = s.length > 52 ? '…' + s.slice(-52) : s; break; }
-    }
-    const w = body.querySelector('.think-whisper');
-    if (w) w.textContent = tail;
-  };
-
-  const foldReasoning = () => {
-    if (reasonAttached || !rawReason.trim()) return;
-    reasonAttached = true;
-    const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
-    const hopTxt = hopCount > 0 ? ` · ${hopCount} TIR` : '';
-    attachReasoningBox(assistantDiv, `Thought ${sec}s${hopTxt} · tap to view`, rawReason);
-  };
-
-  const paintFrame = (live, cooling) => {
-    const slice = live ? rawText.slice(0, Math.min(rawText.length, Math.floor(revealedPos))) : rawText;
-    if (!slice) return;
-    livePaint = live;
-    body.innerHTML = renderMd(slice);
-    wireCodeCopies(body); wireHtmlCards(body);
-    decorateInkTip(body, cooling);
-    scrollChat(false);
-  };
-
-  const stepInk = (ts) => {
-    raf = null;
-    const dt = Math.min(0.05, Math.max(0.008, (ts - lastTs) / 1000));
-    lastTs = ts;
-    const total = rawText.length;
-    if (revealedPos < total) {
-      const backlog = total - revealedPos;
-      const target = Math.max(58, backlog * (streamDone ? 18 : 11.5));
-      revealVel += (target - revealVel) * (1 - Math.exp(-dt * 14));
-      revealedPos = Math.min(total, revealedPos + Math.max(1, revealVel * dt));
-      const cur = Math.floor(revealedPos);
-      if (cur !== lastLen) { lastLen = cur; paintFrame(true, false); }
-      if (revealedPos < total) { raf = requestAnimationFrame(stepInk); return; }
-    }
-    if (streamDone && onDoneReveal) { const cb = onDoneReveal; onDoneReveal = null; cb(); }
-  };
-
-  const scheduleInk = () => { if (!raf) { lastTs = performance.now(); raf = requestAnimationFrame(stepInk); } };
-  const clearThinking = () => assistantDiv.classList.remove('thinking');
-
-  const handleEvent = (ev) => {
-    const kind = ev.event || ev.type;
-    if (kind === 'content_delta') {
-      if (assistantDiv.classList.contains('thinking')) { clearThinking(); foldReasoning(); body.innerHTML = ''; }
-      rawText += ev.text || '';
-      scheduleInk();
-    } else if (kind === 'reasoning_delta') {
-      rawReason += ev.text || '';
-      if (!rawText) updateWhisper();
-    } else if (kind === 'tir_hop') {
-      hopCount++; addTirPill(assistantDiv, ev);
-    } else if (kind === 'kv_rollback') {
-      addBadge(assistantDiv, 'rollback', '↩ KV -' + (ev.tokens_reclaimed || 0) + 't');
-    } else if (kind === 'kv_fold') {
-      addBadge(assistantDiv, 'fold', '⤓ fold -' + (ev.tokens_saved || 0) + 't');
-    } else if (kind === 'tool_call_pending' && ev.approval) {
-      addApproval(ev.approval); pollStatus();
-    } else if (kind === 'ask_user') {
-      addAskUserCard(ev);
-    } else if (kind === 'todo_updated') {
-      renderTodos(ev.items);
-    } else if (kind === 'subagent_start') {
-      upsertSubagentBadge(assistantDiv, ev, false);
-    } else if (kind === 'subagent_progress') {
-      upsertSubagentBadge(assistantDiv, ev, false);
-    } else if (kind === 'subagent_done') {
-      upsertSubagentBadge(assistantDiv, ev, true);
-    } else if (kind === 'checkpoint_created') {
-      turnCheckpoint = ev;
-    } else if (kind === 'file_attached') {
-      addFileAttach(assistantDiv, ev);
-    } else if (kind === 'tool_executed' && ev.outcome) {
-      addBadge(assistantDiv, 'fold', (ev.outcome.ok ? '✓ ' : '✗ ') + ev.tool);
-    } else if (kind === 'error') {
-      sawError = true;
-      clearThinking(); foldReasoning();
-      rawText += (rawText ? '\n\n' : '') + '> **Error:** ' + (ev.message || 'unknown');
-      revealedPos = rawText.length; lastLen = rawText.length; paintFrame(false, false);
-    } else if (kind === 'done') {
-      clearThinking(); foldReasoning();
-      sawDone = true;
-      finalTrace = ev.trace || null;
-      if (ev.trace && ev.trace.session_id) currentSession = ev.trace.session_id;
-      refreshGoalPlan(false);
-    }
-  };
-
-  try {
-    const res = await apiFetch('/api/chat', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      signal: activeAbort.signal,
-      body: JSON.stringify({
-        session_id: currentSession,
-        message: text,
-        model: activeModel,
-        thinking_level: activeThink,
-        images: payloadImages,
-        files: payloadFiles
-      })
-    });
-    if (!res.ok) {
-      clearThinking();
-      const t = await res.text().catch(() => '');
-      body.textContent = '[Error] HTTP ' + res.status + (t ? ': ' + t.slice(0, 200) : '');
-      return;
-    }
-    if (!res.body) { clearThinking(); body.textContent = '[Error] No response stream.'; return; }
-    await consumeSseStream(res, handleEvent);
-    if (!sawDone && !sawError) {
-      startRecovery(assistantDiv, body, currentSession, text, rawText);
-      return;
-    }
-    streamDone = true;
-    foldReasoning();
-    if (rawText) {
-      if (revealedPos < rawText.length && rawText.length - revealedPos <= 160) {
-        await new Promise(r => { onDoneReveal = r; scheduleInk(); });
-      }
-      if (raf) { cancelAnimationFrame(raf); raf = null; }
-      revealedPos = rawText.length; lastLen = rawText.length;
-      paintFrame(false, true);
-      const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
-      const tokS = finalTrace && finalTrace.decode_tok_s ? `${Number(finalTrace.decode_tok_s).toFixed(0)} t/s · ` : '';
-      addFeedback(assistantDiv, currentSession, rawText, `${tokS}${sec}s`, turnCheckpoint);
-    } else {
-      clearThinking();
-      body.textContent = '(no response)';
-    }
-    fireHairline('done', 660);
-    refresh(); pollStatus(true);
-  } catch (e) {
-    clearThinking(); foldReasoning();
-    if (e && e.name === 'AbortError') {
-      if (rawText) { revealedPos = rawText.length; paintFrame(false, false); }
-      else body.innerHTML = '<em style="color:var(--dim)">■ Stopped</em>';
-    } else {
-      startRecovery(assistantDiv, body, currentSession, text, rawText);
-    }
-  } finally {
-    if (raf) cancelAnimationFrame(raf);
-    activeAbort = null;
-    setBusyUi(false);
-  }
-}
-
-$('#attach-btn').onclick = () => $('#file-picker').click();
-$('#file-picker').addEventListener('change', e => {
-  if (e.target.files && e.target.files.length) ingestFiles(e.target.files);
-  e.target.value = '';
-});
-$('#msg').addEventListener('paste', e => {
-  const items = e.clipboardData && e.clipboardData.files;
-  if (items && items.length) { e.preventDefault(); ingestFiles(items); }
-});
-let dragDepth = 0;
-window.addEventListener('dragenter', e => {
-  if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) { dragDepth++; $('#drop-veil').classList.add('show'); }
-});
-window.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (dragDepth === 0) $('#drop-veil').classList.remove('show'); });
-window.addEventListener('dragover', e => { e.preventDefault(); });
-window.addEventListener('drop', e => {
-  e.preventDefault(); dragDepth = 0; $('#drop-veil').classList.remove('show');
-  if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) ingestFiles(e.dataTransfer.files);
-});
-
-$('#send').onclick = send;
-$('#msg').addEventListener('input', e => {
-  const el = e.target;
-  autoGrowInput();
-  const pos = el.selectionStart || 0;
-  const lineStart = el.value.lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
-  const pct = Math.max(6, Math.min(94, ((pos - lineStart) / Math.max(22, (el.clientWidth || 300) / 8.5)) * 100));
-  fireHairline('ripple', 440, pct.toFixed(1));
-  if (window.scrollY !== 0) window.scrollTo(0, 0);
-});
-$('#msg').addEventListener('focus', () => { setTimeout(syncViewport, 60); setTimeout(syncViewport, 280); });
-$('#msg').addEventListener('blur', () => setTimeout(syncViewport, 80));
-$('#msg').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey && !IS_TOUCH) {
-    e.preventDefault();
-    send();
-  }
-});
-showEmpty();
-loadSheetScopes();
-refresh();
-</script>
-</body>
-</html>"##;
+pub const WEB_UI_HTML: &str = include_str!("../assets/web_ui.html");
 
 #[derive(Debug, Deserialize)]
 struct UploadedFile {
@@ -2703,6 +108,7 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (
+    url.origin !== self.location.origin ||
     e.request.method !== 'GET' ||
     url.pathname.includes('/api/') ||
     url.pathname.includes('/v1/') ||
@@ -2710,7 +116,21 @@ self.addEventListener('fetch', (e) => {
   ) {
     return;
   }
-  e.respondWith(fetch(e.request));
+  e.respondWith(
+    fetch(e.request).catch(() => {
+      if (e.request.mode === 'navigate') {
+        return new Response(
+          '<!DOCTYPE html><meta charset="utf-8"><title>Modesty Offline</title><body style="background:#0a0f1a;color:#f1f5fb;font-family:sans-serif;padding:24px"><h3>Modesty gateway is unreachable</h3><p>Check your connection and reload when back online.</p></body>',
+          { status: 503, statusText: 'Service Unavailable', headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+        );
+      }
+      return new Response('Offline', {
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+      });
+    })
+  );
 });
 "##;
 
@@ -3006,12 +426,17 @@ async fn api_voice_tts(
             if resp.status().is_success() {
                 if let Ok(wav) = resp.bytes().await {
                     if !wav.is_empty() {
-                        return Ok(axum::response::Response::builder()
+                        return axum::response::Response::builder()
                             .status(StatusCode::OK)
                             .header(axum::http::header::CONTENT_TYPE, "audio/wav")
                             .header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                             .body(Body::from(wav))
-                            .unwrap());
+                            .map_err(|e| {
+                                (
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    format!("failed to build TTS response: {e}"),
+                                )
+                            });
                     }
                 }
             }
@@ -3230,12 +655,16 @@ async fn api_pairing(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     match pairing_offer(&rt.data_dir_path()) {
-        Some((url, token, name, payload)) => Json(json!({
-            "ok": true, "url": url, "token": token, "name": name, "payload": payload
-        }))
-        .into_response(),
+        Some((url, token, name, payload)) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({
+                "ok": true, "url": url, "token": token, "name": name, "payload": payload
+            })),
+        )
+            .into_response(),
         None => (
             StatusCode::NOT_FOUND,
+            [(header::CACHE_CONTROL, "no-store")],
             Json(json!({
                 "ok": false,
                 "error": "pairing is not configured on this gateway (no pairing_url in the data dir)"
@@ -3250,13 +679,21 @@ async fn api_pairing_svg(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     let Some((_, _, _, payload)) = pairing_offer(&rt.data_dir_path()) else {
-        return (StatusCode::NOT_FOUND, "pairing is not configured on this gateway")
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CACHE_CONTROL, "no-store")],
+            "pairing is not configured on this gateway",
+        )
             .into_response();
     };
     let code = match qrcode::QrCode::new(payload.as_bytes()) {
         Ok(c) => c,
         Err(_) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, "could not build the pairing code")
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                [(header::CACHE_CONTROL, "no-store")],
+                "could not build the pairing code",
+            )
                 .into_response()
         }
     };
@@ -3266,7 +703,14 @@ async fn api_pairing_svg(
         .dark_color(qrcode::render::svg::Color("#0A0F1C"))
         .light_color(qrcode::render::svg::Color("#FFFFFF"))
         .build();
-    ([(header::CONTENT_TYPE, "image/svg+xml")], svg).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        svg,
+    )
+        .into_response()
 }
 
 async fn api_personas() -> Json<Value> {
@@ -3486,19 +930,36 @@ fn artifact_stable_id(kind: &str, content: &str) -> String {
         .collect::<String>()
 }
 
+/// ASCII case-insensitive substring search returning a byte offset directly in `haystack`
+/// (avoids `to_lowercase()` byte-offset divergence panics on Unicode characters like `İ`).
+fn find_ascii_ci(haystack: &str, needle_lower: &[u8], from: usize) -> Option<usize> {
+    let bytes = haystack.as_bytes();
+    let n = needle_lower.len();
+    if n == 0 || from + n > bytes.len() {
+        return None;
+    }
+    for i in from..=(bytes.len() - n) {
+        if bytes[i..i + n]
+            .iter()
+            .zip(needle_lower.iter())
+            .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
 /// Equivalent of the iOS extractor's `<title>` scrape (regex
 /// `<title[^>]*>([^<]+)</title>`, case-insensitive, trimmed, empty -> None).
 fn extract_title_tag(text: &str) -> Option<String> {
-    let lower = text.to_lowercase();
     let mut search_from = 0usize;
     loop {
-        let start = lower[search_from..].find("<title").map(|o| search_from + o)?;
+        let start = find_ascii_ci(text, b"<title", search_from)?;
         let after_open = start + "<title".len();
-        let gt = lower[after_open..].find('>').map(|o| after_open + o)?;
+        let gt = text[after_open..].find('>').map(|o| after_open + o)?;
         let cap_start = gt + 1;
-        let cap_end = lower[cap_start..]
-            .find("</title>")
-            .map(|o| cap_start + o)?;
+        let cap_end = find_ascii_ci(text, b"</title>", cap_start)?;
         let captured = &text[cap_start..cap_end];
         if !captured.is_empty() && !captured.contains('<') {
             let trimmed = captured.trim();
@@ -3651,8 +1112,8 @@ fn extract_session_artifacts(
                 continue;
             }
 
-            if trimmed.starts_with("```") {
-                let lang = trimmed[3..].trim().to_string();
+            if let Some(rest) = trimmed.strip_prefix("```") {
+                let lang = rest.trim().to_string();
                 let lower_lang = lang.to_lowercase();
                 let mut block: Vec<&str> = Vec::new();
                 i += 1;
@@ -3778,7 +1239,9 @@ async fn api_artifacts(
             .unwrap_or_default();
         pairs.push((session, messages));
     }
-    let all = collect_artifacts(&pairs);
+    let all = tokio::task::spawn_blocking(move || collect_artifacts(&pairs))
+        .await
+        .unwrap_or_default();
     let total = all.len();
     let offset = params.offset.unwrap_or(0);
     let page: Vec<&ArtifactRecord> = all
@@ -4457,6 +1920,7 @@ fn optimize_vision_image_for_inference(
     let py_script = r#"
 import base64, io, sys
 from PIL import Image, ImageOps
+Image.MAX_IMAGE_PIXELS = 40_000_000
 p = sys.argv[1]
 with Image.open(p) as im:
     im = ImageOps.exif_transpose(im)
@@ -4467,18 +1931,56 @@ with Image.open(p) as im:
     im.save(buf, format="JPEG", quality=82, optimize=True)
     sys.stdout.write("data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii"))
 "#;
-    let out = std::process::Command::new("python3")
+    let Ok(mut child) = std::process::Command::new("python3")
+        .arg("-I")
         .arg("-c")
         .arg(py_script)
         .arg(saved_path)
-        .output();
-    if let Ok(o) = out {
-        if o.status.success() {
-            if let Ok(s) = String::from_utf8(o.stdout) {
-                let trimmed = s.trim();
-                if trimmed.starts_with("data:image/") && trimmed.len() < fallback_data_url.len() {
-                    return trimmed.to_string();
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return fallback_data_url.to_string();
+    };
+    let stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || -> Vec<u8> {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        if let Some(s) = stdout {
+            let _ = s.take(10 * 1024 * 1024).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut succeeded = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                succeeded = status.success();
+                break;
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
                 }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+    let out_bytes = reader.join().unwrap_or_default();
+    if succeeded {
+        if let Ok(s) = String::from_utf8(out_bytes) {
+            let trimmed = s.trim();
+            if trimmed.starts_with("data:image/") && trimmed.len() < fallback_data_url.len() {
+                return trimmed.to_string();
             }
         }
     }
@@ -4659,8 +2161,13 @@ async fn api_chat(
     };
 
     let data_dir = ModestyConfig::expand_path(&rt.config.data_dir);
-    let (vision_images, attach_notes) =
-        persist_uploaded_attachments(&data_dir, &body.images, &body.files);
+    let images_in = body.images;
+    let files_in = body.files;
+    let (vision_images, attach_notes) = tokio::task::spawn_blocking(move || {
+        persist_uploaded_attachments(&data_dir, &images_in, &files_in)
+    })
+    .await
+    .unwrap_or_default();
 
     let mut full_msg = body.message.trim().to_string();
     if full_msg.is_empty() && (!vision_images.is_empty() || !attach_notes.is_empty()) {
@@ -4732,22 +2239,23 @@ async fn api_chat(
 #[derive(Deserialize)]
 struct PushRegisterReq {
     token: String,
+    #[serde(default)]
+    platform: Option<String>,
 }
 
 async fn api_push_register(
     State(rt): State<Arc<ModestyRuntime>>,
     Json(body): Json<PushRegisterReq>,
 ) -> impl IntoResponse {
-    if push::register_token(&rt.data_dir_path(), &body.token) {
-        (StatusCode::OK, Json(json!({"ok": true})))
-    } else {
-        (
+    match push::register_token_async(rt.data_dir_path(), body.token, body.platform).await {
+        Ok(platform) => (StatusCode::OK, Json(json!({"ok": true, "platform": platform}))),
+        Err(msg) => (
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "ok": false,
-                "error": "invalid APNs device token (expected 64-200 lowercase hex chars)"
+                "error": msg
             })),
-        )
+        ),
     }
 }
 
@@ -4771,7 +2279,84 @@ fn normalize_host(raw: &str) -> &str {
         }
         return trimmed;
     }
-    trimmed.split(':').next().unwrap_or(trimmed).trim()
+    // Strip port and trailing DNS root dot (e.g. `modesty.onyxisystems.com.:443`)
+    trimmed
+        .split(':')
+        .next()
+        .unwrap_or(trimmed)
+        .trim()
+        .trim_end_matches('.')
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let h = normalize_host(host);
+    h.eq_ignore_ascii_case("127.0.0.1")
+        || h.eq_ignore_ascii_case("localhost")
+        || h == "[::1]"
+        || h == "::1"
+}
+
+fn is_private_or_tailscale_ip(host: &str) -> bool {
+    let trimmed = host.trim();
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    let Ok(ip) = unbracketed.parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            let is_tailscale_cgnat = oct[0] == 100 && (oct[1] & 0b1100_0000) == 64;
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || is_tailscale_cgnat
+        }
+        std::net::IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            v6.is_loopback() || is_ula || is_link_local
+        }
+    }
+}
+
+fn is_allowed_host_header(raw_host: &str) -> bool {
+    let normalized = normalize_host(raw_host);
+    if normalized.is_empty() {
+        return false;
+    }
+    if is_loopback_host(normalized)
+        || normalized.eq_ignore_ascii_case(&public_host_name())
+        || is_private_or_tailscale_ip(normalized)
+    {
+        return true;
+    }
+    if let Ok(extra) = std::env::var("MODESTY_ALLOWED_HOSTS") {
+        for entry in extra.split(',') {
+            let allowed = normalize_host(entry);
+            if !allowed.is_empty() && normalized.eq_ignore_ascii_case(allowed) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// DNS rebinding & Host-header gate: reject arbitrary external domain names
+/// pointing at the local gateway with `403 Forbidden`.
+async fn host_header_guard(
+    req: axum::http::Request<Body>,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if let Some(host_val) = req.headers().get(header::HOST) {
+        let Ok(raw_host) = host_val.to_str() else {
+            return (StatusCode::FORBIDDEN, "forbidden host header").into_response();
+        };
+        if !is_allowed_host_header(raw_host) {
+            return (StatusCode::FORBIDDEN, "forbidden host header").into_response();
+        }
+    }
+    next.run(req).await
 }
 
 fn is_public_host(headers: &HeaderMap) -> bool {
@@ -4783,14 +2368,154 @@ fn is_public_host(headers: &HeaderMap) -> bool {
     !normalized.is_empty() && normalized.eq_ignore_ascii_case(&public_host_name())
 }
 
+struct CachedToken {
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    token: String,
+}
+
+fn gateway_token_cache() -> &'static std::sync::Mutex<HashMap<PathBuf, CachedToken>> {
+    static CACHE: OnceLock<std::sync::Mutex<HashMap<PathBuf, CachedToken>>> = OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
 fn load_gateway_token(data_dir: &FsPath) -> Option<String> {
-    let text = std::fs::read_to_string(data_dir.join("gateway_token")).ok()?;
+    let path = data_dir.join("gateway_token");
+    let meta = match std::fs::metadata(&path) {
+        Ok(m) => m,
+        Err(_) => {
+            if let Ok(mut guard) = gateway_token_cache().lock() {
+                guard.remove(&path);
+            }
+            return None;
+        }
+    };
+    let modified = meta.modified().ok();
+    let len = meta.len();
+    if let Ok(guard) = gateway_token_cache().lock() {
+        if let Some(entry) = guard.get(&path) {
+            if entry.modified == modified && entry.len == len {
+                return Some(entry.token.clone());
+            }
+        }
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
     let trimmed = text.trim().to_string();
     if trimmed.is_empty() {
+        if let Ok(mut guard) = gateway_token_cache().lock() {
+            guard.remove(&path);
+        }
         None
     } else {
+        if let Ok(mut guard) = gateway_token_cache().lock() {
+            if guard.len() > 64 {
+                guard.clear();
+            }
+            guard.insert(
+                path,
+                CachedToken {
+                    modified,
+                    len,
+                    token: trimmed.clone(),
+                },
+            );
+        }
         Some(trimmed)
     }
+}
+
+const AUTH_RATE_WINDOW: Duration = Duration::from_secs(60);
+const AUTH_RATE_PER_KEY_MAX: usize = 15;
+const AUTH_RATE_GLOBAL_MAX: usize = 200;
+
+#[derive(Default)]
+struct AuthRateState {
+    per_key: HashMap<String, Vec<std::time::Instant>>,
+    global: Vec<std::time::Instant>,
+}
+
+fn auth_rate_limiter() -> &'static std::sync::Mutex<AuthRateState> {
+    static LIMITER: OnceLock<std::sync::Mutex<AuthRateState>> = OnceLock::new();
+    LIMITER.get_or_init(|| std::sync::Mutex::new(AuthRateState::default()))
+}
+
+fn auth_client_key(headers: &HeaderMap) -> String {
+    if let Some(cf) = headers
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return cf.to_string();
+    }
+    if let Some(xff) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return xff.to_string();
+    }
+    "local".to_string()
+}
+
+fn is_auth_rate_limited(key: &str) -> bool {
+    let now = std::time::Instant::now();
+    let Ok(mut state) = auth_rate_limiter().lock() else {
+        return false;
+    };
+    state
+        .global
+        .retain(|ts| now.saturating_duration_since(*ts) < AUTH_RATE_WINDOW);
+    if state.global.len() >= AUTH_RATE_GLOBAL_MAX {
+        return true;
+    }
+    if let Some(entries) = state.per_key.get_mut(key) {
+        entries.retain(|ts| now.saturating_duration_since(*ts) < AUTH_RATE_WINDOW);
+        if entries.len() >= AUTH_RATE_PER_KEY_MAX {
+            return true;
+        }
+    }
+    false
+}
+
+fn record_auth_failure(key: &str) {
+    let now = std::time::Instant::now();
+    let Ok(mut state) = auth_rate_limiter().lock() else {
+        return;
+    };
+    state
+        .global
+        .retain(|ts| now.saturating_duration_since(*ts) < AUTH_RATE_WINDOW);
+    state.global.push(now);
+    if state.per_key.len() > 1024 {
+        state.per_key.retain(|_, v| {
+            v.retain(|ts| now.saturating_duration_since(*ts) < AUTH_RATE_WINDOW);
+            !v.is_empty()
+        });
+    }
+    let entries = state.per_key.entry(key.to_string()).or_default();
+    entries.retain(|ts| now.saturating_duration_since(*ts) < AUTH_RATE_WINDOW);
+    entries.push(now);
+}
+
+fn clear_auth_failures(key: &str) {
+    if let Ok(mut state) = auth_rate_limiter().lock() {
+        state.per_key.remove(key);
+    }
+}
+
+fn rate_limited_response() -> axum::response::Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        headers,
+        Json(json!({ "ok": false, "error": "too many failed authentication attempts" })),
+    )
+        .into_response()
 }
 
 fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
@@ -4825,12 +2550,19 @@ fn extract_cookie_token(headers: &HeaderMap) -> Option<String> {
 }
 
 fn extract_query_token(query: Option<&str>) -> Option<String> {
-    query?
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("token="))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
+    let raw = query?.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        k.eq_ignore_ascii_case("token").then_some(v)
+    })?;
+    let decoded = percent_encoding::percent_decode_str(raw)
+        .decode_utf8()
+        .ok()?;
+    let trimmed = decoded.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 fn build_session_cookie(token: &str, secure: bool) -> String {
@@ -4840,6 +2572,14 @@ fn build_session_cookie(token: &str, secure: bool) -> String {
         )
     } else {
         format!("{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000")
+    }
+}
+
+fn build_clear_session_cookie(secure: bool) -> String {
+    if secure {
+        format!("{SESSION_COOKIE_NAME}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0")
+    } else {
+        format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
     }
 }
 
@@ -4880,44 +2620,64 @@ async fn api_auth_login(
     State(rt): State<Arc<ModestyRuntime>>,
     headers: HeaderMap,
     Json(req): Json<AuthLoginReq>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
+    let client_key = auth_client_key(&headers);
+    if is_auth_rate_limited(&client_key) {
+        return rate_limited_response();
+    }
     let provided = req.token.trim();
     let expected = load_gateway_token(&rt.data_dir_path());
     match expected {
         Some(exp) => {
             if !constant_time_eq(exp.as_bytes(), provided.as_bytes()) {
+                record_auth_failure(&client_key);
                 return (
                     StatusCode::UNAUTHORIZED,
-                    HeaderMap::new(),
+                    [(header::CACHE_CONTROL, "no-store")],
                     Json(json!({ "ok": false, "error": "invalid access token" })),
-                );
+                )
+                    .into_response();
             }
+            clear_auth_failures(&client_key);
             let cookie = build_session_cookie(&exp, is_https_request(&headers));
             let mut resp_headers = HeaderMap::new();
+            resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             if let Ok(val) = HeaderValue::from_str(&cookie) {
                 resp_headers.insert(header::SET_COOKIE, val);
             }
-            (StatusCode::OK, resp_headers, Json(json!({ "ok": true })))
+            (StatusCode::OK, resp_headers, Json(json!({ "ok": true }))).into_response()
         }
         None => {
             if is_public_host(&headers) {
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
-                    HeaderMap::new(),
+                    [(header::CACHE_CONTROL, "no-store")],
                     Json(json!({
                         "ok": false,
                         "error": "gateway_token is not configured on this host"
                     })),
                 )
+                    .into_response()
             } else {
                 (
                     StatusCode::OK,
-                    HeaderMap::new(),
+                    [(header::CACHE_CONTROL, "no-store")],
                     Json(json!({ "ok": true, "auth_required": false })),
                 )
+                    .into_response()
             }
         }
     }
+}
+
+async fn api_auth_logout(headers: HeaderMap) -> impl IntoResponse {
+    let cookie = build_clear_session_cookie(is_https_request(&headers));
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        resp_headers.insert(header::SET_COOKIE, val);
+    }
+    (StatusCode::OK, resp_headers, Json(json!({ "ok": true })))
 }
 
 async fn api_auth_check(
@@ -4966,27 +2726,38 @@ async fn public_host_token_gate(
 
     let path = req.uri().path();
     // Auth endpoints & Twilio HMAC-verified webhook handle their own authentication
-    if path == "/api/auth/login" || path == "/api/auth/check" || path == "/api/sms/twilio" {
+    if path == "/api/auth/login"
+        || path == "/api/auth/logout"
+        || path == "/api/auth/check"
+        || path == "/api/sms/twilio"
+    {
         return next.run(req).await;
     }
 
+    let client_key = auth_client_key(req.headers());
     let expected = load_gateway_token(&rt.data_dir_path());
 
     // Initial bootstrap redirect: GET /?token=<valid> sets HttpOnly cookie and strips ?token= from URL
     if path == "/" && req.method() == Method::GET {
         if let Some(qtok) = extract_query_token(req.uri().query()) {
+            if is_auth_rate_limited(&client_key) {
+                return rate_limited_response();
+            }
             let valid = expected
                 .as_ref()
                 .is_some_and(|e| constant_time_eq(e.as_bytes(), qtok.as_bytes()));
             if valid {
+                clear_auth_failures(&client_key);
                 let cookie = build_session_cookie(&qtok, true);
                 let mut headers = HeaderMap::new();
                 headers.insert(header::LOCATION, HeaderValue::from_static("/"));
+                headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
                 if let Ok(val) = HeaderValue::from_str(&cookie) {
                     headers.insert(header::SET_COOKIE, val);
                 }
                 return (StatusCode::FOUND, headers).into_response();
             }
+            record_auth_failure(&client_key);
             return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
         }
         // Serve static PWA shell so Safari can show the clean cookie-login modal
@@ -4999,12 +2770,16 @@ async fn public_host_token_gate(
 
     let mut provided =
         extract_bearer_token(req.headers()).or_else(|| extract_cookie_token(req.headers()));
-    let mut query_token_used: Option<String> = None;
+    let mut used_query_token = false;
     if provided.is_none() && is_media_path(path) {
         if let Some(qt) = extract_query_token(req.uri().query()) {
-            query_token_used = Some(qt.clone());
+            used_query_token = true;
             provided = Some(qt);
         }
+    }
+
+    if used_query_token && is_auth_rate_limited(&client_key) {
+        return rate_limited_response();
     }
 
     let ok = match (&expected, &provided) {
@@ -5012,28 +2787,23 @@ async fn public_host_token_gate(
         _ => false,
     };
     if !ok {
+        if used_query_token || provided.is_some() {
+            record_auth_failure(&client_key);
+        }
         return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     }
-    let path_owned = path.to_string();
-    let mut resp = next.run(req).await;
-    // If authenticated via ?token= on Build Watch root, also set the HttpOnly session cookie
-    // so relative stylesheet/module/preview requests inside the iframe authenticate cleanly.
-    if let Some(qt) = query_token_used {
-        if path_owned == "/api/build-watch" || path_owned == "/api/build-watch/" {
-            let cookie = build_session_cookie(&qt, true);
-            if let Ok(val) = HeaderValue::from_str(&cookie) {
-                resp.headers_mut().append(header::SET_COOKIE, val);
-            }
-        }
-    }
-    resp
+
+    // Never mint a root-scoped `modesty_session` cookie from Build Watch `?token=` requests.
+    next.run(req).await
 }
 
 fn is_allowed_origin(origin_raw: &str) -> bool {
-    let trimmed = origin_raw.trim();
-    if trimmed.eq_ignore_ascii_case("null") || trimmed.eq_ignore_ascii_case("file://") {
-        // Electron file:// renderer sends Origin: null or Origin: file://
-        return true;
+    let trimmed = origin_raw.trim().trim_end_matches('/');
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("null")
+        || trimmed.eq_ignore_ascii_case("file://")
+    {
+        return false;
     }
     let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
         ("https", r)
@@ -5047,26 +2817,37 @@ fn is_allowed_origin(origin_raw: &str) -> bool {
     if host.is_empty() {
         return false;
     }
-    if host.eq_ignore_ascii_case("127.0.0.1")
-        || host.eq_ignore_ascii_case("localhost")
-        || host == "[::1]"
-    {
+    if is_loopback_host(host) {
         return true;
     }
     let pub_host = public_host_name();
     if scheme == "https" && host.eq_ignore_ascii_case(&pub_host) {
         return true;
     }
-    let host_lower = host.to_ascii_lowercase();
-    if host_lower.ends_with(".ts.net") && host_lower.len() > ".ts.net".len() {
-        return true;
+    if let Ok(extra) = std::env::var("MODESTY_ALLOWED_ORIGINS") {
+        for raw_entry in extra.split(',') {
+            let entry = raw_entry.trim().trim_end_matches('/');
+            if entry.is_empty() {
+                continue;
+            }
+            if entry.contains("://") {
+                if trimmed.eq_ignore_ascii_case(entry) {
+                    return true;
+                }
+            } else if host.eq_ignore_ascii_case(normalize_host(entry)) {
+                return true;
+            }
+        }
     }
     false
 }
 
 /// CSRF / Origin / Sec-Fetch-Site guard on all mutating `/api/*` and `/v1/*` routes.
 /// Allows requests with no `Origin` header (native iOS, CLI, curl) unless `Sec-Fetch-Site: cross-site`.
+/// `Origin: null` / `file://` is ONLY permitted when the request carries a valid
+/// `Authorization: Bearer <token>` OR comes from Electron targeting a loopback host (never public hosts).
 async fn csrf_origin_guard(
+    State(rt): State<Arc<ModestyRuntime>>,
     req: axum::http::Request<Body>,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
@@ -5079,65 +2860,94 @@ async fn csrf_origin_guard(
     let is_api = path.starts_with("/api/") || path.starts_with("/v1/");
 
     if is_mutating && is_api && path != "/api/sms/twilio" {
-        let origin = req
-            .headers()
+        let headers = req.headers();
+        let origin = headers
             .get(header::ORIGIN)
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let sec_fetch_site = req
-            .headers()
+        let sec_fetch_site = headers
             .get("sec-fetch-site")
             .and_then(|v| v.to_str().ok())
             .map(str::trim);
 
-        if let Some(orig) = origin {
-            if !is_allowed_origin(orig) {
-                return (StatusCode::FORBIDDEN, "forbidden cross-origin request").into_response();
+        let has_valid_bearer = || {
+            let Some(provided) = extract_bearer_token(headers) else {
+                return false;
+            };
+            let Some(expected) = load_gateway_token(&rt.data_dir_path()) else {
+                return false;
+            };
+            constant_time_eq(expected.as_bytes(), provided.as_bytes())
+        };
+        let is_electron_loopback = || {
+            if is_public_host(headers) {
+                return false;
             }
-        } else if sec_fetch_site.is_some_and(|s| s.eq_ignore_ascii_case("cross-site")) {
-            let host = req
-                .headers()
+            let host = headers
                 .get(header::HOST)
                 .and_then(|v| v.to_str().ok())
                 .map(normalize_host)
                 .unwrap_or_default();
-            let is_loopback_host = host.eq_ignore_ascii_case("127.0.0.1")
-                || host.eq_ignore_ascii_case("localhost")
-                || host == "[::1]";
-            // The Electron desktop app usually runs on a DIFFERENT machine than
-            // the gateway (Mac mini app -> onyx gateway) and reaches it through
-            // the gateway's own public host, so the desktop exception must
-            // accept the public host too, not only loopback. (2026-12-03)
-            let is_public_host = host.eq_ignore_ascii_case(&public_host_name());
-            let is_electron_desktop = req
-                .headers()
+            let is_electron_ua = headers
                 .get(header::USER_AGENT)
                 .and_then(|v| v.to_str().ok())
-                .is_some_and(|ua| ua.contains("Electron/"))
-                || req
-                    .headers()
-                    .get(header::REFERER)
-                    .and_then(|v| v.to_str().ok())
-                    .is_some_and(|r| r.starts_with("file://"));
-            if !((is_loopback_host || is_public_host) && is_electron_desktop) {
-                return (StatusCode::FORBIDDEN, "forbidden cross-site request").into_response();
+                .is_some_and(|ua| ua.contains("Electron/"));
+            is_loopback_host(host) && is_electron_ua
+        };
+
+        if let Some(orig) = origin {
+            let is_null_or_file =
+                orig.eq_ignore_ascii_case("null") || orig.eq_ignore_ascii_case("file://");
+            if is_null_or_file {
+                if !(has_valid_bearer() || is_electron_loopback()) {
+                    return (StatusCode::FORBIDDEN, "forbidden cross-origin request")
+                        .into_response();
+                }
+            } else if !is_allowed_origin(orig) {
+                return (StatusCode::FORBIDDEN, "forbidden cross-origin request").into_response();
             }
+        } else if sec_fetch_site.is_some_and(|s| s.eq_ignore_ascii_case("cross-site"))
+            && !(has_valid_bearer() || is_electron_loopback())
+        {
+            return (StatusCode::FORBIDDEN, "forbidden cross-site request").into_response();
         }
     }
 
     next.run(req).await
 }
 
+/// Apply standard defensive response headers across gateway routes.
+async fn security_headers_middleware(
+    req: axum::http::Request<Body>,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let path = req.uri().path().to_string();
+    let is_embed_preview = path == "/api/build-watch"
+        || path.starts_with("/api/build-watch/")
+        || path == "/api/file"
+        || path.starts_with("/api/raw/");
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    h.entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("nosniff"));
+    h.entry(header::REFERRER_POLICY)
+        .or_insert_with(|| HeaderValue::from_static("no-referrer"));
+    if !is_embed_preview {
+        h.entry(header::X_FRAME_OPTIONS)
+            .or_insert_with(|| HeaderValue::from_static("SAMEORIGIN"));
+    }
+    resp
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    use sha2::{Digest, Sha256};
+    use subtle::ConstantTimeEq;
+    let ha = Sha256::digest(a);
+    let hb = Sha256::digest(b);
+    let hashes_eq = ha.as_slice().ct_eq(hb.as_slice());
+    let lens_eq = (a.len() as u64).ct_eq(&(b.len() as u64));
+    bool::from(hashes_eq & lens_eq)
 }
 
 /// Pure-Rust SHA-1 (RFC 3174) used solely for Twilio `X-Twilio-Signature` HMAC-SHA1 verification.
@@ -5157,14 +2967,9 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
     let mut w = [0u32; 80];
-    for chunk in msg.chunks_exact(64) {
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                chunk[i * 4],
-                chunk[i * 4 + 1],
-                chunk[i * 4 + 2],
-                chunk[i * 4 + 3],
-            ]);
+    for chunk in msg.as_chunks::<64>().0 {
+        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*word);
         }
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
@@ -5526,7 +3331,7 @@ async fn validate_telegram_token(bot_token: &str) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
-        .map_err(|e| sanitize_telegram_err(e))?;
+        .map_err(sanitize_telegram_err)?;
     let base = format!("https://api.telegram.org/bot{bot_token}");
     let resp = client
         .get(format!("{base}/getMe"))
@@ -5714,6 +3519,26 @@ async fn api_configure_sms(
 }
 
 /// Twilio SMS webhook (`POST /api/sms/twilio`) returning TwiML XML.
+fn twilio_seen_sids() -> &'static std::sync::Mutex<std::collections::VecDeque<String>> {
+    static SEEN: OnceLock<std::sync::Mutex<std::collections::VecDeque<String>>> = OnceLock::new();
+    SEEN.get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::with_capacity(512)))
+}
+
+fn check_and_record_twilio_sid(sid: &str) -> bool {
+    if sid.is_empty() {
+        return true;
+    }
+    let mut g = twilio_seen_sids().lock().unwrap_or_else(|e| e.into_inner());
+    if g.iter().any(|s| s == sid) {
+        return false;
+    }
+    if g.len() >= 1024 {
+        g.pop_front();
+    }
+    g.push_back(sid.to_string());
+    true
+}
+
 /// Verifies `X-Twilio-Signature` HMAC-SHA1 and fails closed (`503`) if Twilio
 /// `auth_token` is not configured in the vault.
 async fn api_sms_twilio(
@@ -5722,8 +3547,31 @@ async fn api_sms_twilio(
     uri: axum::http::Uri,
     Form(params): Form<BTreeMap<String, String>>,
 ) -> axum::response::Response {
-    rt.reload_vault_from_disk().await;
-    let (auth_token, allowed) = {
+    // Reject missing signature BEFORE touching disk/vault (prevents unauth reload DoS).
+    let Some(sig) = headers
+        .get("x-twilio-signature")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        let has_token = {
+            let vault = rt.vault.read().await;
+            vault
+                .get_unscoped("sms", "auth_token")
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+        };
+        if !has_token {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Twilio SMS webhook not configured (missing sms/auth_token)",
+            )
+                .into_response();
+        }
+        return (StatusCode::FORBIDDEN, "missing X-Twilio-Signature").into_response();
+    };
+
+    let (mut auth_token, mut allowed) = {
         let vault = rt.vault.read().await;
         let tok = vault
             .get_unscoped("sms", "auth_token")
@@ -5733,6 +3581,16 @@ async fn api_sms_twilio(
         let allowed = parse_str_csv(vault.get_unscoped("sms", "allowed_from").unwrap_or(""));
         (tok, allowed)
     };
+    if auth_token.is_none() {
+        rt.reload_vault_from_disk().await;
+        let vault = rt.vault.read().await;
+        auth_token = vault
+            .get_unscoped("sms", "auth_token")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        allowed = parse_str_csv(vault.get_unscoped("sms", "allowed_from").unwrap_or(""));
+    }
 
     let Some(auth_token) = auth_token else {
         return (
@@ -5740,15 +3598,6 @@ async fn api_sms_twilio(
             "Twilio SMS webhook not configured (missing sms/auth_token)",
         )
             .into_response();
-    };
-
-    let Some(sig) = headers
-        .get("x-twilio-signature")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return (StatusCode::FORBIDDEN, "missing X-Twilio-Signature").into_response();
     };
 
     let webhook_url = std::env::var("MODESTY_TWILIO_WEBHOOK_URL")
@@ -5784,6 +3633,18 @@ async fn api_sms_twilio(
     let expected_sig = compute_twilio_signature(&auth_token, &webhook_url, &params);
     if !constant_time_eq(expected_sig.as_bytes(), sig.as_bytes()) {
         return (StatusCode::FORBIDDEN, "invalid X-Twilio-Signature").into_response();
+    }
+
+    // Reject replayed Twilio webhooks by MessageSid / SmsSid
+    if let Some(msid) = params
+        .get("MessageSid")
+        .or_else(|| params.get("SmsSid"))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        if !check_and_record_twilio_sid(msid) {
+            return (StatusCode::CONFLICT, "duplicate MessageSid").into_response();
+        }
     }
 
     let from = params.get("From").map(|s| s.trim().to_string()).unwrap_or_default();
@@ -5850,7 +3711,7 @@ async fn api_sms_twilio(
                     }
                 }
                 let pending = rt.effects.list_pending();
-                if let Some(ap) = pending.first() {
+                if let Some(ap) = pending.iter().find(|p| p.session_id == sid) {
                     format!(
                         "{reply}\n\n[Approval needed] {}\nReply: APPROVE {} or DENY {}",
                         ap.summary, ap.id, ap.id
@@ -5882,7 +3743,11 @@ pub async fn run_discord_gateway(
     channel_ids: Vec<String>,
     allowed_user_ids: Vec<String>,
 ) -> Result<()> {
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
     let auth = format!("Bot {bot_token}");
 
     // Fetch our own bot user ID so we never reply to ourselves.
@@ -7225,26 +5090,76 @@ async fn api_static_module(Path(file): Path<String>) -> impl IntoResponse {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
         && (file.ends_with(".js") || file.ends_with(".mjs") || file.ends_with(".css"));
     if !valid_name {
-        return (StatusCode::BAD_REQUEST, [(header::CONTENT_TYPE, "text/plain")], "invalid module name".to_string());
+        return (
+            StatusCode::BAD_REQUEST,
+            [
+                (header::CONTENT_TYPE, "text/plain"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            "invalid module name".to_string(),
+        );
     }
     let repo_dir = std::env::var("MODESTY_REPO_DIR").unwrap_or_else(|_| {
         std::env::var("HOME")
             .map(|h| format!("{h}/modesty"))
             .unwrap_or_else(|_| ".".to_string())
     });
-    let full = std::path::Path::new(&repo_dir)
-        .join("desktop/renderer/modules")
-        .join(&file);
-    match std::fs::read_to_string(&full) {
+    let modules_root = std::path::Path::new(&repo_dir).join("desktop/renderer/modules");
+    let full = modules_root.join(&file);
+    let Ok(canon_root) = modules_root.canonicalize() else {
+        return (
+            StatusCode::NOT_FOUND,
+            [
+                (header::CONTENT_TYPE, "text/plain"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            "module not found".to_string(),
+        );
+    };
+    let Ok(canon_file) = full.canonicalize() else {
+        return (
+            StatusCode::NOT_FOUND,
+            [
+                (header::CONTENT_TYPE, "text/plain"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            "module not found".to_string(),
+        );
+    };
+    if !canon_file.starts_with(&canon_root) || !canon_file.is_file() {
+        return (
+            StatusCode::FORBIDDEN,
+            [
+                (header::CONTENT_TYPE, "text/plain"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            "forbidden module path".to_string(),
+        );
+    }
+    match std::fs::read_to_string(&canon_file) {
         Ok(body) => {
             let mime = if file.ends_with(".css") {
                 "text/css; charset=utf-8"
             } else {
                 "application/javascript; charset=utf-8"
             };
-            (StatusCode::OK, [(header::CONTENT_TYPE, mime)], body)
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, mime),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                body,
+            )
         }
-        Err(_) => (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/plain")], "module not found".to_string()),
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            [
+                (header::CONTENT_TYPE, "text/plain"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            "module not found".to_string(),
+        ),
     }
 }
 
@@ -7627,14 +5542,35 @@ fn default_true_flag() -> bool {
     true
 }
 
+fn parse_loopback_build_watch_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "http" {
+        return None;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if !matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]") {
+        return None;
+    }
+    let port = parsed.port_or_known_default()?;
+    let host_fmt = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    Some(format!("http://{host_fmt}:{port}"))
+}
+
 fn build_watch_upstream_base() -> String {
     if let Ok(raw) = std::env::var("MODESTY_BUILD_WATCH_URL") {
-        let trimmed = raw.trim().trim_end_matches('/');
-        if !trimmed.is_empty()
-            && (trimmed.starts_with("http://127.0.0.1:")
-                || trimmed.starts_with("http://localhost:"))
-        {
-            return trimmed.to_string();
+        if let Some(valid) = parse_loopback_build_watch_url(&raw) {
+            return valid;
         }
     }
     let port = std::env::var("BUILD_WATCH_PORT")
@@ -7677,12 +5613,12 @@ fn forward_build_watch_draft(sid: &str, ev: &StreamEvent) {
     };
     let url = format!("{}/api/draft", build_watch_upstream_base());
     tokio::spawn(async move {
-        let client = reqwest::Client::builder()
+        let _ = build_watch_http_client()
+            .post(&url)
             .timeout(Duration::from_millis(600))
-            .build();
-        if let Ok(c) = client {
-            let _ = c.post(&url).json(&payload).send().await;
-        }
+            .json(&payload)
+            .send()
+            .await;
     });
 }
 
@@ -7812,7 +5748,13 @@ async fn api_preview_panels(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value
     }))
 }
 
+fn build_watch_start_lock() -> &'static TokioMutex<()> {
+    static LOCK: OnceLock<TokioMutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| TokioMutex::new(()))
+}
+
 async fn api_build_watch_start(State(_rt): State<Arc<ModestyRuntime>>) -> impl IntoResponse {
+    let _guard = build_watch_start_lock().lock().await;
     let upstream = build_watch_upstream_base();
     let (already_online, _) = probe_build_watch(&upstream).await;
     if already_online {
@@ -7853,7 +5795,7 @@ async fn api_build_watch_start(State(_rt): State<Arc<ModestyRuntime>>) -> impl I
         .open(&log_path)
         .ok();
 
-    let mut cmd = std::process::Command::new("python3");
+    let mut cmd = tokio::process::Command::new("python3");
     cmd.arg(&script)
         .current_dir(&workdir)
         .env("BUILD_WATCH_SOURCE", "both")
@@ -7869,7 +5811,11 @@ async fn api_build_watch_start(State(_rt): State<Arc<ModestyRuntime>>) -> impl I
     }
 
     match cmd.spawn() {
-        Ok(_child) => {
+        Ok(mut child) => {
+            // Reap the spawned server.py process when it exits so no zombie leaks.
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
             for _ in 0..14 {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 let (ok, _) = probe_build_watch(&upstream).await;
@@ -7915,13 +5861,47 @@ fn strip_token_from_query(raw_query: Option<&str>) -> String {
     };
     let kept: Vec<&str> = q
         .split('&')
-        .filter(|pair| !pair.is_empty() && !pair.starts_with("token="))
+        .filter(|pair| {
+            if pair.is_empty() {
+                return false;
+            }
+            let key = pair.split('=').next().unwrap_or("");
+            !key.eq_ignore_ascii_case("token")
+        })
         .collect();
     if kept.is_empty() {
         String::new()
     } else {
         format!("?{}", kept.join("&"))
     }
+}
+
+fn normalize_build_watch_rel_path(rel_path: &str) -> String {
+    let mut segs: Vec<&str> = Vec::new();
+    for raw in rel_path.split('/') {
+        let seg = raw.trim();
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            segs.pop();
+            continue;
+        }
+        segs.push(seg);
+    }
+    segs.join("/")
+}
+
+const BUILD_WATCH_MAX_BODY_BYTES: usize = 25 * 1024 * 1024;
+const BUILD_WATCH_SANDBOX_CSP: &str = "sandbox allow-scripts allow-forms; default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'self' file:";
+
+fn is_build_watch_active_markup(content_type: &str) -> bool {
+    let lower = content_type.to_ascii_lowercase();
+    lower.contains("text/html")
+        || lower.contains("application/xhtml")
+        || lower.contains("image/svg")
+        || lower.contains("application/xml")
+        || lower.contains("text/xml")
 }
 
 async fn proxy_build_watch_inner(
@@ -7932,7 +5912,7 @@ async fn proxy_build_watch_inner(
     content_type_in: Option<String>,
 ) -> axum::response::Response {
     let upstream = build_watch_upstream_base();
-    let clean_rel = rel_path.trim_start_matches('/');
+    let clean_rel = normalize_build_watch_rel_path(rel_path);
     let q_str = strip_token_from_query(raw_query);
     let target_url = if clean_rel.is_empty() {
         format!("{upstream}/{q_str}")
@@ -7953,19 +5933,51 @@ async fn proxy_build_watch_inner(
     }
 
     match req.send().await {
-        Ok(resp) => {
+        Ok(mut resp) => {
             let status = StatusCode::from_u16(resp.status().as_u16())
                 .unwrap_or(StatusCode::BAD_GATEWAY);
+            if resp
+                .content_length()
+                .is_some_and(|len| len as usize > BUILD_WATCH_MAX_BODY_BYTES)
+            {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    [(header::X_CONTENT_TYPE_OPTIONS, "nosniff")],
+                    "Build Watch upstream response exceeded 25 MiB limit",
+                )
+                    .into_response();
+            }
             let ct = resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("application/octet-stream")
                 .to_string();
-            let bytes = resp.bytes().await.unwrap_or_default();
+            let mut buf: Vec<u8> = Vec::new();
+            while let Ok(Some(chunk)) = resp.chunk().await {
+                if buf.len().saturating_add(chunk.len()) > BUILD_WATCH_MAX_BODY_BYTES {
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        [(header::X_CONTENT_TYPE_OPTIONS, "nosniff")],
+                        "Build Watch upstream response exceeded 25 MiB limit",
+                    )
+                        .into_response();
+                }
+                buf.extend_from_slice(&chunk);
+            }
             let mut headers = HeaderMap::new();
             if let Ok(v) = HeaderValue::from_str(&ct) {
                 headers.insert(header::CONTENT_TYPE, v);
+            }
+            headers.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            if is_build_watch_active_markup(&ct) {
+                headers.insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    HeaderValue::from_static(BUILD_WATCH_SANDBOX_CSP),
+                );
             }
             if clean_rel.starts_with("api/")
                 || clean_rel.starts_with("p/")
@@ -7974,12 +5986,13 @@ async fn proxy_build_watch_inner(
             {
                 headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             }
-            (status, headers, bytes).into_response()
+            (status, headers, Bytes::from(buf)).into_response()
         }
         Err(_) => {
             if clean_rel.starts_with("api/") || clean_rel.starts_with("p/") {
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
+                    [(header::X_CONTENT_TYPE_OPTIONS, "nosniff")],
                     Json(json!({
                         "ok": false,
                         "offline": true,
@@ -7989,21 +6002,32 @@ async fn proxy_build_watch_inner(
                     .into_response()
             } else {
                 let html = "<!doctype html><html><body style=\"background:#1b1b1f;color:#e9e6dd;font-family:sans-serif;padding:24px\"><h3>Build Watch is offline</h3><p>Click <b>Start Build Watch</b> in Modesty to launch <code>~/build-watch/server.py</code>.</p></body></html>";
-                (StatusCode::SERVICE_UNAVAILABLE, Html(html)).into_response()
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                        (header::CONTENT_SECURITY_POLICY, BUILD_WATCH_SANDBOX_CSP),
+                    ],
+                    Html(html),
+                )
+                    .into_response()
             }
         }
     }
 }
 
 async fn api_build_watch_root_redirect(uri: axum::http::Uri) -> impl IntoResponse {
-    let loc = match uri.query() {
-        Some(q) if !q.is_empty() => format!("/api/build-watch/?{q}"),
-        _ => "/api/build-watch/".to_string(),
-    };
+    let q_str = strip_token_from_query(uri.query());
+    let loc = format!("/api/build-watch/{q_str}");
     let mut headers = HeaderMap::new();
     if let Ok(v) = HeaderValue::from_str(&loc) {
         headers.insert(header::LOCATION, v);
     }
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     (StatusCode::TEMPORARY_REDIRECT, headers)
 }
 
@@ -8115,7 +6139,7 @@ async fn api_jobs_list(State(rt): State<Arc<ModestyRuntime>>) -> impl IntoRespon
     let jobs_store = rt.jobs.clone();
     match tokio::task::spawn_blocking(move || {
         let mut jobs = modesty_core::jobs::list_jobs(&jobs_store)?;
-        jobs.sort_by(|a, b| b.created_ms.cmp(&a.created_ms));
+        jobs.sort_by_key(|a| std::cmp::Reverse(a.created_ms));
         let health = modesty_core::jobs::scheduler_health(&jobs_store, 60_000).ok();
         let mut running = 0usize;
         let mut awaiting_approval = 0usize;
@@ -8514,10 +6538,10 @@ fn is_path_inside_dir(target: &FsPath, dir: &FsPath) -> bool {
 }
 
 fn is_sandboxed_web_ext(ext: &str) -> bool {
-    matches!(ext, "html" | "htm" | "svg" | "js" | "mjs" | "xhtml")
+    matches!(ext, "html" | "htm" | "svg" | "js" | "mjs" | "xhtml" | "xml")
 }
 
-const FILE_SANDBOX_CSP: &str = "sandbox allow-scripts; default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline' 'self'; script-src 'unsafe-inline'";
+const FILE_SANDBOX_CSP: &str = "sandbox allow-scripts; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline' data:; script-src 'unsafe-inline'; font-src data:";
 const FILE_STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 async fn serve_file(
@@ -8563,9 +6587,16 @@ async fn serve_file(
     let in_uploads = is_path_inside_dir(&resolved, &uploads_dir)
         || is_path_inside_dir(&resolved, &home_uploads);
 
-    let active_scope = match scope_hint.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(s) => Some(s.to_string()),
-        None => rt.active_scope_name(session_hint).await,
+    // Derive active scope server-side from session/runtime; never let client `?scope=default`
+    // widen out of a compartmented session.
+    let server_scope = rt.active_scope_name(session_hint).await;
+    let active_scope = match server_scope {
+        Some(ref s) if !s.eq_ignore_ascii_case("default") => Some(s.clone()),
+        _ => scope_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or(server_scope),
     };
 
     let scope_def = active_scope
@@ -8686,10 +6717,11 @@ async fn serve_file(
             .unwrap_or_default()
             .to_string_lossy(),
     );
+    let disp_kind = if ext == "xml" { "attachment" } else { "inline" };
     headers.insert(
         header::CONTENT_DISPOSITION,
-        HeaderValue::from_str(&format!("inline; filename=\"{safe_fname}\""))
-            .unwrap_or_else(|_| HeaderValue::from_static("inline")),
+        HeaderValue::from_str(&format!("{disp_kind}; filename=\"{safe_fname}\""))
+            .unwrap_or_else(|_| HeaderValue::from_static(disp_kind)),
     );
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 
@@ -8831,6 +6863,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/pairing", get(api_pairing))
         .route("/api/pairing.svg", get(api_pairing_svg))
         .route("/api/auth/login", post(api_auth_login))
+        .route("/api/auth/logout", post(api_auth_logout))
         .route("/api/auth/check", get(api_auth_check))
         .route("/api/file", get(api_file))
         .route("/api/raw/*rest", get(api_raw))
@@ -8924,11 +6957,16 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/gateways/discord", post(api_configure_discord))
         .route("/api/gateways/sms", post(api_configure_sms))
         .route("/api/sms/twilio", post(api_sms_twilio))
-        .layer(axum::middleware::from_fn(csrf_origin_guard))
+        .layer(axum::middleware::from_fn_with_state(
+            runtime.clone(),
+            csrf_origin_guard,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             runtime.clone(),
             public_host_token_gate,
         ))
+        .layer(axum::middleware::from_fn(host_header_guard))
+        .layer(axum::middleware::from_fn(security_headers_middleware))
         .layer(axum::extract::DefaultBodyLimit::max(160 * 1024 * 1024))
         .with_state(runtime)
 }
@@ -9346,11 +7384,9 @@ fn safe_image_path(path: &str) -> Option<std::path::PathBuf> {
     if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") {
         return None;
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        let home = std::path::PathBuf::from(home);
-        if !canon.starts_with(&home) {
-            return None;
-        }
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    if !canon.starts_with(&home) {
+        return None;
     }
     let size = std::fs::metadata(&canon).map(|m| m.len()).unwrap_or(0);
     if size == 0 || size > 12 * 1024 * 1024 {
@@ -9371,18 +7407,33 @@ async fn send_telegram_photo(
     let Some(canon) = safe_image_path(path) else {
         return false;
     };
-    let bytes = match std::fs::read(&canon) {
-        Ok(b) => b,
-        Err(_) => return false,
+    let read_path = canon.clone();
+    let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&read_path)).await {
+        Ok(Ok(b)) => b,
+        _ => return false,
     };
-    let file_name = canon.file_name().and_then(|n| n.to_str()).unwrap_or("photo.jpg").to_string();
-    let mime = match canon.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+    let raw_name = canon
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("photo.jpg");
+    let file_name = sanitize_content_disposition_filename(raw_name);
+    let mime = match canon
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase()
+        .as_str()
+    {
         "png" => "image/png",
         "gif" => "image/gif",
         "webp" => "image/webp",
         _ => "image/jpeg",
     };
-    let boundary = "----modestyphotoboundary";
+    let boundary = format!(
+        "----ModestyPhoto{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
     let mut body = Vec::new();
     let mut field = |name: &str, value: &str| {
         body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
@@ -9429,8 +7480,12 @@ fn extract_image_paths(text: &str) -> Vec<String> {
                 let after_p = &after_alt[p_start + 1..];
                 if let Some(p_end) = after_p.find(')') {
                     let p = after_p[..p_end].trim().to_string();
-                    if !p.is_empty() && !p.starts_with("http") && safe_image_path(&p).is_some() {
-                        if !out.contains(&p) { out.push(p); }
+                    if !p.is_empty()
+                        && !p.starts_with("http")
+                        && safe_image_path(&p).is_some()
+                        && !out.contains(&p)
+                    {
+                        out.push(p);
                     }
                 }
             }
@@ -9514,9 +7569,11 @@ async fn handle_telegram_update(
         let key = (chat_id, thread_id.unwrap_or(0));
         let mode = resolve_mode(chat_modes, key).await;
         let data = cq["data"].as_str().unwrap_or("").to_string();
+        if !allowed.is_empty() && !allowed.contains(&chat_id) {
+            return;
+        }
         let _ = client.post(format!("{base}/answerCallbackQuery"))
             .json(&json!({"callback_query_id": cq["id"]})).send().await;
-        if !allowed.is_empty() && !allowed.contains(&chat_id) { return; }
         let (approve, approval_id) = if let Some(rest) = data.strip_prefix("approve:") {
             (true, rest)
         } else if let Some(rest) = data.strip_prefix("deny:") {
@@ -9543,7 +7600,12 @@ async fn handle_telegram_update(
                 } else {
                     format!("{head}\n\n{cont}")
                 };
-                let next_ap = runtime.effects.list_pending().into_iter().next();
+                let chat_sid = chat_sessions.get(&key);
+                let next_ap = runtime
+                    .effects
+                    .list_pending()
+                    .into_iter()
+                    .find(|ap| chat_sid.is_none_or(|s| &ap.session_id == s));
                 if let Some(ap) = next_ap {
                     let msg = format!("{body}\n\n⚠️ Next approval required:\n{}", ap.summary);
                     send_telegram(client, base, chat_id, &msg, Some(approval_keyboard(&ap)), thread_id, mode).await;
@@ -9567,6 +7629,21 @@ async fn handle_telegram_update(
         .map(|t| t.trim().to_string())
         .or_else(|| msg["caption"].as_str().map(|t| t.trim().to_string()))
         .unwrap_or_default();
+
+    let key = (chat_id, thread_id.unwrap_or(0));
+    let mode = resolve_mode(chat_modes, key).await;
+
+    // `/id` only reflects the caller's own chat_id so operators can bootstrap allowlists.
+    if text.starts_with("/id") {
+        send_telegram(client, base, chat_id, &format!("Your Telegram chat_id is: {chat_id}"), None, thread_id, mode).await;
+        return;
+    }
+
+    // Enforce chat allowlist BEFORE downloading images, changing modes, or running `/photo`!
+    if !allowed.is_empty() && !allowed.contains(&chat_id) {
+        warn!("telegram ignored message from non-allowlisted chat_id={chat_id}");
+        return;
+    }
 
     // Collect image attachments (photo, or image document)
     let mut file_id: Option<String> = None;
@@ -9602,8 +7679,6 @@ async fn handle_telegram_update(
     } else {
         text
     };
-    let key = (chat_id, thread_id.unwrap_or(0));
-    let mode = resolve_mode(chat_modes, key).await;
 
     // Per-chat parse-mode override: /mode [rich|markdown|plain]
     if text.starts_with("/mode") {
@@ -9621,10 +7696,6 @@ async fn handle_telegram_update(
         return;
     }
 
-    if text.starts_with("/id") {
-        send_telegram(client, base, chat_id, &format!("Your Telegram chat_id is: {chat_id}"), None, thread_id, mode).await;
-        return;
-    }
     if text.starts_with("/photo") {
         let path = text.split_whitespace().nth(1).unwrap_or("");
         if path.is_empty() {
@@ -9635,10 +7706,6 @@ async fn handle_telegram_update(
             return;
         }
         send_telegram(client, base, chat_id, &format!("⚠️ Could not send '{path}'. It must be a local PNG/JPG/GIF/WebP under your home directory (max 12 MB)."), None, thread_id, mode).await;
-        return;
-    }
-    if !allowed.is_empty() && !allowed.contains(&chat_id) {
-        warn!("telegram ignored message from non-allowlisted chat_id={chat_id}");
         return;
     }
 
@@ -9892,8 +7959,10 @@ mod tests {
         )
         .unwrap();
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
         let app = build_router(rt);
@@ -9904,7 +7973,11 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
         let base = format!("http://{addr}");
 
         // 1. Scopes GET & POST active
@@ -10090,7 +8163,8 @@ mod tests {
             },
         ];
 
-        let (imgs, notes) = persist_uploaded_attachments(&tmp, &[img_url.clone()], &files);
+        let (imgs, notes) =
+            persist_uploaded_attachments(&tmp, std::slice::from_ref(&img_url), &files);
         assert_eq!(imgs.len(), 1);
         assert_eq!(imgs[0], img_url);
         assert_eq!(notes.len(), 3);
@@ -10147,9 +8221,11 @@ mod tests {
             .unwrap()
             .success());
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
-        cfg.cwd = repo_dir.to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: repo_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
@@ -10196,7 +8272,11 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
         let base = format!("http://{addr}");
 
         // 1. GET /api/todos/:session
@@ -10382,9 +8462,11 @@ mod tests {
         std::fs::create_dir_all(&work_dir).unwrap();
         std::fs::create_dir_all(&outside_dir).unwrap();
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
-        cfg.cwd = work_dir.to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: work_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
@@ -10407,7 +8489,11 @@ mod tests {
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
         let base = format!("http://{addr}");
 
         // Hard denylist: master.key, vault.enc, apns_key.p8, gateway_token, *.db, ../ traversal -> 403
@@ -10505,8 +8591,10 @@ mod tests {
         std::fs::write(data_dir.join("gateway_token"), "super-secret-token-42\n").unwrap();
         std::fs::write(uploads_dir.join("hello.txt"), "hi-ios").unwrap();
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
         let app = build_router(rt);
@@ -10652,8 +8740,10 @@ mod tests {
         let data_dir = tmp.join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
         let app = build_router(rt);
@@ -10663,7 +8753,11 @@ mod tests {
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
         let base = format!("http://{addr}");
 
         // 1. Missing required gates in staged_pack.json -> FAIL-CLOSED (ok: false)
@@ -10726,9 +8820,11 @@ mod tests {
         std::fs::create_dir_all(&repo_dir).unwrap();
         std::fs::write(repo_dir.join("demo.txt"), "old\n").unwrap();
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
-        cfg.cwd = repo_dir.to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: repo_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let mut vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
         vault.set("sms", "auth_token", "twilio-secret-token").unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
@@ -10739,7 +8835,11 @@ mod tests {
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
         let base = format!("http://{addr}");
 
         // 1. POST /api/speculate/apply applies diff cleanly & audits
@@ -10821,9 +8921,11 @@ mod tests {
         let data_dir = tmp.join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
-        cfg.cwd = tmp.to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: tmp.to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
@@ -10885,7 +8987,11 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         let base = format!("http://{addr}");
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
 
         // 1. GET /api/jobs
         let list: Value = client
@@ -10989,10 +9095,12 @@ mod tests {
         let tmp = std::env::temp_dir()
             .join(format!("modesty-subagents-gw-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = tmp.to_string_lossy().to_string();
-        cfg.cwd = tmp.to_string_lossy().to_string();
-        cfg.base_url = "http://127.0.0.1:1".to_string();
+        let cfg = ModestyConfig {
+            data_dir: tmp.to_string_lossy().to_string(),
+            cwd: tmp.to_string_lossy().to_string(),
+            base_url: "http://127.0.0.1:1".to_string(),
+            ..Default::default()
+        };
         let vault = modesty_secrets::SecretVault::open_or_create_auto(&tmp, None).unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
@@ -11041,7 +9149,11 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
         let base = format!("http://{addr}");
 
         // 1. GET /api/subagents?session_id=sess-xyz
@@ -11115,13 +9227,13 @@ mod tests {
         assert_eq!(strip_token_from_query(Some("token=secret123&since=42")), "?since=42");
         assert_eq!(strip_token_from_query(Some("token=secret123")), "");
 
-        // 7. GET /api/build-watch redirects to /api/build-watch/
+        // 7. GET /api/build-watch strips ?token= on 307 redirect and sets nosniff
         let no_redir = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
         let redir = no_redir
-            .get(format!("{base}/api/build-watch?token=abc"))
+            .get(format!("{base}/api/build-watch?token=abc&view=build"))
             .send()
             .await
             .unwrap();
@@ -11131,7 +9243,14 @@ mod tests {
                 .headers()
                 .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok()),
-            Some("/api/build-watch/?token=abc")
+            Some("/api/build-watch/?view=build")
+        );
+        assert_eq!(
+            redir
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
         );
 
         server.abort();
@@ -11144,5 +9263,371 @@ mod tests {
         let clean = sanitize_telegram_text(raw);
         assert!(!clean.contains("123456:SECRET_TOKEN_XYZ"));
         assert!(clean.contains("api.telegram.org/bot[REDACTED]/getUpdates?timeout=30"));
+    }
+
+    #[test]
+    fn constant_time_eq_handles_equal_unequal_and_different_lengths() {
+        assert!(constant_time_eq(b"secret-token-123", b"secret-token-123"));
+        assert!(constant_time_eq(b"", b""));
+        assert!(!constant_time_eq(b"secret-token-123", b"secret-token-124"));
+        assert!(!constant_time_eq(b"short", b"much-longer-token"));
+        assert!(!constant_time_eq(b"", b"a"));
+    }
+
+    #[test]
+    fn build_watch_url_query_and_path_hardening() {
+        assert_eq!(
+            parse_loopback_build_watch_url("http://127.0.0.1:8777/"),
+            Some("http://127.0.0.1:8777".to_string())
+        );
+        assert_eq!(
+            parse_loopback_build_watch_url("http://localhost:9000"),
+            Some("http://localhost:9000".to_string())
+        );
+        assert_eq!(
+            parse_loopback_build_watch_url("http://[::1]:8777"),
+            Some("http://[::1]:8777".to_string())
+        );
+        // Reject userinfo tricks, non-loopback hosts, and non-http schemes
+        assert_eq!(
+            parse_loopback_build_watch_url("http://127.0.0.1:8777@evil.example"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_build_watch_url("http://evil.example:8777"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_build_watch_url("https://127.0.0.1:8777"),
+            None
+        );
+
+        assert_eq!(normalize_build_watch_rel_path("../../etc/passwd"), "etc/passwd");
+        assert_eq!(normalize_build_watch_rel_path("/p/../api/draft"), "api/draft");
+        assert_eq!(strip_token_from_query(Some("TOKEN=sec&foo=1")), "?foo=1");
+        assert_eq!(strip_token_from_query(Some("Token=sec")), "");
+        assert_eq!(
+            extract_query_token(Some("a=1&token=abc%2B123%2Fxyz%3D&b=2")),
+            Some("abc+123/xyz=".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn telegram_photo_rejected_for_non_allowlisted_user() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let mock_app = Router::new().fallback(move || {
+            let hits_srv = hits_srv.clone();
+            async move {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::OK, Json(json!({"ok": true})))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!("modesty-tg-sec-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let cfg = ModestyConfig {
+            data_dir: tmp.to_string_lossy().to_string(),
+            cwd: tmp.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&tmp, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+        let allowed = vec![111_222_333i64];
+        let mut sessions = HashMap::new();
+        let mut modes = HashMap::new();
+
+        // Unauthorized chat_id tries `/photo` — MUST be ignored with zero Telegram API calls
+        let upd = json!({
+            "message": {
+                "chat": { "id": 999_888_777i64 },
+                "text": "/photo /etc/passwd"
+            }
+        });
+        handle_telegram_update(&client, &base, &rt, &allowed, &mut sessions, &mut modes, &upd).await;
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "non-allowlisted user must never invoke /photo or trigger Telegram API calls"
+        );
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn security_hardening_csrf_dns_rebinding_xml_logout_and_fcm() {
+        let tmp = std::env::temp_dir().join(format!("modesty-hardening-{}", uuid::Uuid::new_v4()));
+        let data_dir = tmp.join("data");
+        let work_dir = tmp.join("workspace");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::write(data_dir.join("gateway_token"), "tok+secret/42\n").unwrap();
+        std::fs::write(data_dir.join("pairing_url"), "https://modesty.onyxisystems.com\n").unwrap();
+        std::fs::write(
+            work_dir.join("payload.xml"),
+            "<x:script xmlns:x=\"http://www.w3.org/1999/xhtml\">alert(1)</x:script>",
+        )
+        .unwrap();
+
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: work_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+        let app = build_router(rt);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let base = format!("http://{addr}");
+
+        // 1. Origin: null rejected on public host (cookie auth & even Electron UA)
+        let null_pub = client
+            .post(format!("{base}/api/sessions"))
+            .header("Host", "modesty.onyxisystems.com")
+            .header("Cookie", "modesty_session=tok+secret/42")
+            .header("Origin", "null")
+            .header("User-Agent", "Mozilla/5.0 Electron/32.0.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(null_pub.status(), StatusCode::FORBIDDEN);
+
+        // 2. Origin: null allowed on public host ONLY with valid Authorization: Bearer
+        let null_pub_bearer = client
+            .post(format!("{base}/api/sessions"))
+            .header("Host", "modesty.onyxisystems.com")
+            .header("Authorization", "Bearer tok+secret/42")
+            .header("Origin", "null")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(null_pub_bearer.status(), StatusCode::OK);
+
+        // 3. Origin: null on loopback requires Electron UA (or valid Bearer)
+        let null_local_browser = client
+            .post(format!("{base}/api/sessions"))
+            .header("Origin", "null")
+            .header("User-Agent", "Mozilla/5.0 Safari/605.1.15")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(null_local_browser.status(), StatusCode::FORBIDDEN);
+
+        let null_local_electron = client
+            .post(format!("{base}/api/sessions"))
+            .header("Origin", "null")
+            .header("User-Agent", "Mozilla/5.0 Electron/32.0.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(null_local_electron.status(), StatusCode::OK);
+
+        // 4. Arbitrary *.ts.net origin rejected
+        let evil_ts = client
+            .post(format!("{base}/api/sessions"))
+            .header("Origin", "https://evil.ts.net")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(evil_ts.status(), StatusCode::FORBIDDEN);
+
+        // 5. DNS rebinding Host header rejected with 403
+        let rebind = client
+            .get(format!("{base}/api/pairing"))
+            .header("Host", "rebind.attacker.example:8790")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rebind.status(), StatusCode::FORBIDDEN);
+
+        // 6. /api/pairing and /api/pairing.svg send Cache-Control: no-store + security headers
+        let pairing = client.get(format!("{base}/api/pairing")).send().await.unwrap();
+        assert_eq!(pairing.status(), StatusCode::OK);
+        assert_eq!(
+            pairing
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            pairing
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            pairing
+                .headers()
+                .get(header::REFERRER_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
+        assert_eq!(
+            pairing
+                .headers()
+                .get(header::X_FRAME_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("SAMEORIGIN")
+        );
+
+        let pairing_svg = client
+            .get(format!("{base}/api/pairing.svg"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pairing_svg.status(), StatusCode::OK);
+        assert_eq!(
+            pairing_svg
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        // 7. .xml file served with sandbox CSP (without 'self'), nosniff, and attachment disposition
+        let xml_resp = client
+            .get(format!("{base}/api/file"))
+            .query(&[("path", work_dir.join("payload.xml").to_string_lossy().as_ref())])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(xml_resp.status(), StatusCode::OK);
+        let xml_csp = xml_resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(xml_csp.contains("sandbox allow-scripts"), "xml missing sandbox CSP: {xml_csp}");
+        assert!(!xml_csp.contains("'self'"), "sandbox CSP must not use 'self': {xml_csp}");
+        let xml_disp = xml_resp
+            .headers()
+            .get(header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(xml_disp.starts_with("attachment;"), "xml must use attachment disposition: {xml_disp}");
+
+        // 8. Percent-encoded ?token= bootstrap works on public host & POST /api/auth/logout clears cookie
+        let pct_boot = client
+            .get(format!("{base}/?token=tok%2Bsecret%2F42"))
+            .header("Host", "modesty.onyxisystems.com")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pct_boot.status(), StatusCode::FOUND);
+
+        let logout = client
+            .post(format!("{base}/api/auth/logout"))
+            .header("Host", "modesty.onyxisystems.com")
+            .header("Origin", "https://modesty.onyxisystems.com")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(logout.status(), StatusCode::OK);
+        let logout_cookie = logout
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(logout_cookie.contains("modesty_session=;"));
+        assert!(logout_cookie.contains("Max-Age=0"));
+
+        // 9. POST /api/push/register accepts Android FCM tokens with platform="fcm"
+        let fcm_tok = "fcm_token_example_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ:APA91bHun4MxP5egoKMwt2KZFBaFUH-1RYqx";
+        let fcm_resp = client
+            .post(format!("{base}/api/push/register"))
+            .json(&json!({ "token": fcm_tok, "platform": "fcm" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fcm_resp.status(), StatusCode::OK);
+        let fcm_body: Value = fcm_resp.json().await.unwrap();
+        assert_eq!(fcm_body["ok"], true);
+        assert_eq!(fcm_body["platform"], "fcm");
+
+        // 10. Auth failure rate limiting triggers 429 Too Many Requests after burst
+        for _ in 0..AUTH_RATE_PER_KEY_MAX {
+            let r = client
+                .post(format!("{base}/api/auth/login"))
+                .header("Host", "modesty.onyxisystems.com")
+                .header("Origin", "https://modesty.onyxisystems.com")
+                .header("X-Forwarded-For", "203.0.113.99")
+                .json(&json!({ "token": "wrong-token" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        }
+        let limited = client
+            .post(format!("{base}/api/auth/login"))
+            .header("Host", "modesty.onyxisystems.com")
+            .header("Origin", "https://modesty.onyxisystems.com")
+            .header("X-Forwarded-For", "203.0.113.99")
+            .json(&json!({ "token": "wrong-token" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        // 11. Build Watch HTML response sets nosniff + sandbox CSP (even when offline)
+        let bw_html = client
+            .get(format!("{base}/api/build-watch/"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            bw_html
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        let bw_csp = bw_html
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(bw_csp.contains("sandbox allow-scripts allow-forms"), "Build Watch missing sandbox CSP: {bw_csp}");
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extract_title_tag_handles_unicode_expanding_lowercase_and_trailing_dot_host() {
+        // Turkish capital I with dot (`İ`, 2 bytes -> lowercase `i\u{0307}`, 3 bytes)
+        // must NOT panic on byte-offset slicing!
+        let html = "<html><head><TITLE>İstanbul Report</TITLE></head><body>İ</body></html>";
+        assert_eq!(extract_title_tag(html).as_deref(), Some("İstanbul Report"));
+
+        // Trailing DNS root dot must still normalize to the public host name
+        assert_eq!(
+            normalize_host("modesty.onyxisystems.com.:443"),
+            "modesty.onyxisystems.com"
+        );
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("modesty.onyxisystems.com.:443"));
+        assert!(is_public_host(&h));
     }
 }

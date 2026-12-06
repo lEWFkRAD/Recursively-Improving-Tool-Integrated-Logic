@@ -107,7 +107,7 @@
           icon: '⚡',
           title: 'Open Subagent Fleet',
           sub: 'Track active subagents, watch live trace, steer or follow up',
-          shortcut: 'Ctrl+Shift+A',
+          shortcut: 'Ctrl+Shift+U',
           search: 'open subagent fleet agents steer pause kill inspect workers',
           run: () => window.StudioModules.SubagentsPanel?.open?.(null, false),
         },
@@ -420,6 +420,8 @@
           executeSelected();
         } else if (e.key === 'Escape') {
           e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
           close();
         }
       });

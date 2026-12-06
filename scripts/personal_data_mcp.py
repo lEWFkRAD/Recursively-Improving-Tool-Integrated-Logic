@@ -6,25 +6,31 @@ onyx as jeffrey-watts; reaches the Mac mini over key-auth SSH
 (watts@100.67.167.64), where Jeff's iMessage database and Photos
 library live. Everything is read-only.
 
-Lanes:
-- Photos: Photos.sqlite reads fine over SSH today.
-- Messages: chat.db exists and syncs, but macOS TCC denies SSH readers
-  until Jeff grants Full Disk Access once (the tools return that exact
-  instruction instead of a bare error).
-- Files: filename search across onyx and the mini, with fetch of mini
-  files into an onyx inbox Modesty can attach from.
+All remote queries, searches, and file transfers pass structured JSON over
+stdin to a fixed remote Python helper (no shell interpolation, strict
+parameterized SQLite, and realpath confinement).
 """
+from __future__ import annotations
+
 import json
+import os
+import re
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from typing import Any
 
-MINI = "watts@100.67.167.64"
+MINI = os.environ.get("MODESTY_PERSONAL_MINI_SSH", "watts@100.67.167.64")
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8"]
 CHAT_DB = "/Users/watts/Library/Messages/chat.db"
 PHOTOS_DB = "/Users/watts/Pictures/Photos Library.photoslibrary/database/Photos.sqlite"
 PHOTOS_ORIGINALS = "/Users/watts/Pictures/Photos Library.photoslibrary/originals"
+ALLOWED_MINI_FILE_ROOTS = [
+    "/Users/watts/Documents",
+    "/Users/watts/Desktop",
+    "/Users/watts/Downloads",
+]
 INBOX = Path.home() / ".modesty" / "personal-inbox"
 MAX_FETCH_BYTES = 60 * 1024 * 1024
 
@@ -92,7 +98,7 @@ TOOLS = [
         "name": "files_search",
         "description": (
             "Find Jeff's files by name across onyx and the Mac mini "
-            "(Documents, Desktop, Downloads, home). Returns machine and path."
+            "(Documents, Desktop, Downloads). Returns machine and path."
         ),
         "inputSchema": {
             "type": "object",
@@ -119,36 +125,127 @@ TOOLS = [
     },
 ]
 
+_REMOTE_SQL_SCRIPT = (
+    "import json, sqlite3, sys, urllib.parse\n"
+    "req = json.load(sys.stdin)\n"
+    "db = req['db']\n"
+    "sql = req['sql']\n"
+    "params = req.get('params') or []\n"
+    "uri = 'file:' + urllib.parse.quote(db, safe='/') + '?mode=ro'\n"
+    "conn = sqlite3.connect(uri, uri=True, timeout=10.0)\n"
+    "conn.row_factory = sqlite3.Row\n"
+    "try:\n"
+    "    rows = [dict(r) for r in conn.execute(sql, params).fetchall()]\n"
+    "finally:\n"
+    "    conn.close()\n"
+    "json.dump({'ok': True, 'rows': rows}, sys.stdout, ensure_ascii=False)\n"
+)
+
+_REMOTE_SEARCH_SCRIPT = (
+    "import datetime, json, os, sys\n"
+    "req = json.load(sys.stdin)\n"
+    "q = str(req.get('query') or '').lower()\n"
+    "limit = max(1, min(int(req.get('limit') or 60), 200))\n"
+    "roots = req.get('roots') or []\n"
+    "out = []\n"
+    "for root in roots:\n"
+    "    root_real = os.path.realpath(os.path.expanduser(root))\n"
+    "    if not os.path.isdir(root_real):\n"
+    "        continue\n"
+    "    base_depth = root_real.rstrip(os.sep).count(os.sep)\n"
+    "    for dirpath, dirnames, filenames in os.walk(root_real, followlinks=False):\n"
+    "        depth = dirpath.rstrip(os.sep).count(os.sep) - base_depth\n"
+    "        dirnames[:] = [d for d in dirnames if not d.startswith('.')]\n"
+    "        if depth >= 4:\n"
+    "            dirnames[:] = []\n"
+    "        for fn in filenames:\n"
+    "            if q in fn.lower():\n"
+    "                full = os.path.join(dirpath, fn)\n"
+    "                try:\n"
+    "                    st = os.lstat(full)\n"
+    "                    if not os.path.isfile(full) or os.path.islink(full):\n"
+    "                        continue\n"
+    "                    mod = datetime.datetime.fromtimestamp(st.st_mtime).strftime('%Y-%m-%d')\n"
+    "                    out.append({'path': full, 'bytes': int(st.st_size), 'modified': mod})\n"
+    "                    if len(out) >= limit:\n"
+    "                        break\n"
+    "                except OSError:\n"
+    "                    continue\n"
+    "        if len(out) >= limit:\n"
+    "            break\n"
+    "    if len(out) >= limit:\n"
+    "        break\n"
+    "json.dump({'ok': True, 'files': out}, sys.stdout, ensure_ascii=False)\n"
+)
+
+_REMOTE_FETCH_SCRIPT = (
+    "import json, os, stat, sys\n"
+    "req = json.load(sys.stdin)\n"
+    "raw_path = str(req.get('path') or '')\n"
+    "roots = [os.path.realpath(os.path.expanduser(r)) for r in (req.get('roots') or [])]\n"
+    "max_bytes = int(req.get('max_bytes') or 0)\n"
+    "if not raw_path or '\\x00' in raw_path:\n"
+    "    sys.stderr.write('ERR:INVALID_PATH\\n'); sys.exit(2)\n"
+    "real = os.path.realpath(raw_path)\n"
+    "allowed = any(real == r or real.startswith(r + os.sep) for r in roots)\n"
+    "if not allowed:\n"
+    "    sys.stderr.write('ERR:OUTSIDE_ALLOWED_ROOTS\\n'); sys.exit(3)\n"
+    "try:\n"
+    "    fd = os.open(real, os.O_RDONLY)\n"
+    "except FileNotFoundError:\n"
+    "    sys.stderr.write('ERR:ABSENT\\n'); sys.exit(4)\n"
+    "except OSError as e:\n"
+    "    sys.stderr.write(f'ERR:OPEN:{e}\\n'); sys.exit(5)\n"
+    "try:\n"
+    "    st = os.fstat(fd)\n"
+    "    if not stat.S_ISREG(st.st_mode):\n"
+    "        sys.stderr.write('ERR:NOT_REGULAR_FILE\\n'); sys.exit(6)\n"
+    "    if max_bytes > 0 and st.st_size > max_bytes:\n"
+    "        sys.stderr.write(f'ERR:TOO_LARGE:{st.st_size}\\n'); sys.exit(7)\n"
+    "    rem = max_bytes if max_bytes > 0 else st.st_size\n"
+    "    with os.fdopen(fd, 'rb') as f:\n"
+    "        fd = -1\n"
+    "        while True:\n"
+    "            chunk = f.read(65536)\n"
+    "            if not chunk:\n"
+    "                break\n"
+    "            rem -= len(chunk)\n"
+    "            if rem < 0:\n"
+    "                sys.stderr.write('ERR:TOO_LARGE_STREAM\\n'); sys.exit(7)\n"
+    "            sys.stdout.buffer.write(chunk)\n"
+    "    sys.stdout.buffer.flush()\n"
+    "finally:\n"
+    "    if fd >= 0:\n"
+    "        os.close(fd)\n"
+)
+
 
 def _send(obj: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(obj) + "\n")
     sys.stdout.flush()
 
 
-def _run(cmd: list[str], timeout: int = 45) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, timeout=timeout)
+def _run(cmd: list[str], *, input_bytes: bytes | None = None, timeout: int = 45) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, input=input_bytes, capture_output=True, timeout=timeout)
 
 
-def _ssh_sql(db: str, sql: str) -> list[dict[str, Any]]:
-    """Run a read-only sqlite query on the mini and return JSON rows.
+def _ssh_python(script: str, payload: dict[str, Any], *, timeout: int = 45) -> subprocess.CompletedProcess:
+    """Invoke python3 on the Mac mini with a fixed script and JSON on stdin (no shell interpolation)."""
+    raw_in = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    # Pass script as a single-quoted constant argument; user data goes ONLY via stdin JSON.
+    return _run(
+        ["ssh", *SSH_OPTS, MINI, "python3", "-I", "-c", script],
+        input_bytes=raw_in,
+        timeout=timeout,
+    )
 
-    Note: ssh to the mini reports exit code 0 even when the remote
-    command fails, so the remote shell echoes a sentinel with the real
-    code and stderr is treated as authoritative.
-    """
-    remote = f"sqlite3 -readonly -json '{db}' \"{sql}\"; echo __SQLRC__$?"
-    r = _run(["ssh", *SSH_OPTS, MINI, remote])
+
+def _ssh_sql(db: str, sql: str, params: list[Any] | None = None) -> list[dict[str, Any]]:
+    """Run a read-only parameterized sqlite query on the mini and return JSON rows."""
+    r = _ssh_python(_REMOTE_SQL_SCRIPT, {"db": db, "sql": sql, "params": params or []})
     err = r.stderr.decode("utf-8", "replace").strip()
     out = r.stdout.decode("utf-8", "replace").strip()
-    rc: int | None = None
-    if "__SQLRC__" in out:
-        out, _, tail = out.rpartition("__SQLRC__")
-        out = out.strip()
-        try:
-            rc = int(tail.strip())
-        except Exception:
-            rc = None
-    if "authorization denied" in err or "unable to open" in err:
+    if "authorization denied" in err.lower() or "unable to open" in err.lower() or "operation not permitted" in err.lower():
         raise RuntimeError(
             "macOS privacy (TCC) is blocking SSH access to this database. "
             "One-time fix for Jeff on the Mac mini: System Settings > "
@@ -156,11 +253,10 @@ def _ssh_sql(db: str, sql: str) -> list[dict[str, Any]]:
             "/usr/libexec/sshd-keygen-wrapper (press Cmd+Shift+G to type "
             "the path), toggle it on, then ask again."
         )
-    if rc not in (0, None) or err:
-        raise RuntimeError(f"mini sqlite failed: {err or f'exit {rc}'}")
-    if not out:
-        return []
-    return json.loads(out)
+    if r.returncode != 0 or not out:
+        raise RuntimeError(f"mini sqlite failed: {err or f'exit {r.returncode}'}")
+    data = json.loads(out)
+    return list(data.get("rows") or [])
 
 
 def _limit(args: dict[str, Any], default: int, cap: int) -> int:
@@ -171,8 +267,19 @@ def _limit(args: dict[str, Any], default: int, cap: int) -> int:
     return max(1, min(n, cap))
 
 
-def _esc(value: str) -> str:
-    return value.replace("'", "''")
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _sanitize_local_filename(raw_name: str) -> str:
+    base = os.path.basename(raw_name.replace("\\", "/")).strip()
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._")
+    if not safe:
+        safe = "file"
+    if len(safe) > 120:
+        stem, ext = os.path.splitext(safe)
+        safe = stem[: 120 - len(ext[:16])] + ext[:16]
+    return safe
 
 
 WHEN = "datetime(m.date/1000000000 + 978307200, 'unixepoch', 'localtime')"
@@ -183,12 +290,13 @@ def _tool_imessage_recent(args: dict[str, Any]) -> dict[str, Any]:
     rows = _ssh_sql(
         CHAT_DB,
         f"SELECT {WHEN} AS when_sent, m.is_from_me AS from_me, "
-        f"COALESCE(h.id, c.chat_identifier, '') AS who, "
-        f"m.text AS text FROM message m "
-        f"LEFT JOIN handle h ON h.ROWID = m.handle_id "
-        f"LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID "
-        f"LEFT JOIN chat c ON c.ROWID = cmj.chat_id "
-        f"ORDER BY m.date DESC LIMIT {n}",
+        "COALESCE(h.id, c.chat_identifier, '') AS who, "
+        "m.text AS text FROM message m "
+        "LEFT JOIN handle h ON h.ROWID = m.handle_id "
+        "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID "
+        "LEFT JOIN chat c ON c.ROWID = cmj.chat_id "
+        "ORDER BY m.date DESC LIMIT ?",
+        [n],
     )
     for row in rows:
         if row.get("text") is None:
@@ -201,13 +309,14 @@ def _tool_imessage_search(args: dict[str, Any]) -> dict[str, Any]:
     if not query:
         return {"ok": False, "error": "query is required"}
     n = _limit(args, 20, 50)
-    like = _esc(query.replace("%", "").replace("_", ""))
+    pattern = f"%{_escape_like(query)}%"
     rows = _ssh_sql(
         CHAT_DB,
         f"SELECT {WHEN} AS when_sent, m.is_from_me AS from_me, "
-        f"COALESCE(h.id, '') AS who, m.text AS text FROM message m "
-        f"LEFT JOIN handle h ON h.ROWID = m.handle_id "
-        f"WHERE m.text LIKE '%{like}%' ORDER BY m.date DESC LIMIT {n}",
+        "COALESCE(h.id, '') AS who, m.text AS text FROM message m "
+        "LEFT JOIN handle h ON h.ROWID = m.handle_id "
+        "WHERE m.text LIKE ? ESCAPE '\\' ORDER BY m.date DESC LIMIT ?",
+        [pattern, n],
     )
     return {"ok": True, "messages": rows}
 
@@ -221,7 +330,8 @@ def _tool_imessage_chats(args: dict[str, Any]) -> dict[str, Any]:
         "COUNT(m.ROWID) AS message_count FROM chat c "
         "JOIN chat_message_join cmj ON cmj.chat_id = c.ROWID "
         "JOIN message m ON m.ROWID = cmj.message_id "
-        f"GROUP BY c.ROWID ORDER BY MAX(m.date) DESC LIMIT {n}",
+        "GROUP BY c.ROWID ORDER BY MAX(m.date) DESC LIMIT ?",
+        [n],
     )
     return {"ok": True, "chats": rows}
 
@@ -234,39 +344,69 @@ def _tool_photos_recent(args: dict[str, Any]) -> dict[str, Any]:
         "datetime(ZDATECREATED + 978307200, 'unixepoch', 'localtime') AS taken, "
         "ZFILENAME AS filename, ZWIDTH AS width, ZHEIGHT AS height, "
         "ZKIND AS kind FROM ZASSET "
-        f"WHERE ZTRASHEDSTATE = 0 ORDER BY ZDATECREATED DESC LIMIT {n}",
+        "WHERE ZTRASHEDSTATE = 0 ORDER BY ZDATECREATED DESC LIMIT ?",
+        [n],
     )
     return {"ok": True, "photos": rows}
 
 
-def _fetch_from_mini(remote_path: str) -> dict[str, Any]:
+def _fetch_from_mini(remote_path: str, allowed_roots: list[str]) -> dict[str, Any]:
     INBOX.mkdir(parents=True, exist_ok=True)
-    name = remote_path.rsplit("/", 1)[-1] or "file"
-    dest = INBOX / name
-    r = _run(["scp", *SSH_OPTS, f"{MINI}:{remote_path}", str(dest)], timeout=120)
+    try:
+        os.chmod(INBOX, 0o700)
+    except OSError:
+        pass
+    r = _ssh_python(
+        _REMOTE_FETCH_SCRIPT,
+        {"path": remote_path, "roots": allowed_roots, "max_bytes": MAX_FETCH_BYTES},
+        timeout=120,
+    )
+    err = r.stderr.decode("utf-8", "replace").strip()
     if r.returncode != 0:
-        raise RuntimeError(f"scp failed: {r.stderr.decode('utf-8', 'replace').strip()}")
-    size = dest.stat().st_size
-    if size > MAX_FETCH_BYTES:
-        dest.unlink(missing_ok=True)
-        raise RuntimeError(f"file too large to fetch ({size} bytes)")
-    return {"ok": True, "path": str(dest), "bytes": size}
+        if "ERR:ABSENT" in err:
+            raise FileNotFoundError(remote_path)
+        if "ERR:OUTSIDE_ALLOWED_ROOTS" in err:
+            raise PermissionError("Refused: path is outside allowed Mac mini directories")
+        if "ERR:TOO_LARGE" in err:
+            raise RuntimeError(f"file too large to fetch (limit {MAX_FETCH_BYTES} bytes): {err}")
+        raise RuntimeError(f"remote fetch failed: {err or f'exit {r.returncode}'}")
+    data = r.stdout
+    if len(data) > MAX_FETCH_BYTES:
+        raise RuntimeError(f"file too large to fetch ({len(data)} bytes)")
+    safe_name = _sanitize_local_filename(remote_path)
+    dest = INBOX / f"{uuid.uuid4().hex[:8]}_{safe_name}"
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            fd = -1
+            f.write(data)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    return {"ok": True, "path": str(dest), "bytes": len(data)}
 
 
 def _tool_photo_fetch(args: dict[str, Any]) -> dict[str, Any]:
-    asset_id = int(args.get("id") or 0)
-    if not asset_id:
+    try:
+        asset_id = int(args.get("id") or 0)
+    except Exception:
+        return {"ok": False, "error": "id must be an integer"}
+    if asset_id <= 0:
         return {"ok": False, "error": "id is required"}
     rows = _ssh_sql(
         PHOTOS_DB,
-        f"SELECT ZFILENAME AS filename FROM ZASSET WHERE Z_PK = {asset_id}",
+        "SELECT ZFILENAME AS filename FROM ZASSET WHERE Z_PK = ?",
+        [asset_id],
     )
     if not rows:
         return {"ok": False, "error": f"no photo with id {asset_id}"}
-    filename = rows[0]["filename"]
+    filename = str(rows[0].get("filename") or "")
+    if not filename or "/" in filename or "\\" in filename or ".." in filename or "\x00" in filename:
+        return {"ok": False, "error": "invalid photo filename in catalog"}
     remote = f"{PHOTOS_ORIGINALS}/{filename[0]}/{filename}"
-    probe = _run(["ssh", *SSH_OPTS, MINI, f"test -f '{remote}' && echo PRESENT || echo ABSENT"])
-    if b"PRESENT" not in probe.stdout:
+    try:
+        out = _fetch_from_mini(remote, [PHOTOS_ORIGINALS])
+    except FileNotFoundError:
         return {
             "ok": False,
             "error": (
@@ -277,7 +417,6 @@ def _tool_photo_fetch(args: dict[str, Any]) -> dict[str, Any]:
                 "instead."
             ),
         }
-    out = _fetch_from_mini(remote)
     out["filename"] = filename
     return out
 
@@ -288,39 +427,69 @@ def _tool_files_search(args: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": "query is required"}
     n = _limit(args, 30, 60)
     results: list[dict[str, Any]] = []
-    # onyx local roots
-    home = str(Path.home())
-    local = _run(
-        ["find", home + "/Documents", home + "/Desktop", home + "/Downloads",
-         "-maxdepth", "4", "-iname", f"*{query}*", "-type", "f",
-         "-printf", "%p\t%s\t%TY-%Tm-%Td\n"],
-        timeout=30,
+    # onyx local roots (pure Python walk — no shell/find pattern issues)
+    q_low = query.lower()
+    for sub in ("Documents", "Desktop", "Downloads"):
+        root = Path.home() / sub
+        if not root.is_dir():
+            continue
+        root_real = os.path.realpath(str(root))
+        base_depth = root_real.rstrip(os.sep).count(os.sep)
+        for dirpath, dirnames, filenames in os.walk(root_real, followlinks=False):
+            depth = dirpath.rstrip(os.sep).count(os.sep) - base_depth
+            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            if depth >= 4:
+                dirnames[:] = []
+            for fn in filenames:
+                if q_low in fn.lower():
+                    full = os.path.join(dirpath, fn)
+                    try:
+                        if os.path.islink(full) or not os.path.isfile(full):
+                            continue
+                        st = os.lstat(full)
+                        import datetime as _dt
+                        mod = _dt.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
+                        results.append(
+                            {"machine": "onyx", "path": full, "bytes": int(st.st_size), "modified": mod}
+                        )
+                    except OSError:
+                        continue
+            if len(results) >= n * 2:
+                break
+    # mini roots via safe stdin-JSON remote python3
+    r = _ssh_python(
+        _REMOTE_SEARCH_SCRIPT,
+        {"query": query, "limit": n, "roots": ALLOWED_MINI_FILE_ROOTS},
+        timeout=40,
     )
-    for line in local.stdout.decode("utf-8", "replace").splitlines():
-        parts = line.split("\t")
-        if len(parts) == 3:
-            results.append({"machine": "onyx", "path": parts[0],
-                            "bytes": int(parts[1] or 0), "modified": parts[2]})
-    # mini roots via ssh
-    remote = (
-        "find ~/Documents ~/Desktop ~/Downloads -maxdepth 4 -iname "
-        + "'*" + _esc(query) + "*' -type f -exec stat -f '%N|%z|%Sm' "
-        + "-t '%Y-%m-%d' {} \\; 2>/dev/null"
-    )
-    r = _run(["ssh", *SSH_OPTS, MINI, remote], timeout=40)
-    for line in r.stdout.decode("utf-8", "replace").splitlines():
-        parts = line.split("|")
-        if len(parts) == 3:
-            results.append({"machine": "mac-mini", "path": parts[0],
-                            "bytes": int(parts[1] or 0), "modified": parts[2]})
+    if r.returncode == 0 and r.stdout.strip():
+        try:
+            payload = json.loads(r.stdout.decode("utf-8", "replace"))
+            for item in payload.get("files") or []:
+                results.append(
+                    {
+                        "machine": "mac-mini",
+                        "path": item.get("path", ""),
+                        "bytes": int(item.get("bytes") or 0),
+                        "modified": item.get("modified", ""),
+                    }
+                )
+        except Exception:
+            pass
     return {"ok": True, "files": results[:n], "total": len(results)}
 
 
 def _tool_file_fetch(args: dict[str, Any]) -> dict[str, Any]:
     path = str(args.get("path") or "").strip()
-    if not path.startswith("/Users/watts/"):
-        return {"ok": False, "error": "file_fetch is for Mac mini paths from files_search"}
-    return _fetch_from_mini(path)
+    if not path or "\x00" in path:
+        return {"ok": False, "error": "path is required"}
+    norm = os.path.normpath(path)
+    if not any(norm == root or norm.startswith(root + "/") for root in ALLOWED_MINI_FILE_ROOTS):
+        return {
+            "ok": False,
+            "error": "file_fetch is confined to Mac mini Documents, Desktop, or Downloads paths",
+        }
+    return _fetch_from_mini(path, ALLOWED_MINI_FILE_ROOTS)
 
 
 _DISPATCH = {
@@ -367,7 +536,7 @@ def main() -> None:
                         "result": {
                             "protocolVersion": "2024-11-05",
                             "capabilities": {"tools": {}},
-                            "serverInfo": {"name": "modesty-personal-data", "version": "1.0.0"},
+                            "serverInfo": {"name": "modesty-personal-data", "version": "1.1.0"},
                         },
                     }
                 )

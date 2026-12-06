@@ -440,8 +440,22 @@
 
       const snippet = (leaf.textContent || '').trim().slice(0, 120);
       const rect = target.getBoundingClientRect();
-      const row = Math.max(0, Math.floor((ev.clientY - rect.top) / 20));
-      const col = Math.max(0, Math.floor((ev.clientX - rect.left) / 8));
+      const cs = getComputedStyle(leaf);
+      const fontSize = parseFloat(cs.fontSize) || 14;
+      const parsedLh = parseFloat(cs.lineHeight);
+      const lineHeight = Number.isFinite(parsedLh) && parsedLh > 0 ? parsedLh : fontSize * 1.45;
+      let charWidth = fontSize * 0.6;
+      try {
+        const cv = document.createElement('canvas');
+        const ctx = cv.getContext('2d');
+        if (ctx) {
+          ctx.font = `${cs.fontWeight || '400'} ${fontSize}px ${cs.fontFamily || 'monospace'}`;
+          const measured = ctx.measureText('0000000000').width / 10;
+          if (Number.isFinite(measured) && measured > 2) charWidth = measured;
+        }
+      } catch {}
+      const row = Math.max(0, Math.floor((ev.clientY - rect.top) / lineHeight));
+      const col = Math.max(0, Math.floor((ev.clientX - rect.left) / charWidth));
 
       let answer = null;
       if (!state.online) {
@@ -495,6 +509,8 @@
       });
     }
 
+    let scrubAbort = null;
+
     async function scrubTo(stepNum, syncSplit) {
       if (state.totalSteps === 0) return;
       const clamped = Math.max(1, Math.min(state.totalSteps, Number(stepNum) || 1));
@@ -503,15 +519,22 @@
       host.emit('melange:step', { step: clamped, total: state.totalSteps, branch: state.branch });
 
       if (!state.online) return;
+      if (scrubAbort) {
+        try { scrubAbort.abort(); } catch {}
+      }
+      const ctrl = new AbortController();
+      scrubAbort = ctrl;
       try {
         const qs = new URLSearchParams({
           store: state.recordingId || '',
           branch: state.branch || 'Original',
           step: String(clamped),
         });
-        const res = await host.apiFetch(`/api/melange/step?${qs.toString()}`);
+        const res = await host.apiFetch(`/api/melange/step?${qs.toString()}`, { signal: ctrl.signal });
+        if (ctrl.signal.aborted || scrubAbort !== ctrl) return;
         if (res.ok) {
           const d = await res.json().catch(() => ({}));
+          if (ctrl.signal.aborted || scrubAbort !== ctrl) return;
           if (d.image_data_url) {
             if (syncSplit || host.isSplitOpen()) {
               host.openSplitCanvas({
@@ -543,7 +566,11 @@
             });
           }
         }
-      } catch {}
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+      } finally {
+        if (scrubAbort === ctrl) scrubAbort = null;
+      }
     }
 
     function stopPlayback() {
@@ -771,12 +798,40 @@
 
       document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
-          if (lensActive) { setLensActive(false); return; }
-          if (activePopover) { closePopover(); return; }
+          if (lensActive) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            setLensActive(false);
+            return;
+          }
+          if (activePopover) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            closePopover();
+            return;
+          }
         }
+      }, true);
+
+      document.addEventListener('keydown', (e) => {
         if (!isOpen) return;
-        const tag = (document.activeElement?.tagName || '').toLowerCase();
-        if (tag === 'input' || tag === 'textarea' || tag === 'select' || document.activeElement?.isContentEditable) {
+        const modalOpen = Boolean(document.querySelector(
+          '.nocturne-modal-backdrop.open, .nocturne-modal-backdrop:not(.hidden), '
+          + '#omnibox-backdrop.open, #omnibox-backdrop:not(.hidden), '
+          + '#jobs-modal.open, #jobs-modal:not(.hidden), '
+          + '#subagents-modal.open, #subagents-modal:not(.hidden), '
+          + '#lightbox.open'
+        ));
+        if (modalOpen) return;
+        const activeEl = document.activeElement;
+        const tag = (activeEl?.tagName || '').toLowerCase();
+        if (
+          tag === 'input' || tag === 'textarea' || tag === 'select'
+          || tag === 'button' || tag === 'a'
+          || activeEl?.isContentEditable
+        ) {
           return;
         }
         if (e.ctrlKey || e.metaKey || e.altKey) return;

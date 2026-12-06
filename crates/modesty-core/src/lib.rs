@@ -475,7 +475,7 @@ impl ScopesFile {
                 label: "Fleet".to_string(),
                 description: "Tailscale & systemd diagnostics only; zero home-directory file reads.".to_string(),
                 allowed_roots: vec![],
-                denied_subpaths: vec![],
+                denied_subpaths: vec!["~".to_string()],
                 hindsight_bank: "hermes-fleet".to_string(),
                 no_rsi_export: false,
                 encrypt_melange_timeline: false,
@@ -484,7 +484,7 @@ impl ScopesFile {
                         .to_string(),
                 ),
                 accent_hint: "slate".to_string(),
-                enabled_plugins: vec![],
+                enabled_plugins: vec!["fleet".to_string()],
             },
         );
         scopes.insert(
@@ -918,16 +918,86 @@ fn enforce_scope_for_effect(
     Ok(())
 }
 
+/// Split a POSIX command string into top-level command segments respecting single/double
+/// quotes and backslash escapes. Segments following `||` are flagged as conditional fallback
+/// branches so `true || cargo test` can never forge a verification badge.
+fn split_shell_segments_quote_aware(command: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut after_or = false;
+    let chars: Vec<char> = command.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if escaped {
+            cur.push(c);
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if !in_single && c == '\\' {
+            escaped = true;
+            cur.push(c);
+            i += 1;
+            continue;
+        }
+        if !in_double && c == '\'' {
+            in_single = !in_single;
+            cur.push(c);
+            i += 1;
+            continue;
+        }
+        if !in_single && c == '"' {
+            in_double = !in_double;
+            cur.push(c);
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            if c == '&' && i + 1 < chars.len() && chars[i + 1] == '&' {
+                out.push((std::mem::take(&mut cur), after_or));
+                after_or = false;
+                i += 2;
+                continue;
+            }
+            if c == '|' && i + 1 < chars.len() && chars[i + 1] == '|' {
+                out.push((std::mem::take(&mut cur), after_or));
+                after_or = true;
+                i += 2;
+                continue;
+            }
+            if c == ';' || c == '\n' {
+                out.push((std::mem::take(&mut cur), after_or));
+                after_or = false;
+                i += 1;
+                continue;
+            }
+            if c == '|' {
+                out.push((std::mem::take(&mut cur), after_or));
+                i += 1;
+                continue;
+            }
+        }
+        cur.push(c);
+        i += 1;
+    }
+    if !cur.trim().is_empty() {
+        out.push((cur, after_or));
+    }
+    out
+}
+
 /// Returns `true` if `command` executes a genuine test, build, check, or lint verifier.
-/// Ignores benign output commands like `echo "cargo test"`.
+/// Quote-aware: ignores benign output commands like `echo "x; cargo test"`, short-circuited
+/// `||` fallbacks like `true || cargo test`, and `--help`/`--version` probes.
 pub fn is_verification_command(command: &str) -> bool {
-    // Split on common shell chaining operators without treating quoted echo strings as commands
-    let normalized = command
-        .replace("&&", "\n")
-        .replace("||", "\n")
-        .replace(';', "\n")
-        .replace('|', "\n");
-    for seg in normalized.lines() {
+    for (seg, is_or_fallback) in split_shell_segments_quote_aware(command) {
+        if is_or_fallback {
+            continue;
+        }
         let mut tokens = seg.split_whitespace().peekable();
         // Skip env assignments (FOO=bar), `env`, `timeout <n>`, `nice`, etc.
         while let Some(&tok) = tokens.peek() {
@@ -954,6 +1024,12 @@ pub fn is_verification_command(command: &str) -> bool {
             .and_then(|s| s.to_str())
             .unwrap_or(bin_raw);
         let rest: Vec<&str> = tokens.collect();
+        if rest
+            .iter()
+            .any(|a| matches!(*a, "--help" | "-h" | "--version" | "-V"))
+        {
+            continue;
+        }
         let sub = rest.first().copied().unwrap_or("");
         let sub2 = rest.get(1).copied().unwrap_or("");
 
@@ -2795,9 +2871,9 @@ pub fn fold_completed_turns_history_with_stats(
         0
     };
 
-    let mut last_folded_idx: Option<usize> = None;
     let mut folded_count: u32 = 0;
     let mut bytes_saved: u64 = 0;
+    let _ = todos; // Never mutate old prefix messages with live mutable todos (preserves KV prefix cache).
     for (idx, msg) in history[..last_user_idx].iter_mut().enumerate() {
         if let Some(rc) = msg.reasoning_content.take() {
             if !rc.is_empty() {
@@ -2828,23 +2904,6 @@ pub fn fold_completed_turns_history_with_stats(
             bytes_saved = bytes_saved
                 .saturating_add(orig_len.saturating_sub(msg.content.len()) as u64);
             folded_count += 1;
-            last_folded_idx = Some(idx);
-        }
-    }
-    if let Some(idx) = last_folded_idx {
-        if !todos.is_empty() {
-            let mut summary = String::from("\n[checklist re-anchor:");
-            for item in todos.iter().take(12) {
-                let mark = match item.status.as_str() {
-                    "done" => "x",
-                    "active" => "~",
-                    "skipped" => "-",
-                    _ => " ",
-                };
-                summary.push_str(&format!(" [{mark}]{}.{}", item.id, item.content));
-            }
-            summary.push(']');
-            history[idx].content.push_str(&summary);
         }
     }
     (folded_count, bytes_saved / 4)
@@ -2989,6 +3048,13 @@ impl ToolLoopGuard {
     /// (even if arguments varied slightly). Returns an optional appended warning.
     fn record_after_exec(&mut self, tool_name: &str, ok: bool, output: &str) -> Option<String> {
         if ok {
+            // Reset repeat counters for verification/read commands after successful file edits
+            // so iterative edit->test cycles (5+ cargo test runs) are never falsely blocked.
+            if matches!(tool_name, "edit_file" | "write_file" | "apply_verified_diff") {
+                self.total_call_counts.clear();
+                self.consecutive_same_call = 0;
+                self.last_call_sig = None;
+            }
             self.last_error_sig = None;
             self.consecutive_same_error = 0;
             return None;
@@ -4051,8 +4117,11 @@ impl BasaltClient {
         let mut content_gate = tool_adapt::ContentGate::new();
         let mut tc_last_progress: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
         let mut tc_last_preview: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+        let mut t_first_tok: Option<Instant> = None;
         // Buffer raw bytes across TCP chunks before decoding UTF-8 lines so split multi-byte
         // UTF-8 sequences (em-dashes, emoji, CJK) are never corrupted with U+FFFD.
+        const MAX_SSE_LINE_BYTES: usize = 8 * 1024 * 1024;
+        const SSE_CHUNK_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
         let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
 
         let mut process_line = |raw_line_bytes: &[u8]| {
@@ -4104,6 +4173,9 @@ impl BasaltClient {
                 {
                     if let Some(r) = d.reasoning_content.or(d.reasoning) {
                         if !r.is_empty() {
+                            if t_first_tok.is_none() {
+                                t_first_tok = Some(Instant::now());
+                            }
                             reasoning.push_str(&r);
                             for ev in parser.feed_reasoning(&r) {
                                 self.dispatch_parsed(
@@ -4123,6 +4195,9 @@ impl BasaltClient {
                     }
                     if let Some(c) = d.content {
                         if !c.is_empty() {
+                            if t_first_tok.is_none() {
+                                t_first_tok = Some(Instant::now());
+                            }
                             content.push_str(&c);
                             // Stream-time suppression (2026-12-05): once a
                             // text <tool_call> opener appears, forward no
@@ -4243,9 +4318,24 @@ impl BasaltClient {
             }
         };
 
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
-            raw_buf.extend_from_slice(&chunk);
+        loop {
+            let next_chunk = match tokio::time::timeout(SSE_CHUNK_IDLE_TIMEOUT, stream.next()).await {
+                Ok(Some(res)) => res?,
+                Ok(None) => break,
+                Err(_) => {
+                    return Err(anyhow::anyhow!(
+                        "inference SSE stream timed out after {}s with no data",
+                        SSE_CHUNK_IDLE_TIMEOUT.as_secs()
+                    ));
+                }
+            };
+            if raw_buf.len().saturating_add(next_chunk.len()) > MAX_SSE_LINE_BYTES {
+                return Err(anyhow::anyhow!(
+                    "inference SSE line buffer exceeded {} byte cap",
+                    MAX_SSE_LINE_BYTES
+                ));
+            }
+            raw_buf.extend_from_slice(&next_chunk);
             let mut start = 0usize;
             while let Some(rel) = raw_buf[start..].iter().position(|&b| b == b'\n') {
                 process_line(&raw_buf[start..start + rel]);
@@ -4276,11 +4366,13 @@ impl BasaltClient {
             })
             .collect();
 
-        // Text-channel fallback (2026-12-05): when the provider delivered no
-        // structured tool calls, some models leave Hermes-style <tool_call>
-        // markup in the content. Convert well-formed blocks into real calls
-        // so they execute instead of being stored as raw markup.
-        let (content, tool_calls) = if tool_calls.is_empty() {
+        // Text-channel fallback: only enabled on local engines (never cloud structured-tool
+        // providers like Claude/GPT/Gemini, preventing prompt-injection text tool execution).
+        let allow_text_tool_calls = matches!(
+            profile.provider,
+            tool_adapt::ProviderKind::BasaltTir | tool_adapt::ProviderKind::LocalOpenAi
+        );
+        let (content, tool_calls) = if tool_calls.is_empty() && allow_text_tool_calls {
             match tool_adapt::extract_text_tool_calls(&content) {
                 Some((cleaned, calls)) => {
                     let calls: Vec<ToolCall> = calls
@@ -4303,11 +4395,10 @@ impl BasaltClient {
             (content, tool_calls)
         };
 
-        // Stream-gate flush (2026-12-05): if the gate closed mid-stream but
-        // the turn produced no tool calls, the withheld tail was prose that
-        // merely mentions the tag — release it as one final delta so the
-        // live view matches the stored message.
-        if content_gate.is_closed() && tool_calls.is_empty() {
+        // Stream-gate flush: whenever the turn produced no text-converted tool calls,
+        // release any withheld tail (including trailing proper prefixes like "<t") so
+        // the live view always matches the stored transcript.
+        if content_gate.has_pending(&content) && tool_calls.is_empty() {
             let withheld = content_gate.withheld(&content);
             if !withheld.is_empty() {
                 let _ = tx.send(StreamEvent::ContentDelta {
@@ -4315,9 +4406,13 @@ impl BasaltClient {
                 });
             }
         }
-        let elapsed_s = t_start.elapsed().as_secs_f64().max(0.001);
+        // Measure decode throughput over actual generation duration (excluding TCP/TLS/prefill TTFT).
+        let decode_elapsed_s = t_first_tok
+            .map(|t0| t0.elapsed().as_secs_f64())
+            .unwrap_or_else(|| t_start.elapsed().as_secs_f64())
+            .max(0.001);
         let decode_tok_s = if completion_tokens > 0 {
-            completion_tokens as f64 / elapsed_s
+            completion_tokens as f64 / decode_elapsed_s
         } else {
             0.0
         };
@@ -5066,11 +5161,16 @@ impl CheckpointManager {
         if let Ok(out) = std::process::Command::new("git")
             .arg("-C")
             .arg(root)
-            .args(["for-each-ref", "--format=%(refname)", &prefix])
+            .args([
+                "for-each-ref",
+                "--sort=creatordate",
+                "--format=%(refname)",
+                &prefix,
+            ])
             .output()
         {
             if out.status.success() {
-                let mut refs: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                let refs: Vec<String> = String::from_utf8_lossy(&out.stdout)
                     .lines()
                     .map(str::trim)
                     .filter(|s| !s.is_empty() && !to_delete.iter().any(|d| d == s))
@@ -5078,8 +5178,7 @@ impl CheckpointManager {
                     .collect();
                 if refs.len() > MAX_COMPLETED_RECORDS {
                     let excess = refs.len() - MAX_COMPLETED_RECORDS;
-                    // Sort oldest first; timestamped turn IDs order chronologically
-                    refs.sort();
+                    // Already sorted oldest-first by git creatordate across all ref prefixes.
                     for old in refs.into_iter().take(excess) {
                         if old != new_ref {
                             to_delete.push(old);
@@ -7047,6 +7146,13 @@ impl SubagentManager {
 
                 let resume_tuple = {
                     let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+                    // Guard against TOCTOU double-resume if another caller resumed this subagent
+                    // while we were loading persisted state from SQLite.
+                    if let Some(existing) = g.get(id) {
+                        if subagent_is_active_status(&existing.info.status) {
+                            anyhow::bail!("subagent {id} is already active ({})", existing.info.status);
+                        }
+                    }
                     let running = g
                         .values()
                         .filter(|h| subagent_is_active_status(&h.info.status))
@@ -8295,7 +8401,10 @@ async fn run_subagent_worker(
             let tool_ok = !tool_out.starts_with("DENIED:")
                 && !tool_out.starts_with("Blocked by")
                 && !tool_out.starts_with("[HARNESS LOOP GUARD:")
-                && !tool_out.contains(" error:");
+                && !tool_out.starts_with("error:")
+                && !tool_out.starts_with("Error:")
+                && !tool_out.starts_with("[error")
+                && !tool_out.starts_with("command failed (");
             if !tool_out.starts_with("[HARNESS LOOP GUARD:") {
                 if let Some(err_warn) =
                     sub_loop_guard.record_after_exec(&tc.name, tool_ok, &tool_out)
@@ -8805,10 +8914,10 @@ async fn subagent_effect_dispatch(
                 | EffectRequest::ApplyVerifiedDiff { .. } => {
                     *last_verify_passed = false;
                 }
-                EffectRequest::ExecCommand { command, .. } => {
-                    if is_verification_command(command) {
-                        *last_verify_passed = outcome.ok;
-                    }
+                EffectRequest::ExecCommand { command, .. }
+                    if is_verification_command(command) =>
+                {
+                    *last_verify_passed = outcome.ok;
                 }
                 _ => {}
             }
@@ -9180,6 +9289,18 @@ pub struct ModestyRuntime {
     session_prompt_seq: std::sync::atomic::AtomicU64,
 }
 
+#[derive(Default)]
+struct SubagentCtxSpec<'a> {
+    parent_session_id: &'a str,
+    scope_override: Option<ScopeDefinition>,
+    model_override: Option<String>,
+    thinking_override: Option<ThinkingLevel>,
+    allowed_tools: Option<Vec<String>>,
+    cwd_override: Option<String>,
+    force_auto: bool,
+    parent_tools: Option<&'a [Value]>,
+}
+
 impl ModestyRuntime {
     pub fn init(config: ModestyConfig, vault: SecretVault) -> Result<Arc<Self>> {
         Self::init_with_passphrase(config, vault, None)
@@ -9316,15 +9437,18 @@ impl ModestyRuntime {
 
     async fn build_subagent_worker_ctx(
         &self,
-        parent_session_id: &str,
-        scope_override: Option<ScopeDefinition>,
-        model_override: Option<String>,
-        thinking_override: Option<ThinkingLevel>,
-        allowed_tools: Option<Vec<String>>,
-        cwd_override: Option<String>,
-        force_auto: bool,
-        parent_tools: Option<&[Value]>,
+        spec: SubagentCtxSpec<'_>,
     ) -> Result<SubagentWorkerCtx> {
+        let SubagentCtxSpec {
+            parent_session_id,
+            scope_override,
+            model_override,
+            thinking_override,
+            allowed_tools,
+            cwd_override,
+            force_auto,
+            parent_tools,
+        } = spec;
         let active_scope = match scope_override {
             Some(s) => Some(s),
             None => {
@@ -9402,16 +9526,15 @@ impl ModestyRuntime {
         };
         let force_auto = self.effects.is_auto_approve();
         let ctx = self
-            .build_subagent_worker_ctx(
-                &req.parent_session_id,
-                None,
-                req.model,
-                req.thinking_level,
-                req.allowed_tools,
-                req.cwd,
+            .build_subagent_worker_ctx(SubagentCtxSpec {
+                parent_session_id: &req.parent_session_id,
+                model_override: req.model,
+                thinking_override: req.thinking_level,
+                allowed_tools: req.allowed_tools,
+                cwd_override: req.cwd,
                 force_auto,
-                None,
-            )
+                ..Default::default()
+            })
             .await?;
         let (info, _wrx) = self
             .subagents
@@ -9453,16 +9576,13 @@ impl ModestyRuntime {
             .and_then(|d| ThinkingLevel::parse_str(&d.info.thinking_level));
         let force_auto = self.effects.is_auto_approve();
         let ctx = self
-            .build_subagent_worker_ctx(
-                &parent_sid,
-                None,
-                model_ov,
-                thinking_ov,
-                None,
-                None,
+            .build_subagent_worker_ctx(SubagentCtxSpec {
+                parent_session_id: &parent_sid,
+                model_override: model_ov,
+                thinking_override: thinking_ov,
                 force_auto,
-                None,
-            )
+                ..Default::default()
+            })
             .await?;
         let (resumed, info, _wrx) = self
             .subagents
@@ -9733,15 +9853,18 @@ impl ModestyRuntime {
                 .ok_or_else(|| anyhow::anyhow!("unknown scope: {}", name))?;
             return Ok(Some(def));
         }
-        if let Ok(guard) = self.live_scope.try_read() {
-            if let Some(ref live_name) = *guard {
-                let norm = live_name.trim().to_ascii_lowercase();
-                if !norm.is_empty() {
-                    return Ok(file.get(&norm).cloned());
+        match self.live_scope.try_read() {
+            Ok(guard) => {
+                if let Some(ref live_name) = *guard {
+                    let norm = live_name.trim().to_ascii_lowercase();
+                    if !norm.is_empty() {
+                        return Ok(file.get(&norm).cloned());
+                    }
                 }
+                Ok(file.get("default").cloned())
             }
+            Err(_) => anyhow::bail!("scope state is currently being updated; retry request"),
         }
-        Ok(file.get("default").cloned())
     }
 
     /// Enforce the active scope's `allowed_roots` and `denied_subpaths` for `path`.
@@ -10357,7 +10480,7 @@ impl ModestyRuntime {
     }
 
     fn model_favorites_path(&self) -> PathBuf {
-        PathBuf::from(&self.config.data_dir).join("model_favorites.json")
+        ModestyConfig::expand_path(&self.config.data_dir).join("model_favorites.json")
     }
 
     pub fn favorite_models(&self) -> Vec<String> {
@@ -10385,7 +10508,7 @@ impl ModestyRuntime {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let tmp = path.with_extension("json.tmp");
+        let tmp = path.with_extension(format!("json.tmp.{}", Uuid::new_v4()));
         std::fs::write(&tmp, serde_json::to_string_pretty(&dedup)?)?;
         std::fs::rename(&tmp, &path)?;
         Ok(dedup)
@@ -10497,11 +10620,10 @@ impl ModestyRuntime {
     }
 
     pub fn scrub(&self, text: &str) -> String {
-        if let Ok(r) = self.redactor.read() {
-            r.scrub(text)
-        } else {
-            text.to_string()
-        }
+        self.redactor
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .scrub(text)
     }
 
     pub async fn sync_redactor(&self) {
@@ -10706,7 +10828,7 @@ impl ModestyRuntime {
         // (which would create a spurious keyfile or fail/clobber an unlocked passphrase vault).
         let current_debug = {
             let guard = self.vault.read().await;
-            format!("{:?}", &*guard)
+            format!("{:?}", *guard)
         };
         let stored_pw = self
             .vault_passphrase
@@ -10736,6 +10858,7 @@ impl ModestyRuntime {
         if let Ok(fresh) = reopened {
             let fresh_redactor = fresh.redactor();
             let search_keys = extract_search_keys_from_vault(&fresh);
+            let router_keys = extract_router_keys_from_vault(&fresh);
             {
                 let mut guard = self.vault.write().await;
                 *guard = fresh;
@@ -10745,6 +10868,7 @@ impl ModestyRuntime {
                 *rg = fresh_redactor;
             }
             self.effects.set_search_keys(search_keys);
+            self.basalt.set_router_keys(router_keys);
             *self.vault_mtime.lock().await = current_mtime;
         }
     }
@@ -12949,6 +13073,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
             };
             total_client_tools += results.len() as u32;
             let mut paused_for_approval = false;
+            let mut round_had_mutation = false;
             for res in results {
                 match res {
                     ToolExecResult::Executed {
@@ -12959,7 +13084,12 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                         verify_state_update,
                     } => {
                         if let Some(v) = verify_state_update {
-                            last_verify_passed = v;
+                            if !v {
+                                round_had_mutation = true;
+                                last_verify_passed = false;
+                            } else if !round_had_mutation {
+                                last_verify_passed = true;
+                            }
                         }
                         if verified_diff {
                             verified_diff_applied = true;
@@ -13145,8 +13275,13 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
             .unwrap_or_else(|_| SecretRedactor::default_patterns());
         // HARD INVARIANT (Pillar 5): scopes with `no_rsi_export = true` (e.g. accounting, personal)
         // never write full trajectories into rsi.db / RSI training exports.
+        let scope_label = active_scope
+            .as_ref()
+            .map(|s| s.name.as_str())
+            .unwrap_or("default");
         if should_record_rsi_for_scope(active_scope.as_ref()) {
-            self.rsi.record_turn(&trace, &redactor_snap)?;
+            self.rsi
+                .record_turn_scoped(&trace, &redactor_snap, scope_label, true)?;
         }
         // Non-blocking async retain of completed turn to Hindsight (routed to active scope's bank, scrubbed of secrets).
         if !cancelled
@@ -13226,7 +13361,10 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                     },
                 ];
                 let title_opts = BasaltRequestOptions {
-                    session_header: Some(format!("title_{}", &sid_cl[..8.min(sid_cl.len())])),
+                    session_header: Some(format!(
+                        "title_{}",
+                        &sid_cl[..sid_cl.floor_char_boundary(8.min(sid_cl.len()))]
+                    )),
                     temperature: Some(0.2),
                     kiln_priority: Some("background".to_string()),
                     max_tokens_override: Some(32),
@@ -13923,7 +14061,7 @@ impl jobs::Effector for RuntimeMilestoneEffector {
             scope: Some(state.plan.scope.clone()),
             session_header: Some(format!(
                 "job_{}",
-                &ctx.job_id[..8.min(ctx.job_id.len())]
+                &ctx.job_id[..ctx.job_id.floor_char_boundary(8.min(ctx.job_id.len()))]
             )),
             temperature: Some(0.0),
             kiln_overlay,
@@ -14133,16 +14271,18 @@ impl ModestyRuntime {
                     .map(|s| s.to_string());
 
                 let ctx = match self
-                    .build_subagent_worker_ctx(
-                        session_id,
-                        active_scope,
-                        Some(model_override.unwrap_or_else(|| active_model.to_string())),
-                        Some(thinking_override.unwrap_or(active_thinking)),
+                    .build_subagent_worker_ctx(SubagentCtxSpec {
+                        parent_session_id: session_id,
+                        scope_override: active_scope,
+                        model_override: Some(
+                            model_override.unwrap_or_else(|| active_model.to_string()),
+                        ),
+                        thinking_override: Some(thinking_override.unwrap_or(active_thinking)),
                         allowed_tools,
                         cwd_override,
                         force_auto,
-                        Some(parent_tools),
-                    )
+                        parent_tools: Some(parent_tools),
+                    })
                     .await
                 {
                     Ok(c) => c,
@@ -14422,16 +14562,15 @@ impl ModestyRuntime {
                     .unwrap_or(300);
 
                 let resume_ctx = self
-                    .build_subagent_worker_ctx(
-                        session_id,
-                        active_scope,
-                        Some(active_model.to_string()),
-                        Some(active_thinking),
-                        None,
-                        None,
+                    .build_subagent_worker_ctx(SubagentCtxSpec {
+                        parent_session_id: session_id,
+                        scope_override: active_scope,
+                        model_override: Some(active_model.to_string()),
+                        thinking_override: Some(active_thinking),
                         force_auto,
-                        Some(parent_tools),
-                    )
+                        parent_tools: Some(parent_tools),
+                        ..Default::default()
+                    })
                     .await
                     .ok();
 
@@ -15742,8 +15881,10 @@ mod tests {
     #[tokio::test]
     async fn cancel_active_turn_cancels_only_target_session_ask_user() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = dir.path().to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: dir.path().to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let vault = SecretVault::in_memory();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
         let (tx1, _rx1) = tokio::sync::mpsc::unbounded_channel();
@@ -15861,8 +16002,10 @@ mod tests {
     #[tokio::test]
     async fn job_tool_create_narrate_amend_and_refuses_self_approval() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = tmp.path().to_string_lossy().to_string();
+        let mut cfg = ModestyConfig {
+            data_dir: tmp.path().to_string_lossy().to_string(),
+            ..Default::default()
+        };
         cfg.base_url = "http://127.0.0.1:1/v1".to_string(); // offline -> clean fallback pin
         let vault = SecretVault::in_memory();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
@@ -15966,8 +16109,10 @@ encrypt_melange_timeline = false
     #[tokio::test]
     async fn session_scope_and_hindsight_bank_routing() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = tmp.path().to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: tmp.path().to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let vault = SecretVault::open_or_create_auto(tmp.path(), None).unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
@@ -16000,8 +16145,10 @@ encrypt_melange_timeline = false
         std::fs::write(repo.join("hello.txt"), "hello world\n").unwrap();
 
         let data_dir = tmp.path().join("data");
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let vault = SecretVault::open_or_create_auto(&data_dir, None).unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
@@ -16293,9 +16440,11 @@ encrypt_melange_timeline = false
         git(&["add", "-A"]);
         git(&["commit", "-m", "initial"]);
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
-        cfg.cwd = repo.to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: repo.to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let vault = SecretVault::open_or_create_auto(&data_dir, None).unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
@@ -16339,8 +16488,10 @@ encrypt_melange_timeline = false
     #[tokio::test]
     async fn ask_user_oneshot_pause_and_resume() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = tmp.path().to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: tmp.path().to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let vault = SecretVault::open_or_create_auto(tmp.path(), None).unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
@@ -16425,9 +16576,11 @@ encrypt_melange_timeline = false
     #[tokio::test]
     async fn session_todos_persistence_plan_tools_and_prompt_determinism() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = tmp.path().to_string_lossy().to_string();
-        cfg.cwd = tmp.path().to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: tmp.path().to_string_lossy().to_string(),
+            cwd: tmp.path().to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let mut vault = SecretVault::open_or_create_auto(tmp.path(), None).unwrap();
         vault.set("search", "brave", "brv-test-key-123").unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
@@ -16550,9 +16703,11 @@ no_rsi_export = true
         )
         .unwrap();
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
-        cfg.cwd = allowed.to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: allowed.to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let vault = SecretVault::open_or_create_auto(&data_dir, None).unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
@@ -16877,8 +17032,10 @@ no_rsi_export = true
     #[tokio::test]
     async fn pending_ask_drop_guard_and_secret_scrubbing() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = tmp.path().to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: tmp.path().to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let mut vault = SecretVault::open_or_create_auto(tmp.path(), None).unwrap();
         vault.set("demo", "token", "supersecret-token-9999").unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
@@ -16951,9 +17108,11 @@ no_rsi_export = true
         )
         .unwrap();
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
-        cfg.cwd = allowed.to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: allowed.to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let vault = SecretVault::open_or_create_auto(&data_dir, None).unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
@@ -17005,9 +17164,11 @@ no_rsi_export = true
         let mut vault = SecretVault::open_or_create_auto(&data_dir, Some("my-passphrase")).unwrap();
         vault.set("acct", "api_key", "pw-secret-value-42").unwrap();
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
-        cfg.cwd = tmp.path().to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: tmp.path().to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
         // Touch vault.enc mtime by re-saving, then call reload_vault_from_disk without passphrase
@@ -17414,11 +17575,13 @@ no_rsi_export = true
         vault
             .set("routers", "nous_proxy_url", &format!("http://{addr}/v1"))
             .unwrap();
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
-        cfg.cwd = work_dir.to_string_lossy().to_string();
-        cfg.model = "nous/google/gemini-4-neon".to_string();
-        cfg.thinking_level = ThinkingLevel::Max;
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: work_dir.to_string_lossy().to_string(),
+            model: "nous/google/gemini-4-neon".to_string(),
+            thinking_level: ThinkingLevel::Max,
+            ..Default::default()
+        };
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
         let sid = rt.create_session().await;
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -17464,11 +17627,13 @@ no_rsi_export = true
             sock.write_all(resp.as_bytes()).await.unwrap();
         });
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
-        cfg.cwd = tmp.path().to_string_lossy().to_string();
-        cfg.base_url = format!("http://{addr}/v1");
-        cfg.model = "inkling2-mini".to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: tmp.path().to_string_lossy().to_string(),
+            base_url: format!("http://{addr}/v1"),
+            model: "inkling2-mini".to_string(),
+            ..Default::default()
+        };
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let sid = rt.create_session().await;
 
@@ -17502,9 +17667,11 @@ no_rsi_export = true
         std::fs::create_dir_all(&denied).unwrap();
         std::fs::write(allowed.join("ok.txt"), "hello").unwrap();
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = tmp.path().join("data").to_string_lossy().to_string();
-        cfg.cwd = allowed.to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: tmp.path().join("data").to_string_lossy().to_string(),
+            cwd: allowed.to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let sid = rt.create_session().await;
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -17605,10 +17772,12 @@ no_rsi_export = true
             s1.write_all(resp1.as_bytes()).await.unwrap();
         });
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
-        cfg.base_url = format!("http://{addr}/v1");
-        cfg.model = "inkling2-mini".to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            base_url: format!("http://{addr}/v1"),
+            model: "inkling2-mini".to_string(),
+            ..Default::default()
+        };
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let sid = rt.create_session().await;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -17660,10 +17829,12 @@ no_rsi_export = true
             }
         });
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
-        cfg.base_url = format!("http://{addr}/v1");
-        cfg.model = "inkling2-mini".to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            base_url: format!("http://{addr}/v1"),
+            model: "inkling2-mini".to_string(),
+            ..Default::default()
+        };
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let sid = rt.create_session().await;
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -17704,10 +17875,12 @@ no_rsi_export = true
             s0.write_all(resp0.as_bytes()).await.unwrap();
         });
 
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
-        cfg.base_url = format!("http://{addr}/v1");
-        cfg.model = "inkling2-mini".to_string();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            base_url: format!("http://{addr}/v1"),
+            model: "inkling2-mini".to_string(),
+            ..Default::default()
+        };
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let sid = rt.create_session().await;
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -17729,9 +17902,11 @@ no_rsi_export = true
     #[tokio::test]
     async fn session_telemetry_tail_and_session_stats_tool_report_exact_tir_and_outer_counts() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut cfg = ModestyConfig::default();
-        cfg.data_dir = tmp.path().join("data").to_string_lossy().to_string();
-        cfg.cwd = tmp.path().to_string_lossy().to_string();
+        let cfg = ModestyConfig {
+            data_dir: tmp.path().join("data").to_string_lossy().to_string(),
+            cwd: tmp.path().to_string_lossy().to_string(),
+            ..Default::default()
+        };
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let sid = rt.create_session().await;
 
@@ -17878,7 +18053,7 @@ pub fn clean_generated_session_title(raw: &str) -> Option<String> {
         }
     }
     s = s.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '_'));
-    s = s.trim_end_matches(|c: char| matches!(c, '.' | ':' | ';' | '!' | ','));
+    s = s.trim_end_matches(['.', ':', ';', '!', ',']);
     let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() < 2 {
         return None;
@@ -17973,8 +18148,14 @@ fn decode_partial_json_string(raw: &str, start_after_quote: usize) -> (String, u
                     }
                 }
                 other => {
-                    out.push(other as char);
-                    i += 2;
+                    // Advance across full UTF-8 char after backslash so `raw[i..]` never lands mid-codepoint.
+                    if let Some(ch) = raw[i + 1..].chars().next() {
+                        out.push(ch);
+                        i += 1 + ch.len_utf8();
+                    } else {
+                        out.push(other as char);
+                        i += 2;
+                    }
                 }
             }
             continue;
@@ -18101,7 +18282,7 @@ pub fn extract_live_html_draft(tool: &str, raw_args: &str) -> Option<(Option<Str
         low.ends_with(".html") || low.ends_with(".htm") || low.ends_with(".svg")
     }).unwrap_or(false);
     let trimmed = html.trim_start();
-    let head = trimmed.get(..trimmed.len().min(32)).unwrap_or(trimmed).to_ascii_lowercase();
+    let head = trimmed[..trimmed.floor_char_boundary(trimmed.len().min(32))].to_ascii_lowercase();
     let content_is_html = head.starts_with("<!doctype html")
         || head.starts_with("<html")
         || head.starts_with("<svg")
@@ -18255,6 +18436,43 @@ mod harness_iteration_tests {
         let (folds, saved_toks) = fold_completed_turns_history_with_stats(&mut history, &[]);
         assert_eq!(folds, 1);
         assert!(saved_toks > 1000, "expected >1000 estimated tokens saved, got {saved_toks}");
+    }
+
+    #[test]
+    fn audit_regression_guards_fleet_verify_utf8_partial_json_and_loop_reset() {
+        // 1. decode_partial_json_string must not panic on backslash + multi-byte UTF-8
+        let (decoded, _idx, _closed) = decode_partial_json_string(r#"hello \é —⚡ world""#, 0);
+        assert!(decoded.contains("hello"));
+        assert!(decoded.contains("world"));
+
+        // 2. fleet scope blocks home-directory reads and non-fleet plugins
+        let scopes = ScopesFile::builtin_defaults();
+        let fleet = scopes.get("fleet").unwrap();
+        if let Some(home) = dirs::home_dir() {
+            assert!(
+                enforce_scope_path_for_def(Some(fleet), &home.join("secret.txt")).is_err(),
+                "fleet scope must block home directory reads"
+            );
+        }
+        assert!(enforce_scope_plugin_for_def(Some(fleet), "fleet").is_ok());
+        assert!(enforce_scope_plugin_for_def(Some(fleet), "browser").is_err());
+
+        // 3. is_verification_command rejects quoted spoofing, || fallback, and --help
+        assert!(!is_verification_command(r#"echo "x; cargo test""#));
+        assert!(!is_verification_command("true || cargo test"));
+        assert!(!is_verification_command("cargo test --help"));
+        assert!(!is_verification_command("pytest --version"));
+        assert!(is_verification_command("cargo test --offline"));
+        assert!(is_verification_command("cd repo && pytest -q"));
+
+        // 4. ToolLoopGuard resets repeat count after successful edit_file
+        let mut lg = ToolLoopGuard::default();
+        let args = json!({"command": "cargo test"});
+        for _ in 0..3 {
+            assert!(lg.check_before_exec("terminal", &args).is_none());
+            lg.record_after_exec("edit_file", true, "ok");
+        }
+        assert!(lg.check_before_exec("terminal", &args).is_none());
     }
 }
 

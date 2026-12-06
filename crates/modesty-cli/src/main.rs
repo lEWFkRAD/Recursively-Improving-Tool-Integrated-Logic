@@ -5,18 +5,28 @@ use std::sync::Arc;
 
 // Teenage Engineering / Braun Instrument true-color ANSI palette for interactive stderr.
 mod te_ansi {
+    use std::ffi::OsStr;
     use std::io::{self, IsTerminal};
 
-    fn enabled() -> bool {
-        io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none()
+    /// Per https://no-color.org/, `NO_COLOR` disables color only when present AND non-empty.
+    pub fn no_color_active(val: Option<&OsStr>) -> bool {
+        val.is_some_and(|v| !v.is_empty())
     }
 
-    fn paint(code: &str, s: &str) -> String {
-        if enabled() {
+    fn enabled() -> bool {
+        io::stderr().is_terminal() && !no_color_active(std::env::var_os("NO_COLOR").as_deref())
+    }
+
+    pub fn paint_with(use_color: bool, code: &str, s: &str) -> String {
+        if use_color {
             format!("\x1b[{code}m{s}\x1b[0m")
         } else {
             s.to_string()
         }
+    }
+
+    fn paint(code: &str, s: &str) -> String {
+        paint_with(enabled(), code, s)
     }
 
     pub fn orange(s: &str) -> String { paint("1;38;2;240;84;40", s) }   // #F05428 Signal Orange
@@ -29,7 +39,7 @@ mod te_ansi {
 
     pub fn kv_led(used: u64, ctx: u64, width: usize) -> String {
         let cap = ctx.max(1);
-        let pct = ((used.saturating_mul(100)) / cap).min(100) as usize;
+        let pct = ((used.saturating_mul(100) + cap / 2) / cap).min(100) as usize;
         let filled = if used > 0 { ((pct * width + 50) / 100).max(1).min(width) } else { 0 };
         let empty = width.saturating_sub(filled);
         let lit = "▪".repeat(filled);
@@ -57,11 +67,11 @@ use modesty_gateways::serve_web;
 use modesty_plugins::PluginRegistry;
 use modesty_rsi::{RsiStore, RsiTrainConfig};
 use modesty_secrets::SecretVault;
-use modesty_tui::run_tui;
+use modesty_tui::{is_tui_active, run_tui, sanitize_terminal_text};
 
 // Lightweight zero-dependency stderr subscriber (replaces tracing-subscriber + regex/matchers)
 struct StderrLogger {
-    max_level: tracing::Level,
+    max_level: Option<tracing::Level>,
 }
 
 struct FieldFmt(String);
@@ -78,7 +88,10 @@ impl tracing::field::Visit for FieldFmt {
 
 impl tracing::Subscriber for StderrLogger {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        *metadata.level() <= self.max_level
+        if is_tui_active() {
+            return false;
+        }
+        self.max_level.is_some_and(|max| *metadata.level() <= max)
     }
     fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
         tracing::span::Id::from_u64(1)
@@ -103,18 +116,55 @@ impl tracing::Subscriber for StderrLogger {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
+/// Parse `RUST_LOG` directives (e.g. `info`, `modesty_core=debug,warn`, `off`)
+/// by matching exact level tokens rather than substring-matching crate names.
+fn parse_rust_log_level(raw: &str) -> Option<tracing::Level> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(tracing::Level::WARN);
+    }
+    let mut parsed_any = false;
+    let mut saw_off = false;
+    let mut highest: Option<tracing::Level> = None;
+    for directive in trimmed.split(',') {
+        let d = directive.trim();
+        if d.is_empty() {
+            continue;
+        }
+        let token = d.rsplit_once('=').map(|(_, lvl)| lvl).unwrap_or(d).trim();
+        let lvl = match token.to_ascii_lowercase().as_str() {
+            "trace" => Some(tracing::Level::TRACE),
+            "debug" => Some(tracing::Level::DEBUG),
+            "info" => Some(tracing::Level::INFO),
+            "warn" | "warning" => Some(tracing::Level::WARN),
+            "error" => Some(tracing::Level::ERROR),
+            "off" => {
+                parsed_any = true;
+                saw_off = true;
+                continue;
+            }
+            _ => continue,
+        };
+        if let Some(l) = lvl {
+            parsed_any = true;
+            highest = Some(match highest {
+                Some(cur) if cur >= l => cur,
+                _ => l,
+            });
+        }
+    }
+    if !parsed_any {
+        Some(tracing::Level::WARN)
+    } else if highest.is_none() && saw_off {
+        None
+    } else {
+        highest
+    }
+}
+
 fn init_logging() {
-    let max_level = match std::env::var("RUST_LOG")
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        s if s.contains("trace") => tracing::Level::TRACE,
-        s if s.contains("debug") => tracing::Level::DEBUG,
-        s if s.contains("info") => tracing::Level::INFO,
-        s if s.contains("error") => tracing::Level::ERROR,
-        _ => tracing::Level::WARN,
-    };
+    let raw = std::env::var("RUST_LOG").unwrap_or_default();
+    let max_level = parse_rust_log_level(&raw);
     let _ = tracing::subscriber::set_global_default(StderrLogger { max_level });
 }
 
@@ -250,7 +300,16 @@ enum Command {
 
 #[derive(Clone, Subcommand)]
 enum SecretAction {
-    Set { scope: String, name: String, value: String },
+    /// Store a secret in the encrypted vault (prefer --stdin to keep secrets out of argv)
+    Set {
+        scope: String,
+        name: String,
+        /// Secret value (avoid passing secrets on argv; prefer --stdin)
+        value: Option<String>,
+        /// Read secret value from standard input
+        #[arg(long)]
+        stdin: bool,
+    },
     List,
     Rm { scope: String, name: String },
 }
@@ -516,15 +575,32 @@ fn cmd_portable(dir: PathBuf, base_url: Option<&str>, desktop: bool, binary: Opt
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "modesty".to_string());
+    if bin_name.is_empty()
+        || !bin_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        anyhow::bail!(
+            "refusing unsafe binary filename '{}' for portable launcher (allowed: [A-Za-z0-9._-]+)",
+            bin_name
+        );
+    }
     let dest_bin = dir.join(&bin_name);
-    std::fs::copy(&exe, &dest_bin).context("failed to copy modesty binary to drive")?;
+    let same_file = exe
+        .canonicalize()
+        .ok()
+        .zip(dest_bin.canonicalize().ok())
+        .is_some_and(|(a, b)| a == b);
+    if !same_file {
+        std::fs::copy(&exe, &dest_bin).context("failed to copy modesty binary to drive")?;
+    }
     chmod_755(&dest_bin);
 
     // Write (or refresh) the drive config, baking in the tunnel URL if given.
     let cfg_path = data_dir.join("config.toml");
     if base_url.is_some() || !cfg_path.exists() {
         let mut cfg = ModestyConfig::load_or_default(Some(&cfg_path));
-        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        cfg.data_dir = "./data".to_string();
         if let Some(b) = base_url {
             cfg.base_url = b.to_string();
         }
@@ -557,10 +633,7 @@ fn cmd_portable(dir: PathBuf, base_url: Option<&str>, desktop: bool, binary: Opt
         let desktop_path = dir.join("modesty.desktop");
         std::fs::write(
             &desktop_path,
-            format!(
-                "[Desktop Entry]\nType=Application\nName=Modesty\nComment=Portable Modesty on a drive\nExec=\"{run_sh}\"\nTerminal=true\nCategories=Utility;\n",
-                run_sh = run_sh.display()
-            ),
+            "[Desktop Entry]\nType=Application\nName=Modesty\nComment=Portable Modesty on a drive\nExec=sh -c 'exec \"$(dirname \"$1\")/run.sh\"' _ %k\nTerminal=true\nCategories=Utility;\n",
         )
         .context("failed to write .desktop launcher")?;
     }
@@ -693,17 +766,28 @@ async fn cmd_ask(
                 ..
             } => {
                 let tag = if ok {
-                    te_ansi::cobalt(&format!("▪ STEP {tool}"))
+                    te_ansi::cobalt(&format!("▪ STEP {}", sanitize_terminal_text(&tool)))
                 } else {
-                    te_ansi::ochre(&format!("▪ STEP {tool}"))
+                    te_ansi::ochre(&format!("▪ STEP {}", sanitize_terminal_text(&tool)))
                 };
-                eprintln!("\n{tag} {} {}", te_ansi::dim(&format!("{latency_ms:.1}ms")), summary);
+                eprintln!(
+                    "\n{tag} {} {}",
+                    te_ansi::dim(&format!("{latency_ms:.1}ms")),
+                    sanitize_terminal_text(&summary)
+                );
             }
             StreamEvent::KvRollback {
                 tokens_reclaimed,
                 tool,
             } => {
-                eprintln!("\n{} {}", te_ansi::ochre("▪ KV ROLLBACK"), te_ansi::dim(&format!("-{tokens_reclaimed} tok after {tool}")));
+                eprintln!(
+                    "\n{} {}",
+                    te_ansi::ochre("▪ KV ROLLBACK"),
+                    te_ansi::dim(&format!(
+                        "-{tokens_reclaimed} tok after {}",
+                        sanitize_terminal_text(&tool)
+                    ))
+                );
             }
             StreamEvent::KvFold {
                 hops_compressed,
@@ -717,12 +801,20 @@ async fn cmd_ask(
                     "\n{} {} — {}",
                     te_ansi::orange(&format!("▲ APPROVAL {:?}", approval.risk)),
                     te_ansi::stone(approval.request.kind_name()),
-                    approval.summary
+                    sanitize_terminal_text(&runtime.scrub(&approval.summary))
                 );
                 pending_ids.push(approval.id);
             }
             StreamEvent::ToolExecuted { tool, outcome } => {
-                eprintln!("\n{} {}", te_ansi::mint(&format!("▪ {tool} · {}", outcome.status)), outcome.output);
+                eprintln!(
+                    "\n{} {}",
+                    te_ansi::mint(&format!(
+                        "▪ {} · {}",
+                        sanitize_terminal_text(&tool),
+                        sanitize_terminal_text(&outcome.status)
+                    )),
+                    sanitize_terminal_text(&outcome.output)
+                );
             }
             StreamEvent::FileAttached { name, size, label, .. } => {
                 let l = label.as_deref().unwrap_or(name.as_str());
@@ -775,15 +867,25 @@ async fn cmd_ask(
             }
             StreamEvent::Done { trace } => {
                 let kv_tok = trace.prompt_tokens + trace.completion_tokens;
-                let kv_bar = te_ansi::kv_led(kv_tok, 262_144, 12);
-                eprintln!(
-                    "\n{} {} {} {} {}",
-                    te_ansi::orange("▲"),
-                    te_ansi::dim(&format!("{} steps · {:.0} tok/s", trace.tir_hops.len(), trace.decode_tok_s)),
-                    te_ansi::dim("· KV"),
-                    kv_bar,
-                    te_ansi::dim(&format!("{} tok", kv_tok))
-                );
+                let model_ctx = runtime.basalt.fetch_status().await.ctx;
+                if model_ctx > 0 {
+                    let kv_bar = te_ansi::kv_led(kv_tok, model_ctx, 12);
+                    eprintln!(
+                        "\n{} {} {} {} {}",
+                        te_ansi::orange("▲"),
+                        te_ansi::dim(&format!("{} steps · {:.0} tok/s", trace.tir_hops.len(), trace.decode_tok_s)),
+                        te_ansi::dim("· KV"),
+                        kv_bar,
+                        te_ansi::dim(&format!("{kv_tok}/{model_ctx} tok"))
+                    );
+                } else {
+                    eprintln!(
+                        "\n{} {} {}",
+                        te_ansi::orange("▲"),
+                        te_ansi::dim(&format!("{} steps · {:.0} tok/s", trace.tir_hops.len(), trace.decode_tok_s)),
+                        te_ansi::dim(&format!("· {kv_tok} tok"))
+                    );
+                }
             }
             StreamEvent::SubagentProgress {
                 id,
@@ -1023,8 +1125,35 @@ fn cmd_secret(cli: &Cli, action: SecretAction) -> Result<()> {
     let mut vault = SecretVault::open_or_create_auto(&dir, passphrase(cli).as_deref())
         .context("failed to open vault")?;
     match action {
-        SecretAction::Set { scope, name, value } => {
-            vault.set(&scope, &name, &value)?;
+        SecretAction::Set {
+            scope,
+            name,
+            value,
+            stdin,
+        } => {
+            use std::io::{IsTerminal, Read};
+            let secret_val = if stdin || (value.is_none() && !io::stdin().is_terminal()) {
+                let mut buf = String::new();
+                io::stdin()
+                    .read_to_string(&mut buf)
+                    .context("failed to read secret value from stdin")?;
+                buf.trim_end_matches(&['\r', '\n'][..]).to_string()
+            } else if let Some(v) = value {
+                eprintln!(
+                    "warning: passing secrets via command-line argument may expose them in shell history and process listings; prefer `modesty secret set {scope} {name} --stdin`"
+                );
+                v
+            } else {
+                eprint!("Enter secret value for secret://{scope}/{name} (or pass --stdin): ");
+                io::stderr().flush()?;
+                let mut line = String::new();
+                io::stdin().lock().read_line(&mut line)?;
+                line.trim_end_matches(&['\r', '\n'][..]).to_string()
+            };
+            if secret_val.is_empty() {
+                anyhow::bail!("secret value cannot be empty");
+            }
+            vault.set(&scope, &name, &secret_val)?;
             println!("stored secret://{scope}/{name}");
         }
         SecretAction::List => {
@@ -1231,9 +1360,10 @@ fn cmd_checkpoint(cli: &Cli, action: CheckpointAction) -> Result<()> {
         CheckpointAction::Restore { session, turn } => {
             let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
             std::fs::create_dir_all(&data_dir)?;
-            let vault = SecretVault::open_or_create_auto(&data_dir, passphrase(cli).as_deref())
+            let pw = passphrase(cli);
+            let vault = SecretVault::open_or_create_auto(&data_dir, pw.as_deref())
                 .context("failed to open secrets vault")?;
-            let runtime = ModestyRuntime::init(cfg, vault)?;
+            let runtime = ModestyRuntime::init_with_passphrase(cfg, vault, pw)?;
             let res = runtime.restore_checkpoint(&session, &turn)?;
             println!("{}", res.message);
             if let Some(ref backup) = res.backup_ref {
@@ -1395,6 +1525,14 @@ async fn cmd_plugins(runtime: &Arc<ModestyRuntime>) -> Result<()> {
     Ok(())
 }
 
+fn tui_rt() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .context("failed to build TUI async runtime")
+}
+
 fn current_thread_rt() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1424,11 +1562,11 @@ fn main() -> Result<()> {
     init_logging();
 
     match cli.command.clone() {
-        None => current_thread_rt()?.block_on(async {
+        None => tui_rt()?.block_on(async {
             let (runtime, _dir) = build_runtime(&cli, true, true).await?;
             run_tui(runtime, None).await
         }),
-        Some(Command::Tui { session }) => current_thread_rt()?.block_on(async {
+        Some(Command::Tui { session }) => tui_rt()?.block_on(async {
             let (runtime, _dir) = build_runtime(&cli, true, true).await?;
             run_tui(runtime, session).await
         }),
@@ -1445,8 +1583,11 @@ fn main() -> Result<()> {
             no_plugins,
         )),
         Some(Command::Serve { bind, telegram }) => {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get().clamp(4, 8))
+                .unwrap_or(4);
             let rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
+                .worker_threads(workers)
                 .enable_all()
                 .build()
                 .context("failed to build server runtime")?;
@@ -1557,5 +1698,74 @@ mod tests {
 
         let c9 = Cli::try_parse_from(["modesty", "desktop"]).unwrap();
         assert!(matches!(c9.command, Some(Command::Ui { .. })));
+
+        let c10 =
+            Cli::try_parse_from(["modesty", "secret", "set", "telegram", "bot_token", "--stdin"])
+                .unwrap();
+        assert!(matches!(
+            c10.command,
+            Some(Command::Secret {
+                action: SecretAction::Set {
+                    ref scope,
+                    ref name,
+                    value: None,
+                    stdin: true
+                }
+            }) if scope == "telegram" && name == "bot_token"
+        ));
+    }
+
+    #[test]
+    fn rust_log_parser_matches_level_tokens_not_module_substrings() {
+        assert_eq!(parse_rust_log_level(""), Some(tracing::Level::WARN));
+        assert_eq!(parse_rust_log_level("info"), Some(tracing::Level::INFO));
+        assert_eq!(parse_rust_log_level("DEBUG"), Some(tracing::Level::DEBUG));
+        assert_eq!(parse_rust_log_level("off"), None);
+        // Module name contains "error", but directive level is warn — must NOT become ERROR!
+        assert_eq!(
+            parse_rust_log_level("my_error_tracker=warn"),
+            Some(tracing::Level::WARN)
+        );
+        // Module name contains "trace", directive level is error — must be ERROR, not TRACE!
+        assert_eq!(
+            parse_rust_log_level("my_trace_helper=error"),
+            Some(tracing::Level::ERROR)
+        );
+        // Multiple directives pick the most verbose requested level
+        assert_eq!(
+            parse_rust_log_level("modesty_core=info,hyper=warn"),
+            Some(tracing::Level::INFO)
+        );
+    }
+
+    #[test]
+    fn no_color_spec_and_te_ansi_formatting() {
+        use std::ffi::OsStr;
+
+        // Per no-color.org: unset or empty string does NOT disable color; non-empty DOES.
+        assert!(!te_ansi::no_color_active(None));
+        assert!(!te_ansi::no_color_active(Some(OsStr::new(""))));
+        assert!(te_ansi::no_color_active(Some(OsStr::new("1"))));
+        assert!(te_ansi::no_color_active(Some(OsStr::new("true"))));
+
+        // te_ansi paint_with formatting
+        assert_eq!(
+            te_ansi::paint_with(true, "1;38;2;240;84;40", "MODESTY"),
+            "\x1b[1;38;2;240;84;40mMODESTY\x1b[0m"
+        );
+        assert_eq!(
+            te_ansi::paint_with(false, "1;38;2;240;84;40", "MODESTY"),
+            "MODESTY"
+        );
+
+        // kv_led renders correct bar length (12 cells total) and clamps >100%
+        let bar_mid = te_ansi::kv_led(50, 100, 12);
+        let stripped_mid = sanitize_terminal_text(&bar_mid);
+        assert_eq!(stripped_mid.chars().count(), 12);
+        assert_eq!(stripped_mid.chars().filter(|&c| c == '▪').count(), 6);
+
+        let bar_over = te_ansi::kv_led(500, 100, 12);
+        let stripped_over = sanitize_terminal_text(&bar_over);
+        assert_eq!(stripped_over.chars().filter(|&c| c == '▪').count(), 12);
     }
 }

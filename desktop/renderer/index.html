@@ -2,12 +2,13 @@
 <html lang="en" data-theme="rack" data-scope="code">
 <head>
   <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob: http://127.0.0.1:* http://localhost:* https:; media-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https: wss:; frame-src data: blob: http://127.0.0.1:* http://localhost:* https:; font-src 'self' file: data:;" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Modesty</title>
   <link rel="stylesheet" href="glassen.css" />
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body data-sys-state="normal" data-theme="rack" data-scope="code">
+<body data-sys-state="normal" data-theme="rack" data-scope="code" data-active-view="chat">
   <div class="app">
     <!-- SIDEBAR -->
     <aside class="sidebar" id="sidebar">
@@ -65,7 +66,7 @@
           <button class="theme-dot" data-pick-theme="rack" title="Rack (Modesty V6)" style="background:linear-gradient(135deg,#ff6556,#3fbdb6)"></button>
           <button class="theme-dot" data-pick-theme="barbatos" title="Barbatos (ASW-G-08)" style="background:linear-gradient(135deg,#e8b931,#3b82f6 55%,#e63946)"></button>
           <button class="theme-dot" data-pick-theme="tekkadan" title="Tekkadan (IBO Mars)" style="background:linear-gradient(135deg,#dc3a2b,#171211 58%,#d4a13b)"></button>
-          <button class="theme-dot" data-pick-theme="nocturne" title="Nocturne" style="background:linear-gradient(135deg,#e5b454,#0c0c0f)"></button>
+          <button class="theme-dot" data-pick-theme="nocturne" title="Nocturne" style="background:linear-gradient(135deg,#272524,#ff5442 58%,#6cf2ea)"></button>
           <button class="theme-dot" data-pick-theme="nocturne-paper" title="Paper" style="background:linear-gradient(135deg,#f8f5ef,#b4741d)"></button>
           <button class="theme-dot" data-pick-theme="instrument" title="Instrument" style="background:linear-gradient(135deg,#f2efe9,#e85d2a)"></button>
           <button class="theme-dot" data-pick-theme="oled" title="OLED" style="background:linear-gradient(135deg,#0a84ff,#000000)"></button>
@@ -84,7 +85,7 @@
 
       <div class="search-wrap">
         <svg class="search-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.7 10.7L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-        <input type="text" class="session-search" id="session-search" placeholder="Search threads…" />
+        <input type="text" class="session-search" id="session-search" placeholder="Search threads…" aria-label="Search threads" />
         <button type="button" class="search-kbd-btn" id="omnibox-trigger" title="Open Command Palette (Ctrl+K)">Ctrl+K</button>
       </div>
 
@@ -145,7 +146,7 @@
 
       <header class="topbar">
         <div class="topbar-left">
-          <button class="icon-btn" id="sidebar-toggle" title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar">
+          <button class="icon-btn" id="sidebar-toggle" title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar" aria-pressed="false">
             <svg viewBox="0 0 16 16" width="16" height="16"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 2.5v11" stroke="currentColor" stroke-width="1.4"/></svg>
           </button>
 
@@ -176,21 +177,21 @@
           </div>
 
           <!-- Melange Ribbon Toggle -->
-          <button class="icon-btn" id="melange-toggle-btn" title="Toggle Melange Recording Ribbon (Ctrl+R)" aria-label="Toggle Melange Recording Ribbon">
+          <button class="icon-btn" id="melange-toggle-btn" title="Toggle Melange Recording Ribbon (Ctrl+R)" aria-label="Toggle Melange Recording Ribbon" aria-pressed="false">
             <svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="3.5" width="12" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M6.5 6.2L10.3 8l-3.8 1.8V6.2z" fill="currentColor"/></svg>
           </button>
 
           <!-- Preview Pane Toggle -->
-          <button class="icon-btn" id="build-watch-toggle-btn" title="Preview Pane (Ctrl+Shift+W)" aria-label="Toggle Preview Pane">
+          <button class="icon-btn" id="build-watch-toggle-btn" title="Preview Pane (Ctrl+Shift+W)" aria-label="Toggle Preview Pane" aria-pressed="false">
             <svg viewBox="0 0 16 16" width="15" height="15"><rect x="1.8" y="2.5" width="12.4" height="8.5" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M5.2 13.5h5.6M8 11v2.5M4.5 7.5l2-2 1.8 1.8 3-3" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
 
           <!-- Inspector Toggle -->
-          <button class="icon-btn" id="split-toggle-btn" title="Toggle Inspector (Ctrl+\)" aria-label="Toggle Inspector">
+          <button class="icon-btn" id="split-toggle-btn" title="Toggle Inspector (Ctrl+\)" aria-label="Toggle Inspector" aria-pressed="false">
             <svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M8.5 2.5v11" stroke="currentColor" stroke-width="1.35"/></svg>
           </button>
 
-          <button class="chip-btn" id="auto-exec-btn" title="Toggle auto-approval mode (hard-deny safety rules remain active)">
+          <button class="chip-btn" id="auto-exec-btn" title="Toggle auto-approval mode (hard-deny safety rules remain active)" aria-pressed="false">
             <span class="chip-dot"></span>
             <span id="auto-exec-label">Confirm</span>
           </button>
@@ -300,7 +301,7 @@
               <div class="composer-card" id="composer-card">
                 <div class="composer-hairline" id="composer-hairline" aria-hidden="true"></div>
                 <div class="attach-tray hidden" id="attach-tray" aria-label="Pending attachments"></div>
-                <textarea id="msg" rows="1" placeholder="Ask Modesty anything… (drop or paste files &amp; images)"></textarea>
+                <textarea id="msg" rows="1" placeholder="Ask Modesty anything… (drop or paste files &amp; images)" aria-label="Message Modesty"></textarea>
                 <div class="composer-bar">
                   <div class="composer-left">
                     <input type="file" id="file-picker" multiple class="hidden" />
@@ -372,12 +373,14 @@
               </div>
               <button type="button" class="icon-btn" id="split-close-btn" title="Close Inspector (Ctrl+\)" aria-label="Close Inspector">×</button>
             </div>
-            <div class="split-tabs" id="split-tabs" role="tablist">
-              <button type="button" class="split-tab active" data-split-tab="screen" role="tab">Screen / Diff</button>
-              <button type="button" class="split-tab" data-split-tab="build-watch" role="tab">Preview</button>
-              <button type="button" class="split-tab" data-split-tab="steps" role="tab">Steps</button>
-              <button type="button" class="split-tab" data-split-tab="inside" role="tab">Look inside</button>
-              <button type="button" class="split-tab" data-split-tab="provenance" role="tab">Where it came from</button>
+            <div class="split-tabs" id="split-tabs">
+              <div class="split-tablist" role="tablist" aria-label="Inspector sections" style="display:flex;align-items:center;gap:4px;min-width:0;">
+                <button type="button" class="split-tab active" data-split-tab="screen" role="tab" aria-selected="true">Screen / Diff</button>
+                <button type="button" class="split-tab" data-split-tab="build-watch" role="tab" aria-selected="false">Preview</button>
+                <button type="button" class="split-tab" data-split-tab="steps" role="tab" aria-selected="false">Steps</button>
+                <button type="button" class="split-tab" data-split-tab="inside" role="tab" aria-selected="false">Look inside</button>
+                <button type="button" class="split-tab" data-split-tab="provenance" role="tab" aria-selected="false">Where it came from</button>
+              </div>
               <button type="button" class="icon-btn split-tabs-close" id="split-tabs-close-btn" title="Close Inspector (Ctrl+\)" aria-label="Close Inspector">×</button>
             </div>
             <div class="split-body" id="split-inspector-body">
@@ -732,7 +735,7 @@
                   <div class="theme-card-name">Tekkadan</div>
                 </button>
                 <button class="theme-card" data-pick-theme="nocturne">
-                  <div class="theme-swatch"><span style="background:#0c0c0f"></span><span style="background:#e5b454"></span><span style="background:#f4f1ea"></span></div>
+                  <div class="theme-swatch"><span style="background:#272524"></span><span style="background:#ff5442"></span><span style="background:#6cf2ea"></span></div>
                   <div class="theme-card-name">Nocturne</div>
                 </button>
                 <button class="theme-card" data-pick-theme="nocturne-paper">
@@ -846,9 +849,9 @@
                 <div class="toggle-row" id="glassen-ui-row">
                   <div>
                     <div class="toggle-title">Elastic glass (Glassen)</div>
-                    <div class="toggle-sub">Real optical glass deck on the composer. Applies instantly.</div>
+                    <div class="toggle-sub">Subtle optical glass deck on the composer. Off by default on matte CNC themes.</div>
                   </div>
-                  <input type="checkbox" id="set-glassen-ui" checked />
+                  <input type="checkbox" id="set-glassen-ui" />
                 </div>
               </div>
             </div>
@@ -1071,30 +1074,31 @@
           <span class="m01-torx" aria-hidden="true"></span>
         </div>
 
-        <div class="m01-module m01-module-toggle">
-          <button type="button" class="m01-slide-switch" id="m01-priv-toggle" role="switch" aria-checked="false" title="Toggle Auto-Approve execution policy">
-            <span class="m01-slide-cap">
-              <span class="m01-slide-led" aria-hidden="true"></span>
-            </span>
-          </button>
-          <span class="m01-silk">PRIV<br/>GATEWAY</span>
-        </div>
-
-        <div class="m01-module m01-module-dial">
-          <button type="button" class="m01-encoder-socket" id="m01-effort-dial" title="Click or scroll to adjust Thinking Effort">
-            <span class="m01-encoder-ring" aria-hidden="true"></span>
-            <span class="m01-encoder-knob" id="m01-effort-knob">
-              <span class="m01-encoder-pip" aria-hidden="true"></span>
-            </span>
-          </button>
-          <div class="m01-eyes" aria-label="Gateway and stream indicators">
-            <span class="m01-eye" id="m01-eye-online" title="Gateway Online"></span>
-            <span class="m01-eye" id="m01-eye-stream" title="Model Active / Streaming"></span>
+        <div class="m01-rail-controls">
+          <div class="m01-module m01-module-toggle">
+            <button type="button" class="m01-slide-switch" id="m01-priv-toggle" role="switch" aria-checked="false" title="Auto-approve execution policy (replaces topbar Auto toggle)">
+              <span class="m01-slide-cap">
+                <span class="m01-slide-led" aria-hidden="true"></span>
+              </span>
+            </button>
+            <span class="m01-silk">AUTO</span>
           </div>
-          <span class="m01-silk m01-effort-readout" id="m01-effort-readout">HIGH</span>
-        </div>
 
-        <div class="m01-ruler-plate" aria-hidden="true"></div>
+          <div class="m01-module m01-module-dial">
+            <span class="m01-silk">EFFORT</span>
+            <button type="button" class="m01-encoder-socket" id="m01-effort-dial" title="Thinking Effort — click, Shift+click, or scroll to adjust (Ctrl+T)">
+              <span class="m01-encoder-ring" aria-hidden="true"></span>
+              <span class="m01-encoder-knob" id="m01-effort-knob">
+                <span class="m01-encoder-pip" aria-hidden="true"></span>
+              </span>
+            </button>
+            <span class="m01-silk m01-effort-readout" id="m01-effort-readout">HIGH</span>
+            <div class="m01-eyes" aria-label="Gateway and stream indicators">
+              <span class="m01-eye" id="m01-eye-online" title="Gateway Online"></span>
+              <span class="m01-eye" id="m01-eye-stream" title="Model Active / Streaming"></span>
+            </div>
+          </div>
+        </div>
 
         <div class="m01-module m01-module-exec">
           <div class="m01-exec-row">
@@ -1104,7 +1108,7 @@
             </button>
           </div>
           <div class="m01-rail-foot">
-            <span class="m01-silk">EXECUTE</span>
+            <span class="m01-silk">EXEC</span>
             <span class="m01-torx" aria-hidden="true"></span>
           </div>
         </div>
@@ -1117,7 +1121,7 @@
     <div class="omnibox-modal" id="omnibox-modal">
       <div class="omnibox-input-wrap">
         <span class="omnibox-search-ico">⌕</span>
-        <input type="text" class="omnibox-input" id="omnibox-input" placeholder="Search threads, type > for actions &amp; scopes, or @ for steps…" autocomplete="off" />
+        <input type="text" class="omnibox-input" id="omnibox-input" placeholder="Search threads, type > for actions &amp; scopes, or @ for steps…" autocomplete="off" aria-label="Command palette search" />
         <kbd class="omnibox-esc">Esc</kbd>
       </div>
       <div class="omnibox-list" id="omnibox-list"></div>

@@ -60,6 +60,9 @@
       tab: 'steps', // steps | narrative | journal
       open: false,
       busyAction: false,
+      refreshInFlight: false,
+      pollTimer: null,
+      pollErrorCount: 0,
     };
 
     const pillBtn = document.getElementById('jobs-pill-btn');
@@ -94,12 +97,40 @@
       }
     }
 
-    async function refreshList() {
+    function schedulePoll() {
+      if (state.pollTimer) clearTimeout(state.pollTimer);
+      const ms = state.pollErrorCount > 0
+        ? Math.min(120000, 8000 * Math.pow(2, state.pollErrorCount))
+        : 8000;
+      state.pollTimer = setTimeout(() => {
+        if (document.hidden) {
+          schedulePoll();
+          return;
+        }
+        refreshList(false);
+      }, ms);
+    }
+
+    async function refreshList(force = false) {
+      if (!force && document.hidden) {
+        schedulePoll();
+        return;
+      }
+      if (state.refreshInFlight) return;
+      state.refreshInFlight = true;
+      if (force) state.pollErrorCount = 0;
       try {
         const r = await host.apiFetch('/api/jobs');
-        if (!r.ok) return;
+        if (!r.ok) {
+          state.pollErrorCount = Math.min(state.pollErrorCount + 1, 5);
+          return;
+        }
         const d = await r.json();
-        if (!d || !d.ok) return;
+        if (!d || !d.ok) {
+          state.pollErrorCount = Math.min(state.pollErrorCount + 1, 5);
+          return;
+        }
+        state.pollErrorCount = 0;
         state.jobs = Array.isArray(d.jobs) ? d.jobs : [];
         state.summary = d.summary || { total: state.jobs.length, running: 0, awaiting_approval: 0, parked: 0, blocked: 0 };
         updateAmbientPill();
@@ -112,7 +143,12 @@
           }
           renderModal();
         }
-      } catch {}
+      } catch {
+        state.pollErrorCount = Math.min(state.pollErrorCount + 1, 5);
+      } finally {
+        state.refreshInFlight = false;
+        schedulePoll();
+      }
     }
 
     async function loadDetail(jobId, shouldRender = true) {
@@ -354,7 +390,7 @@
       `;
 
       modal.querySelector('#jobs-close-btn')?.addEventListener('click', close);
-      modal.querySelector('#jobs-refresh-btn')?.addEventListener('click', refreshList);
+      modal.querySelector('#jobs-refresh-btn')?.addEventListener('click', () => refreshList(true));
       modal.querySelectorAll('[data-job-id]').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.selectedId = btn.dataset.jobId;
@@ -386,7 +422,7 @@
       const modal = ensureModal();
       modal.classList.remove('hidden');
       renderModal();
-      refreshList();
+      refreshList(true);
     }
 
     function close() {
@@ -409,10 +445,13 @@
       }
     });
 
-    refreshList();
-    setInterval(() => {
-      if (!document.hidden) refreshList();
-    }, 8000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && state.pollErrorCount === 0) {
+        refreshList(false);
+      }
+    });
+
+    refreshList(true);
 
     return {
       open,

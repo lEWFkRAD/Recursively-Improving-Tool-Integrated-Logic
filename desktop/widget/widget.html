@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en" data-theme="rack">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; object-src 'none'; base-uri 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:* https:;"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Modesty M-01 Widget</title>
+    <link rel="stylesheet" href="widget.css" />
+  </head>
+  <body data-theme="rack">
+    <div class="widget-shell" id="widget-shell">
+      <header class="widget-header" id="widget-header">
+        <div class="brand-cluster">
+          <div class="avatar-ring" id="avatar-ring" title="Modesty M-01 live status">
+            <img src="../renderer/assets/app-icon-256.png" alt="Modesty" class="brand-icon" />
+          </div>
+          <div class="brand-meta">
+            <div class="brand-title-row">
+              <span class="status-dot" id="status-dot" title="Daemon connection LED"></span>
+              <span class="brand-name">MODESTY</span>
+              <span class="unit-stamp">M-01</span>
+            </div>
+            <div class="status-line" id="status-line">INIT · CHECKING REACTOR</div>
+          </div>
+        </div>
+
+        <div class="header-actions">
+          <button
+            class="key-btn"
+            id="btn-theme"
+            title="Switch chassis finish (M-01 Rack / OP-1 Silver / Fireside / Matcha / Twilight)"
+            aria-label="Switch chassis finish"
+          >
+            <span class="theme-led" id="theme-swatch"></span>
+          </button>
+          <button
+            class="key-btn"
+            id="btn-pin"
+            title="Pin on top"
+            aria-label="Toggle always on top"
+            aria-pressed="true"
+          >
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter">
+              <path d="M9.8 2.4l3.8 3.8-1.4 1.4-1.1-.4-2.5 2.5.4 1.8-1.2 1.2-2.2-2.2-2.9 2.9-.7-.7 2.9-2.9-2.2-2.2 1.2-1.2 1.8.4 2.5-2.5-.4-1.1z"/>
+            </svg>
+          </button>
+          <button
+            class="key-btn"
+            id="btn-compact"
+            title="Toggle compact tape strip"
+            aria-label="Toggle compact strip"
+            aria-pressed="false"
+          >
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square">
+              <path id="compact-icon-path" d="M3.5 10L8 5.5L12.5 10"/>
+            </svg>
+          </button>
+          <button
+            class="key-btn"
+            id="btn-open-full"
+            title="Launch full Modesty Console"
+            aria-label="Open full Modesty Desktop"
+          >
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square">
+              <path d="M9.5 2.5h4v4"/>
+              <path d="M13.5 2.5L7.5 8.5"/>
+              <path d="M12 9.5v4h-9.5v-9.5h4"/>
+            </svg>
+          </button>
+          <button
+            class="key-btn"
+            id="btn-hide"
+            title="Stow to tray (Ctrl+Shift+M)"
+            aria-label="Hide to system tray"
+          >
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square">
+              <path d="M3.5 8h9"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <section class="telemetry-bay" id="telemetry-strip" aria-label="Hardware Telemetry">
+        <div class="bay-top-row">
+          <span class="bay-tag">CH·01</span>
+          <span class="model-readout" id="model-pill" title="Active model">CONNECTING</span>
+          <span class="temp-readout" id="stat-temp">--°C</span>
+          <span class="work-readout" id="stat-work">IDLE</span>
+        </div>
+        <div class="meter-row">
+          <span class="meter-label">VRAM</span>
+          <span class="vram-bar"><span class="vram-fill" id="vram-fill"></span></span>
+          <span class="meter-val" id="stat-vram">--/--G</span>
+        </div>
+      </section>
+
+      <section class="compact-bar" id="compact-bar">
+        <div class="compact-well">
+          <span class="prompt-caret" aria-hidden="true">&gt;</span>
+          <input
+            type="text"
+            id="compact-input"
+            class="compact-input"
+            placeholder="CMD / QUICK ASK..."
+            aria-label="Quick ask Modesty"
+            autocomplete="off"
+          />
+        </div>
+        <button class="exec-btn small" id="compact-send" title="Execute (Enter)" aria-label="Send">
+          <span class="exec-dot"></span>
+          <span>RUN</span>
+        </button>
+      </section>
+
+      <div class="expanded-body" id="expanded-body">
+        <div class="approval-banner hidden" id="approval-banner">
+          <span class="approval-led"></span>
+          <span id="approval-text">APPROVAL REQUIRED</span>
+          <button class="mini-key" id="btn-open-approvals">INSPECT</button>
+        </div>
+
+        <main class="oled-screen" id="chat-feed" aria-live="polite">
+          <div class="empty-state" id="empty-state">
+            <div class="oled-header-bar">
+              <span>TAPE·01</span>
+              <span>READY</span>
+            </div>
+            <div class="empty-greeting">MODESTY FIELD UNIT</div>
+            <div class="empty-hint">
+              <span id="gateway-hint">LINKED TO LOCAL GATEWAY</span><br />
+              PRESS <kbd id="shortcut-kbd">CTRL+SHIFT+M</kbd> TO STOW
+            </div>
+            <div class="quick-prompts">
+              <button class="pad-key" data-prompt="Give me a quick system and daemon status check.">
+                <span class="pad-idx">01</span>
+                <span>STATUS CHECK</span>
+              </button>
+              <button class="pad-key" data-prompt="What background jobs or services are active right now?">
+                <span class="pad-idx">02</span>
+                <span>ACTIVE WORK</span>
+              </button>
+            </div>
+          </div>
+        </main>
+
+        <footer class="composer-deck">
+          <div class="deck-toolbar">
+            <div class="session-badge" id="session-badge" title="Active widget session">TAPE·NEW</div>
+            <div class="deck-controls">
+              <button class="rocker-btn" id="btn-new-chat" title="Load fresh tape session">NEW</button>
+              <button class="rocker-btn stop hidden" id="btn-stop" title="Halt stream">STOP</button>
+            </div>
+          </div>
+          <div class="composer-well">
+            <textarea
+              id="chat-input"
+              rows="1"
+              placeholder="TRANSMIT MESSAGE..."
+              aria-label="Transmit message to Modesty"
+              autocomplete="off"
+            ></textarea>
+            <button class="exec-btn" id="btn-send" title="Transmit (Enter)" aria-label="Send">
+              <span class="exec-dot"></span>
+              <span>EXEC</span>
+            </button>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <script src="widget.js"></script>
+  </body>
+</html>

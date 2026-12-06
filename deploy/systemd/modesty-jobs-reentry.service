@@ -15,9 +15,12 @@ After=network.target
 
 [Service]
 Type=oneshot
-# Probe the active inference server (Kiln :8012 staging or :8010 prod, or Basalt :8010)
+# KillMode=process ensures systemd does NOT immediately SIGTERM/SIGKILL detached
+# per-job resume workers when the oneshot tick process exits.
+KillMode=process
+# Probe the active inference server (Barbatos :8012 or :8010 prod, or Basalt :8010)
 # so version-pin checks see live model/overlay/loop metadata instead of static defaults.
 Environment=MODESTY_JOBS_STATUS_URL=http://127.0.0.1:8010/v1/status
-# flock prevents overlapping ticks; --detach spawns per-job workers so long jobs
-# never stall the 5-minute scheduler heartbeat.
-ExecStart=/usr/bin/flock -n %t/modesty-jobs-reentry.lock %h/modesty/target/release/modesty-jobs --db %h/.modesty/jobs.db --workdir %h/.modesty/job-work tick --detach
+# flock -n -o (--close) prevents overlapping ticks AND closes the lock FD before exec
+# so detached child workers never hold the scheduler lock hostage.
+ExecStart=/usr/bin/flock -n -o %t/modesty-jobs-reentry.lock %h/modesty/target/release/modesty-jobs --db %h/.modesty/jobs.db --workdir %h/.modesty/job-work tick --detach

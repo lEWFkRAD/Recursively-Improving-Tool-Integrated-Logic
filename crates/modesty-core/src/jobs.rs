@@ -338,6 +338,9 @@ pub fn probe_status_pin(base_or_status_url: &str, engine_build: &str) -> Result<
     } else {
         format!("{base_path}/v1/status")
     };
+    if host_port.contains(['\r', '\n', ' ']) || req_path.contains(['\r', '\n', ' ']) {
+        anyhow::bail!("invalid whitespace/CRLF in status endpoint URL");
+    }
     let addr = host_port
         .to_socket_addrs()
         .with_context(|| format!("failed to resolve status host '{host_port}'"))?
@@ -352,42 +355,62 @@ pub fn probe_status_pin(base_or_status_url: &str, engine_build: &str) -> Result<
         stream,
         "GET {req_path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\nAccept: application/json\r\n\r\n"
     )?;
+    const MAX_STATUS_BYTES: u64 = 2 * 1024 * 1024;
     let mut buf = Vec::new();
-    stream.read_to_end(&mut buf)?;
-    let text = String::from_utf8_lossy(&buf);
-    let (head, body) = text
-        .split_once("\r\n\r\n")
+    stream.take(MAX_STATUS_BYTES).read_to_end(&mut buf)?;
+    let header_end = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
         .ok_or_else(|| anyhow!("malformed HTTP response from {req_path}"))?;
+    let head = String::from_utf8_lossy(&buf[..header_end]);
+    let body_bytes = &buf[header_end + 4..];
     let status_line = head.lines().next().unwrap_or("");
     if !status_line.contains(" 200 ") {
         anyhow::bail!("status endpoint returned non-200: {status_line}");
     }
     let body_trimmed = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-        decode_chunked_body(body)
+        decode_chunked_body_bytes(body_bytes)
     } else {
-        body.trim().to_string()
+        String::from_utf8_lossy(body_bytes).trim().to_string()
     };
     let parsed: Value = serde_json::from_str(&body_trimmed)
         .with_context(|| format!("invalid JSON from {req_path}"))?;
     VersionPin::from_status_json(engine_build, &parsed)
 }
 
-fn decode_chunked_body(body: &str) -> String {
-    let mut out = String::new();
-    let mut rest = body;
-    while let Some((size_hex, after_size)) = rest.split_once("\r\n") {
-        let size = usize::from_str_radix(size_hex.trim(), 16).unwrap_or(0);
+fn decode_chunked_body_bytes(raw: &[u8]) -> String {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let Some(rel) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size_line = String::from_utf8_lossy(&raw[pos..pos + rel]);
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(size_hex, 16) else {
+            break;
+        };
+        pos = match pos.checked_add(rel + 2) {
+            Some(p) => p,
+            None => break,
+        };
         if size == 0 {
             break;
         }
-        if after_size.len() < size {
-            out.push_str(after_size);
-            break;
+        let end = match pos.checked_add(size) {
+            Some(e) if e <= raw.len() => e,
+            _ => {
+                out.extend_from_slice(&raw[pos..]);
+                break;
+            }
+        };
+        out.extend_from_slice(&raw[pos..end]);
+        pos = end;
+        if raw[pos..].starts_with(b"\r\n") {
+            pos += 2;
         }
-        out.push_str(&after_size[..size]);
-        rest = after_size[size..].strip_prefix("\r\n").unwrap_or(&after_size[size..]);
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1299,7 +1322,7 @@ impl JobStore {
     }
 
     pub fn job_ids(&self) -> Result<Vec<String>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
             "SELECT DISTINCT job_id FROM events WHERE kind = 'job_created' ORDER BY seq",
         )?;
@@ -1312,7 +1335,7 @@ impl JobStore {
     }
 
     pub fn plan(&self, job_id: &str) -> Result<JobPlan> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let payload: String = conn
             .query_row(
                 "SELECT payload FROM events WHERE job_id = ?1 AND kind = 'job_created' ORDER BY seq LIMIT 1",
@@ -1329,7 +1352,7 @@ impl JobStore {
     }
 
     pub fn events(&self, job_id: &str) -> Result<Vec<JournalEvent>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
             "SELECT seq, ts_ms, actor_id, role, kind, payload FROM events
              WHERE job_id = ?1 ORDER BY seq",
@@ -1390,7 +1413,7 @@ impl JobStore {
                 );
             }
         }
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(f) = fence {
             let row: Option<(String, i64)> = tx
@@ -1442,7 +1465,7 @@ impl JobStore {
         refs: &[String],
         supersedes: Option<i64>,
     ) -> Result<i64> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let count: i64 = tx.query_row(
             "SELECT COUNT(*) FROM narrative WHERE job_id = ?1",
@@ -1492,7 +1515,7 @@ impl JobStore {
     }
 
     fn narrative_where(&self, job_id: &str, active_only: bool) -> Result<Vec<NarrativeEntry>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let sql = if active_only {
             "SELECT id, ts_ms, actor_id, kind, text, refs, supersedes, superseded_by, provenance
              FROM narrative WHERE job_id = ?1 AND superseded_by IS NULL ORDER BY id"
@@ -1589,7 +1612,7 @@ impl JobStore {
     // -- leases ---------------------------------------------------------------
 
     pub fn acquire_lease(&self, job_id: &str, owner: &str, ttl_ms: i64) -> Result<Lease> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_ms();
         let existing: Option<(String, i64, i64)> = tx
@@ -1639,7 +1662,7 @@ impl JobStore {
     }
 
     pub fn heartbeat_lease(&self, job_id: &str, fence: &Fence, ttl_ms: i64) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let now = now_ms();
         let n = conn.execute(
             "UPDATE leases SET heartbeat_ms = ?1, expires_ms = ?2
@@ -1657,7 +1680,7 @@ impl JobStore {
     }
 
     pub fn release_lease(&self, job_id: &str, fence: &Fence) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "DELETE FROM leases WHERE job_id = ?1 AND owner = ?2 AND epoch = ?3",
             params![job_id, fence.owner, fence.epoch],
@@ -1666,7 +1689,7 @@ impl JobStore {
     }
 
     pub fn lease(&self, job_id: &str) -> Result<Option<Lease>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let row = conn
             .query_row(
                 "SELECT owner, epoch, heartbeat_ms, expires_ms FROM leases WHERE job_id = ?1",
@@ -1708,7 +1731,7 @@ impl JobStore {
             json!({ "seq": state.last_seq }),
             Some(fence),
         )?;
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT OR REPLACE INTO checkpoints(job_id, seq, state_json, kv_hint, created_ms, invalidated)
              VALUES (?1, ?2, ?3, ?4, ?5, 0)",
@@ -1724,7 +1747,7 @@ impl JobStore {
     }
 
     pub fn latest_checkpoint(&self, job_id: &str) -> Result<Option<Checkpoint>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let row = conn
             .query_row(
                 "SELECT seq, state_json, kv_hint, created_ms, invalidated FROM checkpoints
@@ -1751,8 +1774,24 @@ impl JobStore {
         }))
     }
 
+    /// O(1) indexed lookup of the latest `control_set` event for a job without replaying
+    /// the entire event journal.
+    pub fn latest_control(&self, job_id: &str) -> Result<Option<Control>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT payload FROM events WHERE job_id = ?1 AND kind = 'control_set' ORDER BY seq DESC LIMIT 1",
+                params![job_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("control").and_then(|c| c.as_str()).and_then(Control::parse)))
+    }
+
     pub fn invalidate_checkpoints(&self, job_id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "UPDATE checkpoints SET invalidated = 1 WHERE job_id = ?1",
             params![job_id],
@@ -1767,18 +1806,19 @@ impl JobStore {
     /// always folds the journal directly.
     pub fn rebuild_cache(&self, job_id: &str) -> Result<JobState> {
         let state = self.get_state(job_id)?;
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT INTO job_records(job_id, state_json, upto_seq) VALUES (?1, ?2, ?3)
              ON CONFLICT(job_id) DO UPDATE SET state_json = excluded.state_json,
-             upto_seq = excluded.upto_seq",
+             upto_seq = excluded.upto_seq
+             WHERE excluded.upto_seq >= job_records.upto_seq",
             params![job_id, serde_json::to_string(&state)?, state.last_seq],
         )?;
         Ok(state)
     }
 
     pub fn cached_state(&self, job_id: &str) -> Result<Option<(String, i64)>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let row = conn
             .query_row(
                 "SELECT state_json, upto_seq FROM job_records WHERE job_id = ?1",
@@ -1812,7 +1852,7 @@ impl JobStore {
     // -- scheduler heartbeats ----------------------------------------------------
 
     pub fn scheduler_heartbeat(&self, scheduler_id: &str, detail: &str) -> Result<i64> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT INTO scheduler_heartbeats(ts_ms, scheduler_id, detail) VALUES (?1, ?2, ?3)",
             params![now_ms(), scheduler_id, detail],
@@ -1821,7 +1861,7 @@ impl JobStore {
     }
 
     pub fn last_scheduler_heartbeat(&self) -> Result<Option<i64>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let v: Option<i64> = conn
             .query_row(
                 "SELECT MAX(ts_ms) FROM scheduler_heartbeats",
@@ -1843,7 +1883,7 @@ impl JobStore {
         deadline_ms: i64,
     ) -> Result<String> {
         let handoff_id = Uuid::new_v4().to_string();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT INTO handoffs(handoff_id, job_id, step_id, worker_id, deadline_ms, status, created_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6)",
@@ -1853,7 +1893,7 @@ impl JobStore {
     }
 
     pub fn close_handoff(&self, handoff_id: &str, status: &str, result: Option<&str>) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let n = conn.execute(
             "UPDATE handoffs SET status = ?1, result = ?2, closed_ms = ?3
              WHERE handoff_id = ?4 AND status = 'open'",
@@ -1866,7 +1906,7 @@ impl JobStore {
     }
 
     pub fn open_handoff_for(&self, job_id: &str, step_id: &str) -> Result<Option<(String, String, i64)>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let row = conn
             .query_row(
                 "SELECT handoff_id, worker_id, deadline_ms FROM handoffs
@@ -2155,12 +2195,47 @@ impl Effector for FsEffector {
                     .with_context(|| format!("failed to spawn shell step: {command}"))?;
                 let pgid = child.id() as i32;
                 ctx.active_pgid.store(pgid, Ordering::SeqCst);
+                // Drain stdout and stderr concurrently on background reader threads so commands
+                // producing >64 KiB never block forever on full OS pipe buffers.
+                let stdout_drain = child.stdout.take().map(|mut so| {
+                    std::thread::spawn(move || {
+                        let mut sink = [0u8; 8192];
+                        while let Ok(n) = so.read(&mut sink) {
+                            if n == 0 {
+                                break;
+                            }
+                        }
+                    })
+                });
+                let stderr_drain = child.stderr.take().map(|mut se| {
+                    std::thread::spawn(move || {
+                        const MAX_STDERR_BYTES: usize = 64 * 1024;
+                        let mut captured = Vec::new();
+                        let mut buf = [0u8; 8192];
+                        while let Ok(n) = se.read(&mut buf) {
+                            if n == 0 {
+                                break;
+                            }
+                            if captured.len() < MAX_STDERR_BYTES {
+                                let take = n.min(MAX_STDERR_BYTES - captured.len());
+                                captured.extend_from_slice(&buf[..take]);
+                            }
+                        }
+                        captured
+                    })
+                });
                 let status = loop {
                     if ctx.cancel.load(Ordering::SeqCst) {
                         kill_pgid(pgid);
                         let _ = child.kill();
                         let _ = child.wait();
                         ctx.active_pgid.store(0, Ordering::SeqCst);
+                        if let Some(h) = stdout_drain {
+                            let _ = h.join();
+                        }
+                        if let Some(h) = stderr_drain {
+                            let _ = h.join();
+                        }
                         anyhow::bail!("shell step cancelled mid-execution");
                     }
                     match child.try_wait()? {
@@ -2169,10 +2244,12 @@ impl Effector for FsEffector {
                     }
                 };
                 ctx.active_pgid.store(0, Ordering::SeqCst);
-                let mut stderr_buf = Vec::new();
-                if let Some(mut se) = child.stderr.take() {
-                    let _ = se.read_to_end(&mut stderr_buf);
+                if let Some(h) = stdout_drain {
+                    let _ = h.join();
                 }
+                let stderr_buf = stderr_drain
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
                 if status.success() {
                     Ok(())
                 } else {
@@ -2369,8 +2446,10 @@ pub fn run_job(
                         }
                         last_hb = std::time::Instant::now();
                     }
-                    if let Ok(st) = hb_store.get_state(&job) {
-                        if st.control == Control::Kill {
+                    // O(1) indexed lookup of the latest control_set event instead of replaying
+                    // the entire event journal 10x/sec.
+                    if let Ok(Some(ctrl)) = hb_store.latest_control(&job) {
+                        if ctrl == Control::Kill {
                             cancel.store(true, Ordering::SeqCst);
                             kill_pgid(pgid_ref.load(Ordering::SeqCst));
                             break;
@@ -2474,54 +2553,8 @@ fn run_loop(
             Control::Pause => return Ok(RunOutcome::Paused),
             Control::Run => {}
         }
-        // Budget envelope (brief gap 4), denominated per amendment 5.7.
-        if state.steps_done >= plan.budget.max_steps {
-            fenced_append(
-                store,
-                job_id,
-                worker,
-                "budget_exceeded",
-                json!({ "which": "max_steps", "used": state.steps_done }),
-                fence,
-            )?;
-            return Ok(RunOutcome::BudgetParked {
-                reason: "max_steps".to_string(),
-            });
-        }
-        if state.loop_passes_used >= plan.budget.max_loop_passes {
-            fenced_append(
-                store,
-                job_id,
-                worker,
-                "budget_exceeded",
-                json!({ "which": "max_loop_passes", "used": state.loop_passes_used }),
-                fence,
-            )?;
-            return Ok(RunOutcome::BudgetParked {
-                reason: "max_loop_passes".to_string(),
-            });
-        }
-        // Active wall-clock budget excludes parked/human-wait time (overnight
-        // approvals or pauses do not burn execution budget).
-        let active_ms = state.active_wall_ms
-            + state
-                .in_flight_since_ms
-                .map(|s| (now_ms() - s).max(0))
-                .unwrap_or(0);
-        if active_ms > (plan.budget.max_wall_secs as i64) * 1000 {
-            fenced_append(
-                store,
-                job_id,
-                worker,
-                "budget_exceeded",
-                json!({ "which": "max_wall_secs", "active_wall_ms": active_ms }),
-                fence,
-            )?;
-            return Ok(RunOutcome::BudgetParked {
-                reason: "max_wall_secs".to_string(),
-            });
-        }
-
+        // Check completion BEFORE budget caps so a job finishing on exact `max_steps`
+        // or `max_loop_passes` completes cleanly instead of falsely parking as BudgetParked.
         let idx = match state.current_step {
             Some(i) => i,
             None => {
@@ -2552,6 +2585,54 @@ fn run_loop(
                 return Ok(RunOutcome::Completed);
             }
         };
+        // Budget envelope (brief gap 4), denominated per amendment 5.7.
+        if state.steps_done >= plan.budget.max_steps {
+            fenced_append(
+                store,
+                job_id,
+                worker,
+                "budget_exceeded",
+                json!({ "which": "max_steps", "used": state.steps_done }),
+                fence,
+            )?;
+            return Ok(RunOutcome::BudgetParked {
+                reason: "max_steps".to_string(),
+            });
+        }
+        if state.loop_passes_used >= plan.budget.max_loop_passes {
+            fenced_append(
+                store,
+                job_id,
+                worker,
+                "budget_exceeded",
+                json!({ "which": "max_loop_passes", "used": state.loop_passes_used }),
+                fence,
+            )?;
+            return Ok(RunOutcome::BudgetParked {
+                reason: "max_loop_passes".to_string(),
+            });
+        }
+        // Active wall-clock budget excludes parked/human-wait time (overnight
+        // approvals or pauses do not burn execution budget).
+        let active_ms = state.active_wall_ms.saturating_add(
+            state
+                .in_flight_since_ms
+                .map(|s| (now_ms() - s).max(0))
+                .unwrap_or(0),
+        );
+        if active_ms > (plan.budget.max_wall_secs as i64).saturating_mul(1000) {
+            fenced_append(
+                store,
+                job_id,
+                worker,
+                "budget_exceeded",
+                json!({ "which": "max_wall_secs", "active_wall_ms": active_ms }),
+                fence,
+            )?;
+            return Ok(RunOutcome::BudgetParked {
+                reason: "max_wall_secs".to_string(),
+            });
+        }
         let step = &state.plan.steps[idx];
         let sstate = &state.steps[idx];
         let ctx = EffectCtx {
@@ -2922,6 +3003,10 @@ pub fn return_handoff(
 // ---------------------------------------------------------------------------
 
 pub fn set_control(store: &JobStore, job_id: &str, actor: &Actor, control: Control) -> Result<()> {
+    let state = store.get_state(job_id)?;
+    if state.status.is_terminal() {
+        anyhow::bail!("cannot set control on terminal job {job_id} (status {:?})", state.status);
+    }
     store.append_event(
         job_id,
         actor,
@@ -2933,6 +3018,10 @@ pub fn set_control(store: &JobStore, job_id: &str, actor: &Actor, control: Contr
 }
 
 pub fn approve_step(store: &JobStore, job_id: &str, step_id: &str, actor: &Actor) -> Result<()> {
+    let state = store.get_state(job_id)?;
+    if state.status.is_terminal() {
+        anyhow::bail!("cannot approve step on terminal job {job_id} (status {:?})", state.status);
+    }
     store.append_event(
         job_id,
         actor,
@@ -2944,6 +3033,10 @@ pub fn approve_step(store: &JobStore, job_id: &str, step_id: &str, actor: &Actor
 }
 
 pub fn deny_step(store: &JobStore, job_id: &str, step_id: &str, actor: &Actor) -> Result<()> {
+    let state = store.get_state(job_id)?;
+    if state.status.is_terminal() {
+        anyhow::bail!("cannot deny step on terminal job {job_id} (status {:?})", state.status);
+    }
     store.append_event(
         job_id,
         actor,
@@ -3493,12 +3586,8 @@ pub fn resume_job(
             status: state.status,
         });
     }
-    if state.status == JobStatus::Blocked && !opts.accept_new_version {
-        return Ok(RunOutcome::Blocked {
-            reason: state.block_reason.clone().unwrap_or_default(),
-        });
-    }
-    // Scope revalidation.
+    // Revalidate scope first so a job previously blocked by `scope_revalidation_failed`
+    // can unblock once `scopes.toml` is fixed without requiring `--accept-new-version`.
     if let Err(e) = revalidate_scope(&state.plan, &opts.data_dir, &opts.run.workdir_root) {
         let msg = format!("{e:#}");
         store.append_event(
@@ -3511,6 +3600,17 @@ pub fn resume_job(
         return Ok(RunOutcome::Blocked { reason: msg });
     }
     store.append_event(job_id, &system, "scope_revalidated", json!({}), None)?;
+    // If the job was blocked by a non-scope reason (e.g. version_mismatch), still require
+    // explicit `--accept-new-version` unless it was only blocked by scope revalidation.
+    let was_scope_blocked = state
+        .block_reason
+        .as_deref()
+        .is_some_and(|r| r.contains("scope") || r.contains("denied") || r.contains("outside"));
+    if state.status == JobStatus::Blocked && !was_scope_blocked && !opts.accept_new_version {
+        return Ok(RunOutcome::Blocked {
+            reason: state.block_reason.clone().unwrap_or_default(),
+        });
+    }
     // Version pinning (amendment 5.4).
     let pin = effective_pin(store, job_id)?;
     let diff = pin.diff_fields(&opts.current_pin);
@@ -4932,5 +5032,32 @@ mod tests {
         assert!(reqs[0].starts_with("POST /v1/rsi/overlays/2/pin HTTP/1.1"));
         assert!(reqs[0].contains("X-Basalt-Kernel-Token: tok123"));
         assert!(reqs[1].starts_with("DELETE /v1/rsi/overlays/2/pin HTTP/1.1"));
+    }
+
+    #[test]
+    fn shell_step_large_output_does_not_deadlock_and_exact_budget_completes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::open(&dir.path().join("jobs.db")).unwrap();
+        let mut p = plan(vec![step(
+            "s1",
+            StepClass::Plain,
+            Idempotency::Unsafe,
+            StepAction::Shell {
+                // Emit 160 KB to stdout + 80 KB to stderr (exceeds 64 KB Linux pipe buffer)
+                command: "python3 -c 'import sys; sys.stdout.write(\"A\"*163840); sys.stderr.write(\"E\"*81920)'".into(),
+            },
+        )]);
+        p.budget.max_steps = 1; // exact step count: must complete, NOT park as BudgetParked!
+        p.validate().unwrap();
+        let sys = Actor::new("test", ActorRole::System);
+        let jid = store.create_job(&p, &sys).unwrap();
+        let opts = RunOptions::new("w1", dir.path().join("work"));
+        let outcome = run_job(&store, &jid, &FsEffector, &opts).unwrap();
+        assert!(matches!(outcome, RunOutcome::Completed), "got {outcome:?}");
+
+        // Denying a step on an already-Completed job must be rejected (cannot retroactively flip to Failed)
+        let human = Actor::new("op", ActorRole::Human);
+        assert!(deny_step(&store, &jid, "s1", &human).is_err());
+        assert_eq!(store.get_state(&jid).unwrap().status, JobStatus::Completed);
     }
 }

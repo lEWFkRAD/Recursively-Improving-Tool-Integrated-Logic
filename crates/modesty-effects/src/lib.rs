@@ -212,14 +212,56 @@ impl Default for EffectPolicy {
     }
 }
 
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn canonicalize_best_effort_path(path: &Path) -> PathBuf {
+    if let Ok(c) = fs::canonicalize(path) {
+        return c;
+    }
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = path.to_path_buf();
+    loop {
+        if let Ok(c) = fs::canonicalize(&cur) {
+            let mut resolved = c;
+            for seg in missing.into_iter().rev() {
+                resolved.push(seg);
+            }
+            return normalize_lexical(&resolved);
+        }
+        match cur.file_name() {
+            Some(name) => {
+                missing.push(name.to_os_string());
+                if !cur.pop() {
+                    return normalize_lexical(path);
+                }
+            }
+            None => return normalize_lexical(path),
+        }
+    }
+}
+
 fn path_under_workspace(path: &str, workspaces: &[String]) -> bool {
     if workspaces.is_empty() {
         return true;
     }
-    let p = Path::new(path);
+    let p = canonicalize_best_effort_path(Path::new(path));
     workspaces.iter().any(|ws| {
-        let w = Path::new(ws);
-        p.starts_with(w) || p == w
+        let w = canonicalize_best_effort_path(Path::new(ws));
+        p.starts_with(&w) || p == w
     })
 }
 
@@ -247,8 +289,16 @@ impl EffectPolicy {
                     EffectDecision::Confirm
                 }
             }
-            EffectRequest::WriteFile { .. } | EffectRequest::EditFile { .. } => self.write_file,
-            EffectRequest::ExecCommand { command, .. } => {
+            EffectRequest::WriteFile { path, .. } | EffectRequest::EditFile { path, .. } => {
+                if !self.allowed_workspaces.is_empty()
+                    && !path_under_workspace(path, &self.allowed_workspaces)
+                {
+                    EffectDecision::Confirm
+                } else {
+                    self.write_file
+                }
+            }
+            EffectRequest::ExecCommand { command, cwd, .. } => {
                 let cmd_bytes = command.as_bytes();
                 for pat in &self.deny_command_patterns {
                     let pb = pat.as_bytes();
@@ -260,13 +310,28 @@ impl EffectPolicy {
                         return EffectDecision::Deny;
                     }
                 }
+                if !self.allowed_workspaces.is_empty() {
+                    if let Some(c) = cwd {
+                        if !path_under_workspace(c, &self.allowed_workspaces) {
+                            return EffectDecision::Confirm;
+                        }
+                    }
+                }
                 self.exec_command
             }
             EffectRequest::PluginTool { .. } => self.plugin_tool,
             EffectRequest::SendMessage { .. } => self.send_message,
             EffectRequest::SelfRebuild { .. } => EffectDecision::Confirm,
-            EffectRequest::FileAttach { .. }
-            | EffectRequest::WebSearch { .. }
+            EffectRequest::FileAttach { path, .. } => {
+                if !self.allowed_workspaces.is_empty()
+                    && !path_under_workspace(path, &self.allowed_workspaces)
+                {
+                    EffectDecision::Confirm
+                } else {
+                    EffectDecision::Auto
+                }
+            }
+            EffectRequest::WebSearch { .. }
             | EffectRequest::WebSearchEx { .. }
             | EffectRequest::WebFetch { .. } => EffectDecision::Auto,
         }
@@ -331,89 +396,20 @@ pub struct AuditVerifyReport {
 pub const AUDIT_GENESIS_HASH: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 
-/// Pure-Rust FIPS 180-4 SHA-256 returning 64 lowercase hex characters (zero external crates).
+/// Hardware-accelerated FIPS 180-4 SHA-256 returning 64 lowercase hex characters via `sha2`.
 pub fn sha256_hex(data: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-    ];
-    let mut state: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
-
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity((data.len() + 9 + 63) & !63);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while padded.len() % 64 != 56 {
-        padded.push(0x00);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
-    let mut w = [0u32; 64];
-    for chunk in padded.chunks_exact(64) {
-        for (i, word) in chunk.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-
-        state[0] = state[0].wrapping_add(a);
-        state[1] = state[1].wrapping_add(b);
-        state[2] = state[2].wrapping_add(c);
-        state[3] = state[3].wrapping_add(d);
-        state[4] = state[4].wrapping_add(e);
-        state[5] = state[5].wrapping_add(f);
-        state[6] = state[6].wrapping_add(g);
-        state[7] = state[7].wrapping_add(h);
-    }
-
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(data);
     let mut out = String::with_capacity(64);
-    for word in state {
+    for b in digest {
         use std::fmt::Write;
-        let _ = write!(&mut out, "{word:08x}");
+        let _ = write!(&mut out, "{b:02x}");
     }
     out
 }
 
-/// Deterministic canonical SHA-256 hash over an append-only audit record and its predecessor hash.
-pub fn compute_audit_hash(prev_hash: &str, rec: &AuditRecord) -> String {
+/// Legacy v1 delimiter-based SHA-256 hash retained ONLY for verifying pre-v2 audit rows.
+fn compute_audit_hash_v1(prev_hash: &str, rec: &AuditRecord) -> String {
     let canonical = format!(
         "{prev_hash}|{}|{}|{}|{}|{}|{}|{}|{}",
         rec.id,
@@ -428,6 +424,37 @@ pub fn compute_audit_hash(prev_hash: &str, rec: &AuditRecord) -> String {
     sha256_hex(canonical.as_bytes())
 }
 
+/// Deterministic, injective length-prefixed SHA-256 hash over an append-only audit record
+/// and its predecessor hash (v2 domain-separated framing; immune to `|` delimiter collisions).
+pub fn compute_audit_hash(prev_hash: &str, rec: &AuditRecord) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"modesty-audit-v2\0");
+    let ok_str = if rec.ok { "true" } else { "false" };
+    let fields: [&str; 9] = [
+        prev_hash,
+        &rec.id,
+        &rec.ts,
+        &rec.session_id,
+        &rec.kind,
+        &rec.summary,
+        &rec.decision,
+        ok_str,
+        &rec.output_preview,
+    ];
+    for f in fields {
+        h.update((f.len() as u64).to_be_bytes());
+        h.update(f.as_bytes());
+    }
+    let digest = h.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // Audit log (append-only hash-chained SQLite)
 // ---------------------------------------------------------------------------
@@ -438,13 +465,14 @@ pub struct AuditLog {
 
 impl AuditLog {
     fn init(conn: Connection) -> Result<Self> {
-        let _ = conn.execute_batch(
+        conn.execute_batch(
             "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
+             PRAGMA synchronous = FULL;
              PRAGMA temp_store = MEMORY;
              PRAGMA busy_timeout = 5000;
              PRAGMA cache_size = -4000;",
-        );
+        )
+        .context("configuring audit_log pragmas")?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS audit_log (
                 id TEXT PRIMARY KEY,
@@ -456,7 +484,8 @@ impl AuditLog {
                 ok INTEGER NOT NULL,
                 output_preview TEXT NOT NULL,
                 prev_hash TEXT NOT NULL DEFAULT '',
-                entry_hash TEXT NOT NULL DEFAULT ''
+                entry_hash TEXT NOT NULL DEFAULT '',
+                hash_version INTEGER NOT NULL DEFAULT 2
             );
             CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts DESC, id DESC);
             CREATE TRIGGER IF NOT EXISTS audit_log_no_update
@@ -479,13 +508,23 @@ impl AuditLog {
             "ALTER TABLE audit_log ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''",
             [],
         );
+        let _ = conn.execute(
+            "ALTER TABLE audit_log ADD COLUMN hash_version INTEGER NOT NULL DEFAULT 1",
+            [],
+        );
         Ok(Self {
             conn: Mutex::new(conn),
         })
     }
 
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let conn = Connection::open(path).context("opening audit log")?;
+        let p = path.as_ref();
+        let conn = Connection::open(p).context("opening audit log")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o600));
+        }
         Self::init(conn)
     }
 
@@ -495,33 +534,39 @@ impl AuditLog {
     }
 
     pub fn record(&self, rec: &AuditRecord) -> Result<()> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let prev_hash: String = conn
-            .query_row(
-                "SELECT entry_hash FROM audit_log WHERE entry_hash != '' ORDER BY rowid DESC LIMIT 1",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .ok()
-            .filter(|h| !h.is_empty())
-            .unwrap_or_else(|| AUDIT_GENESIS_HASH.to_string());
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .context("begin immediate audit_log tx")?;
+        let prev_hash: String = match tx.query_row(
+            "SELECT entry_hash FROM audit_log WHERE entry_hash != '' ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get::<_, String>(0),
+        ) {
+            Ok(h) if !h.is_empty() => h,
+            Ok(_) | Err(rusqlite::Error::QueryReturnedNoRows) => AUDIT_GENESIS_HASH.to_string(),
+            Err(e) => return Err(e).context("reading previous audit_log hash"),
+        };
         let entry_hash = compute_audit_hash(&prev_hash, rec);
-        let mut stmt = conn.prepare_cached(
-            "INSERT INTO audit_log (id, ts, session_id, kind, summary, decision, ok, output_preview, prev_hash, entry_hash)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        )?;
-        stmt.execute(params![
-            rec.id,
-            rec.ts,
-            rec.session_id,
-            rec.kind,
-            rec.summary,
-            rec.decision,
-            rec.ok as i64,
-            rec.output_preview,
-            prev_hash,
-            entry_hash,
-        ])?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO audit_log (id, ts, session_id, kind, summary, decision, ok, output_preview, prev_hash, entry_hash, hash_version)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 2)",
+            )?;
+            stmt.execute(params![
+                rec.id,
+                rec.ts,
+                rec.session_id,
+                rec.kind,
+                rec.summary,
+                rec.decision,
+                rec.ok as i64,
+                rec.output_preview,
+                prev_hash,
+                entry_hash,
+            ])?;
+        }
+        tx.commit().context("commit audit_log tx")?;
         Ok(())
     }
 
@@ -529,7 +574,7 @@ impl AuditLog {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare_cached(
             "SELECT id, ts, session_id, kind, summary, decision, ok, output_preview, prev_hash, entry_hash
-             FROM audit_log ORDER BY ts DESC, id DESC LIMIT ?1",
+             FROM audit_log ORDER BY rowid DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |r| {
             Ok(AuditRecord {
@@ -558,12 +603,13 @@ impl AuditLog {
     pub fn verify_chain(&self) -> Result<AuditVerifyReport> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
-            "SELECT rowid, id, ts, session_id, kind, summary, decision, ok, output_preview, prev_hash, entry_hash
+            "SELECT rowid, id, ts, session_id, kind, summary, decision, ok, output_preview, prev_hash, entry_hash, hash_version
              FROM audit_log ORDER BY rowid ASC",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
+                r.get::<_, i64>(11).unwrap_or(1),
                 AuditRecord {
                     id: r.get(1)?,
                     ts: r.get(2)?,
@@ -584,9 +630,10 @@ impl AuditLog {
         let mut verified = 0usize;
         let mut legacy_unhashed = 0usize;
         let mut seen_chained = false;
+        let mut seen_v2 = false;
 
         for row in rows {
-            let (rowid, rec) = row?;
+            let (rowid, hash_version, rec) = row?;
             total += 1;
 
             if rec.prev_hash.is_empty() && rec.entry_hash.is_empty() {
@@ -610,6 +657,24 @@ impl AuditLog {
             }
 
             seen_chained = true;
+            if hash_version < 2 && seen_v2 {
+                return Ok(AuditVerifyReport {
+                    ok: false,
+                    total,
+                    verified,
+                    legacy_unhashed,
+                    head_hash: expected_prev,
+                    broken_rowid: Some(rowid),
+                    broken_id: Some(rec.id.clone()),
+                    message: format!(
+                        "Tamper detected at rowid {} (id={}): hash_version downgrade from v2 to v{hash_version}.",
+                        rowid, rec.id
+                    ),
+                });
+            }
+            if hash_version >= 2 {
+                seen_v2 = true;
+            }
             if rec.prev_hash != expected_prev {
                 return Ok(AuditVerifyReport {
                     ok: false,
@@ -629,7 +694,11 @@ impl AuditLog {
                 });
             }
 
-            let recomputed = compute_audit_hash(&rec.prev_hash, &rec);
+            let recomputed = if hash_version >= 2 {
+                compute_audit_hash(&rec.prev_hash, &rec)
+            } else {
+                compute_audit_hash_v1(&rec.prev_hash, &rec)
+            };
             if rec.entry_hash != recomputed {
                 return Ok(AuditVerifyReport {
                     ok: false,
@@ -650,18 +719,31 @@ impl AuditLog {
             verified += 1;
         }
 
+        if total > 0 && verified == 0 {
+            return Ok(AuditVerifyReport {
+                ok: false,
+                total,
+                verified,
+                legacy_unhashed,
+                head_hash: expected_prev,
+                broken_rowid: Some(1),
+                broken_id: None,
+                message: format!(
+                    "Unverified audit log: all {legacy_unhashed} rows are unhashed (0 chained records)."
+                ),
+            });
+        }
+
         let short_head =
             &expected_prev[..expected_prev.floor_char_boundary(expected_prev.len().min(12))];
         let message = if total == 0 {
             "OK (0 records in audit log)".to_string()
         } else if legacy_unhashed == 0 {
             format!("OK ({verified} records verified, head={short_head})")
-        } else if verified > 0 {
+        } else {
             format!(
                 "OK ({verified} chained records verified, {legacy_unhashed} legacy pre-chain rows, head={short_head})"
             )
-        } else {
-            format!("OK (0 chained records, {legacy_unhashed} legacy pre-chain rows)")
         };
 
         Ok(AuditVerifyReport {
@@ -683,6 +765,8 @@ impl AuditLog {
 
 struct Hunk {
     old_start: usize,
+    old_count: Option<usize>,
+    new_count: Option<usize>,
     body: Vec<String>,
 }
 
@@ -693,29 +777,50 @@ struct FileDiff {
 }
 
 fn strip_fences_and_badges(diff: &str) -> String {
-    let mut out = Vec::new();
-    for line in diff.lines() {
-        let t = line.trim_start();
-        if t.starts_with("```") {
-            continue;
+    // Only strip outer wrapper fences / SHADOW DIFF headers outside the diff body,
+    // never context lines inside hunks that happen to contain markdown ``` fences.
+    let mut lines: Vec<&str> = diff.lines().collect();
+    while let Some(first) = lines.first() {
+        let t = first.trim();
+        if t.is_empty() || t.starts_with("```") || (t.starts_with("SHADOW DIFF") && !t.starts_with("--- ")) {
+            lines.remove(0);
+        } else {
+            break;
         }
-        if t.starts_with("SHADOW DIFF") && !t.starts_with("--- ") {
-            continue;
-        }
-        out.push(line);
     }
-    out.join("\n")
+    while let Some(last) = lines.last() {
+        let t = last.trim();
+        if t.is_empty() || t.starts_with("```") {
+            lines.pop();
+        } else {
+            break;
+        }
+    }
+    lines.join("\n")
 }
 
-fn parse_hunk_header(line: &str) -> Option<usize> {
+fn parse_hunk_header(line: &str) -> Option<(usize, Option<usize>, Option<usize>)> {
     // @@ -old_start[,old_len] +new_start[,new_len] @@
     let rest = line.strip_prefix("@@")?;
     let rest = rest.split("@@").next()?;
     let mut parts = rest.split_whitespace();
-    let old = parts.next()?;
-    let old = old.strip_prefix('-')?;
-    let start: usize = old.split(',').next()?.parse().ok()?;
-    Some(start)
+    let old = parts.next()?.strip_prefix('-')?;
+    let mut old_it = old.split(',');
+    let start: usize = old_it.next()?.parse().ok()?;
+    let old_count: Option<usize> = match old_it.next() {
+        Some(c) => Some(c.parse().ok()?),
+        None => Some(1),
+    };
+    let new_count: Option<usize> = parts.next().and_then(|new_part| {
+        let np = new_part.strip_prefix('+')?;
+        let mut new_it = np.split(',');
+        let _new_start: usize = new_it.next()?.parse().ok()?;
+        match new_it.next() {
+            Some(c) => c.parse().ok(),
+            None => Some(1),
+        }
+    });
+    Some((start, old_count, new_count))
 }
 
 fn clean_diff_header_path(raw: &str, strip_prefix: &str) -> String {
@@ -731,18 +836,51 @@ fn parse_diff(diff: &str) -> Result<Vec<FileDiff>> {
     let mut files: Vec<FileDiff> = Vec::new();
     let mut cur: Option<FileDiff> = None;
     let mut cur_hunk: Option<usize> = None;
+    let mut rem_old: usize = 0;
+    let mut rem_new: usize = 0;
 
     for line in cleaned.lines() {
+        // While inside a hunk whose declared old/new line counts have not been exhausted,
+        // consume valid hunk lines verbatim so code lines starting with `---`, `+++`, `@@`,
+        // `diff --git`, or `index ` cannot corrupt the parser state.
+        let in_counted_hunk = cur_hunk.is_some() && (rem_old > 0 || rem_new > 0);
+        if in_counted_hunk {
+            if let (Some(f), Some(idx)) = (cur.as_mut(), cur_hunk) {
+                if line.starts_with("\\ No newline at end of file") {
+                    f.hunks[idx].body.push(line.to_string());
+                    continue;
+                }
+                if line.starts_with('+') && rem_new > 0 {
+                    rem_new -= 1;
+                    f.hunks[idx].body.push(line.to_string());
+                    continue;
+                }
+                if line.starts_with('-') && rem_old > 0 {
+                    rem_old -= 1;
+                    f.hunks[idx].body.push(line.to_string());
+                    continue;
+                }
+                if (line.starts_with(' ') || line.is_empty()) && rem_old > 0 && rem_new > 0 {
+                    rem_old -= 1;
+                    rem_new -= 1;
+                    f.hunks[idx].body.push(line.to_string());
+                    continue;
+                }
+            }
+        }
+
         if line.starts_with("diff --git ") {
             if let Some(f) = cur.take() {
                 files.push(f);
             }
             cur_hunk = None;
-        } else if line.starts_with("--- ") {
+            rem_old = 0;
+            rem_new = 0;
+        } else if let Some(rest) = line.strip_prefix("--- ") {
             if let Some(f) = cur.take() {
                 files.push(f);
             }
-            let old_raw = clean_diff_header_path(&line[4..], "a/");
+            let old_raw = clean_diff_header_path(rest, "a/");
             let old_path = if old_raw == "/dev/null" || old_raw.is_empty() {
                 PathBuf::new()
             } else {
@@ -754,9 +892,11 @@ fn parse_diff(diff: &str) -> Result<Vec<FileDiff>> {
                 hunks: Vec::new(),
             });
             cur_hunk = None;
-        } else if line.starts_with("+++ ") {
+            rem_old = 0;
+            rem_new = 0;
+        } else if let Some(rest) = line.strip_prefix("+++ ") {
             if let Some(f) = cur.as_mut() {
-                let new_raw = clean_diff_header_path(&line[4..], "b/");
+                let new_raw = clean_diff_header_path(rest, "b/");
                 if new_raw == "/dev/null" {
                     f.is_deleted = true;
                     // Keep f.path captured from the preceding `--- a/...` line.
@@ -765,14 +905,20 @@ fn parse_diff(diff: &str) -> Result<Vec<FileDiff>> {
                 }
             }
             cur_hunk = None;
+            rem_old = 0;
+            rem_new = 0;
         } else if line.starts_with("@@") {
             if let Some(f) = cur.as_mut() {
-                if let Some(start) = parse_hunk_header(line) {
+                if let Some((start, old_c, new_c)) = parse_hunk_header(line) {
                     f.hunks.push(Hunk {
                         old_start: start,
+                        old_count: old_c,
+                        new_count: new_c,
                         body: Vec::new(),
                     });
                     cur_hunk = Some(f.hunks.len() - 1);
+                    rem_old = old_c.unwrap_or(0);
+                    rem_new = new_c.unwrap_or(0);
                 }
             }
         } else if cur_hunk.is_some()
@@ -786,6 +932,8 @@ fn parse_diff(diff: &str) -> Result<Vec<FileDiff>> {
                 || line.starts_with("rename to "))
         {
             cur_hunk = None;
+            rem_old = 0;
+            rem_new = 0;
         } else if let (Some(f), Some(idx)) = (cur.as_mut(), cur_hunk) {
             if idx < f.hunks.len() {
                 f.hunks[idx].body.push(line.to_string());
@@ -890,15 +1038,11 @@ fn apply_hunks_to_content(original: &str, hunks: &[Hunk]) -> Result<String> {
                 continue;
             }
             if let Some(added) = body_line.strip_prefix('+') {
-                if !body_line.starts_with("+++") {
-                    new_lines.push(added.to_string());
-                    last_was_add = true;
-                }
+                new_lines.push(added.to_string());
+                last_was_add = true;
             } else if let Some(removed) = body_line.strip_prefix('-') {
-                if !body_line.starts_with("---") {
-                    expected_old.push(removed.to_string());
-                    last_was_add = false;
-                }
+                expected_old.push(removed.to_string());
+                last_was_add = false;
             } else if let Some(ctx) = body_line.strip_prefix(' ') {
                 expected_old.push(ctx.to_string());
                 new_lines.push(ctx.to_string());
@@ -922,6 +1066,7 @@ fn apply_hunks_to_content(original: &str, hunks: &[Hunk]) -> Result<String> {
             (hunk.old_start as isize - 1) + offset
         };
 
+        let mut applied_fuzz_delta: isize = 0;
         let start = if expected_old.is_empty() {
             if raw_start < 0 || (raw_start as usize) > lines.len() {
                 return Err(anyhow!(
@@ -934,7 +1079,7 @@ fn apply_hunks_to_content(original: &str, hunks: &[Hunk]) -> Result<String> {
             raw_start as usize
         } else {
             const FUZZ_DELTAS: [isize; 7] = [0, 1, -1, 2, -2, 3, -3];
-            let mut matched: Option<usize> = None;
+            let mut matched: Option<(usize, isize)> = None;
             for delta in FUZZ_DELTAS {
                 let cand = raw_start + delta;
                 if cand < 0 {
@@ -947,11 +1092,11 @@ fn apply_hunks_to_content(original: &str, hunks: &[Hunk]) -> Result<String> {
                         .zip(expected_old.iter())
                         .all(|(actual, exp)| actual == exp)
                 {
-                    matched = Some(pos);
+                    matched = Some((pos, delta));
                     break;
                 }
             }
-            matched.ok_or_else(|| {
+            let (pos, delta) = matched.ok_or_else(|| {
                 anyhow!(
                     "hunk {} context mismatch at old line {} (adjusted line {}): expected {:?}",
                     hunk_idx + 1,
@@ -959,13 +1104,16 @@ fn apply_hunks_to_content(original: &str, hunks: &[Hunk]) -> Result<String> {
                     raw_start + 1,
                     expected_old.first().map(|s| s.as_str()).unwrap_or("")
                 )
-            })?
+            })?;
+            applied_fuzz_delta = delta;
+            pos
         };
 
+        let _ = (hunk.old_count, hunk.new_count);
         let old_len = expected_old.len();
         let new_len = new_lines.len();
         lines.splice(start..start + old_len, new_lines);
-        offset += new_len as isize - old_len as isize;
+        offset += applied_fuzz_delta + (new_len as isize - old_len as isize);
     }
 
     let mut out = lines.join("\n");
@@ -974,6 +1122,37 @@ fn apply_hunks_to_content(original: &str, hunks: &[Hunk]) -> Result<String> {
         out.push('\n');
     }
     Ok(out)
+}
+
+fn write_file_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let base = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp = parent.join(format!(".{base}.{}.tmp", Uuid::new_v4()));
+    let existing_perms = fs::symlink_metadata(path).ok().map(|m| m.permissions());
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    let mut f = opts.open(&tmp)?;
+    if let Err(e) = f.write_all(content).and_then(|_| f.sync_all()) {
+        drop(f);
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Some(perms) = existing_perms {
+        let _ = f.set_permissions(perms);
+    }
+    drop(f);
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 pub fn apply_unified_diff(
@@ -986,12 +1165,20 @@ pub fn apply_unified_diff(
         return Err(anyhow!("no file sections found in diff"));
     }
 
-    // Validate paths before reading or writing
+    // Validate paths (and reject duplicate targets) before reading or writing
+    let mut seen_targets: HashSet<PathBuf> = HashSet::new();
     for f in &files {
         if f.path.as_os_str().is_empty() {
             return Err(anyhow!("could not determine target path in diff"));
         }
         validate_path(repo_dir, &f.path)?;
+        let norm_rel = normalize_lexical(&f.path);
+        if !seen_targets.insert(norm_rel.clone()) {
+            return Err(anyhow!(
+                "duplicate target path in diff is not allowed: {:?}",
+                norm_rel
+            ));
+        }
     }
 
     // Compute new contents (validate all hunks before mutating any file on disk)
@@ -1028,54 +1215,72 @@ pub fn apply_unified_diff(
         });
     }
 
-    // Backup with collision-free relative paths (e.g. a/mod.rs -> a__mod.rs.bak)
-    let mut backed_up: Vec<PathBuf> = Vec::new();
+    // Backup with collision-free relative paths and private 0700/0600 permissions
     if let Some(bd) = backup_dir {
         fs::create_dir_all(bd)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(bd, fs::Permissions::from_mode(0o700));
+        }
+        let mut used_bak_names: HashSet<String> = HashSet::new();
         for p in &planned {
             if let Some(orig) = &p.original {
                 let rel_str = p.rel_path.to_string_lossy();
                 let safe_rel = rel_str.replace(['/', '\\'], "__");
-                let name = if safe_rel.is_empty() {
+                let mut name = if safe_rel.is_empty() {
                     "file".to_string()
                 } else {
                     safe_rel
                 };
+                if !used_bak_names.insert(name.clone()) {
+                    let h = sha256_hex(rel_str.as_bytes());
+                    name = format!("{name}.{}", &h[..8]);
+                }
                 let dest = bd.join(format!("{}.bak", name));
                 fs::write(&dest, orig)?;
-                backed_up.push(dest);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o600));
+                }
             }
         }
     }
 
-    // Write/delete all; rollback on failure
+    // Write/delete all atomically (breaks hardlinks cleanly); rollback on ANY error
     let mut written: Vec<PathBuf> = Vec::new();
     let mut originals: HashMap<PathBuf, Option<String>> = HashMap::new();
     for p in &planned {
         originals.insert(p.path.clone(), p.original.clone());
     }
     for p in &planned {
-        let op_res = match &p.new_content {
-            Some(content) => {
-                if let Some(parent) = p.path.parent() {
-                    fs::create_dir_all(parent)?;
+        let op_res: Result<()> = (|| {
+            // Re-validate immediately before mutating to narrow symlink TOCTOU window
+            validate_path(repo_dir, &p.rel_path)?;
+            match &p.new_content {
+                Some(content) => {
+                    if let Some(parent) = p.path.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    // Atomic rename replaces file cleanly instead of following hardlinks/in-place truncation
+                    write_file_atomic(&p.path, content.as_bytes())?;
+                    Ok(())
                 }
-                fs::write(&p.path, content)
-            }
-            None => {
-                if p.path.exists() {
-                    fs::remove_file(&p.path)
-                } else {
+                None => {
+                    if p.path.exists() {
+                        fs::remove_file(&p.path)?;
+                    }
                     Ok(())
                 }
             }
-        };
+        })();
         if let Err(e) = op_res {
-            // rollback
+            // Rollback all previously written files in reverse order
             for w in written.iter().rev() {
                 if let Some(orig) = originals.get(w) {
                     if let Some(o) = orig {
-                        let _ = fs::write(w, o);
+                        let _ = write_file_atomic(w, o.as_bytes());
                     } else {
                         let _ = fs::remove_file(w);
                     }
@@ -1180,15 +1385,20 @@ impl EffectEngine {
     }
 
     pub fn set_policy(&self, policy: EffectPolicy) {
+        let derived_auto =
+            policy.write_file == EffectDecision::Auto && policy.exec_command == EffectDecision::Auto;
         *self.policy.write().unwrap_or_else(|e| e.into_inner()) = policy;
+        if derived_auto {
+            self.auto_approve.store(true, Ordering::Release);
+        }
     }
 
     pub fn set_auto_approve(&self, enabled: bool) {
-        self.auto_approve.store(enabled, Ordering::Relaxed);
+        self.auto_approve.store(enabled, Ordering::Release);
     }
 
     pub fn is_auto_approve(&self) -> bool {
-        self.auto_approve.load(Ordering::Relaxed)
+        self.auto_approve.load(Ordering::Acquire)
     }
 
     pub fn evaluate(&self, req: &EffectRequest) -> EffectDecision {
@@ -1199,7 +1409,17 @@ impl EffectEngine {
             .evaluate(req);
         match decision {
             EffectDecision::Deny => EffectDecision::Deny,
-            EffectDecision::Confirm if self.is_auto_approve() => EffectDecision::Auto,
+            // Never allow the session auto_approve toggle to silently escalate
+            // host binary self-rebuilds or external outbound messages.
+            EffectDecision::Confirm
+                if self.is_auto_approve()
+                    && !matches!(
+                        req,
+                        EffectRequest::SelfRebuild { .. } | EffectRequest::SendMessage { .. }
+                    ) =>
+            {
+                EffectDecision::Auto
+            }
             other => other,
         }
     }
@@ -1380,6 +1600,9 @@ impl EffectEngine {
         req: &EffectRequest,
         decision_label: &str,
     ) -> EffectOutcome {
+        if self.evaluate(req) == EffectDecision::Deny {
+            return self.record_denied(session_id, req, "denied by hard-deny policy");
+        }
         let result = self.run_effect(req).await;
         let (ok, output) = match result {
             Ok(out) => (true, out),
@@ -1402,25 +1625,30 @@ impl EffectEngine {
                 diff,
                 ..
             } => {
-                let backup = self.backup_root.as_ref().map(|b| {
-                    let d = b.join(Uuid::new_v4().to_string());
-                    let _ = fs::create_dir_all(&d);
-                    d
-                });
-                let files = apply_unified_diff(
-                    Path::new(repo_dir),
-                    diff,
-                    backup.as_deref(),
-                )?;
+                let backup = self.backup_root.as_ref().map(|b| b.join(Uuid::new_v4().to_string()));
+                let repo_dir_owned = PathBuf::from(repo_dir);
+                let diff_owned = diff.clone();
+                let files = tokio::task::spawn_blocking(move || {
+                    apply_unified_diff(&repo_dir_owned, &diff_owned, backup.as_deref())
+                })
+                .await
+                .map_err(|e| anyhow!("diff worker join failed: {e}"))??;
                 Ok(format!("applied {} file(s): {}", files.len(), files.join(", ")))
             }
             EffectRequest::WriteFile { path, content } => {
-                if let Some(parent) = Path::new(path).parent() {
-                    if !parent.as_os_str().is_empty() {
-                        fs::create_dir_all(parent)?;
+                let p = PathBuf::from(path);
+                let bytes = content.as_bytes().to_vec();
+                tokio::task::spawn_blocking(move || -> Result<()> {
+                    if let Some(parent) = p.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            fs::create_dir_all(parent)?;
+                        }
                     }
-                }
-                fs::write(path, content)?;
+                    write_file_atomic(&p, &bytes)?;
+                    Ok(())
+                })
+                .await
+                .map_err(|e| anyhow!("write worker join failed: {e}"))??;
                 Ok(format!("wrote {}", path))
             }
             EffectRequest::EditFile {
@@ -1428,17 +1656,26 @@ impl EffectEngine {
                 old_str,
                 new_str,
             } => {
-                let text = fs::read_to_string(path)
-                    .with_context(|| format!("failed to read {}", path))?;
                 if old_str.is_empty() {
                     return Err(anyhow!("old_str must not be empty"));
                 }
-                let matches = text.matches(old_str).count();
-                if matches == 0 {
-                    return Err(anyhow!("old_str not found in {}", path));
-                }
-                let updated = text.replacen(old_str, new_str, 1);
-                fs::write(path, updated)?;
+                let p = PathBuf::from(path);
+                let old_owned = old_str.clone();
+                let new_owned = new_str.clone();
+                let path_label = path.clone();
+                let matches = tokio::task::spawn_blocking(move || -> Result<usize> {
+                    let text = fs::read_to_string(&p)
+                        .with_context(|| format!("failed to read {}", path_label))?;
+                    let matches = text.matches(&old_owned).count();
+                    if matches == 0 {
+                        return Err(anyhow!("old_str not found in {}", path_label));
+                    }
+                    let updated = text.replacen(&old_owned, &new_owned, 1);
+                    write_file_atomic(&p, updated.as_bytes())?;
+                    Ok(matches)
+                })
+                .await
+                .map_err(|e| anyhow!("edit worker join failed: {e}"))??;
                 Ok(format!("edited {} (replaced 1 of {} match(es))", path, matches))
             }
             EffectRequest::ExecCommand {
@@ -1446,37 +1683,98 @@ impl EffectEngine {
                 cwd,
                 timeout_secs,
             } => {
+                use tokio::io::AsyncReadExt;
                 const DEFAULT_EXEC_TIMEOUT_SECS: u64 = 120;
                 const MAX_EXEC_TIMEOUT_SECS: u64 = 600;
+                const MAX_CAPTURE_BYTES: usize = 512 * 1024;
                 let effective_timeout = timeout_secs
                     .unwrap_or(DEFAULT_EXEC_TIMEOUT_SECS)
                     .clamp(1, MAX_EXEC_TIMEOUT_SECS);
                 let mut cmd = tokio::process::Command::new("sh");
-                cmd.arg("-c").arg(command).kill_on_drop(true);
+                cmd.arg("-c")
+                    .arg(command)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true);
+                #[cfg(unix)]
+                cmd.process_group(0);
                 if let Some(c) = cwd {
                     cmd.current_dir(c);
                 }
-                let out = match tokio::time::timeout(
-                    std::time::Duration::from_secs(effective_timeout),
-                    cmd.output(),
-                )
-                .await
-                {
-                    Ok(r) => r?,
-                    Err(_) => {
-                        return Err(anyhow!(
-                            "command timed out after {}s (pass a higher timeout_secs up to {}s if needed, or avoid scanning large directories like target/ and node_modules/)",
-                            effective_timeout,
-                            MAX_EXEC_TIMEOUT_SECS
-                        ))
+                let mut child = cmd.spawn().context("spawn shell command")?;
+                let child_pid = child.id();
+                let stdout_pipe = child.stdout.take();
+                let stderr_pipe = child.stderr.take();
+
+                async fn drain_capped<R: tokio::io::AsyncRead + Unpin>(
+                    mut r: Option<R>,
+                    cap: usize,
+                ) -> (Vec<u8>, usize) {
+                    let mut out = Vec::new();
+                    let mut dropped = 0usize;
+                    let Some(reader) = r.as_mut() else {
+                        return (out, 0);
+                    };
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        match reader.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if out.len() < cap {
+                                    let take = n.min(cap - out.len());
+                                    out.extend_from_slice(&buf[..take]);
+                                    dropped += n - take;
+                                } else {
+                                    dropped += n;
+                                }
+                            }
+                        }
                     }
-                };
-                let mut s = String::from_utf8_lossy(&out.stdout).to_string();
-                if !out.stderr.is_empty() {
-                    s.push_str(&format!("\n[stderr] {}", String::from_utf8_lossy(&out.stderr)));
+                    (out, dropped)
                 }
-                const MAX_EXEC_OUTPUT_CHARS: usize = 12_000;
-                if s.len() > MAX_EXEC_OUTPUT_CHARS {
+
+                let run_fut = async {
+                    let (status_res, (stdout_bytes, out_drop), (stderr_bytes, err_drop)) = tokio::join!(
+                        child.wait(),
+                        drain_capped(stdout_pipe, MAX_CAPTURE_BYTES),
+                        drain_capped(stderr_pipe, MAX_CAPTURE_BYTES),
+                    );
+                    Ok::<_, anyhow::Error>((status_res?, stdout_bytes, out_drop, stderr_bytes, err_drop))
+                };
+
+                let (status, stdout_bytes, out_drop, stderr_bytes, err_drop) =
+                    match tokio::time::timeout(std::time::Duration::from_secs(effective_timeout), run_fut).await {
+                        Ok(r) => r?,
+                        Err(_) => {
+                            #[cfg(unix)]
+                            if let Some(pid) = child_pid {
+                                if pid > 0 && pid <= i32::MAX as u32 {
+                                    unsafe {
+                                        libc::kill(-(pid as i32), libc::SIGKILL);
+                                    }
+                                }
+                            }
+                            let _ = child.kill().await;
+                            let _ = child.wait().await;
+                            return Err(anyhow!(
+                                "command timed out after {}s (pass a higher timeout_secs up to {}s if needed, or avoid scanning large directories like target/ and node_modules/)",
+                                effective_timeout,
+                                MAX_EXEC_TIMEOUT_SECS
+                            ));
+                        }
+                    };
+                let mut s = String::from_utf8_lossy(&stdout_bytes).to_string();
+                if out_drop > 0 {
+                    s.push_str(&format!("\n... [stdout capped: {} extra bytes omitted]", out_drop));
+                }
+                if !stderr_bytes.is_empty() {
+                    s.push_str(&format!("\n[stderr] {}", String::from_utf8_lossy(&stderr_bytes)));
+                }
+                if err_drop > 0 {
+                    s.push_str(&format!("\n... [stderr capped: {} extra bytes omitted]", err_drop));
+                }
+                const MAX_EXEC_OUTPUT_BYTES: usize = 12_000;
+                if s.len() > MAX_EXEC_OUTPUT_BYTES {
                     let head_end = s.floor_char_boundary(8_000);
                     let tail_start = s.ceil_char_boundary(s.len().saturating_sub(3_500));
                     let omitted = tail_start.saturating_sub(head_end);
@@ -1487,8 +1785,8 @@ impl EffectEngine {
                         &s[tail_start..]
                     );
                 }
-                if !out.status.success() {
-                    return Err(anyhow!("command failed ({}): {}", out.status, s));
+                if !status.success() {
+                    return Err(anyhow!("command failed ({}): {}", status, s));
                 }
                 Ok(s)
             }
@@ -1514,7 +1812,8 @@ impl EffectEngine {
                 let mut cmd = tokio::process::Command::new(&script);
                 cmd.arg(commit_message)
                     .arg(if *restart { "true" } else { "false" })
-                    .arg(if *ui_only { "true" } else { "false" });
+                    .arg(if *ui_only { "true" } else { "false" })
+                    .kill_on_drop(true);
                 let output = tokio::time::timeout(
                     std::time::Duration::from_secs(240),
                     cmd.output(),
@@ -1630,6 +1929,10 @@ fn is_blocked_ipv4(v4: Ipv4Addr) -> bool {
     if o[0] == 192 && o[1] == 0 && o[2] == 2 {
         return true;
     }
+    // 192.88.99.0/24 (6to4 relay anycast, RFC 7526)
+    if o[0] == 192 && o[1] == 88 && o[2] == 99 {
+        return true;
+    }
     // 192.168.0.0/16 (RFC 1918 private)
     if o[0] == 192 && o[1] == 168 {
         return true;
@@ -1692,8 +1995,28 @@ fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
     if segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 {
         return true;
     }
-    // 2001::/32 (Teredo tunneling, RFC 4380)
-    if segs[0] == 0x2001 && segs[1] == 0x0000 {
+    // ::ffff:0:0:0/96 (IPv4-translated, RFC 2765)
+    if segs[0] == 0
+        && segs[1] == 0
+        && segs[2] == 0
+        && segs[3] == 0
+        && segs[4] == 0xffff
+        && segs[5] == 0
+    {
+        return true;
+    }
+    // 2001::/23 (IETF protocol assignments, includes Teredo 2001::/32, benchmarking 2001:2::/48, ORCHID)
+    if segs[0] == 0x2001 && (segs[1] & 0xfe00) == 0x0000 {
+        return true;
+    }
+    // 2001:db8::/32 (Documentation, RFC 3849) & 3fff::/20 (Documentation, RFC 9637)
+    if (segs[0] == 0x2001 && segs[1] == 0x0db8)
+        || (segs[0] == 0x3fff && (segs[1] & 0xf000) == 0x0000)
+    {
+        return true;
+    }
+    // 5f00::/16 (SRv6 SIDs, RFC 9602)
+    if segs[0] == 0x5f00 {
         return true;
     }
     // 2002::/16 (6to4 tunneling, RFC 3056)
@@ -1704,8 +2027,8 @@ fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
     if (segs[0] & 0xfe00) == 0xfc00 {
         return true;
     }
-    // fe80::/10 (Link-local unicast)
-    if (segs[0] & 0xffc0) == 0xfe80 {
+    // fe80::/10 (Link-local unicast) & fec0::/10 (Deprecated site-local, RFC 3879)
+    if (segs[0] & 0xffc0) == 0xfe80 || (segs[0] & 0xffc0) == 0xfec0 {
         return true;
     }
     // ff00::/8 (Multicast)
@@ -1728,7 +2051,13 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
 fn is_blocked_hostname(host_lower: &str) -> bool {
     host_lower.is_empty()
         || host_lower == "localhost"
+        || host_lower == "ip6-localhost"
+        || host_lower == "ip6-loopback"
+        || host_lower == "host.docker.internal"
         || host_lower.ends_with(".localhost")
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".internal")
+        || host_lower.ends_with(".cluster.local")
         || host_lower == "metadata.google.internal"
         || host_lower.ends_with(".metadata.google.internal")
         || host_lower == "metadata"
@@ -1834,7 +2163,13 @@ impl WebCache {
     }
 
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let conn = Connection::open(path).context("opening web cache")?;
+        let p = path.as_ref();
+        let conn = Connection::open(p).context("opening web cache")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o600));
+        }
         Self::init(conn)
     }
 
@@ -1876,6 +2211,11 @@ impl WebCache {
         let _ = conn.execute(
             "DELETE FROM web_cache WHERE created_at < ?1",
             params![prune_before],
+        );
+        // Cap total web_cache rows to prevent unbounded disk growth.
+        let _ = conn.execute(
+            "DELETE FROM web_cache WHERE cache_key NOT IN (SELECT cache_key FROM web_cache ORDER BY created_at DESC LIMIT 2000)",
+            [],
         );
         Ok(())
     }
@@ -2046,6 +2386,7 @@ fn shared_ssrf_client() -> Result<&'static reqwest::Client> {
         .get_or_init(|| {
             reqwest::Client::builder()
                 .user_agent(WEB_UA)
+                .no_proxy()
                 .connect_timeout(Duration::from_secs(10))
                 .dns_resolver(Arc::new(SsrfDnsResolver))
                 .redirect(ssrf_redirect_policy())
@@ -2062,6 +2403,7 @@ fn shared_ssrf_client_no_redirect() -> Result<&'static reqwest::Client> {
         .get_or_init(|| {
             reqwest::Client::builder()
                 .user_agent(WEB_UA)
+                .no_proxy()
                 .connect_timeout(Duration::from_secs(10))
                 .dns_resolver(Arc::new(SsrfDnsResolver))
                 .redirect(reqwest::redirect::Policy::none())
@@ -2078,6 +2420,7 @@ fn shared_local_searxng_client() -> Result<&'static reqwest::Client> {
         .get_or_init(|| {
             reqwest::Client::builder()
                 .user_agent(WEB_UA)
+                .no_proxy()
                 .connect_timeout(Duration::from_secs(2))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -2085,6 +2428,20 @@ fn shared_local_searxng_client() -> Result<&'static reqwest::Client> {
         })
         .as_ref()
         .map_err(|e| anyhow!("build SearXNG client: {}", e))
+}
+
+const MAX_SEARCH_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+async fn read_bounded_text(mut resp: reqwest::Response, max_bytes: usize) -> Result<String> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.context("read HTTP body chunk")? {
+        let rem = max_bytes.saturating_sub(buf.len());
+        if rem == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..chunk.len().min(rem)]);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 fn pct_encode(s: &str) -> String {
@@ -2320,6 +2677,19 @@ async fn search_searxng(
         "http" | "https" => {}
         s => return Err(anyhow!("unsupported SearXNG scheme '{}'", s)),
     }
+    let host = parsed_base
+        .host_str()
+        .unwrap_or("")
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    let is_loopback = host == "127.0.0.1" || host == "localhost" || host == "::1";
+    let client = if is_loopback {
+        shared_local_searxng_client()?
+    } else {
+        validate_public_url(base_url).await?;
+        shared_ssrf_client_no_redirect()?
+    };
     let eff_query = query_with_domain(query, domain);
     let mut url = format!(
         "{}/search?q={}&format=json",
@@ -2329,7 +2699,6 @@ async fn search_searxng(
     if let Some(tr) = normalize_recency(recency) {
         url.push_str(&format!("&time_range={}", tr));
     }
-    let client = shared_local_searxng_client()?;
     let resp = client
         .get(&url)
         .timeout(Duration::from_secs(4))
@@ -2340,7 +2709,7 @@ async fn search_searxng(
     if !resp.status().is_success() {
         return Err(anyhow!("SearXNG returned HTTP {}", resp.status()));
     }
-    let body = resp.text().await.context("read SearXNG response")?;
+    let body = read_bounded_text(resp, MAX_SEARCH_BODY_BYTES).await?;
     parse_searxng_json(&body, limit)
 }
 
@@ -2369,7 +2738,8 @@ async fn search_brave(
             url.push_str(&format!("&freshness={}", freshness));
         }
     }
-    let client = shared_ssrf_client()?;
+    // Use no-redirect SSRF client so X-Subscription-Token cannot leak across redirects.
+    let client = shared_ssrf_client_no_redirect()?;
     let resp = client
         .get(&url)
         .timeout(Duration::from_secs(12))
@@ -2381,7 +2751,8 @@ async fn search_brave(
     if !resp.status().is_success() {
         return Err(anyhow!("Brave Search returned HTTP {}", resp.status()));
     }
-    let v: serde_json::Value = resp.json().await.context("parse Brave Search JSON")?;
+    let body = read_bounded_text(resp, MAX_SEARCH_BODY_BYTES).await?;
+    let v: serde_json::Value = serde_json::from_str(&body).context("parse Brave Search JSON")?;
     let mut hits = Vec::new();
     let mut seen = HashSet::new();
     if let Some(arr) = v
@@ -2456,7 +2827,7 @@ async fn search_tavily(
         };
         payload["days"] = serde_json::json!(days);
     }
-    let client = shared_ssrf_client()?;
+    let client = shared_ssrf_client_no_redirect()?;
     let resp = client
         .post("https://api.tavily.com/search")
         .timeout(Duration::from_secs(12))
@@ -2467,7 +2838,8 @@ async fn search_tavily(
     if !resp.status().is_success() {
         return Err(anyhow!("Tavily Search returned HTTP {}", resp.status()));
     }
-    let v: serde_json::Value = resp.json().await.context("parse Tavily JSON")?;
+    let body = read_bounded_text(resp, MAX_SEARCH_BODY_BYTES).await?;
+    let v: serde_json::Value = serde_json::from_str(&body).context("parse Tavily JSON")?;
     let mut hits = Vec::new();
     let mut seen = HashSet::new();
     if let Some(arr) = v.get("results").and_then(|r| r.as_array()) {
@@ -2535,7 +2907,8 @@ async fn search_exa(
         let since = (Utc::now() - chrono::Duration::days(days)).to_rfc3339();
         payload["startPublishedDate"] = serde_json::json!(since);
     }
-    let client = shared_ssrf_client()?;
+    // Use no-redirect SSRF client so x-api-key cannot leak across redirects.
+    let client = shared_ssrf_client_no_redirect()?;
     let resp = client
         .post("https://api.exa.ai/search")
         .timeout(Duration::from_secs(12))
@@ -2547,7 +2920,8 @@ async fn search_exa(
     if !resp.status().is_success() {
         return Err(anyhow!("Exa Search returned HTTP {}", resp.status()));
     }
-    let v: serde_json::Value = resp.json().await.context("parse Exa JSON")?;
+    let body = read_bounded_text(resp, MAX_SEARCH_BODY_BYTES).await?;
+    let v: serde_json::Value = serde_json::from_str(&body).context("parse Exa JSON")?;
     let mut hits = Vec::new();
     let mut seen = HashSet::new();
     if let Some(arr) = v.get("results").and_then(|r| r.as_array()) {
@@ -2879,15 +3253,16 @@ fn extract_html_title(html: &str) -> Option<String> {
 }
 
 fn html_to_text(html: &str) -> String {
+    const MAX_TAG_BUF: usize = 4096;
     let mut out = String::with_capacity(html.len() / 2);
     let mut in_tag = false;
     let mut tag_buf = String::new();
-    let mut skip_close: Option<String> = None;
+    let mut skip_close: Option<&'static str> = None;
     let mut chars = html.chars().peekable();
     while let Some(c) = chars.next() {
-        if let Some(close) = skip_close.clone() {
+        if let Some(close) = skip_close {
             if c == '<' {
-                let mut probe = String::new();
+                let mut probe = String::with_capacity(close.len());
                 let mut p = chars.clone();
                 for _ in 0..close.len() {
                     match p.next() {
@@ -2895,7 +3270,7 @@ fn html_to_text(html: &str) -> String {
                         None => break,
                     }
                 }
-                if probe.eq_ignore_ascii_case(&close) {
+                if probe.eq_ignore_ascii_case(close) {
                     for nc in chars.by_ref() {
                         if nc == '>' {
                             break;
@@ -2913,20 +3288,24 @@ fn html_to_text(html: &str) -> String {
             }
             '>' => {
                 in_tag = false;
-                let t = tag_buf.trim().to_lowercase();
-                if t.starts_with("script") {
-                    skip_close = Some("/script".to_string());
-                } else if t.starts_with("style") {
-                    skip_close = Some("/style".to_string());
-                } else if t.starts_with("noscript") {
-                    skip_close = Some("/noscript".to_string());
-                } else if t.starts_with("br")
-                    || t.starts_with("/p")
-                    || t.starts_with("/div")
-                    || t.starts_with("/li")
-                    || t.starts_with("/tr")
-                    || t.starts_with("/h")
-                {
+                let t = tag_buf.trim();
+                let self_closing = t.ends_with('/');
+                let tag_name = t
+                    .trim_end_matches('/')
+                    .split(|ch: char| ch.is_ascii_whitespace() || ch == '/')
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if !self_closing && tag_name == "script" {
+                    skip_close = Some("/script");
+                } else if !self_closing && tag_name == "style" {
+                    skip_close = Some("/style");
+                } else if !self_closing && tag_name == "noscript" {
+                    skip_close = Some("/noscript");
+                } else if matches!(
+                    tag_name.as_str(),
+                    "br" | "/p" | "/div" | "/li" | "/tr" | "/h1" | "/h2" | "/h3" | "/h4" | "/h5" | "/h6"
+                ) {
                     out.push('\n');
                 } else {
                     out.push(' ');
@@ -2934,7 +3313,9 @@ fn html_to_text(html: &str) -> String {
             }
             _ => {
                 if in_tag {
-                    tag_buf.push(c);
+                    if tag_buf.len() < MAX_TAG_BUF {
+                        tag_buf.push(c);
+                    }
                 } else {
                     out.push(c);
                 }
@@ -2960,14 +3341,18 @@ fn find_web_extract_script() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    let direct = PathBuf::from("/home/jeffrey-watts/modesty/scripts/web_extract.py");
-    if direct.is_file() {
-        return Some(direct);
-    }
     if let Ok(home) = std::env::var("HOME") {
         let p = PathBuf::from(home).join("modesty/scripts/web_extract.py");
         if p.is_file() {
             return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(root) = exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+            let p = root.join("scripts/web_extract.py");
+            if p.is_file() {
+                return Some(p);
+            }
         }
     }
     None
@@ -2979,16 +3364,26 @@ async fn run_python_web_extract(
     content_type: &str,
     final_url: &str,
 ) -> Option<(Option<String>, String, String)> {
+    let safe_ctype: String = content_type
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(256)
+        .collect();
     let mut cmd = tokio::process::Command::new("python3");
-    cmd.arg(script)
-        .arg("--content-type")
-        .arg(content_type)
-        .arg("--url")
-        .arg(final_url)
+    cmd.arg("-I")
+        .arg(script)
+        .arg(format!("--content-type={safe_ctype}"))
+        .arg(format!("--url={final_url}"))
+        .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    for key in ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR"] {
+        if let Ok(v) = std::env::var(key) {
+            cmd.env(key, v);
+        }
+    }
     let mut child = cmd.spawn().ok()?;
     let stdin_opt = child.stdin.take();
     let payload = raw_bytes.to_vec();
@@ -3360,39 +3755,59 @@ pub fn trust_repo_hooks(data_dir: &Path, repo_dir: &Path) -> Result<String> {
         .unwrap_or_default();
     pins.insert(canon_repo.to_string_lossy().to_string(), digest.clone());
     let encoded = serde_json::to_string_pretty(&pins)?;
-    fs::write(&trust_file, encoded)?;
+    write_file_atomic(&trust_file, encoded.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&trust_file, fs::Permissions::from_mode(0o600));
+    }
     Ok(digest)
 }
 
-fn is_repo_hooks_trusted(data_dir: Option<&Path>, repo_dir: &Path, hooks_path: &Path) -> bool {
+/// Verify the SHA-256 trust pin on `.modesty/hooks.toml` and parse hooks directly from
+/// the SAME read bytes (eliminating the verify-then-reopen TOCTOU race).
+fn load_verified_repo_hooks(
+    data_dir: Option<&Path>,
+    repo_dir: &Path,
+    hooks_path: &Path,
+) -> Vec<HookDef> {
     let Some(dd) = data_dir else {
-        return false;
+        return Vec::new();
     };
     let Ok(canon_repo) = fs::canonicalize(repo_dir) else {
-        return false;
+        return Vec::new();
     };
     let Ok(canon_hooks) = fs::canonicalize(hooks_path) else {
-        return false;
+        return Vec::new();
     };
     if !canon_hooks.starts_with(&canon_repo) {
-        return false;
+        return Vec::new();
     }
     let trust_file = dd.join(TRUSTED_HOOKS_FILENAME);
     let Ok(raw_trust) = fs::read_to_string(&trust_file) else {
-        return false;
+        return Vec::new();
     };
     let Ok(pins) = serde_json::from_str::<HashMap<String, String>>(&raw_trust) else {
-        return false;
+        return Vec::new();
     };
     let repo_key = canon_repo.to_string_lossy();
     let Some(expected_hash) = pins.get(repo_key.as_ref()) else {
-        return false;
+        return Vec::new();
     };
     let Ok(raw_hooks) = fs::read(&canon_hooks) else {
-        return false;
+        return Vec::new();
     };
     let actual_hash = sha256_hex(&raw_hooks);
-    expected_hash.eq_ignore_ascii_case(&actual_hash)
+    if !expected_hash.eq_ignore_ascii_case(&actual_hash) {
+        return Vec::new();
+    }
+    let Ok(text) = String::from_utf8(raw_hooks) else {
+        return Vec::new();
+    };
+    match toml::from_str::<HooksFile>(&text) {
+        Ok(file) => file.hooks.into_iter().filter(|h| h.enabled).collect(),
+        Err(_) => Vec::new(),
+    }
 }
 
 fn load_hooks_from_file(path: &Path) -> Vec<HookDef> {
@@ -3437,10 +3852,12 @@ impl HookEngine {
             .clone();
         if let Some(ref rd) = repo_opt {
             let repo_hooks = rd.join(".modesty").join("hooks.toml");
-            if repo_dir_allowed(rd, allowed_workspaces)
-                && is_repo_hooks_trusted(self.data_dir.as_deref(), rd, &repo_hooks)
-            {
-                all.extend(load_hooks_from_file(&repo_hooks));
+            if repo_dir_allowed(rd, allowed_workspaces) {
+                all.extend(load_verified_repo_hooks(
+                    self.data_dir.as_deref(),
+                    rd,
+                    &repo_hooks,
+                ));
             }
         }
         all
@@ -3684,13 +4101,131 @@ mod tests {
     fn atomic_rollback_on_bad_hunk() {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path();
-        fs::write(repo.join("a.txt"), "line1\\nline2\\nline3\\n").unwrap();
-        // hunk references far-beyond-EOF region with malformed body causing error path
-        let diff = "--- a/a.txt\\n+++ b/a.txt\\n@@ -1000 +1000 @@\\n-nope\\n+yep\\n";
-        // Should not panic; either applies or errors, file must remain consistent
-        let _ = apply_unified_diff(repo, diff, None);
+        fs::write(repo.join("a.txt"), "line1\nline2\nline3\n").unwrap();
+        // hunk references far-beyond-EOF region causing error path
+        let diff = "--- a/a.txt\n+++ b/a.txt\n@@ -1000,1 +1000,1 @@\n-nope\n+yep\n";
+        let res = apply_unified_diff(repo, diff, None);
+        assert!(res.is_err(), "out-of-bounds bad hunk must return Err");
         let content = fs::read_to_string(repo.join("a.txt")).unwrap();
-        assert!(content.contains("line1") || content.is_empty());
+        assert_eq!(content, "line1\nline2\nline3\n");
+    }
+
+    #[test]
+    fn diff_preserves_plus_plus_minus_minus_and_markdown_fences_and_rolls_back_parent_collision() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        fs::write(repo.join("code.js"), "let i = 0;\n--i;\n```js\n```\n").unwrap();
+        let diff = "\
+--- a/code.js
++++ b/code.js
+@@ -1,4 +1,4 @@
+ let i = 0;
+---i;
++++i;
+ ```js
+ ```
+";
+        apply_unified_diff(repo, diff, None).unwrap();
+        assert_eq!(
+            fs::read_to_string(repo.join("code.js")).unwrap(),
+            "let i = 0;\n++i;\n```js\n```\n"
+        );
+
+        // Multi-file diff where file 2 fails in create_dir_all (parent is a regular file) must roll back file 1!
+        fs::write(repo.join("blocker"), "not a dir").unwrap();
+        let rollback_diff = "\
+--- a/code.js
++++ b/code.js
+@@ -1,2 +1,2 @@
+-let i = 0;
++let i = 99;
+ ++i;
+--- /dev/null
++++ b/blocker/child.txt
+@@ -0,0 +1,1 @@
++fail
+";
+        assert!(apply_unified_diff(repo, rollback_diff, None).is_err());
+        assert_eq!(
+            fs::read_to_string(repo.join("code.js")).unwrap(),
+            "let i = 0;\n++i;\n```js\n```\n",
+            "file 1 must be rolled back when file 2 create_dir_all fails"
+        );
+    }
+
+    #[test]
+    fn audit_v2_hash_prevents_pipe_delimiter_collision_and_all_legacy_fails_verify() {
+        let r1 = AuditRecord {
+            id: "1".into(),
+            ts: "t".into(),
+            session_id: "s".into(),
+            kind: "exec".into(),
+            summary: "cmd".into(),
+            decision: "denied".into(),
+            ok: false,
+            output_preview: "err|auto|true|ok".into(),
+            prev_hash: String::new(),
+            entry_hash: String::new(),
+        };
+        let r2 = AuditRecord {
+            id: "1".into(),
+            ts: "t".into(),
+            session_id: "s".into(),
+            kind: "exec".into(),
+            summary: "cmd|denied|false|err".into(),
+            decision: "auto".into(),
+            ok: true,
+            output_preview: "ok".into(),
+            prev_hash: String::new(),
+            entry_hash: String::new(),
+        };
+        assert_ne!(
+            compute_audit_hash(AUDIT_GENESIS_HASH, &r1),
+            compute_audit_hash(AUDIT_GENESIS_HASH, &r2),
+            "length-prefixed v2 audit hash must reject pipe delimiter collisions"
+        );
+
+        // All-unhashed audit table must NOT return ok=true
+        let audit = AuditLog::in_memory().unwrap();
+        {
+            let conn = audit.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO audit_log (id, ts, session_id, kind, summary, decision, ok, output_preview, prev_hash, entry_hash, hash_version)
+                 VALUES ('u1', 't', 's', 'k', 'x', 'auto', 1, 'p', '', '', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let rep = audit.verify_chain().unwrap();
+        assert!(!rep.ok, "all-unhashed audit log must fail verify_chain");
+    }
+
+    #[test]
+    fn policy_enforces_canonical_workspaces_and_auto_approve_does_not_override_self_rebuild() {
+        let mut p = policy();
+        p.allowed_workspaces = vec!["/tmp/ws".to_string()];
+        // Traversal via /tmp/ws/../../etc must be rejected
+        assert!(!path_under_workspace("/tmp/ws/../../etc/passwd", &p.allowed_workspaces));
+        // Auto-approve must NOT escalate SelfRebuild or SendMessage
+        let tmp = tempfile::tempdir().unwrap();
+        let (eng, _) = engine(tmp.path());
+        eng.set_auto_approve(true);
+        assert_eq!(
+            eng.evaluate(&EffectRequest::SelfRebuild {
+                commit_message: "x".into(),
+                restart: true,
+                ui_only: false,
+            }),
+            EffectDecision::Confirm
+        );
+        assert_eq!(
+            eng.evaluate(&EffectRequest::SendMessage {
+                gateway: "telegram".into(),
+                target: "1".into(),
+                text: "hi".into(),
+            }),
+            EffectDecision::Confirm
+        );
     }
 
     #[test]
@@ -4107,8 +4642,10 @@ command = "echo 'untrusted repo hook ran' >&2; exit 2"
 
         let audit = Arc::new(AuditLog::in_memory().unwrap());
         let redactor = Arc::new(RwLock::new(modesty_secrets::SecretRedactor::default_patterns()));
-        let mut pol = EffectPolicy::default();
-        pol.allowed_workspaces = vec![allowed_repo.to_string_lossy().to_string()];
+        let pol = EffectPolicy {
+            allowed_workspaces: vec![allowed_repo.to_string_lossy().to_string()],
+            ..Default::default()
+        };
         let eng = EffectEngine::new(
             pol,
             audit.clone(),

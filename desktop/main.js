@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, shell, session } = require('electron');
 const { spawn } = require('child_process');
 const http = require('http');
 const https = require('https');
@@ -12,9 +12,10 @@ const BIND_ADDR = process.env.MODESTY_BIND || '127.0.0.1:8790';
 // gatewayUrl / gatewayToken from ~/.modesty/desktop-prefs.json are
 // applied below (after the prefs helpers), so a packaged app can be
 // pointed at a remote gateway with no local binary present.
-let API_BASE = process.env.MODESTY_URL || `http://${BIND_ADDR}`;
-let API_TOKEN = process.env.MODESTY_TOKEN || "";
-const BIN_PATH = process.env.MODESTY_BIN || path.resolve(__dirname, '..', 'target', 'release', 'modesty');
+let API_BASE = String(process.env.MODESTY_URL || `http://${BIND_ADDR}`).replace(/\/+$/, '');
+let API_TOKEN = process.env.MODESTY_TOKEN || '';
+const BIN_NAME = process.platform === 'win32' ? 'modesty.exe' : 'modesty';
+const BIN_PATH = process.env.MODESTY_BIN || path.resolve(__dirname, '..', 'target', 'release', BIN_NAME);
 const INDEX_HTML_PATH = path.join(__dirname, 'renderer', 'index.html');
 const INDEX_HTML_REAL = (() => {
   try {
@@ -25,24 +26,25 @@ const INDEX_HTML_REAL = (() => {
 })();
 
 const MAX_HTML_PREVIEW_BYTES = 5 * 1024 * 1024;
-const BLOCKED_OPEN_EXTS = new Set([
-  '.desktop',
-  '.sh',
-  '.bash',
-  '.zsh',
-  '.appimage',
-  '.run',
-  '.bin',
-  '.py',
-  '.js',
-  '.mjs',
-  '.exe',
-  '.bat',
-  '.cmd',
+// Strict allowlist of non-executable document/media/source extensions safe to
+// open via shell.openPath. Any other extension (including .html, .svg, .exe,
+// .sh, .msi, .ps1, .jar, .app, .dmg, .lnk) is revealed in the file manager
+// via shell.showItemInFolder instead of executed.
+const ALLOWED_OPEN_EXTS = new Set([
+  '.txt', '.md', '.json', '.csv', '.pdf',
+  '.png', '.jpg', '.jpeg', '.gif', '.webp',
+  '.mp3', '.wav', '.mp4', '.mov',
+  '.log', '.yaml', '.yml', '.toml',
+  '.rs', '.js', '.ts', '.py', '.css', '.swift',
+  '.c', '.h', '.cpp', '.go', '.sql',
+  '.xlsx', '.docx', '.pptx',
 ]);
+const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'media']);
 
 let mainWindow = null;
 let backendProc = null;
+let isQuitting = false;
+let cachedDesktopPrefs = null;
 
 function parseSafeExternalUrl(raw) {
   try {
@@ -66,29 +68,102 @@ function isAllowedRendererNavigation(rawUrl) {
   }
 }
 
+function isAllowedFrameNavigation(url, isMainFrame) {
+  if (isMainFrame) return isAllowedRendererNavigation(url);
+  const s = String(url || '').trim();
+  if (!s) return false;
+  if (s === 'about:blank' || s === 'about:srcdoc') return true;
+  if (/^(?:data|blob):/i.test(s)) return true;
+  if (isAllowedRendererNavigation(s)) return true;
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'http:' || u.protocol === 'https:') {
+      if (u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]') {
+        return true;
+      }
+      try {
+        const apiOrigin = new URL(API_BASE).origin;
+        if (u.origin === apiOrigin) return true;
+      } catch {}
+    }
+  } catch {}
+  return false;
+}
+
+function assertTrustedSender(event) {
+  const frameUrl = event?.senderFrame?.url || '';
+  if (!event?.senderFrame || !isAllowedRendererNavigation(frameUrl)) {
+    throw new Error('Untrusted IPC sender');
+  }
+}
+
 function isWithinDir(targetPath, rootDir) {
   return targetPath === rootDir || targetPath.startsWith(rootDir + path.sep);
 }
 
-function killBackendProc() {
+const SENSITIVE_HOME_REL_PATHS = [
+  '.ssh',
+  '.gnupg',
+  '.aws',
+  '.kube',
+  '.netrc',
+  path.join('.modesty', 'master.key'),
+  path.join('.modesty', 'vault.enc'),
+];
+
+function isSensitiveHomePath(resolvedPath, homeReal) {
+  if (!isWithinDir(resolvedPath, homeReal)) return false;
+  return SENSITIVE_HOME_REL_PATHS.some((rel) => {
+    const blocked = path.join(homeReal, rel);
+    return isWithinDir(resolvedPath, blocked);
+  });
+}
+
+function getSpawnBindAddr() {
+  try {
+    const u = new URL(API_BASE);
+    const host = u.hostname === 'localhost' ? '127.0.0.1' : u.hostname;
+    const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+    return `${host}:${port}`;
+  } catch {
+    return BIND_ADDR;
+  }
+}
+
+function killBackendProc({ keepAliveTimer = isQuitting } = {}) {
   const proc = backendProc;
   backendProc = null;
-  if (!proc || proc.killed || proc.exitCode !== null) return;
-  try {
-    proc.kill('SIGTERM');
-  } catch {
-    return;
+  if (!proc || proc.killed || proc.exitCode !== null || proc.signalCode !== null) {
+    return Promise.resolve();
   }
-  const forceTimer = setTimeout(() => {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(forceTimer);
+      resolve();
+    };
+    proc.once('exit', done);
+    proc.once('error', done);
     try {
-      if (proc.exitCode === null && proc.signalCode === null) {
-        proc.kill('SIGKILL');
-      }
-    } catch {}
-  }, 1500);
-  if (typeof forceTimer.unref === 'function') {
-    forceTimer.unref();
-  }
+      proc.kill('SIGTERM');
+    } catch {
+      done();
+      return;
+    }
+    const forceTimer = setTimeout(() => {
+      try {
+        if (proc.exitCode === null && proc.signalCode === null) {
+          proc.kill('SIGKILL');
+        }
+      } catch {}
+      done();
+    }, 1500);
+    if (!keepAliveTimer && typeof forceTimer.unref === 'function') {
+      forceTimer.unref();
+    }
+  });
 }
 
 function pingBackend(url) {
@@ -131,34 +206,50 @@ async function ensureBackend() {
     console.error(`[modesty-desktop] binary not found at ${BIN_PATH}`);
     return false;
   }
-  backendProc = spawn(BIN_PATH, ['serve', '--bind', BIND_ADDR], {
+  const spawnBind = getSpawnBindAddr();
+  let spawnFailed = false;
+  const proc = spawn(BIN_PATH, ['serve', '--bind', spawnBind], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env },
   });
-  backendProc.stdout.on('data', (d) => process.stdout.write(`[modesty] ${d}`));
-  backendProc.stderr.on('data', (d) => process.stderr.write(`[modesty] ${d}`));
-  backendProc.on('exit', (code) => {
-    console.log(`[modesty-desktop] backend exited (${code})`);
-    backendProc = null;
+  backendProc = proc;
+  proc.stdout.on('data', (d) => process.stdout.write(`[modesty] ${d}`));
+  proc.stderr.on('data', (d) => process.stderr.write(`[modesty] ${d}`));
+  proc.on('error', (err) => {
+    spawnFailed = true;
+    console.error(`[modesty-desktop] backend spawn error: ${err.message}`);
+    if (backendProc === proc) backendProc = null;
+  });
+  proc.on('exit', (code, signal) => {
+    console.log(`[modesty-desktop] backend exited (${code ?? signal})`);
+    if (backendProc === proc) backendProc = null;
   });
 
   for (let i = 0; i < 40; i++) {
+    if (spawnFailed || !backendProc || proc.exitCode !== null || proc.signalCode !== null) {
+      console.error('[modesty-desktop] backend terminated before becoming healthy');
+      return false;
+    }
     await new Promise((r) => setTimeout(r, 75));
     if (await pingBackend(API_BASE)) return true;
   }
   console.error('[modesty-desktop] backend health check timed out; stopping spawned process');
-  killBackendProc();
+  await killBackendProc();
   return false;
 }
 
 const PREFS_PATH = path.join(os.homedir(), '.modesty', 'desktop-prefs.json');
 
-function loadDesktopPrefs() {
-  try {
-    return JSON.parse(fs.readFileSync(PREFS_PATH, 'utf8')) || {};
-  } catch {
-    return {};
+function loadDesktopPrefs(forceReload = false) {
+  if (!forceReload && cachedDesktopPrefs !== null) {
+    return cachedDesktopPrefs;
   }
+  try {
+    cachedDesktopPrefs = JSON.parse(fs.readFileSync(PREFS_PATH, 'utf8')) || {};
+  } catch {
+    cachedDesktopPrefs = {};
+  }
+  return cachedDesktopPrefs;
 }
 
 function saveDesktopPrefs(patch) {
@@ -170,6 +261,7 @@ function saveDesktopPrefs(patch) {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), { mode: 0o600 });
     fs.renameSync(tmpPath, PREFS_PATH);
+    cachedDesktopPrefs = next;
     return next;
   } catch (err) {
     console.error(`[modesty-desktop] failed to save desktop prefs: ${err.message}`);
@@ -180,266 +272,360 @@ function saveDesktopPrefs(patch) {
   }
 }
 
-// Apply a saved remote gateway when the env did not choose one.
-const SAVED_PREFS = loadDesktopPrefs();
-if (!process.env.MODESTY_URL && SAVED_PREFS.gatewayUrl) {
-  API_BASE = String(SAVED_PREFS.gatewayUrl).replace(/\/+$/, "");
-}
-if (!API_TOKEN && SAVED_PREFS.gatewayToken) {
-  API_TOKEN = String(SAVED_PREFS.gatewayToken);
-}
-
-const ACTIVE_GLASS_WINDOW =
-  process.env.MODESTY_GLASS_WINDOW === '1' || Boolean(loadDesktopPrefs().glassWindow);
-
-// Glassen elastic-glass chrome (renderer/modules/glassen-ui.js):
-// on unless MODESTY_GLASS=0 or the glassenUi desktop pref is false.
-const ACTIVE_GLASSEN_UI =
-  process.env.MODESTY_GLASS !== '0' && loadDesktopPrefs().glassenUi !== false;
-
-if (ACTIVE_GLASS_WINDOW) {
-  app.commandLine.appendSwitch('enable-transparent-visuals');
-}
-
-// Linux: keep Chromium off the system Mesa/EGL stack for GPU compositing.
-// On Omarchy (Mesa 26.2.5 Gallium, hybrid Intel Iris Xe + NVIDIA) the GPU
-// process aborts inside dri_create_fence_fd via EGL_CreateSyncKHR and
-// Chromium respawns it endlessly, so the window never becomes usable
-// (repeated SIGABRT coredumps, 2026-12-04). Software rendering avoids the
-// Mesa EGL path entirely; this UI does not need GPU acceleration.
-if (process.platform === 'linux') {
-  app.disableHardwareAcceleration();
-}
-
-// Linux/Wayland: run on native Wayland instead of XWayland when a Wayland
-// session is present; XWayland compositing of this window costs a pinned
-// CPU core in the renderer (observed 2026-12-04 on Omarchy/Hyprland).
-if (process.platform === 'linux' && process.env.WAYLAND_DISPLAY) {
-  app.commandLine.appendSwitch('ozone-platform', 'wayland');
-}
-
-function createWindow() {
-  mainWindow = new BrowserWindow({
-    width: 1340,
-    height: 860,
-    minWidth: 920,
-    minHeight: 620,
-    title: 'Modesty',
-    icon: path.join(__dirname, 'icon.png'),
-    transparent: ACTIVE_GLASS_WINDOW,
-    backgroundColor: ACTIVE_GLASS_WINDOW ? '#00000000' : '#1c1816',
-    autoHideMenuBar: true,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-
-  mainWindow.loadFile(INDEX_HTML_PATH);
-  mainWindow.webContents.setZoomLevel(Math.log2(normalizeUiScale(loadDesktopPrefs().uiScale)));
-
-  // Lock top-level navigation strictly to renderer/index.html
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (!isAllowedRendererNavigation(url)) {
-      event.preventDefault();
-    }
-  });
-
-  // Native right-click menu for Cut/Copy/Paste/Select All/Open Link
-  mainWindow.webContents.on('context-menu', (_event, params) => {
-    const template = [];
-    const hasSelection = !!(params.selectionText && params.selectionText.trim());
-    if (params.isEditable) {
-      template.push({ label: 'Cut', role: 'cut' });
-      template.push({ label: 'Copy', role: 'copy' });
-      template.push({ label: 'Paste', role: 'paste' });
-      template.push({ type: 'separator' });
-      template.push({ label: 'Select All', role: 'selectAll' });
-    } else if (hasSelection) {
-      template.push({ label: 'Copy', role: 'copy' });
-    }
-    const safeLink = params.linkURL ? parseSafeExternalUrl(params.linkURL) : null;
-    if (safeLink) {
-      if (template.length) template.push({ type: 'separator' });
-      template.push({
-        label: 'Open Link',
-        click: () => {
-          shell.openExternal(safeLink);
-        },
-      });
-    }
-    if (template.length) {
-      Menu.buildFromTemplate(template).popup();
-    }
-  });
-
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    const safeUrl = parseSafeExternalUrl(url);
-    if (safeUrl) {
-      shell.openExternal(safeUrl);
-    }
-    return { action: 'deny' };
-  });
-
-  mainWindow.on('closed', () => {
-    mainWindow = null;
-  });
-}
-
-ipcMain.handle('modesty:get-config', () => ({
-  apiBase: API_BASE,
-  apiToken: API_TOKEN,
-  bindAddr: BIND_ADDR,
-  homeDir: os.homedir(),
-  glassWindow: ACTIVE_GLASS_WINDOW,
-  glassWindowSaved: Boolean(loadDesktopPrefs().glassWindow),
-  glassenUi: ACTIVE_GLASSEN_UI,
-  glassenUiSaved: loadDesktopPrefs().glassenUi !== false,
-  uiScale: normalizeUiScale(loadDesktopPrefs().uiScale),
-}));
-
-ipcMain.handle('modesty:set-glass-window', (_event, enabled) => {
-  const saved = saveDesktopPrefs({ glassWindow: Boolean(enabled) });
-  return {
-    ok: true,
-    glassWindowSaved: Boolean(saved.glassWindow),
-    needsRelaunch: Boolean(saved.glassWindow) !== ACTIVE_GLASS_WINDOW,
-  };
-});
-
-ipcMain.handle('modesty:set-glassen-ui', (_event, enabled) => {
-  const saved = saveDesktopPrefs({ glassenUi: Boolean(enabled) });
-  return { ok: true, glassenUiSaved: saved.glassenUi !== false };
-});
-
-function normalizeUiScale(raw) {
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return 1;
-  return Math.min(2, Math.max(0.75, n));
-}
-
-ipcMain.handle('modesty:set-ui-scale', (_event, raw) => {
-  const scale = normalizeUiScale(raw);
-  const saved = saveDesktopPrefs({ uiScale: scale });
-  return { ok: true, uiScale: saved.uiScale };
-});
-
-ipcMain.handle('modesty:relaunch', () => {
-  const prefs = loadDesktopPrefs();
-  const wantGlass = process.env.MODESTY_GLASS_WINDOW === '1' || Boolean(prefs.glassWindow);
-  const relaunchArgs = ['--no-sandbox'];
-  if (wantGlass) {
-    relaunchArgs.push('--enable-transparent-visuals');
+// Single-instance lock: focus existing window instead of spawning duplicates.
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  // Apply a saved remote gateway when the env did not choose one.
+  const SAVED_PREFS = loadDesktopPrefs();
+  if (!process.env.MODESTY_URL && SAVED_PREFS.gatewayUrl) {
+    API_BASE = String(SAVED_PREFS.gatewayUrl).replace(/\/+$/, '');
   }
-  relaunchArgs.push(__dirname);
-  app.relaunch({
-    args: relaunchArgs,
-  });
-  app.exit(0);
-  return true;
-});
+  if (!API_TOKEN && SAVED_PREFS.gatewayToken) {
+    API_TOKEN = String(SAVED_PREFS.gatewayToken);
+  }
 
-ipcMain.handle('modesty:read-html-file', (_event, rawPath) => {
-  try {
-    let p = String(rawPath || '').trim();
-    if (!p) return { ok: false, error: 'Empty path' };
-    if (p.startsWith('file://')) {
+  const ACTIVE_GLASS_WINDOW =
+    process.env.MODESTY_GLASS_WINDOW === '1' || Boolean(SAVED_PREFS.glassWindow);
+
+  // Glassen elastic-glass chrome (renderer/modules/glassen-ui.js):
+  // on unless MODESTY_GLASS=0 or the glassenUi desktop pref is false.
+  const ACTIVE_GLASSEN_UI =
+    process.env.MODESTY_GLASS !== '0' && SAVED_PREFS.glassenUi !== false;
+
+  if (ACTIVE_GLASS_WINDOW) {
+    app.commandLine.appendSwitch('enable-transparent-visuals');
+  }
+
+  // Linux: keep Chromium off the system Mesa/EGL stack by default to avoid
+  // GPU-process SIGABRT crashes (e.g. Mesa 26.2.5 hybrid Intel Iris Xe + NVIDIA
+  // inside dri_create_fence_fd / EGL_CreateSyncKHR). Set MODESTY_ENABLE_GPU=1 to
+  // opt in to hardware acceleration on Linux, or MODESTY_DISABLE_GPU=1 anywhere.
+  if (
+    process.env.MODESTY_DISABLE_GPU === '1' ||
+    (process.platform === 'linux' && process.env.MODESTY_ENABLE_GPU !== '1')
+  ) {
+    app.disableHardwareAcceleration();
+  }
+
+  // Linux/Wayland: run on native Wayland instead of XWayland when a Wayland
+  // session is present; XWayland compositing of this window costs a pinned
+  // CPU core in the renderer (observed 2026-12-04 on Omarchy/Hyprland).
+  if (process.platform === 'linux' && process.env.WAYLAND_DISPLAY) {
+    app.commandLine.appendSwitch('ozone-platform', 'wayland');
+  }
+
+  function normalizeUiScale(raw) {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return 1;
+    return Math.min(2, Math.max(0.75, n));
+  }
+
+  function createWindow() {
+    mainWindow = new BrowserWindow({
+      width: 1340,
+      height: 860,
+      minWidth: 920,
+      minHeight: 620,
+      title: 'Modesty',
+      icon: path.join(__dirname, 'icon.png'),
+      transparent: ACTIVE_GLASS_WINDOW,
+      backgroundColor: ACTIVE_GLASS_WINDOW ? '#00000000' : '#1c1816',
+      autoHideMenuBar: true,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+
+    const initialScale = normalizeUiScale(loadDesktopPrefs().uiScale);
+    mainWindow.webContents.on('did-finish-load', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.setZoomFactor(normalizeUiScale(loadDesktopPrefs().uiScale));
+      }
+    });
+    mainWindow.loadFile(INDEX_HTML_PATH).catch((err) => {
+      console.error(`[modesty-desktop] failed to load renderer: ${err.message}`);
+    });
+    try {
+      mainWindow.webContents.setZoomFactor(initialScale);
+    } catch {}
+
+    // Lock top-level navigation strictly to renderer/index.html
+    mainWindow.webContents.on('will-navigate', (event, url) => {
+      if (!isAllowedRendererNavigation(url)) {
+        event.preventDefault();
+      }
+    });
+
+    // Guard subframe navigations and deny all <webview> attachments
+    mainWindow.webContents.on('will-frame-navigate', (details) => {
+      if (!isAllowedFrameNavigation(details.url, details.isMainFrame)) {
+        details.preventDefault();
+      }
+    });
+
+    mainWindow.webContents.on('will-attach-webview', (event) => {
+      event.preventDefault();
+    });
+
+    // Native right-click menu for Cut/Copy/Paste/Select All/Open Link
+    mainWindow.webContents.on('context-menu', (_event, params) => {
+      const template = [];
+      const hasSelection = !!(params.selectionText && params.selectionText.trim());
+      if (params.isEditable) {
+        template.push({ label: 'Cut', role: 'cut' });
+        template.push({ label: 'Copy', role: 'copy' });
+        template.push({ label: 'Paste', role: 'paste' });
+        template.push({ type: 'separator' });
+        template.push({ label: 'Select All', role: 'selectAll' });
+      } else if (hasSelection) {
+        template.push({ label: 'Copy', role: 'copy' });
+      }
+      const safeLink = params.linkURL ? parseSafeExternalUrl(params.linkURL) : null;
+      if (safeLink) {
+        if (template.length) template.push({ type: 'separator' });
+        template.push({
+          label: 'Open Link',
+          click: () => {
+            shell.openExternal(safeLink).catch((err) => {
+              console.error(`[modesty-desktop] openExternal failed: ${err.message}`);
+            });
+          },
+        });
+      }
+      if (template.length) {
+        Menu.buildFromTemplate(template).popup();
+      }
+    });
+
+    mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+      const safeUrl = parseSafeExternalUrl(url);
+      if (safeUrl) {
+        shell.openExternal(safeUrl).catch((err) => {
+          console.error(`[modesty-desktop] openExternal failed: ${err.message}`);
+        });
+      }
+      return { action: 'deny' };
+    });
+
+    mainWindow.on('closed', () => {
+      mainWindow = null;
+    });
+  }
+
+  ipcMain.handle('modesty:get-config', (event) => {
+    assertTrustedSender(event);
+    const prefs = loadDesktopPrefs();
+    return {
+      apiBase: API_BASE,
+      apiToken: API_TOKEN,
+      bindAddr: getSpawnBindAddr(),
+      homeDir: os.homedir(),
+      glassWindow: ACTIVE_GLASS_WINDOW,
+      glassWindowSaved: Boolean(prefs.glassWindow),
+      glassenUi: ACTIVE_GLASSEN_UI,
+      glassenUiSaved: prefs.glassenUi !== false,
+      glassenUiPref: typeof prefs.glassenUi === 'boolean' ? prefs.glassenUi : null,
+      uiScale: normalizeUiScale(prefs.uiScale),
+    };
+  });
+
+  ipcMain.handle('modesty:set-glass-window', (event, enabled) => {
+    assertTrustedSender(event);
+    const saved = saveDesktopPrefs({ glassWindow: Boolean(enabled) });
+    return {
+      ok: true,
+      glassWindowSaved: Boolean(saved.glassWindow),
+      needsRelaunch: Boolean(saved.glassWindow) !== ACTIVE_GLASS_WINDOW,
+    };
+  });
+
+  ipcMain.handle('modesty:set-glassen-ui', (event, enabled) => {
+    assertTrustedSender(event);
+    const saved = saveDesktopPrefs({ glassenUi: Boolean(enabled) });
+    return { ok: true, glassenUiSaved: saved.glassenUi !== false };
+  });
+
+  ipcMain.handle('modesty:set-ui-scale', (event, raw) => {
+    assertTrustedSender(event);
+    const scale = normalizeUiScale(raw);
+    const saved = saveDesktopPrefs({ uiScale: scale });
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.setZoomFactor(scale);
+    }
+    return { ok: true, uiScale: saved.uiScale };
+  });
+
+  ipcMain.handle('modesty:relaunch', async (event) => {
+    assertTrustedSender(event);
+    const prefs = loadDesktopPrefs();
+    const wantGlass = process.env.MODESTY_GLASS_WINDOW === '1' || Boolean(prefs.glassWindow);
+    const relaunchArgs = [];
+    if (process.argv.includes('--no-sandbox')) {
+      relaunchArgs.push('--no-sandbox');
+    }
+    if (wantGlass) {
+      relaunchArgs.push('--enable-transparent-visuals');
+    }
+    relaunchArgs.push(__dirname);
+    isQuitting = true;
+    await killBackendProc({ keepAliveTimer: true });
+    app.relaunch({ args: relaunchArgs });
+    app.exit(0);
+    return true;
+  });
+
+  ipcMain.handle('modesty:read-html-file', (event, rawPath) => {
+    assertTrustedSender(event);
+    try {
+      let p = String(rawPath || '').trim();
+      if (!p) return { ok: false, error: 'Empty path' };
+      if (/^file:\/\//i.test(p)) {
+        try {
+          p = fileURLToPath(p);
+        } catch {
+          return { ok: false, error: 'Malformed file URI' };
+        }
+      }
+      if (p.startsWith('~/')) p = path.join(os.homedir(), p.slice(2));
+      const resolved = fs.realpathSync(p);
+      const homeReal = fs.realpathSync(os.homedir());
+      let tmpReal;
       try {
-        p = decodeURIComponent(p.slice(7));
+        tmpReal = fs.realpathSync(os.tmpdir());
       } catch {
-        return { ok: false, error: 'Malformed file URI' };
+        tmpReal = path.resolve(os.tmpdir());
+      }
+      if (!isWithinDir(resolved, homeReal) && !isWithinDir(resolved, tmpReal)) {
+        return { ok: false, error: 'Path outside home or temp directory' };
+      }
+      if (isSensitiveHomePath(resolved, homeReal)) {
+        return { ok: false, error: 'Path is inside a protected credential directory' };
+      }
+      const ext = path.extname(resolved).toLowerCase();
+      if (!['.html', '.htm', '.svg'].includes(ext)) {
+        return { ok: false, error: `Unsupported preview extension: ${ext}` };
+      }
+      const st = fs.statSync(resolved);
+      if (!st.isFile()) {
+        return { ok: false, error: 'Preview target is not a regular file' };
+      }
+      if (st.size > MAX_HTML_PREVIEW_BYTES) {
+        return { ok: false, error: 'File exceeds 5 MB preview limit' };
+      }
+      const content = fs.readFileSync(resolved, 'utf8');
+      return { ok: true, path: resolved, content };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('modesty:open-path', async (event, target) => {
+    assertTrustedSender(event);
+    const s = String(target || '').trim();
+    if (!s) return false;
+    const safeExternal = parseSafeExternalUrl(s);
+    if (safeExternal) {
+      try {
+        await shell.openExternal(safeExternal);
+        return true;
+      } catch (err) {
+        console.error(`[modesty-desktop] openExternal failed: ${err.message}`);
+        return false;
       }
     }
-    if (p.startsWith('~/')) p = path.join(os.homedir(), p.slice(2));
-    const resolved = fs.realpathSync(p);
-    const homeReal = fs.realpathSync(os.homedir());
-    const tmpReal = fs.realpathSync('/tmp');
-    if (!resolved.startsWith(homeReal + path.sep) && !resolved.startsWith(tmpReal + path.sep)) {
-      return { ok: false, error: 'Path outside home or /tmp' };
+    let p = s;
+    if (/^file:\/\//i.test(p)) {
+      try {
+        p = fileURLToPath(p);
+      } catch {
+        return false;
+      }
     }
-    const ext = path.extname(resolved).toLowerCase();
-    if (!['.html', '.htm', '.svg'].includes(ext)) {
-      return { ok: false, error: `Unsupported preview extension: ${ext}` };
-    }
-    const st = fs.statSync(resolved);
-    if (!st.isFile()) {
-      return { ok: false, error: 'Preview target is not a regular file' };
-    }
-    if (st.size > MAX_HTML_PREVIEW_BYTES) {
-      return { ok: false, error: 'File exceeds 5 MB preview limit' };
-    }
-    const content = fs.readFileSync(resolved, 'utf8');
-    return { ok: true, path: resolved, content };
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
-});
+    if (p === '~') p = os.homedir();
+    else if (p.startsWith('~/')) p = path.join(os.homedir(), p.slice(2));
 
-ipcMain.handle('modesty:open-path', async (_event, target) => {
-  const s = String(target || '').trim();
-  if (!s) return false;
-  const safeExternal = parseSafeExternalUrl(s);
-  if (safeExternal) {
-    await shell.openExternal(safeExternal);
-    return true;
-  }
-  let p = s;
-  if (p.startsWith('file://')) {
+    let resolved;
+    let homeReal;
+    let st;
     try {
-      p = decodeURIComponent(p.slice(7));
+      resolved = fs.realpathSync(p);
+      homeReal = fs.realpathSync(os.homedir());
+      st = fs.statSync(resolved);
     } catch {
       return false;
     }
-  }
-  if (p === '~') p = os.homedir();
-  else if (p.startsWith('~/')) p = path.join(os.homedir(), p.slice(2));
 
-  let resolved;
-  let homeReal;
-  let st;
-  try {
-    resolved = fs.realpathSync(p);
-    homeReal = fs.realpathSync(os.homedir());
-    st = fs.statSync(resolved);
-  } catch {
-    return false;
-  }
-
-  if (!isWithinDir(resolved, homeReal)) {
-    return false;
-  }
-  if (!st.isDirectory()) {
-    if ((st.mode & 0o111) !== 0) {
+    if (!isWithinDir(resolved, homeReal) || isSensitiveHomePath(resolved, homeReal)) {
       return false;
     }
-    const ext = path.extname(resolved).toLowerCase();
-    if (BLOCKED_OPEN_EXTS.has(ext)) {
-      return false;
+    if (!st.isDirectory()) {
+      const ext = path.extname(resolved).toLowerCase();
+      const isPosixExec = process.platform !== 'win32' && (st.mode & 0o111) !== 0;
+      const isWinScript = process.platform === 'win32' && ext === '.js';
+      if (isPosixExec || isWinScript || !ALLOWED_OPEN_EXTS.has(ext)) {
+        shell.showItemInFolder(resolved);
+        return true;
+      }
     }
-  }
-  const errMsg = await shell.openPath(resolved);
-  return !errMsg;
-});
-
-app.whenReady().then(async () => {
-  await ensureBackend();
-  if (ACTIVE_GLASS_WINDOW && process.platform === 'linux') {
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  createWindow();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    const errMsg = await shell.openPath(resolved);
+    return !errMsg;
   });
-});
 
-app.on('before-quit', () => {
-  killBackendProc();
-});
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    } else {
+      createWindow();
+    }
+  });
 
-app.on('window-all-closed', () => {
-  killBackendProc();
-  if (process.platform !== 'darwin') app.quit();
-});
+  app.whenReady()
+    .then(async () => {
+      // Lock down Chromium permission requests & checks to the trusted local renderer.
+      session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+        const reqUrl = details?.requestingUrl || webContents?.getURL?.() || '';
+        const trusted = isAllowedRendererNavigation(reqUrl);
+        callback(trusted && ALLOWED_PERMISSIONS.has(permission));
+      });
+      session.defaultSession.setPermissionCheckHandler((webContents, permission, _requestingOrigin, details) => {
+        const wcUrl = webContents?.getURL?.() || '';
+        const reqUrl = details?.requestingUrl || wcUrl;
+        const trusted = isAllowedRendererNavigation(wcUrl) && isAllowedRendererNavigation(reqUrl);
+        return trusted && ALLOWED_PERMISSIONS.has(permission);
+      });
+
+      await ensureBackend();
+      if (ACTIVE_GLASS_WINDOW && process.platform === 'linux') {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      createWindow();
+
+      app.on('activate', async () => {
+        if (BrowserWindow.getAllWindows().length === 0) {
+          await ensureBackend();
+          createWindow();
+        }
+      });
+    })
+    .catch((err) => {
+      console.error(`[modesty-desktop] fatal startup error: ${err?.stack || err}`);
+      app.quit();
+    });
+
+  app.on('before-quit', () => {
+    isQuitting = true;
+    killBackendProc({ keepAliveTimer: true });
+  });
+
+  app.on('window-all-closed', () => {
+    killBackendProc({ keepAliveTimer: process.platform !== 'darwin' });
+    if (process.platform !== 'darwin') app.quit();
+  });
+}

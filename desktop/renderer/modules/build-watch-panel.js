@@ -169,34 +169,51 @@
       return `${base}#${hashParts.join('&')}`;
     }
 
-    function pushThemeToIframe() {
+    function getIframeOrigin() {
+      try {
+        const raw = state.iframeEl?.src || state.loadedUrl || host.getApi?.() || '';
+        if (raw) {
+          const u = new URL(raw, window.location.href);
+          if (u.origin && u.origin !== 'null') return u.origin;
+        }
+      } catch {}
+      return '';
+    }
+
+    function getPostMessageTargetOrigin() {
+      const sb = state.iframeEl?.getAttribute('sandbox') || '';
+      if (state.iframeEl?.hasAttribute('sandbox') && !sb.includes('allow-same-origin')) {
+        return '*';
+      }
+      const iframeOrigin = getIframeOrigin();
+      return iframeOrigin || '*';
+    }
+
+    function postToIframe(msg) {
       if (!state.iframeEl || !state.iframeEl.contentWindow) return;
       try {
-        state.iframeEl.contentWindow.postMessage(
-          { type: 'bw:theme', ...readHostTheme() },
-          '*'
-        );
+        const targetOrigin = getPostMessageTargetOrigin();
+        state.iframeEl.contentWindow.postMessage(msg, targetOrigin);
       } catch {}
     }
 
+    function pushThemeToIframe() {
+      postToIframe({ type: 'bw:theme', ...readHostTheme() });
+    }
+
     function postLiveDraftToIframe(draft) {
-      if (!state.iframeEl || !state.iframeEl.contentWindow || !draft) return;
-      try {
-        state.iframeEl.contentWindow.postMessage(
-          {
-            type: 'bw:live-html',
-            session: draft.session || currentSessionId() || '',
-            path: draft.path || '',
-            html: draft.html || '',
-            bytes: draft.bytes || 0,
-            tool: draft.tool || 'write_file',
-            streaming: draft.streaming !== false,
-            keepAfterDone: Boolean(draft.keepAfterDone),
-            clear: Boolean(draft.clear),
-          },
-          '*'
-        );
-      } catch {}
+      if (!draft) return;
+      postToIframe({
+        type: 'bw:live-html',
+        session: draft.session || currentSessionId() || '',
+        path: draft.path || '',
+        html: draft.html || '',
+        bytes: draft.bytes || 0,
+        tool: draft.tool || 'write_file',
+        streaming: draft.streaming !== false,
+        keepAfterDone: Boolean(draft.keepAfterDone),
+        clear: Boolean(draft.clear),
+      });
     }
 
     function pushLiveHtml(draft) {
@@ -230,39 +247,26 @@
     }
 
     function pollNow() {
-      if (!state.iframeEl || !state.iframeEl.contentWindow) return;
-      try {
-        state.iframeEl.contentWindow.postMessage({ type: 'bw:poll-now' }, '*');
-      } catch {}
+      postToIframe({ type: 'bw:poll-now' });
     }
 
     function syncIframe(viewOverride) {
       if (!state.iframeEl || !state.iframeEl.contentWindow) return;
       const sid = state.syncThread ? currentSessionId() : 'auto';
       const v = viewOverride || state.activeView || 'build';
-      try {
-        state.iframeEl.contentWindow.postMessage(
-          {
-            type: 'bw:sync',
-            session: sid || 'auto',
-            view: v,
-            files: state.showFiles,
-            timeline: state.showTimeline,
-          },
-          '*'
-        );
-      } catch {}
+      postToIframe({
+        type: 'bw:sync',
+        session: sid || 'auto',
+        view: v,
+        files: state.showFiles,
+        timeline: state.showTimeline,
+      });
       pushThemeToIframe();
       if (state.liveDraft && (!sid || sid === 'auto' || !state.liveDraft.session || state.liveDraft.session === sid)) {
         postLiveDraftToIframe(state.liveDraft);
       }
       postToIframe({ type: 'bw:tab', tab: state.activeTab });
       postToIframe({ type: 'bw:viewport', mode: state.viewport });
-    }
-
-    function postToIframe(msg) {
-      if (!state.iframeEl || !state.iframeEl.contentWindow) return;
-      try { state.iframeEl.contentWindow.postMessage(msg, '*'); } catch {}
     }
 
     function syncToolbarActive(container) {
@@ -470,7 +474,7 @@
                 <button type="button" class="bw-icon-btn" data-bw-act="popout" title="Open page in browser" aria-label="Open page in browser">${ICONS.popout}</button>
               </div>
             </div>
-            <iframe class="bw-frame" id="bw-preview-iframe" allow="clipboard-write; fullscreen"></iframe>
+            <iframe class="bw-frame" id="bw-preview-iframe" sandbox="allow-scripts allow-forms allow-popups allow-modals" allow="clipboard-write; fullscreen"></iframe>
           </div>
         `;
         wireContainer(container);
@@ -544,17 +548,43 @@
           pollNow();
         } else if (act === 'popout') {
           const apiBase = (host.getApi?.() || '').replace(/\/+$/, '');
+          const allowedOrigin = (() => {
+            try { return apiBase ? new URL(apiBase).origin : window.location.origin; } catch { return ''; }
+          })();
+          const isSafePopUrl = (raw) => {
+            try {
+              const base = apiBase ? `${apiBase}/` : window.location.href;
+              const u = new URL(raw, base);
+              if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+              const isLocalhost = u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]';
+              if (allowedOrigin && u.origin !== allowedOrigin && !isLocalhost) return null;
+              if (!u.pathname.startsWith('/')) return null;
+              // Never leak bearer/API token into external browser URL bar or history
+              u.searchParams.delete('token');
+              return u.toString();
+            } catch {
+              return null;
+            }
+          };
           if (state.status?.popUrl) {
-            const target = /^https?:\/\//i.test(state.status.popUrl)
-              ? state.status.popUrl
-              : apiBase + state.status.popUrl;
-            window.open(target, '_blank');
+            const safeTarget = isSafePopUrl(state.status.popUrl);
+            if (safeTarget) {
+              window.open(safeTarget, '_blank', 'noopener,noreferrer');
+            } else {
+              host.showToast?.('Blocked unsafe preview popout URL.', 'warn');
+            }
           } else {
-            const clean = buildFrameUrl(state.activeView)
-              .replace(/(?:^|[#&])(embed|host|theme|scheme|tl|files)=[^&]*/g, '')
-              .replace(/#&+/, '#')
-              .replace(/#$/, '');
-            window.open(clean, '_blank');
+            const cleanHash = buildFrameUrl(state.activeView)
+              .split('#')[1] || '';
+            const filteredHash = cleanHash
+              .split('&')
+              .filter((kv) => kv && !/^(embed|host|theme|scheme|tl|files)=/.test(kv))
+              .join('&');
+            const rawTarget = `${apiBase}${state.panelUrl}${filteredHash ? '#' + filteredHash : ''}`;
+            const safeTarget = isSafePopUrl(rawTarget);
+            if (safeTarget) {
+              window.open(safeTarget, '_blank', 'noopener,noreferrer');
+            }
           }
         }
       });
@@ -597,6 +627,14 @@
 
     window.addEventListener('message', (ev) => {
       if (!state.iframeEl || ev.source !== state.iframeEl.contentWindow) return;
+      const expectedOrigin = getIframeOrigin();
+      const sb = state.iframeEl.getAttribute('sandbox') || '';
+      const isOpaqueSandbox = state.iframeEl.hasAttribute('sandbox') && !sb.includes('allow-same-origin');
+      if (isOpaqueSandbox) {
+        if (ev.origin !== 'null' && (!expectedOrigin || ev.origin !== expectedOrigin)) return;
+      } else if (expectedOrigin && ev.origin !== expectedOrigin) {
+        return;
+      }
       const d = ev.data;
       if (!d || typeof d !== 'object') return;
       if (d.type === 'bw:ready') {
@@ -628,9 +666,10 @@
       }
     });
 
-    // Keep iframe theme in lockstep with Modesty theme switches
-    host.on?.('theme:changed', () => pushThemeToIframe());
-    if (typeof MutationObserver !== 'undefined' && document.body) {
+    // Keep iframe theme in lockstep with Modesty theme switches (single subscription)
+    if (typeof host.on === 'function') {
+      host.on('theme:changed', () => pushThemeToIframe());
+    } else if (typeof MutationObserver !== 'undefined' && document.body) {
       new MutationObserver(() => pushThemeToIframe()).observe(document.body, {
         attributes: true,
         attributeFilter: ['data-theme'],

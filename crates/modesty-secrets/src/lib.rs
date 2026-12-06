@@ -4,12 +4,16 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use argon2::Argon2;
+use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use chacha20poly1305::{aead::{Aead, KeyInit}, XChaCha20Poly1305, XNonce};
+use chacha20poly1305::{
+    aead::{Aead, KeyInit, Payload},
+    XChaCha20Poly1305, XNonce,
+};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Debug, Error)]
 pub enum SecretError {
@@ -27,10 +31,39 @@ pub enum SecretError {
     Other(String),
 }
 
+// Legacy argon2 0.5 defaults for decrypting v1 envelopes that omitted params.
+const LEGACY_ARGON2_M_KIB: u32 = 19_456;
+const LEGACY_ARGON2_T_COST: u32 = 2;
+const LEGACY_ARGON2_P_COST: u32 = 1;
+
+// RFC 9106 / OWASP offline-vault Argon2id parameters for newly created vaults.
+const DEFAULT_ARGON2_M_KIB: u32 = 65_536;
+const DEFAULT_ARGON2_T_COST: u32 = 3;
+const DEFAULT_ARGON2_P_COST: u32 = 4;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+struct KdfParams {
+    m_kib: u32,
+    t_cost: u32,
+    p_cost: u32,
+}
+
+impl Default for KdfParams {
+    fn default() -> Self {
+        Self {
+            m_kib: DEFAULT_ARGON2_M_KIB,
+            t_cost: DEFAULT_ARGON2_T_COST,
+            p_cost: DEFAULT_ARGON2_P_COST,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Envelope {
     version: u32,
     kdf: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kdf_params: Option<KdfParams>,
     salt_b64: String,
     nonce_b64: String,
     ciphertext_b64: String,
@@ -41,44 +74,74 @@ struct VaultPayload {
     entries: BTreeMap<String, String>,
 }
 
-fn key_from_passphrase(passphrase: &str, salt: &[u8; 16]) -> Result<[u8; 32], SecretError> {
-    let mut key = [0u8; 32];
-    Argon2::default()
-        .hash_password_into(passphrase.as_bytes(), salt, &mut key)
+#[derive(Serialize)]
+struct VaultPayloadRef<'a> {
+    entries: &'a BTreeMap<String, String>,
+}
+
+fn envelope_aad(version: u32, kdf: &str, kdf_params: Option<KdfParams>, salt_b64: &str) -> Vec<u8> {
+    let p_str = match kdf_params {
+        Some(p) => format!("{}:{}:{}", p.m_kib, p.t_cost, p.p_cost),
+        None => String::new(),
+    };
+    format!("modesty-vault|v{version}|{kdf}|{p_str}|{salt_b64}").into_bytes()
+}
+
+fn key_from_passphrase(
+    passphrase: &str,
+    salt: &[u8; 16],
+    kdf_params: KdfParams,
+) -> Result<Zeroizing<[u8; 32]>, SecretError> {
+    // Sanity bounds against DoS from tampered envelopes (max 1 GiB, 20 iters, 16 lanes).
+    if kdf_params.m_kib < 8
+        || kdf_params.m_kib > 1_048_576
+        || kdf_params.t_cost == 0
+        || kdf_params.t_cost > 20
+        || kdf_params.p_cost == 0
+        || kdf_params.p_cost > 16
+    {
+        return Err(SecretError::Other("invalid argon2id kdf_params".into()));
+    }
+    let params = Params::new(kdf_params.m_kib, kdf_params.t_cost, kdf_params.p_cost, Some(32))
+        .map_err(|e| SecretError::Other(e.to_string()))?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut key = Zeroizing::new([0u8; 32]);
+    argon2
+        .hash_password_into(passphrase.as_bytes(), salt, &mut *key)
         .map_err(|e| SecretError::Other(e.to_string()))?;
     Ok(key)
 }
 
-fn encrypt_payload(key: &[u8; 32], payload: &[u8]) -> Result<([u8; 24], Vec<u8>), SecretError> {
+fn encrypt_payload(
+    key: &[u8; 32],
+    payload: &[u8],
+    aad: &[u8],
+) -> Result<([u8; 24], Vec<u8>), SecretError> {
     let cipher = XChaCha20Poly1305::new_from_slice(key)
         .map_err(|e| SecretError::Other(e.to_string()))?;
     let mut nonce_bytes = [0u8; 24];
     rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
     let nonce = XNonce::from_slice(&nonce_bytes);
     let ct = cipher
-        .encrypt(nonce, payload)
+        .encrypt(nonce, Payload { msg: payload, aad })
         .map_err(|e| SecretError::Other(e.to_string()))?;
     Ok((nonce_bytes, ct))
 }
 
 fn zeroize_bytes(bytes: &mut [u8]) {
-    for b in bytes.iter_mut() {
-        // SAFETY: `b` is a valid, aligned, mutable reference to a single byte owned by `bytes`.
-        unsafe {
-            std::ptr::write_volatile(b as *mut u8, 0);
-        }
-    }
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    bytes.zeroize();
 }
 
 fn zeroize_string(s: &mut String) {
-    // SAFETY: Overwriting UTF-8 bytes with ASCII NUL (0x00) preserves valid UTF-8.
-    let bytes = unsafe { s.as_bytes_mut() };
-    zeroize_bytes(bytes);
-    s.clear();
+    s.zeroize();
 }
 
-fn decrypt_payload(key: &[u8; 32], nonce_bytes: &[u8], ct: &[u8]) -> Result<Vec<u8>, SecretError> {
+fn decrypt_payload(
+    key: &[u8; 32],
+    nonce_bytes: &[u8],
+    ct: &[u8],
+    aad: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, SecretError> {
     if nonce_bytes.len() != 24 {
         return Err(SecretError::Other(format!(
             "corrupted vault nonce: expected 24 bytes, got {}",
@@ -89,7 +152,8 @@ fn decrypt_payload(key: &[u8; 32], nonce_bytes: &[u8], ct: &[u8]) -> Result<Vec<
         .map_err(|e| SecretError::Other(e.to_string()))?;
     let nonce = XNonce::from_slice(nonce_bytes);
     cipher
-        .decrypt(nonce, ct)
+        .decrypt(nonce, Payload { msg: ct, aad })
+        .map(Zeroizing::new)
         .map_err(|_| SecretError::BadPassphrase)
 }
 
@@ -130,6 +194,16 @@ fn write_atomic_private(path: &Path, data: &[u8]) -> Result<(), SecretError> {
         }
     };
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(SecretError::Io(e));
+        }
+    }
+
     if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
         drop(file);
         let _ = std::fs::remove_file(&tmp_path);
@@ -137,18 +211,13 @@ fn write_atomic_private(path: &Path, data: &[u8]) -> Result<(), SecretError> {
     }
     drop(file);
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(e) = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600)) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(SecretError::Io(e));
-        }
-    }
-
     if let Err(e) = std::fs::rename(&tmp_path, path) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(SecretError::Io(e));
+    }
+    // POSIX crash-consistency: fsync parent directory so rename survives power loss.
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
     }
     Ok(())
 }
@@ -158,6 +227,7 @@ pub struct SecretVault {
     key: [u8; 32],
     salt: [u8; 16],
     kdf: String,
+    kdf_params: Option<KdfParams>,
     entries: BTreeMap<String, String>,
 }
 
@@ -165,7 +235,7 @@ impl Drop for SecretVault {
     fn drop(&mut self) {
         zeroize_bytes(&mut self.key);
         zeroize_bytes(&mut self.salt);
-        for (_, v) in self.entries.iter_mut() {
+        for v in self.entries.values_mut() {
             zeroize_string(v);
         }
         self.entries.clear();
@@ -189,8 +259,32 @@ impl SecretVault {
             key: [0u8; 32],
             salt: [0u8; 16],
             kdf: "memory".to_string(),
+            kdf_params: None,
             entries: BTreeMap::new(),
         }
+    }
+
+    fn decrypt_envelope(env: &Envelope, key: &[u8; 32]) -> Result<VaultPayload, SecretError> {
+        if env.version != 1 && env.version != 2 {
+            return Err(SecretError::Other(format!(
+                "unsupported vault envelope version: {}",
+                env.version
+            )));
+        }
+        let ct = B64
+            .decode(&env.ciphertext_b64)
+            .map_err(|e| SecretError::Other(e.to_string()))?;
+        let nonce = B64
+            .decode(&env.nonce_b64)
+            .map_err(|e| SecretError::Other(e.to_string()))?;
+        let aad = if env.version >= 2 {
+            envelope_aad(env.version, &env.kdf, env.kdf_params, &env.salt_b64)
+        } else {
+            Vec::new()
+        };
+        let plain = decrypt_payload(key, &nonce, &ct, &aad)?;
+        serde_json::from_slice::<VaultPayload>(&plain)
+            .map_err(|e| SecretError::Other(e.to_string()))
     }
 
     pub fn open_or_create_with_passphrase(
@@ -202,27 +296,50 @@ impl SecretVault {
             let raw = std::fs::read_to_string(&path)?;
             let env: Envelope = serde_json::from_str(&raw)
                 .map_err(|e| SecretError::Other(e.to_string()))?;
+            if env.kdf != "argon2id" {
+                return Err(SecretError::Other(format!(
+                    "vault KDF mismatch: expected 'argon2id', found '{}'",
+                    env.kdf
+                )));
+            }
             let salt: [u8; 16] = B64
                 .decode(&env.salt_b64)
                 .map_err(|e| SecretError::Other(e.to_string()))?
                 .try_into()
                 .map_err(|_| SecretError::Other("bad salt".into()))?;
-            let key = key_from_passphrase(passphrase, &salt)?;
-            let ct = B64.decode(&env.ciphertext_b64)
-                .map_err(|e| SecretError::Other(e.to_string()))?;
-            let nonce = B64.decode(&env.nonce_b64)
-                .map_err(|e| SecretError::Other(e.to_string()))?;
-            let mut plain = decrypt_payload(&key, &nonce, &ct)?;
-            let parsed = serde_json::from_slice::<VaultPayload>(&plain)
-                .map_err(|e| SecretError::Other(e.to_string()));
-            zeroize_bytes(&mut plain);
-            let payload = parsed?;
-            Ok(Self { path: Some(path), key, salt, kdf: env.kdf, entries: payload.entries })
+            let kdf_params = env.kdf_params.unwrap_or(KdfParams {
+                m_kib: LEGACY_ARGON2_M_KIB,
+                t_cost: LEGACY_ARGON2_T_COST,
+                p_cost: LEGACY_ARGON2_P_COST,
+            });
+            let key = key_from_passphrase(passphrase, &salt, kdf_params)?;
+            let payload = Self::decrypt_envelope(&env, &key)?;
+            Ok(Self {
+                path: Some(path),
+                key: *key,
+                salt,
+                kdf: "argon2id".to_string(),
+                kdf_params: Some(kdf_params),
+                entries: payload.entries,
+            })
         } else {
+            if passphrase.is_empty() {
+                return Err(SecretError::Other(
+                    "vault passphrase must not be empty".into(),
+                ));
+            }
             let mut salt = [0u8; 16];
             rand::rngs::OsRng.fill_bytes(&mut salt);
-            let key = key_from_passphrase(passphrase, &salt)?;
-            let vault = Self { path: Some(path), key, salt, kdf: "argon2id".to_string(), entries: BTreeMap::new() };
+            let kdf_params = KdfParams::default();
+            let key = key_from_passphrase(passphrase, &salt, kdf_params)?;
+            let vault = Self {
+                path: Some(path),
+                key: *key,
+                salt,
+                kdf: "argon2id".to_string(),
+                kdf_params: Some(kdf_params),
+                entries: BTreeMap::new(),
+            };
             vault.save()?;
             Ok(vault)
         }
@@ -234,6 +351,11 @@ impl SecretVault {
     ) -> Result<Self, SecretError> {
         let data_dir = data_dir.as_ref();
         std::fs::create_dir_all(data_dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700));
+        }
         let vault_path = data_dir.join("vault.enc");
 
         if let Some(pw) = passphrase {
@@ -241,38 +363,85 @@ impl SecretVault {
         }
 
         let key_path = data_dir.join("master.key");
-        let key: [u8; 32] = if key_path.exists() {
-            let raw = std::fs::read(&key_path)?;
-            raw.try_into().map_err(|_| SecretError::Other("bad master key".into()))?
-        } else {
-            let mut k = [0u8; 32];
-            rand::rngs::OsRng.fill_bytes(&mut k);
-            write_atomic_private(&key_path, &k)?;
-            k
+        let key: Zeroizing<[u8; 32]> = {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            match opts.open(&key_path) {
+                Ok(mut f) => {
+                    let mut k = Zeroizing::new([0u8; 32]);
+                    rand::rngs::OsRng.fill_bytes(&mut *k);
+                    if let Err(e) = f.write_all(&*k).and_then(|_| f.sync_all()) {
+                        drop(f);
+                        let _ = std::fs::remove_file(&key_path);
+                        return Err(SecretError::Io(e));
+                    }
+                    drop(f);
+                    if let Ok(dir) = std::fs::File::open(data_dir) {
+                        let _ = dir.sync_all();
+                    }
+                    k
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let meta = std::fs::symlink_metadata(&key_path)?;
+                    if meta.file_type().is_symlink() {
+                        return Err(SecretError::Other(
+                            "master.key must not be a symlink".into(),
+                        ));
+                    }
+                    let mut raw = Zeroizing::new(std::fs::read(&key_path)?);
+                    if raw.len() != 32 {
+                        return Err(SecretError::Other("bad master key".into()));
+                    }
+                    let mut arr = Zeroizing::new([0u8; 32]);
+                    arr.copy_from_slice(&raw);
+                    raw.zeroize();
+                    arr
+                }
+                Err(e) => return Err(SecretError::Io(e)),
+            }
         };
 
         if vault_path.exists() {
             let raw = std::fs::read_to_string(&vault_path)?;
             let env: Envelope = serde_json::from_str(&raw)
                 .map_err(|e| SecretError::Other(e.to_string()))?;
-            let ct = B64.decode(&env.ciphertext_b64)
-                .map_err(|e| SecretError::Other(e.to_string()))?;
-            let nonce = B64.decode(&env.nonce_b64)
-                .map_err(|e| SecretError::Other(e.to_string()))?;
-            let mut plain = decrypt_payload(&key, &nonce, &ct)?;
-            let parsed = serde_json::from_slice::<VaultPayload>(&plain)
-                .map_err(|e| SecretError::Other(e.to_string()));
-            zeroize_bytes(&mut plain);
-            let payload = parsed?;
-            let salt: [u8; 16] = B64.decode(&env.salt_b64)
+            if env.kdf != "keyfile" {
+                return Err(SecretError::Other(format!(
+                    "vault KDF mismatch: expected 'keyfile', found '{}'",
+                    env.kdf
+                )));
+            }
+            let payload = Self::decrypt_envelope(&env, &key)?;
+            let salt: [u8; 16] = B64
+                .decode(&env.salt_b64)
                 .ok()
                 .and_then(|v| v.try_into().ok())
                 .unwrap_or([0u8; 16]);
-            Ok(Self { path: Some(vault_path), key, salt, kdf: "keyfile".to_string(), entries: payload.entries })
+            Ok(Self {
+                path: Some(vault_path),
+                key: *key,
+                salt,
+                kdf: "keyfile".to_string(),
+                kdf_params: None,
+                entries: payload.entries,
+            })
         } else {
             let mut salt = [0u8; 16];
             rand::rngs::OsRng.fill_bytes(&mut salt);
-            let vault = Self { path: Some(vault_path), key, salt, kdf: "keyfile".to_string(), entries: BTreeMap::new() };
+            let vault = Self {
+                path: Some(vault_path),
+                key: *key,
+                salt,
+                kdf: "keyfile".to_string(),
+                kdf_params: None,
+                entries: BTreeMap::new(),
+            };
             vault.save()?;
             Ok(vault)
         }
@@ -280,16 +449,21 @@ impl SecretVault {
 
     pub fn save(&self) -> Result<(), SecretError> {
         let Some(path) = &self.path else { return Ok(()) };
-        let payload = VaultPayload { entries: self.entries.clone() };
-        let mut plain = serde_json::to_vec(&payload)
-            .map_err(|e| SecretError::Other(e.to_string()))?;
-        let enc_res = encrypt_payload(&self.key, &plain);
-        zeroize_bytes(&mut plain);
-        let (nonce, ct) = enc_res?;
+        let payload = VaultPayloadRef {
+            entries: &self.entries,
+        };
+        let plain = Zeroizing::new(
+            serde_json::to_vec(&payload).map_err(|e| SecretError::Other(e.to_string()))?,
+        );
+        let version = 2u32;
+        let salt_b64 = B64.encode(self.salt);
+        let aad = envelope_aad(version, &self.kdf, self.kdf_params, &salt_b64);
+        let (nonce, ct) = encrypt_payload(&self.key, &plain, &aad)?;
         let env = Envelope {
-            version: 1,
+            version,
             kdf: self.kdf.clone(),
-            salt_b64: B64.encode(self.salt),
+            kdf_params: self.kdf_params,
+            salt_b64,
             nonce_b64: B64.encode(nonce),
             ciphertext_b64: B64.encode(ct),
         };
@@ -307,25 +481,41 @@ impl SecretVault {
         if scope.is_empty() || name.is_empty() || scope.contains('/') || name.contains('/') {
             return Err(SecretError::InvalidHandle(format!("{}/{}", scope, name)));
         }
-        if let Some(mut prev) = self.entries.insert(Self::key_for(scope, name), value.to_string()) {
-            zeroize_string(&mut prev);
+        let k = Self::key_for(scope, name);
+        let prev = self.entries.insert(k.clone(), value.to_string());
+        if let Err(e) = self.save() {
+            // Roll back in-memory state if persistence failed
+            match prev {
+                Some(old) => {
+                    if let Some(mut failed) = self.entries.insert(k, old) {
+                        zeroize_string(&mut failed);
+                    }
+                }
+                None => {
+                    if let Some(mut failed) = self.entries.remove(&k) {
+                        zeroize_string(&mut failed);
+                    }
+                }
+            }
+            return Err(e);
         }
-        self.save()?;
+        if let Some(mut old) = prev {
+            zeroize_string(&mut old);
+        }
         Ok(())
     }
 
     pub fn remove(&mut self, scope: &str, name: &str) -> Result<bool, SecretError> {
         let k = Self::key_for(scope, name);
-        let existed = if let Some(mut prev) = self.entries.remove(&k) {
-            zeroize_string(&mut prev);
-            true
-        } else {
-            false
+        let Some(mut prev) = self.entries.remove(&k) else {
+            return Ok(false);
         };
-        if existed {
-            self.save()?;
+        if let Err(e) = self.save() {
+            self.entries.insert(k, prev);
+            return Err(e);
         }
-        Ok(existed)
+        zeroize_string(&mut prev);
+        Ok(true)
     }
 
     pub fn list_handles(&self) -> Vec<String> {
@@ -372,14 +562,34 @@ impl SecretVault {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SecretRedactor {
     literals: Vec<String>,
 }
 
+impl std::fmt::Debug for SecretRedactor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretRedactor")
+            .field("literals_count", &self.literals.len())
+            .finish()
+    }
+}
+
+impl Drop for SecretRedactor {
+    fn drop(&mut self) {
+        for lit in &mut self.literals {
+            zeroize_string(lit);
+        }
+        self.literals.clear();
+    }
+}
+
 impl SecretRedactor {
     pub fn new(literals: Vec<String>) -> Self {
-        let literals = literals.into_iter().filter(|l| l.len() >= 6).collect();
+        let mut literals: Vec<String> = literals.into_iter().filter(|l| l.len() >= 6).collect();
+        // Sort longest-first so shorter substring secrets never break longer matches.
+        literals.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        literals.dedup();
         Self { literals }
     }
 
@@ -408,40 +618,86 @@ impl SecretRedactor {
     }
 }
 
-/// Match `-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`
-/// starting at byte index `pos` in `s`. Returns end byte index if matched.
+/// Match `-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----` up to its matching `END` marker
+/// (or up to a bounded window if truncated mid-stream/log so partial private keys never leak).
+/// Bounded scan window prevents O(N^2) DoS on adversarial inputs.
 fn match_pem_private_key(s: &str, pos: usize) -> Option<usize> {
+    const MAX_PEM_HEADER_LABEL: usize = 64;
+    const MAX_PEM_SCAN_BYTES: usize = 16_384;
+
     let rest = s.get(pos..)?.strip_prefix("-----BEGIN ")?;
-    let pk_idx = rest.find("PRIVATE KEY-----")?;
-    if !rest[..pk_idx]
+    let header_window = &rest[..rest.floor_char_boundary(rest.len().min(MAX_PEM_HEADER_LABEL + 24))];
+    let (pk_idx, pk_suffix_len) = if let Some(idx) = header_window.find("PRIVATE KEY-----") {
+        (idx, "PRIVATE KEY-----".len())
+    } else if let Some(idx) = header_window.find("PRIVATE KEY BLOCK-----") {
+        (idx, "PRIVATE KEY BLOCK-----".len())
+    } else {
+        return None;
+    };
+    if !header_window[..pk_idx]
         .bytes()
-        .all(|b| b.is_ascii_uppercase() || b == b' ')
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b' ')
     {
         return None;
     }
-    let header_len = "-----BEGIN ".len() + pk_idx + "PRIVATE KEY-----".len();
-    let after_header = &rest[pk_idx + "PRIVATE KEY-----".len()..];
-    // Non-greedy scan for the earliest valid `-----END [A-Z ]*PRIVATE KEY-----`
+    let header_len = "-----BEGIN ".len() + pk_idx + pk_suffix_len;
+    let after_header_full = &rest[pk_idx + pk_suffix_len..];
+    let scan_limit = after_header_full.floor_char_boundary(after_header_full.len().min(MAX_PEM_SCAN_BYTES));
+    let after_header = &after_header_full[..scan_limit];
+
+    // Non-greedy scan within bounded window for the earliest valid `-----END ...PRIVATE KEY...-----`
     let mut search_offset = 0;
     while let Some(rel) = after_header[search_offset..].find("-----END ") {
         let end_start = search_offset + rel;
         let tail = &after_header[end_start + "-----END ".len()..];
-        if let Some(end_pk) = tail.find("PRIVATE KEY-----") {
-            if tail[..end_pk]
+        let end_win = &tail[..tail.floor_char_boundary(tail.len().min(MAX_PEM_HEADER_LABEL + 24))];
+        let found_end = end_win
+            .find("PRIVATE KEY-----")
+            .map(|idx| (idx, "PRIVATE KEY-----".len()))
+            .or_else(|| {
+                end_win
+                    .find("PRIVATE KEY BLOCK-----")
+                    .map(|idx| (idx, "PRIVATE KEY BLOCK-----".len()))
+            });
+        if let Some((end_pk, end_sfx_len)) = found_end {
+            if end_win[..end_pk]
                 .bytes()
-                .all(|b| b.is_ascii_uppercase() || b == b' ')
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b' ')
             {
-                let total = header_len
-                    + end_start
-                    + "-----END ".len()
-                    + end_pk
-                    + "PRIVATE KEY-----".len();
+                let total = header_len + end_start + "-----END ".len() + end_pk + end_sfx_len;
                 return Some(pos + total);
             }
         }
         search_offset = end_start + "-----END ".len();
     }
-    None
+    // Truncated PEM private key (e.g. clipped in 500-char audit preview or 12 KB shell cap):
+    // redact through the base64/PEM body lines rather than leaking key material.
+    let mut body_end = 0usize;
+    let mut saw_body_line = false;
+    for line in after_header.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if saw_body_line {
+                break;
+            }
+            body_end += line.len();
+            continue;
+        }
+        let is_pem_body = trimmed.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b':' | b' ')
+        });
+        if is_pem_body && trimmed.len() >= 16 {
+            saw_body_line = true;
+            body_end += line.len();
+        } else {
+            break;
+        }
+    }
+    if saw_body_line {
+        Some(pos + header_len + body_end)
+    } else {
+        None
+    }
 }
 
 fn is_word_boundary_before(bytes: &[u8], i: usize) -> bool {
@@ -478,16 +734,12 @@ fn match_url_credentials_at(bytes: &[u8], i: usize) -> Option<usize> {
     if i < 4 || &bytes[i - 3..i] != b"://" || !bytes[i - 4].is_ascii_alphanumeric() {
         return None;
     }
+    let max_j = bytes.len().min(i + 512);
     let mut j = i;
     let mut last_at: Option<usize> = None;
-    while j < bytes.len() {
+    while j < max_j {
         let b = bytes[j];
-        if b.is_ascii_whitespace()
-            || matches!(
-                b,
-                b'/' | b'?' | b'#' | b'<' | b'>' | b'"' | b'\'' | b'\\' | b')' | b']' | b'`'
-            )
-        {
+        if b.is_ascii_whitespace() || matches!(b, b'/' | b'?' | b'#' | b'<' | b'>' | b',') {
             break;
         }
         if b == b'@' {
@@ -670,12 +922,6 @@ fn scrub_builtin_patterns(s: &str) -> Cow<'_, str> {
         }
         None => Cow::Borrowed(s),
     }
-}
-
-// keep anyhow referenced for API compatibility
-#[allow(dead_code)]
-fn _ctx(e: anyhow::Error) -> SecretError {
-    SecretError::Other(e.to_string())
 }
 
 #[cfg(test)]
@@ -893,5 +1139,50 @@ mod tests {
         // Benign URLs without credentials must NOT be redacted
         let benign_url = "https://example.com:8080/users/alice@example.com";
         assert!(matches!(r.scrub_cow(benign_url), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn redactor_debug_does_not_leak_and_handles_overlaps_and_truncated_pem() {
+        let r = SecretRedactor::new(vec![
+            "secret123".to_string(),
+            "secret123_super_long_tail".to_string(),
+        ]);
+        let dbg = format!("{:?}", r);
+        assert!(!dbg.contains("secret123"), "Debug leaked secret: {dbg}");
+        assert!(dbg.contains("literals_count: 2"));
+
+        // Longest literal must match first so tail is not leaked
+        let scrubbed = r.scrub("val=secret123_super_long_tail");
+        assert_eq!(scrubbed, "val=[REDACTED]");
+
+        // Truncated PEM private key (no END marker) must still redact key body
+        let trunc_pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234567890abcdef\nXYZ9876543210abcdefghijklmnop";
+        let out_pem = r.scrub(trunc_pem);
+        assert!(!out_pem.contains("MIIEpAIBAAKCAQEA"), "truncated PEM leaked: {out_pem}");
+
+        // URL password containing ) must still be redacted
+        assert_eq!(
+            r.scrub("postgres://admin:p)ssword@db.host:5432/app"),
+            "postgres://[REDACTED]@db.host:5432/app"
+        );
+    }
+
+    #[test]
+    fn vault_v2_aad_detects_envelope_tampering_and_persists_kdf_params() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("vault.enc");
+        {
+            let mut v = SecretVault::open_or_create_with_passphrase(&p, "strong-passphrase").unwrap();
+            v.set("app", "k", "secret-val").unwrap();
+        }
+        let raw = std::fs::read_to_string(&p).unwrap();
+        let mut val: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(val["version"], 2);
+        assert!(val["kdf_params"]["m_kib"].as_u64().unwrap() >= 65536);
+
+        // Tampering with version metadata must fail AEAD authentication
+        val["kdf_params"]["t_cost"] = serde_json::json!(2);
+        std::fs::write(&p, serde_json::to_string_pretty(&val).unwrap()).unwrap();
+        assert!(SecretVault::open_or_create_with_passphrase(&p, "strong-passphrase").is_err());
     }
 }

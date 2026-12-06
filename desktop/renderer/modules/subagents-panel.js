@@ -85,6 +85,7 @@
       pollTimer: null,
       tickTimer: null,
       pollSeq: 0,
+      pollErrorCount: 0,
       inlineCards: new Map(), // id -> HTMLElement
     };
 
@@ -99,16 +100,27 @@
         state.tickTimer = setInterval(() => {
           if (document.hidden) return;
           let changed = false;
-          for (const arr of [state.allSubagents, state.sessionSubagents]) {
-            for (const s of arr) {
-              if (s.status === 'running') {
-                s.elapsed_ms = (Number(s.elapsed_ms) || 0) + 1000;
-                changed = true;
-              }
+          const elapsedById = new Map();
+          const allRefs = [
+            ...state.allSubagents,
+            ...state.sessionSubagents,
+            ...(state.detail?.subagent ? [state.detail.subagent] : []),
+          ];
+          for (const s of allRefs) {
+            if (!s || !s.id || s.status !== 'running') continue;
+            if (!elapsedById.has(s.id)) {
+              const startedMs = s.started_at ? Date.parse(s.started_at) : NaN;
+              const nextMs = Number.isFinite(startedMs)
+                ? Math.max(0, Date.now() - startedMs)
+                : (Number(s.elapsed_ms) || 0) + 1000;
+              elapsedById.set(s.id, nextMs);
+              changed = true;
             }
           }
-          if (state.detail?.subagent?.status === 'running') {
-            state.detail.subagent.elapsed_ms = (Number(state.detail.subagent.elapsed_ms) || 0) + 1000;
+          for (const s of allRefs) {
+            if (s && s.id && elapsedById.has(s.id)) {
+              s.elapsed_ms = elapsedById.get(s.id);
+            }
           }
           if (!changed) {
             clearInterval(state.tickTimer);
@@ -117,9 +129,8 @@
           }
           document.querySelectorAll('[data-sa-elapsed]').forEach((el) => {
             const id = el.dataset.saElapsed;
-            const info = state.allSubagents.find((x) => x.id === id);
-            if (info && info.status === 'running') {
-              el.textContent = fmtElapsed(info.elapsed_ms);
+            if (elapsedById.has(id)) {
+              el.textContent = fmtElapsed(elapsedById.get(id));
             }
           });
         }, 1000);
@@ -238,7 +249,7 @@
       if (running > 0) label = `${running}/${state.summary.max_concurrent || 4} agents`;
       else if (paused > 0) label = `${paused} paused`;
       btn.innerHTML = `<span class="bg-dot" aria-hidden="true"></span><span>${esc(label)}</span>`;
-      btn.title = `Subagent Fleet (${active} active, ${total} total) · Ctrl+Shift+A`;
+      btn.title = `Subagent Fleet (${active} active, ${total} total) · Ctrl+Shift+U`;
     }
 
     /* ── Sleek Single-Row Centered Rail Above Composer (STRICTLY this session) ── */
@@ -284,7 +295,7 @@
           <div class="sa-rail-pills">${pillsHtml}</div>
           <div class="sa-rail-tools">
             <button type="button" class="sa-rail-icon-btn" data-sa-action="open-spawn" title="Delegate a subtask to a subagent">${ICO.plus}</button>
-            <button type="button" class="sa-rail-icon-btn" data-sa-action="open-fleet" title="Open Subagent Fleet (Ctrl+Shift+A)">${ICO.expand}</button>
+            <button type="button" class="sa-rail-icon-btn" data-sa-action="open-fleet" title="Open Subagent Fleet (Ctrl+Shift+U)">${ICO.expand}</button>
           </div>
         </div>
       `;
@@ -412,7 +423,7 @@
           <div class="sa-detail-tabs">
             <button type="button" class="sa-tab-btn ${state.tab === 'trace' ? 'active' : ''}" data-sa-tab="trace">Live Work <span class="sa-tab-n">${events.length}</span></button>
             <button type="button" class="sa-tab-btn ${state.tab === 'summary' ? 'active' : ''}" data-sa-tab="summary">Summary</button>
-            <button type="button" class="sa-tab-btn ${state.tab === 'transcript' ? 'active' : ''}" data-sa-tab="transcript">Transcript <span class="sa-tab-n">${Math.max(0, messages.length - 1)}</span></button>
+            <button type="button" class="sa-tab-btn ${state.tab === 'transcript' ? 'active' : ''}" data-sa-tab="transcript">Transcript <span class="sa-tab-n">${messages.filter((m) => m.role !== 'system').length}</span></button>
           </div>
 
           <div class="sa-detail-scroll">${tabBody}</div>
@@ -539,7 +550,7 @@
       startDetailStream(id);
     }
 
-    /* ── Full Fleet Modal (Ctrl+Shift+A) ── */
+    /* ── Full Fleet Modal (Ctrl+Shift+U) ── */
     function ensureModal() {
       let backdrop = document.getElementById('subagents-modal');
       if (backdrop) return backdrop;
@@ -752,72 +763,89 @@
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buf = '';
+
+        const processFrame = async (frame) => {
+          const dataLines = frame
+            .split('\n')
+            .filter((l) => l.startsWith('data:'))
+            .map((l) => l.slice(5).trimStart());
+          if (!dataLines.length) return;
+          const raw = dataLines.join('\n').trim();
+          if (!raw) return;
+          let ev;
+          try { ev = JSON.parse(raw); } catch { return; }
+          if (ev.event === 'snapshot') {
+            state.detail = {
+              subagent: ev.subagent,
+              events: ev.events || [],
+              messages: ev.messages || [],
+            };
+            state.liveReasoning = ev.live_reasoning || '';
+            state.liveContent = ev.live_content || '';
+            upsertLocalInfo(ev.subagent);
+            renderActiveViewers();
+          } else if (ev.event === 'trace') {
+            if (state.detail && state.detail.subagent?.id === id) {
+              state.detail.subagent = ev.info;
+              state.detail.events = [...(state.detail.events || []), ev.trace].slice(-200);
+            }
+            if (ev.trace?.kind === 'step') {
+              state.liveReasoning = '';
+              state.liveContent = '';
+            }
+            upsertLocalInfo(ev.info);
+            renderActiveViewers();
+          } else if (ev.event === 'status') {
+            if (state.detail && state.detail.subagent?.id === id) {
+              state.detail.subagent = ev.info;
+            }
+            upsertLocalInfo(ev.info);
+            renderActiveViewers();
+          } else if (ev.event === 'delta') {
+            const isReason = ev.kind === 'reasoning';
+            if (isReason) {
+              state.liveReasoning = (state.liveReasoning + (ev.text || '')).slice(-6000);
+            } else {
+              state.liveContent = (state.liveContent + (ev.text || '')).slice(-6000);
+            }
+            const boxKey = isReason ? 'reasoning' : 'content';
+            const boxes = document.querySelectorAll(`[data-sa-live-box="${boxKey}"]`);
+            if (boxes.length) {
+              const textNow = isReason ? state.liveReasoning.slice(-2400) : state.liveContent.slice(-2400);
+              boxes.forEach((pre) => {
+                pre.textContent = textNow;
+                pre.scrollTop = pre.scrollHeight;
+              });
+            } else if (state.tab === 'trace') {
+              renderActiveViewers();
+            }
+          } else if (ev.event === 'done') {
+            state.liveReasoning = '';
+            state.liveContent = '';
+            upsertLocalInfo(ev.info);
+            await loadDetail(id);
+            refresh(true);
+          }
+        };
+
         while (true) {
           const { value, done } = await reader.read();
-          if (done) break;
+          if (done) {
+            buf += decoder.decode();
+            buf = buf.replace(/\r\n/g, '\n');
+            break;
+          }
           buf += decoder.decode(value, { stream: true });
+          buf = buf.replace(/\r\n/g, '\n');
           const frames = buf.split('\n\n');
           buf = frames.pop() || '';
           for (const frame of frames) {
-            for (const line of frame.split('\n')) {
-              if (!line.startsWith('data:')) continue;
-              const raw = line.slice(5).trim();
-              if (!raw) continue;
-              let ev;
-              try { ev = JSON.parse(raw); } catch { continue; }
-              if (ev.event === 'snapshot') {
-                state.detail = {
-                  subagent: ev.subagent,
-                  events: ev.events || [],
-                  messages: ev.messages || [],
-                };
-                state.liveReasoning = ev.live_reasoning || '';
-                state.liveContent = ev.live_content || '';
-                upsertLocalInfo(ev.subagent);
-                renderActiveViewers();
-              } else if (ev.event === 'trace') {
-                if (state.detail && state.detail.subagent?.id === id) {
-                  state.detail.subagent = ev.info;
-                  state.detail.events = [...(state.detail.events || []), ev.trace].slice(-200);
-                }
-                if (ev.trace?.kind === 'step') {
-                  state.liveReasoning = '';
-                  state.liveContent = '';
-                }
-                upsertLocalInfo(ev.info);
-                renderActiveViewers();
-              } else if (ev.event === 'status') {
-                if (state.detail && state.detail.subagent?.id === id) {
-                  state.detail.subagent = ev.info;
-                }
-                upsertLocalInfo(ev.info);
-                renderActiveViewers();
-              } else if (ev.event === 'delta') {
-                const isReason = ev.kind === 'reasoning';
-                if (isReason) {
-                  state.liveReasoning = (state.liveReasoning + (ev.text || '')).slice(-6000);
-                } else {
-                  state.liveContent = (state.liveContent + (ev.text || '')).slice(-6000);
-                }
-                const boxKey = isReason ? 'reasoning' : 'content';
-                const boxes = document.querySelectorAll(`[data-sa-live-box="${boxKey}"]`);
-                if (boxes.length) {
-                  const textNow = isReason ? state.liveReasoning.slice(-2400) : state.liveContent.slice(-2400);
-                  boxes.forEach((pre) => {
-                    pre.textContent = textNow;
-                    pre.scrollTop = pre.scrollHeight;
-                  });
-                } else if (state.tab === 'trace') {
-                  renderActiveViewers();
-                }
-              } else if (ev.event === 'done') {
-                state.liveReasoning = '';
-                state.liveContent = '';
-                upsertLocalInfo(ev.info);
-                await loadDetail(id);
-                refresh(true);
-              }
-            }
+            await processFrame(frame);
+          }
+        }
+        if (buf.trim()) {
+          for (const tailFrame of buf.split('\n\n')) {
+            if (tailFrame.trim()) await processFrame(tailFrame);
           }
         }
       } catch (err) {
@@ -910,7 +938,10 @@
     }
 
     async function refresh(force) {
-      if (!force && document.hidden) return;
+      if (!force && document.hidden) {
+        schedulePoll();
+        return;
+      }
       const seq = ++state.pollSeq;
       const sid = currentSessionId();
       try {
@@ -922,11 +953,14 @@
         if (seq !== state.pollSeq || currentSessionId() !== sid) return;
 
         if (allRes?.ok) {
+          state.pollErrorCount = 0;
           const d = await allRes.json();
           if (d?.ok) {
             state.allSubagents = Array.isArray(d.subagents) ? d.subagents : [];
             if (d.summary) state.summary = d.summary;
           }
+        } else {
+          state.pollErrorCount = Math.min(state.pollErrorCount + 1, 6);
         }
         if (sid && sessRes?.ok) {
           const d = await sessRes.json();
@@ -934,7 +968,7 @@
             state.sessionSubagents = (Array.isArray(d.subagents) ? d.subagents : [])
               .filter((s) => s.parent_session_id === sid);
           }
-        } else {
+        } else if (!sid) {
           state.sessionSubagents = [];
         }
         updateFooterPill();
@@ -942,14 +976,20 @@
         refreshAllInlineCards();
         renderActiveViewers();
         ensureTickTimer();
+      } catch {
+        state.pollErrorCount = Math.min(state.pollErrorCount + 1, 6);
+      } finally {
         schedulePoll();
-      } catch {}
+      }
     }
 
     function schedulePoll() {
       if (state.pollTimer) clearTimeout(state.pollTimer);
       const anyActive = (state.summary.running || 0) + (state.summary.paused || 0) > 0;
-      const ms = anyActive ? 2500 : 9000;
+      const baseMs = anyActive ? 2500 : 9000;
+      const ms = state.pollErrorCount > 0
+        ? Math.min(30000, 2500 * Math.pow(2, state.pollErrorCount - 1))
+        : baseMs;
       state.pollTimer = setTimeout(() => refresh(false), ms);
     }
 
@@ -1147,10 +1187,17 @@
     }
 
     document.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'u') {
         e.preventDefault();
+        e.stopImmediatePropagation();
         if (state.open) close();
         else open(null, false);
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        refresh(false);
       }
     });
 

@@ -169,7 +169,7 @@ float orbContentCoverage(vec3 surface, float time) {
             float depth = max(-d,0.0);
             float bend = -P[0].w*profile(depth,100.0);
             float fringe = P[1].x*profile(depth-50.0,300.0);
-            vec4 scene = spectrum(position+vector(normal*bend),vector(vec2(normal.y,normal.x)*fringe));
+            vec4 scene = spectrum(position+vector(normal*bend),vector(vec2(-normal.y,normal.x)*fringe));
             float luminance = dot(scene.rgb,vec3(0.2126,0.7152,0.0722));
             // Face tint and inner shadow shade the backdrop, not opaque artwork beneath it.
             scene.rgb += vec3(P[2].y-P[2].z*luminance)*(1.0-scene.a);

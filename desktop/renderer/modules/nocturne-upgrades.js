@@ -1,7 +1,6 @@
 /* Modesty Nocturne Upgrades:
  * - 30+ / Slash Commands live autocomplete + Custom Command modal
  * - Artifact Library (HTML/SVG live runner, Code, Saved Replies, file export)
- * - 42-prompt diverse empty-state starter cards with Shuffle
  * - 1-click Inference Router key setup (Nous API, OpenRouter, Google Gemini)
  */
 (function () {
@@ -49,39 +48,6 @@
     { trigger: 'fleet', title: 'Fleet & System Check', cat: 'Code', summary: 'Check services, GPU, disk, and flag anything off', template: 'Check my system / fleet status, recent errors, disk/memory/GPU health, and flag anything that needs attention.' },
   ];
 
-  const STARTER_POOL = [
-    { cat: 'Visual', icon: '◈', text: 'Build an interactive HTML Pomodoro & focus timer' },
-    { cat: 'Visual', icon: '◈', text: 'Create a sleek interactive HTML habit tracker for this week' },
-    { cat: 'Visual', icon: '◈', text: 'Draw a clean SVG architecture diagram for my next project' },
-    { cat: 'Visual', icon: '◈', text: 'Build an interactive HTML ROI / budget calculator' },
-    { cat: 'Visual', icon: '◈', text: 'Make flippable HTML flashcards to quiz me on a topic' },
-    { cat: 'Visual', icon: '◈', text: 'Mock up a sleek mobile UI concept in interactive HTML' },
-    { cat: 'Plan', icon: '◎', text: 'Draft a focused Top-3 plan for today' },
-    { cat: 'Plan', icon: '◎', text: 'Help me break a big hairy goal into 5 concrete steps' },
-    { cat: 'Plan', icon: '◎', text: 'Give me a realistic timeline and milestones for a project' },
-    { cat: 'Plan', icon: '◎', text: 'Brief me on what needs my attention right now' },
-    { cat: 'Plan', icon: '◎', text: 'Build a pre-launch checklist so nothing slips through' },
-    { cat: 'Plan', icon: '◎', text: 'Find anything stuck or waiting on me' },
-    { cat: 'Tech', icon: '⌘', text: 'Check the fleet and flag anything off' },
-    { cat: 'Tech', icon: '⌘', text: 'Walk me through debugging a stubborn bug step-by-step' },
-    { cat: 'Tech', icon: '⌘', text: 'Pressure-test a system design before I write code' },
-    { cat: 'Tech', icon: '⌘', text: 'Audit an idea for security and edge-case blind spots' },
-    { cat: 'Tech', icon: '⌘', text: 'Write a clean shell one-liner or automation script' },
-    { cat: 'Tech', icon: '⌘', text: 'Refactor a messy function into something clean' },
-    { cat: 'Research', icon: '✦', text: 'Pull together a sharp 1-page research brief' },
-    { cat: 'Research', icon: '✦', text: 'Explain a tricky concept from first principles with an analogy' },
-    { cat: 'Research', icon: '✦', text: 'Compare two tools side-by-side with clear pros and cons' },
-    { cat: 'Research', icon: '✦', text: 'Summarize my latest notes or files into 3 key takeaways' },
-    { cat: 'Research', icon: '✦', text: 'Steelman the opposing view on a decision I am making' },
-    { cat: 'Write', icon: '✎', text: 'Draft a short, human email without corporate fluff' },
-    { cat: 'Write', icon: '✎', text: 'Brainstorm 10 unconventional angles on a problem' },
-    { cat: 'Write', icon: '✎', text: 'Tighten and punch up a rough draft I am about to paste' },
-    { cat: 'Write', icon: '✎', text: 'Prep me with sharp questions for an upcoming meeting' },
-    { cat: 'Write', icon: '✎', text: 'Give me 3 reply options: direct, warm, and diplomatic' },
-    { cat: 'Everyday', icon: '◇', text: 'Let us talk through an idea — ask me one question at a time' },
-    { cat: 'Everyday', icon: '◇', text: 'Prep a crisp wrap-up and plan for tomorrow morning' },
-  ];
-
   function loadCustomCommands() {
     try { return JSON.parse(localStorage.getItem(CUSTOM_CMD_KEY) || '[]'); } catch { return []; }
   }
@@ -108,25 +74,7 @@
     return kind + '-' + (h >>> 0).toString(16);
   }
 
-  // ── 1. Diverse Empty-State Starter Prompts + Shuffle ──────────────────────
-  function pickDiverseStarters() {
-    const byCat = {};
-    for (const item of STARTER_POOL) {
-      (byCat[item.cat] = byCat[item.cat] || []).push(item);
-    }
-    const cats = Object.keys(byCat).sort(() => Math.random() - 0.5).slice(0, 4);
-    return cats.map((c) => {
-      const list = byCat[c];
-      return list[Math.floor(Math.random() * list.length)];
-    });
-  }
-
-  function mountStarterCards() {
-    // Kept empty intentionally for a calm, uncluttered empty chat view.
-    document.getElementById('nocturne-starters')?.remove();
-  }
-
-  // ── 2. Slash Commands Autocomplete + Modal ────────────────────────────────
+  // ── 1. Slash Commands Autocomplete + Modal ────────────────────────────────
   let activeSlashIndex = 0;
 
   function applyCommand(cmd) {
@@ -293,6 +241,7 @@
       } else if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
         tray.classList.add('hidden');
       }
     }, true);
@@ -669,6 +618,7 @@
     document.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
+        e.stopImmediatePropagation();
         const m = document.getElementById('nocturne-artifact-modal');
         if (m && !m.classList.contains('hidden')) {
           m.classList.add('hidden');
@@ -899,7 +849,7 @@
     }
     updateModelTriggerPill();
     try {
-      const apiFn = window.apiFetch || fetch;
+      const apiFn = window.StudioHost?.apiFetch || window.apiFetch || fetch;
       const r = await apiFn('/api/models/favorite', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -928,8 +878,26 @@
     let searchQ = '';
     let searchResults = null;
     let searchTimer = null;
+    let modalClosed = false;
     let feedbackMsg = '';
     let feedbackErr = false;
+
+    function cancelPendingSearch() {
+      modalClosed = true;
+      if (searchTimer) {
+        clearTimeout(searchTimer);
+        searchTimer = null;
+      }
+    }
+
+    function closeModelModal() {
+      cancelPendingSearch();
+      modal.classList.add('hidden');
+    }
+
+    // Cancel any leftover timer from a previous openModelModal() call
+    modal._cancelPendingSearch?.();
+    modal._cancelPendingSearch = cancelPendingSearch;
 
     const EFFORTS = [
       ['off', 'Off'],
@@ -1045,14 +1013,15 @@
               const isActive = m.id.toLowerCase() === modelState.active.toLowerCase();
               const isFav = favSet.has(m.id.toLowerCase());
               const prov = inferProvider(m);
+              const provSlug = prov.replace(/[^a-z0-9_-]/g, '') || 'local';
               const ctx = formatCtx(m.max_model_len);
               return `
                 <div class="nm-row ${isActive ? 'active' : ''}" data-pick-model="${escapeHtml(m.id)}">
                   <div class="nm-row-main">
                     <div class="nm-row-top">
-                      <span class="nm-dot nm-dot-${prov}"></span>
+                      <span class="nm-dot nm-dot-${provSlug}"></span>
                       <span class="nm-row-name">${escapeHtml(shortModelLabel(m.id))}</span>
-                      <span class="nm-badge nm-badge-${prov}">${prov.toUpperCase()}</span>
+                      <span class="nm-badge nm-badge-${provSlug}">${escapeHtml(prov.toUpperCase())}</span>
                       ${ctx ? `<span class="nm-ctx">${ctx}</span>` : ''}
                       ${isActive ? '<span class="nm-active-pill">ACTIVE</span>' : ''}
                     </div>
@@ -1071,18 +1040,18 @@
         </div>
       `;
 
-      modal.querySelector('#nm-close')?.addEventListener('click', () => modal.classList.add('hidden'));
-      modal.onclick = (e) => { if (e.target === modal) modal.classList.add('hidden'); };
+      modal.querySelector('#nm-close')?.addEventListener('click', closeModelModal);
+      modal.onclick = (e) => { if (e.target === modal) closeModelModal(); };
 
       const searchEl = modal.querySelector('#nm-search-input');
       if (searchEl) {
-        if (preserveFocus) {
+        if (preserveFocus && !modalClosed && !modal.classList.contains('hidden')) {
           searchEl.focus();
           if (typeof selStart === 'number') searchEl.setSelectionRange(selStart, selStart);
         }
         searchEl.addEventListener('input', (e) => {
           searchQ = e.target.value;
-          if (searchTimer) clearTimeout(searchTimer);
+          if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
           const q = searchQ.trim();
           if (!q) {
             searchResults = null;
@@ -1091,12 +1060,15 @@
           }
           renderModal(true);
           searchTimer = setTimeout(async () => {
+            searchTimer = null;
+            if (modalClosed || modal.classList.contains('hidden')) return;
             try {
-              const apiFn = window.apiFetch || fetch;
+              const apiFn = window.StudioHost?.apiFetch || window.apiFetch || fetch;
               const r = await apiFn(`/api/models?all=1&q=${encodeURIComponent(q)}`);
+              if (modalClosed || modal.classList.contains('hidden')) return;
               if (r.ok) {
                 const d = await r.json();
-                if (searchQ.trim() === q && Array.isArray(d.models)) {
+                if (!modalClosed && !modal.classList.contains('hidden') && searchQ.trim() === q && Array.isArray(d.models)) {
                   searchResults = d.models;
                   renderModal(true);
                 }
@@ -1105,7 +1077,12 @@
           }, 220);
         });
         searchEl.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape') modal.classList.add('hidden');
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            closeModelModal();
+          }
           if (e.key === 'Enter' && visible.length) {
             e.preventDefault();
             handlePick(visible[0].id);
@@ -1155,7 +1132,7 @@
       async function handlePick(id) {
         const res = await switchModelLive(id);
         if (res.ok) {
-          modal.classList.add('hidden');
+          closeModelModal();
         } else {
           feedbackErr = true;
           feedbackMsg = res.error || 'Could not switch model';
@@ -1211,6 +1188,7 @@
         e.preventDefault();
         const m = document.getElementById('nocturne-model-modal');
         if (m && !m.classList.contains('hidden')) {
+          m._cancelPendingSearch?.();
           m.classList.add('hidden');
         } else {
           openModelModal();
@@ -1220,7 +1198,6 @@
   }
 
   async function init() {
-    mountStarterCards();
     mountSlashCommands();
     mountTopbarArtifactsButton();
     mountRouterSetupCard();

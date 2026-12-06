@@ -15,6 +15,7 @@
 
   function init(host) {
     const esc = (s) => host.escHtml(String(s ?? ''));
+    const escA = (s) => (host.escAttr ? host.escAttr(String(s ?? '')) : esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
 
     const panes = []; // Extra panes: [{ uid, el, dividerEl, sessionId, title, lastUserPrompt, busy, abort, pinnedToBottom, lastScrollTop }]
     let weights = [1]; // Relative flex weights for [primary, ...panes]
@@ -68,14 +69,19 @@
         weights = Array(panes.length + 1).fill(1);
       }
       const total = weights.reduce((a, b) => a + b, 0) || 1;
+      const rawPcts = weights.map((w) => (w / total) * 100);
+      const pcts = rawPcts.map((p) => Math.floor(p));
+      let rem = 100 - pcts.reduce((a, b) => a + b, 0);
+      const order = rawPcts.map((p, i) => ({ i, frac: p - pcts[i] })).sort((a, b) => b.frac - a.frac);
+      for (let k = 0; k < rem && k < order.length; k++) {
+        pcts[order[k].i] += 1;
+      }
       primary.style.flex = `${weights[0]} 1 0`;
       panes.forEach((p, idx) => {
         p.el.style.flex = `${weights[idx + 1]} 1 0`;
         const pill = p.dividerEl?.querySelector('.split-ratio-pill');
         if (pill) {
-          const pctL = Math.round((weights[idx] / total) * 100);
-          const pctR = Math.round((weights[idx + 1] / total) * 100);
-          pill.textContent = `${pctL} · ${pctR}`;
+          pill.textContent = `${pcts[idx]} · ${pcts[idx + 1]}`;
         }
       });
       setFocusedPane(focusedUid && panes.some((p) => p.uid === focusedUid) ? focusedUid : null);
@@ -141,7 +147,14 @@
         ctxMenuEl.setAttribute('role', 'menu');
         document.body.appendChild(ctxMenuEl);
         document.addEventListener('click', () => hideCtxMenu());
-        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideCtxMenu(); });
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape' && ctxMenuEl && !ctxMenuEl.classList.contains('hidden')) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            hideCtxMenu();
+          }
+        });
       }
 
       const canAdd = panes.length < MAX_EXTRA_PANES;
@@ -367,7 +380,25 @@
       syncPaneEmptyLayout(pane);
     }
 
+    function findDuplicatePane(sessionId, excludeUid) {
+      if (!sessionId) return null;
+      if (excludeUid !== null && host.getSessionId?.() === sessionId) {
+        return { isPrimary: true, pane: null };
+      }
+      const other = panes.find((p) => p.uid !== excludeUid && p.sessionId === sessionId);
+      if (other) return { isPrimary: false, pane: other };
+      return null;
+    }
+
     async function loadPaneSession(pane, id, title) {
+      if (id) {
+        const dup = findDuplicatePane(id, pane.uid);
+        if (dup) {
+          setFocusedPane(dup.isPrimary ? null : dup.pane.uid);
+          host.showToast?.('This thread is already open in another pane — focused existing pane.', 'info');
+          return false;
+        }
+      }
       pane.abort?.abort();
       pane.sessionId = id;
       pane.title = title || 'New chat';
@@ -446,10 +477,11 @@
       const card = document.createElement('div');
       card.className = 'approval-card';
       const risk = String(ap.risk || 'Medium').toLowerCase();
+      const riskSlug = risk.replace(/[^a-z0-9_-]/g, '') || 'medium';
       card.innerHTML = `
         <div class="approval-head">
           <span class="approval-kind">${esc(ap.request?.kind || 'Effect')}</span>
-          <span class="risk-badge ${esc(risk)}">${esc(ap.risk || 'Medium')}</span>
+          <span class="risk-badge ${escA(riskSlug)}">${esc(ap.risk || 'Medium')}</span>
         </div>
         <div class="approval-summary">${esc(ap.summary || 'Action requires confirmation')}</div>
         <div class="approval-actions">
@@ -463,17 +495,24 @@
           const res = await host.apiFetch(`/api/approvals/${encodeURIComponent(ap.id)}/decide-stream`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ approved }),
+            body: JSON.stringify({ approve: Boolean(approved) }),
           });
+          if (!res.ok) {
+            const detail = await res.text().catch(() => '');
+            card.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+            host.showToast?.(`Approval failed (${res.status})${detail ? ': ' + detail.slice(0, 120) : ''}`, 'warn');
+            return;
+          }
           card.classList.add('decided');
           const status = document.createElement('div');
           status.className = 'muted';
           status.textContent = approved ? 'Approved — continuing…' : 'Denied.';
           card.querySelector('.approval-actions')?.replaceWith(status);
-          if (res.ok && res.body) {
+          if (res.body) {
             await consumePaneStream(pane, res, performance.now());
           }
         } catch (err) {
+          card.querySelectorAll('button').forEach((b) => { b.disabled = false; });
           host.showToast?.(`Approval failed: ${err.message}`, 'warn');
         }
       };
@@ -526,105 +565,127 @@
         const reader = res.body.getReader();
         const dec = new TextDecoder();
         let buf = '';
+
+        const processFrame = (frame) => {
+          const dataLines = frame
+            .split('\n')
+            .filter((l) => l.startsWith('data:'))
+            .map((l) => l.slice(5).trimStart());
+          if (!dataLines.length) return;
+          const rawPayload = dataLines.join('\n').trim();
+          if (!rawPayload) return;
+          let ev;
+          try { ev = JSON.parse(rawPayload); } catch { return; }
+          const kind = ev.event || ev.type;
+          if (kind === 'reasoning_delta' && ev.text) {
+            rawReason += ev.text;
+            rpBody.textContent += ev.text;
+          } else if (kind === 'content_delta' && ev.text) {
+            rp.classList.remove('thinking');
+            rawMd += ev.text;
+            schedulePaint();
+          } else if (kind === 'tir_hop') {
+            hopCount += 1;
+            rpLabel.textContent = `Working · ${hopCount} step${hopCount === 1 ? '' : 's'}…`;
+          } else if (kind === 'file_attached') {
+            const fp = String(ev.path || '');
+            const bar = ensurePaneFileAttachBar(row);
+            if (bar && fp) {
+              const chip = document.createElement('a');
+              chip.className = 'tir-chip ok';
+              chip.href = `${host.getApi?.() || ''}/api/file?path=${encodeURIComponent(fp)}`;
+              chip.target = '_blank';
+              chip.rel = 'noopener noreferrer';
+              chip.textContent = '📎 ' + (ev.label || ev.name || 'file');
+              chip.title = fp;
+              bar.appendChild(chip);
+            }
+            if (/\.(html?|svg)$/i.test(fp)) {
+              const ext = /\.svg$/i.test(fp) ? 'svg' : 'html';
+              host.apiFetch(`/api/file?path=${encodeURIComponent(fp)}`)
+                .then((r) => (r.ok ? r.text() : ''))
+                .then((h) => {
+                  if (!h || !h.trim()) return;
+                  const slot = document.createElement('div');
+                  slot.className = 'inline-attached-artifact';
+                  const backtickRuns = h.match(/`+/g);
+                  const maxTicks = backtickRuns ? Math.max(...backtickRuns.map((m) => m.length)) : 0;
+                  const fence = '`'.repeat(Math.max(3, maxTicks + 1));
+                  slot.innerHTML = host.renderMarkdown(`${fence}${ext}\n${h}\n${fence}`, false);
+                  row?.appendChild(slot);
+                  scrollPaneBottom(pane, false);
+                }).catch(() => {});
+            }
+          } else if (kind === 'tool_call_pending' && ev.approval) {
+            rpLabel.textContent = `Waiting for approval (${ev.approval.request?.kind || 'effect'})`;
+            renderPaneApprovalCard(pane, ev.approval, col);
+          } else if (kind === 'ask_user') {
+            rpLabel.textContent = 'Waiting for your clarification…';
+            window.StudioModules?.HarnessErgonomics?.handleAskUser?.(ev, col);
+          } else if (kind === 'subagent_start') {
+            window.StudioModules?.SubagentsPanel?.handleSubagentStart?.(ev);
+          } else if (kind === 'subagent_progress') {
+            window.StudioModules?.SubagentsPanel?.handleSubagentProgress?.(ev);
+          } else if (kind === 'subagent_done') {
+            window.StudioModules?.SubagentsPanel?.handleSubagentDone?.(ev);
+          } else if (kind === 'error') {
+            rawMd += `\n\n> **Error:** ${ev.message || 'unknown'}`;
+            paint(false);
+          } else if (kind === 'done') {
+            if (ev.trace?.session_id) pane.sessionId = ev.trace.session_id;
+            const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+            if (!rawReason.trim() && hopCount === 0) {
+              rp.remove();
+            } else {
+              rp.classList.remove('thinking');
+              rpLabel.textContent = `Thought for ${sec}s${hopCount ? ` · ${hopCount} steps` : ''}`;
+            }
+            if (raf) { cancelAnimationFrame(raf); raf = null; }
+            paint(false);
+
+            const foot = document.createElement('div');
+            foot.className = 'msg-footer';
+            const meta = document.createElement('span');
+            meta.className = 'meta-txt';
+            meta.textContent = `${Number(ev.trace?.decode_tok_s || 0).toFixed(0)} tok/s · ${sec}s`;
+            foot.appendChild(meta);
+            if (rawMd.trim()) {
+              const cp = document.createElement('button');
+              cp.type = 'button';
+              cp.className = 'fb-btn';
+              cp.textContent = 'Copy';
+              cp.onclick = () => {
+                navigator.clipboard?.writeText(rawMd);
+                cp.textContent = 'Copied';
+                setTimeout(() => { cp.textContent = 'Copy'; }, 1200);
+              };
+              foot.appendChild(cp);
+            }
+            row?.appendChild(foot);
+          }
+        };
+
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
-          buf += dec.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+          if (done) {
+            buf += dec.decode();
+            buf = buf.replace(/\r\n/g, '\n');
+            break;
+          }
+          buf += dec.decode(value, { stream: true });
+          buf = buf.replace(/\r\n/g, '\n');
           let start = 0;
           let idx;
           while ((idx = buf.indexOf('\n\n', start)) !== -1) {
-            const frame = buf.slice(start, idx);
+            processFrame(buf.slice(start, idx));
             start = idx + 2;
-            const line = frame.split('\n').find((l) => l.startsWith('data:'));
-            if (!line) continue;
-            let ev;
-            try { ev = JSON.parse(line.slice(5).trim()); } catch { continue; }
-            const kind = ev.event || ev.type;
-            if (kind === 'reasoning_delta' && ev.text) {
-              rawReason += ev.text;
-              rpBody.textContent += ev.text;
-            } else if (kind === 'content_delta' && ev.text) {
-              rp.classList.remove('thinking');
-              rawMd += ev.text;
-              schedulePaint();
-            } else if (kind === 'tir_hop') {
-              hopCount += 1;
-              rpLabel.textContent = `Working · ${hopCount} step${hopCount === 1 ? '' : 's'}…`;
-            } else if (kind === 'file_attached') {
-              const fp = String(ev.path || '');
-              const bar = ensurePaneFileAttachBar(row);
-              if (bar && fp) {
-                const chip = document.createElement('a');
-                chip.className = 'tir-chip ok';
-                chip.href = `${host.getApi?.() || ''}/api/file?path=${encodeURIComponent(fp)}`;
-                chip.target = '_blank';
-                chip.rel = 'noopener';
-                chip.textContent = '📎 ' + (ev.label || ev.name || 'file');
-                chip.title = fp;
-                bar.appendChild(chip);
-              }
-              if (/\.(html?|svg)$/i.test(fp)) {
-                const ext = /\.svg$/i.test(fp) ? 'svg' : 'html';
-                host.apiFetch(`/api/file?path=${encodeURIComponent(fp)}`)
-                  .then((r) => (r.ok ? r.text() : ''))
-                  .then((h) => {
-                    if (!h || !h.trim()) return;
-                    const slot = document.createElement('div');
-                    slot.className = 'inline-attached-artifact';
-                    slot.innerHTML = host.renderMarkdown('```' + ext + '\n' + h + '\n```', false);
-                    row?.appendChild(slot);
-                    scrollPaneBottom(pane, false);
-                  }).catch(() => {});
-              }
-            } else if (kind === 'tool_call_pending' && ev.approval) {
-              rpLabel.textContent = `Waiting for approval (${ev.approval.request?.kind || 'effect'})`;
-              renderPaneApprovalCard(pane, ev.approval, col);
-            } else if (kind === 'ask_user') {
-              rpLabel.textContent = 'Waiting for your clarification…';
-              window.StudioModules?.HarnessErgonomics?.handleAskUser?.(ev, col);
-            } else if (kind === 'subagent_start') {
-              window.StudioModules?.SubagentsPanel?.handleSubagentStart?.(ev);
-            } else if (kind === 'subagent_progress') {
-              window.StudioModules?.SubagentsPanel?.handleSubagentProgress?.(ev);
-            } else if (kind === 'subagent_done') {
-              window.StudioModules?.SubagentsPanel?.handleSubagentDone?.(ev);
-            } else if (kind === 'error') {
-              rawMd += `\n\n> **Error:** ${ev.message || 'unknown'}`;
-              paint(false);
-            } else if (kind === 'done') {
-              if (ev.trace?.session_id) pane.sessionId = ev.trace.session_id;
-              const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
-              if (!rawReason.trim() && hopCount === 0) {
-                rp.remove();
-              } else {
-                rp.classList.remove('thinking');
-                rpLabel.textContent = `Thought for ${sec}s${hopCount ? ` · ${hopCount} steps` : ''}`;
-              }
-              if (raf) { cancelAnimationFrame(raf); raf = null; }
-              paint(false);
-
-              const foot = document.createElement('div');
-              foot.className = 'msg-footer';
-              const meta = document.createElement('span');
-              meta.className = 'meta-txt';
-              meta.textContent = `${Number(ev.trace?.decode_tok_s || 0).toFixed(0)} tok/s · ${sec}s`;
-              foot.appendChild(meta);
-              if (rawMd.trim()) {
-                const cp = document.createElement('button');
-                cp.type = 'button';
-                cp.className = 'fb-btn';
-                cp.textContent = 'Copy';
-                cp.onclick = () => {
-                  navigator.clipboard?.writeText(rawMd);
-                  cp.textContent = 'Copied';
-                  setTimeout(() => { cp.textContent = 'Copy'; }, 1200);
-                };
-                foot.appendChild(cp);
-              }
-              row?.appendChild(foot);
-            }
           }
-          buf = buf.slice(start);
+          if (start > 0) buf = buf.slice(start);
+        }
+        if (buf.trim()) {
+          for (const tailFrame of buf.split('\n\n')) {
+            if (tailFrame.trim()) processFrame(tailFrame);
+          }
         }
       } catch (err) {
         if (err.name !== 'AbortError') {
@@ -662,6 +723,9 @@
       const startedAt = performance.now();
 
       try {
+        const activeScope = window.StudioModules?.ScopeFrame?.getActive?.()?.name
+          || host.getActiveScope?.()?.name
+          || 'code';
         const res = await host.apiFetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -670,6 +734,7 @@
             message: text,
             model: host.getModel?.(),
             thinking_level: host.getThinkingLevel?.(),
+            scope: activeScope,
           }),
           signal: pane.abort.signal,
         });
@@ -746,6 +811,7 @@
         abort: null,
         pinnedToBottom: true,
         lastScrollTop: 0,
+        resizeObserver: null,
       };
       pane.dividerEl = createDivider(pane);
 
@@ -799,9 +865,11 @@
         if (e.deltaY < 0) pane.pinnedToBottom = false;
       }, { passive: true });
       if (typeof ResizeObserver !== 'undefined' && col) {
-        new ResizeObserver(() => {
+        const ro = new ResizeObserver(() => {
           if (pane.pinnedToBottom) scrollPaneBottom(pane, false);
-        }).observe(col);
+        });
+        ro.observe(col);
+        pane.resizeObserver = ro;
       }
 
       panes.push(pane);
@@ -823,6 +891,8 @@
         const keepId = firstExtra.sessionId;
         const keepTitle = firstExtra.title || 'Chat';
         firstExtra.abort?.abort();
+        firstExtra.resizeObserver?.disconnect();
+        firstExtra.resizeObserver = null;
         firstExtra.dividerEl?.remove();
         firstExtra.el?.remove();
         weights = Array(panes.length + 1).fill(1);
@@ -840,6 +910,8 @@
       if (idx === -1) return;
       const [removed] = panes.splice(idx, 1);
       removed.abort?.abort();
+      removed.resizeObserver?.disconnect();
+      removed.resizeObserver = null;
       removed.dividerEl?.remove();
       removed.el?.remove();
       if (focusedUid === targetUid) focusedUid = panes.length ? panes[Math.max(0, idx - 1)].uid : null;
@@ -881,7 +953,7 @@
         targets.push({ key: 'add', label: panes.length ? `Add Chat ${panes.length + 2}` : 'Open Side-by-Side', ico: '＋' });
       }
       dropOverlayEl.innerHTML = targets.map((t) => `
-        <div class="split-drop-zone" data-drop-target="${esc(t.key)}">
+        <div class="split-drop-zone" data-drop-target="${escA(t.key)}">
           <span class="split-drop-ico">${t.ico}</span>
           <strong>${esc(t.label)}</strong>
         </div>
@@ -948,6 +1020,12 @@
         if (!payload || !payload.id) return;
         const target = setActiveTarget(e.clientX);
         if (target === 'primary') {
+          const dup = findDuplicatePane(payload.id, null);
+          if (dup && !dup.isPrimary) {
+            setFocusedPane(dup.pane.uid);
+            host.showToast?.('This thread is already open in another pane — focused existing pane.', 'info');
+            return;
+          }
           setFocusedPane(null);
           host.selectSession?.(payload.id, payload.title || 'Chat');
         } else if (target === 'add') {
@@ -972,6 +1050,15 @@
       if (!ensureBaseWiring()) return;
       if (host.isSplitOpen?.()) host.closeSplitCanvas?.();
       host.switchView?.('chat');
+
+      if (sessionId) {
+        const existing = findDuplicatePane(sessionId, '__new__');
+        if (existing) {
+          setFocusedPane(existing.isPrimary ? null : existing.pane.uid);
+          host.showToast?.('This thread is already open in another pane — focused existing pane.', 'info');
+          return;
+        }
+      }
 
       let pane = null;
       if (panes.length < MAX_EXTRA_PANES) {
@@ -1003,6 +1090,8 @@
       while (panes.length) {
         const p = panes.pop();
         p.abort?.abort();
+        p.resizeObserver?.disconnect();
+        p.resizeObserver = null;
         p.dividerEl?.remove();
         p.el?.remove();
       }

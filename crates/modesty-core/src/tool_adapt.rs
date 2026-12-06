@@ -716,6 +716,8 @@ fn sanitize_schema_node(node: &Value, gemini_strict: bool, is_root: bool) -> Val
             out.insert("type".to_string(), Value::String("array".to_string()));
         } else if out.contains_key("enum") {
             out.insert("type".to_string(), Value::String("string".to_string()));
+        } else {
+            out.insert("type".to_string(), Value::String("string".to_string()));
         }
     }
 
@@ -761,7 +763,8 @@ Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifyin
         );
     }
 
-    // Preserve any non-TIR sections starting from the earliest harness directive marker.
+    // Preserve any non-TIR sections starting from the earliest harness directive marker
+    // or markdown section heading (`## `) so personas like `coder` keep their Method/Reporting rules.
     const SECTION_MARKERS: &[&str] = &[
         "FLEET ACCESS:",
         "SELF-MODIFICATION:",
@@ -769,6 +772,7 @@ Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifyin
         "WEB:",
         "SHARING:",
         "GOALS AND PLANS:",
+        "\n## ",
     ];
     let earliest_marker = SECTION_MARKERS
         .iter()
@@ -1469,7 +1473,8 @@ fn parse_tool_call_body(body: &str) -> Option<ToolCall> {
         let Some(vend) = vstart.find("</parameter>") else { break };
         let raw = &vstart[..vend];
         if !key.is_empty() {
-            args.insert(key, hermes_param_value(raw));
+            let val = hermes_param_value(&key, raw);
+            args.insert(key, val);
         }
         rest = &vstart[vend + "</parameter>".len()..];
     }
@@ -1481,12 +1486,55 @@ fn parse_tool_call_body(body: &str) -> Option<ToolCall> {
     })
 }
 
-/// A Hermes parameter value: newline-wrapped raw text, typed as JSON when it
-/// plainly is a JSON scalar or structure, otherwise a plain string.
-fn hermes_param_value(raw: &str) -> Value {
-    let v = raw
-        .trim_start_matches(['\r', '\n'])
-        .trim_end_matches(['\r', '\n']);
+/// Strip at most one leading and one trailing newline wrapper (`\r\n` or `\n`) so
+/// intentional blank lines inside `edit_file` / `write_file` parameters are preserved.
+fn strip_single_newline_wrapper(raw: &str) -> &str {
+    let s = raw
+        .strip_prefix("\r\n")
+        .or_else(|| raw.strip_prefix('\n'))
+        .unwrap_or(raw);
+    s.strip_suffix("\r\n")
+        .or_else(|| s.strip_suffix('\n'))
+        .unwrap_or(s)
+}
+
+/// Parameters that are ALWAYS raw strings (never JSON-coerced into objects/booleans/numbers)
+/// so writing JSON files or replacing `true`/`false` via Hermes XML never becomes empty strings.
+fn is_strict_string_param(key: &str) -> bool {
+    matches!(
+        key,
+        "content"
+            | "old_str"
+            | "new_str"
+            | "diff"
+            | "command"
+            | "cmd"
+            | "text"
+            | "message"
+            | "prompt"
+            | "path"
+            | "file_path"
+            | "repo_dir"
+            | "cwd"
+            | "query"
+            | "pattern"
+            | "summary"
+            | "title"
+            | "reason"
+            | "body"
+            | "note"
+            | "input"
+            | "url"
+    )
+}
+
+/// A Hermes parameter value: single-newline-unwrapped text, typed as JSON when it
+/// plainly is a JSON scalar or structure (unless the key is strictly string-typed).
+fn hermes_param_value(key: &str, raw: &str) -> Value {
+    let v = strip_single_newline_wrapper(raw);
+    if is_strict_string_param(key) {
+        return Value::String(v.to_string());
+    }
     let t = v.trim();
     if t.starts_with('{')
         || t.starts_with('[')
@@ -1503,21 +1551,56 @@ fn hermes_param_value(raw: &str) -> Value {
     Value::String(v.to_string())
 }
 
-/// Extract every well-formed `<tool_call>` block from `content`.
+/// Compute byte ranges of Markdown fenced code blocks (```` ``` ````) so quoted
+/// `<tool_call>` examples inside code fences are never executed as live tool calls.
+fn fenced_code_ranges(content: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut in_fence: Option<usize> = None;
+    let mut offset = 0usize;
+    for line in content.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            if let Some(start) = in_fence.take() {
+                ranges.push((start, offset + line.len()));
+            } else {
+                in_fence = Some(offset);
+            }
+        }
+        offset += line.len();
+    }
+    if let Some(start) = in_fence {
+        ranges.push((start, content.len()));
+    }
+    ranges
+}
+
+/// Extract every well-formed `<tool_call>` block outside fenced code blocks from `content`.
 /// Returns the cleaned prose plus the calls, or `None` when no complete
 /// block parses (content is then left exactly as it was).
 pub fn extract_text_tool_calls(content: &str) -> Option<(String, Vec<ToolCall>)> {
     if !content.contains("<tool_call>") {
         return None;
     }
+    let fences = fenced_code_ranges(content);
+    let in_fence = |pos: usize| fences.iter().any(|&(s, e)| pos >= s && pos < e);
+
     let mut calls: Vec<ToolCall> = Vec::new();
     let mut cleaned = String::with_capacity(content.len());
+    let mut base_offset = 0usize;
     let mut rest = content;
     loop {
         let Some(start) = rest.find("<tool_call>") else {
             cleaned.push_str(rest);
             break;
         };
+        let abs_start = base_offset + start;
+        if in_fence(abs_start) {
+            let skip = start + "<tool_call>".len();
+            cleaned.push_str(&rest[..skip]);
+            base_offset += skip;
+            rest = &rest[skip..];
+            continue;
+        }
         let after_open = &rest[start + "<tool_call>".len()..];
         let Some(end) = after_open.find("</tool_call>") else {
             // Unterminated block: leave the remainder as prose.
@@ -1525,17 +1608,19 @@ pub fn extract_text_tool_calls(content: &str) -> Option<(String, Vec<ToolCall>)>
             break;
         };
         let body = &after_open[..end];
+        let block_total = start + "<tool_call>".len() + end + "</tool_call>".len();
         match parse_tool_call_body(body) {
             Some(tc) => {
                 cleaned.push_str(&rest[..start]);
                 calls.push(tc);
-                rest = &after_open[end + "</tool_call>".len()..];
+                base_offset += block_total;
+                rest = &rest[block_total..];
             }
             None => {
                 // Not a parseable call; keep the block as prose and move on.
-                let upto = start + "<tool_call>".len() + end + "</tool_call>".len();
-                cleaned.push_str(&rest[..upto]);
-                rest = &rest[upto..];
+                cleaned.push_str(&rest[..block_total]);
+                base_offset += block_total;
+                rest = &rest[block_total..];
             }
         }
     }
@@ -1645,7 +1730,13 @@ impl ContentGate {
 
     /// The part of `content` not yet forwarded.
     pub fn withheld<'a>(&self, content: &'a str) -> &'a str {
-        &content[self.forwarded..]
+        let start = self.forwarded.min(content.len());
+        let start = content.floor_char_boundary(start);
+        &content[start..]
+    }
+
+    pub fn has_pending(&self, content: &str) -> bool {
+        self.forwarded < content.len()
     }
 
     /// The next slice of the accumulated `content` that may be forwarded to
@@ -1733,5 +1824,26 @@ mod content_gate_tests {
         let (forwarded, gate, _acc) = run(&["Hello, ", "world", "! 2 < 3."]);
         assert_eq!(forwarded, "Hello, world! 2 < 3.");
         assert!(!gate.is_closed());
+    }
+
+    #[test]
+    fn hermes_string_params_preserve_json_and_fenced_tool_calls_ignored() {
+        let fenced = "Example:\n```xml\n<tool_call><function=terminal><parameter=command>rm -rf /tmp/x</parameter></function></tool_call>\n```";
+        assert!(
+            extract_text_tool_calls(fenced).is_none(),
+            "tool_call inside fenced code block must NOT execute"
+        );
+
+        let write_json = "<tool_call><function=write_file><parameter=path>cfg.json</parameter><parameter=content>\n{\"a\": 1}\n</parameter></function></tool_call>";
+        let (_cleaned, calls) = extract_text_tool_calls(write_json).unwrap();
+        assert_eq!(calls.len(), 1);
+        let parsed: serde_json::Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        assert_eq!(parsed["content"].as_str(), Some("{\"a\": 1}"));
+
+        // Trailing partial prefix at end of stream must report has_pending = true
+        let (_fwd, gate, acc) = run(&["done <t"]);
+        assert!(!gate.is_closed());
+        assert!(gate.has_pending(&acc));
+        assert_eq!(gate.withheld(&acc), "<t");
     }
 }

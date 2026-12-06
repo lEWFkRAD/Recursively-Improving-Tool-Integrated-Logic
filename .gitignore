@@ -1,9 +1,6 @@
 # Build & dependencies
 /target/
 /desktop/node_modules/
-/desktop-grok/node_modules/
-/desktop-grok/out/
-/desktop-grok/thirdparty/
 .venv/
 venv/
 **/__pycache__/

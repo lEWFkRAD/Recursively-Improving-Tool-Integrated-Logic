@@ -56,8 +56,9 @@
   }
 
   function barDimensions(cls, ms) {
-    const lat = Math.max(0.5, Number(ms || 1));
-    const w = Math.max(4, Math.min(12, Math.round(4 + Math.log10(lat + 1) * 3.5)));
+    const raw = Number(ms);
+    const lat = Number.isFinite(raw) && raw > 0 ? raw : 0.5;
+    const w = Math.max(4, Math.min(22, Math.round(4 + Math.min(18, Math.log10(lat + 1) * 3.7))));
     const heights = {
       read: 48,
       tir: 56,
@@ -126,7 +127,7 @@
                 <label class="optics-toggle-row">
                   <div>
                     <div class="optics-toggle-name">Thread map</div>
-                    <div class="optics-toggle-desc">Right-edge jump rail showing active vs. compacted turns</div>
+                    <div class="optics-toggle-desc">Right-edge jump rail showing recent vs. earlier turns</div>
                   </div>
                   <input type="checkbox" id="opt-show-minimap" />
                 </label>
@@ -302,8 +303,9 @@
       tray.appendChild(leg);
     }
 
-    function renderSidenote(row, kvHot) {
+    function renderSidenote(row, isRecent) {
       if (!row || !row.classList.contains('assistant')) return;
+      if (document.body.classList.contains('optics-hide-margin')) return;
       const meta = ensureRowMeta(row);
       let note = row.querySelector(':scope > .margin-sidenote');
       if (!note) {
@@ -312,9 +314,12 @@
         row.appendChild(note);
       }
       const hopCount = meta.hops.length;
-      const kvBadge = kvHot
-        ? '<span class="side-kv hot" title="Full turn is kept verbatim in active GPU memory">● In memory</span>'
-        : '<span class="side-kv folded" title="Older tool logs are trimmed automatically to stay fast">○ Compacted</span>';
+      const isCompacted = meta.folds > 0 || meta.rollbacks > 0;
+      const kvBadge = isCompacted
+        ? '<span class="side-kv folded" title="Context folding or rollback recorded on this turn">○ Compacted</span>'
+        : (isRecent
+          ? '<span class="side-kv hot" title="Recent turn in this thread">● Recent</span>'
+          : '<span class="side-kv folded" title="Earlier turn in this thread">○ Earlier</span>');
 
       const stats = [];
       if (hopCount > 0) stats.push(`${hopCount} step${hopCount === 1 ? '' : 's'}`);
@@ -340,7 +345,8 @@
       if (!row) return;
       const meta = ensureRowMeta(row);
       const cls = classifyHop(info.kind, info.tool, info.ok);
-      const ms = Number(info.ms || 0);
+      const rawMs = Number(info.ms);
+      const ms = Number.isFinite(rawMs) && rawMs >= 0 ? rawMs : 0;
       const tip = info.kind === 'kv_rollback'
         ? `Memory rollback (-${info.tokens || 0} tok)`
         : info.kind === 'kv_fold'
@@ -348,6 +354,7 @@
           : `${friendlyToolLabel(info.tool)} · ${ms.toFixed(1)}ms${info.summary ? ` — ${info.summary}` : ''}`;
 
       meta.hops.push({ cls, ms, tip });
+      if (meta.hops.length > 40) meta.hops.splice(0, meta.hops.length - 40);
       if (info.kind === 'kv_rollback') meta.rollbacks += 1;
       if (info.kind === 'kv_fold') meta.folds += 1;
 
@@ -493,17 +500,18 @@
       }
 
       rail.classList.remove('hidden');
-      rail.innerHTML = '<div class="kv-tape-cap" title="Thread map: gold = in memory, gray = compacted, dot = file/command change">MAP</div>';
+      rail.innerHTML = '<div class="kv-tape-cap" title="Thread map: gold = recent, gray = earlier/compacted, dot = file/command change">MAP</div>';
 
       const totalTurns = assistantRows.length;
       assistantRows.forEach((aRow, idx) => {
-        const kvHot = idx >= Math.max(0, totalTurns - 2);
         const meta = ensureRowMeta(aRow);
-        renderSidenote(aRow, kvHot);
+        const isCompacted = meta.folds > 0 || meta.rollbacks > 0;
+        const isRecent = idx >= Math.max(0, totalTurns - 2);
+        renderSidenote(aRow, isRecent);
 
         const seg = document.createElement('button');
         seg.type = 'button';
-        seg.className = 'kv-tape-seg ' + (kvHot ? 'hot' : 'folded');
+        seg.className = 'kv-tape-seg ' + (!isCompacted && isRecent ? 'hot' : 'folded');
         if (meta.effects > 0 || aRow.classList.contains('has-effect')) seg.classList.add('has-effect');
         if (meta.rollbacks > 0) seg.classList.add('has-rollback');
 
@@ -514,7 +522,8 @@
         const promptPreview = prevRow?.classList.contains('user')
           ? (prevRow.querySelector('.bubble')?.textContent || '').trim().slice(0, 64)
           : '';
-        const header = `Turn ${idx + 1} of ${totalTurns} · ${kvHot ? 'In active memory' : 'Compacted'}`;
+        const turnStateLabel = isCompacted ? 'Compacted' : (isRecent ? 'Recent' : 'Earlier');
+        const header = `Turn ${idx + 1} of ${totalTurns} · ${turnStateLabel}`;
         const extras = [];
         if (meta.hops.length) extras.push(`${meta.hops.length} step${meta.hops.length === 1 ? '' : 's'}`);
         if (meta.effects) extras.push(`${meta.effects} file/command change${meta.effects === 1 ? '' : 's'}`);
@@ -557,6 +566,9 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && menuOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
         setMenuOpen(false);
         return;
       }

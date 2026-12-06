@@ -9,7 +9,7 @@
    Performance & resource hygiene:
      · Single tightly cropped WebGL2 surface (.composer-dock) with a single
        cached Canvas2D source (zero backdrop copies, zero scene blits,
-       single draw call, sampling: 'nearest').
+       single draw call, sampling: 'linear').
      · Adaptive 256px SDF shape (4x less RAM & WASM build time vs 512px)
        with locked 1.0x scale (BREATH_DAMP = 0.0) inside a machined bezel.
      · Adaptive idle RAF pacer: full 60 FPS during pointer/scroll/keyboard/
@@ -23,17 +23,21 @@
    ──────────────────────────────────────────────────────────────────────── */
 (() => {
   const LIGHT_THEMES = new Set(['daylight', 'nocturne-paper', 'glassos-light', 'instrument']);
+  const CNC_THEMES = new Set(['rack', 'nocturne']);
   // Lock custom-shape scale to 1.0 (0% idle resize) so the glass sits flush
-  // inside its machined metal bezel while keeping live specular glint and
-  // interactive drag-stretch intact.
+  // inside its machined metal bezel while keeping subtle matte-compatible optics.
   const BREATH_DAMP = 0.0;
   const GLASS_STRIDE = 56;
   const GLASS_CANVAS = 1086;
   const MAX_SHAPE_CACHE = 8;
 
   let G = null;
+  // null = auto (off on matte CNC themes rack/nocturne, on elsewhere); true/false = explicit user choice
+  let userPref = null;
+  let envDisabled = false;
   let enabled = false;
   let live = false;
+  let initInFlight = null;
   let sessionSeq = 0;
   let softwareGL = false;
   let mounts = [];
@@ -53,6 +57,8 @@
   let rafPatched = false;
   let origRaf = null;
   let origCancelRaf = null;
+  let pacedRafFn = null;
+  let pacedCancelRafFn = null;
   let capturingDrawFn = false;
   let activeUntil = 0;
   let isPointerDown = false;
@@ -92,7 +98,7 @@
     if (rafPatched) return;
     origRaf = window.requestAnimationFrame.bind(window);
     origCancelRaf = window.cancelAnimationFrame.bind(window);
-    window.requestAnimationFrame = function pacedRaf(cb) {
+    pacedRafFn = function pacedRaf(cb) {
       if (capturingDrawFn) glassenDrawFns.add(cb);
       if (glassenDrawFns.has(cb)) {
         const now = performance.now();
@@ -104,7 +110,7 @@
       }
       return origRaf(cb);
     };
-    window.cancelAnimationFrame = function pacedCancelRaf(id) {
+    pacedCancelRafFn = function pacedCancelRaf(id) {
       if (id < 0 && parkedDraws.has(id)) {
         const entry = parkedDraws.get(id);
         parkedDraws.delete(id);
@@ -113,14 +119,28 @@
       }
       return origCancelRaf(id);
     };
+    window.requestAnimationFrame = pacedRafFn;
+    window.cancelAnimationFrame = pacedCancelRafFn;
     rafPatched = true;
     activeUntil = performance.now() + idleSettleMs() + 500;
 
     const onDown = () => { isPointerDown = true; bumpActivity(); };
     const onUp = () => { isPointerDown = false; bumpActivity(); };
-    const onMove = () => {
+    const onMove = (e) => {
       const now = performance.now();
       if (now - lastMoveBump < 80) return;
+      if (!isPointerDown) {
+        const card = $('#composer-card');
+        if (!card) return;
+        const rect = card.getBoundingClientRect();
+        const pad = 48;
+        if (
+          e.clientX < rect.left - pad || e.clientX > rect.right + pad ||
+          e.clientY < rect.top - pad || e.clientY > rect.bottom + pad
+        ) {
+          return;
+        }
+      }
       lastMoveBump = now;
       bumpActivity();
     };
@@ -156,10 +176,16 @@
       if (entry.realId && origCancelRaf) origCancelRaf(entry.realId);
     }
     parkedDraws.clear();
-    if (origRaf) window.requestAnimationFrame = origRaf;
-    if (origCancelRaf) window.cancelAnimationFrame = origCancelRaf;
+    if (origRaf && window.requestAnimationFrame === pacedRafFn) {
+      window.requestAnimationFrame = origRaf;
+    }
+    if (origCancelRaf && window.cancelAnimationFrame === pacedCancelRafFn) {
+      window.cancelAnimationFrame = origCancelRaf;
+    }
     origRaf = null;
     origCancelRaf = null;
+    pacedRafFn = null;
+    pacedCancelRafFn = null;
     rafPatched = false;
     isPointerDown = false;
     capturingDrawFn = false;
@@ -273,7 +299,7 @@
       const elevated = palette.elevated;
       const bg = palette.bg;
 
-      const inset = 0.988;
+      const inset = 0.98;
       const w = (spec.halfW / 100) * dim * inset;
       const h = (spec.halfH / 100) * dim * inset;
       const x = (dim - w) / 2;
@@ -285,41 +311,41 @@
       c.clip();
 
       if (useDark) {
-        const topTone = shiftRgb(elevated || bg, 18);
-        const midTone = elevated || shiftRgb(bg, 8);
+        const topTone = shiftRgb(elevated || bg, 8);
+        const midTone = elevated || shiftRgb(bg, 3);
         const botTone = shiftRgb(bg, -6);
         const g = c.createLinearGradient(x, y, x, y + h);
-        g.addColorStop(0, rgba(topTone, 0.96, 'rgba(50,52,58,0.96)'));
-        g.addColorStop(0.45, rgba(midTone, 0.94, 'rgba(34,36,42,0.94)'));
-        g.addColorStop(1, rgba(botTone, 0.98, 'rgba(20,22,26,0.98)'));
+        g.addColorStop(0, rgba(topTone, 0.94, 'rgba(38,40,44,0.94)'));
+        g.addColorStop(0.5, rgba(midTone, 0.94, 'rgba(30,31,35,0.94)'));
+        g.addColorStop(1, rgba(botTone, 0.98, 'rgba(20,21,24,0.98)'));
         c.fillStyle = g;
         c.fillRect(x, y, w, h);
       } else {
         const isInstrument = currentTheme() === 'instrument';
-        const topTone = shiftRgb(elevated || bg, isInstrument ? 10 : 6);
-        const midTone = shiftRgb(elevated || bg, isInstrument ? 3 : 1);
-        const botTone = shiftRgb(bg, isInstrument ? -16 : -12);
+        const topTone = shiftRgb(elevated || bg, isInstrument ? 5 : 4);
+        const midTone = shiftRgb(elevated || bg, isInstrument ? 1 : 0);
+        const botTone = shiftRgb(bg, isInstrument ? -9 : -8);
         const g = c.createLinearGradient(x, y, x, y + h);
-        g.addColorStop(0, rgba(topTone, 1, 'rgb(248,248,244)'));
-        g.addColorStop(0.52, rgba(midTone, 1, 'rgb(239,238,233)'));
-        g.addColorStop(1, rgba(botTone, 1, 'rgb(207,206,200)'));
+        g.addColorStop(0, rgba(topTone, 1, 'rgb(244,243,239)'));
+        g.addColorStop(0.54, rgba(midTone, 1, 'rgb(236,235,230)'));
+        g.addColorStop(1, rgba(botTone, 1, 'rgb(218,217,212)'));
         c.fillStyle = g;
         c.fillRect(x, y, w, h);
       }
 
-      // Internal perimeter contrast for curved-rim refraction & dispersion.
+      // Subtle perimeter edge contrast so the lens blends with matte hardware bezels.
       const rimGrad = c.createLinearGradient(x, y, x + w * 0.25, y + h);
       if (useDark) {
-        rimGrad.addColorStop(0, 'rgba(255, 255, 255, 0.22)');
-        rimGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.04)');
-        rimGrad.addColorStop(1, 'rgba(0, 0, 0, 0.26)');
+        rimGrad.addColorStop(0, 'rgba(255, 255, 255, 0.09)');
+        rimGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.02)');
+        rimGrad.addColorStop(1, 'rgba(0, 0, 0, 0.20)');
       } else {
         const isInstrument = currentTheme() === 'instrument';
-        rimGrad.addColorStop(0, isInstrument ? 'rgba(255, 255, 255, 0.78)' : 'rgba(255, 255, 255, 0.65)');
-        rimGrad.addColorStop(0.5, 'rgba(20, 20, 18, 0.04)');
-        rimGrad.addColorStop(1, isInstrument ? 'rgba(20, 20, 18, 0.20)' : 'rgba(24, 24, 22, 0.16)');
+        rimGrad.addColorStop(0, isInstrument ? 'rgba(255, 255, 255, 0.44)' : 'rgba(255, 255, 255, 0.40)');
+        rimGrad.addColorStop(0.5, 'rgba(20, 20, 18, 0.02)');
+        rimGrad.addColorStop(1, isInstrument ? 'rgba(20, 20, 18, 0.12)' : 'rgba(24, 24, 22, 0.10)');
       }
-      c.lineWidth = Math.max(1.5, Math.min(3.5, Math.min(w, h) * 0.08));
+      c.lineWidth = Math.max(1.2, Math.min(2.2, Math.min(w, h) * 0.05));
       c.strokeStyle = rimGrad;
       traceRoundRect(c, x + 1, y + 1, Math.max(1, w - 2), Math.max(1, h - 2), Math.max(0, rad - 1));
       c.stroke();
@@ -329,7 +355,7 @@
     }
 
     return {
-      source: { sample: () => ({ image: canvas, version: state.version, sampling: 'nearest' }) },
+      source: { sample: () => ({ image: canvas, version: state.version, sampling: 'linear' }) },
       paint,
     };
   }
@@ -431,18 +457,18 @@
     if (dark) {
       return {
         appearance: 'dark',
-        refraction: Math.round(Math.max(36, Math.min(120, 230 * aspect))),
-        dispersion: 3.6,
+        refraction: Math.round(Math.max(24, Math.min(72, 150 * aspect))),
+        dispersion: 1.6,
         shadow: 0.0,
-        highlights: 0.58,
+        highlights: 0.20,
       };
     }
     return {
       appearance: 'light',
-      refraction: Math.round(Math.max(26, Math.min(84, 170 * aspect))),
-      dispersion: 2.8,
+      refraction: Math.round(Math.max(14, Math.min(36, 90 * aspect))),
+      dispersion: 0.9,
       shadow: 0.0,
-      highlights: 0.28,
+      highlights: 0.12,
     };
   }
 
@@ -480,6 +506,12 @@
     container.insertBefore(canvas, container.firstChild);
     chromeEls.push(canvas);
     installBreathDampener(canvas);
+    const onContextRestored = () => {
+      bumpActivity();
+      if (live) refreshThemeInPlace();
+    };
+    canvas.addEventListener('webglcontextrestored', onContextRestored);
+    listeners.push(() => canvas.removeEventListener('webglcontextrestored', onContextRestored));
     const surface = await G.createGlassSurface(canvas, {
       onError: (e) => console.error('[glassen] surface error', e),
     });
@@ -492,29 +524,33 @@
     if (!live || !document.contains(rec.el) || !document.contains(rec.slot)) return;
     const spec = measureShapeSpec(rec.el, rec.slot, rec.fallbackRadius);
     if (!spec) return;
+    const theme = currentTheme();
     const opt = opticsFor(rec.slot);
     const oKey = opticsKey(opt);
     const shapeChanged = spec.key !== rec.shapeKey;
     const opticsChanged = oKey !== rec.opticsKey;
-    if (!shapeChanged && !opticsChanged && !forceRepaint) return;
+    const themeChanged = theme !== rec.theme;
+    if (!shapeChanged && !opticsChanged && !themeChanged && !forceRepaint) return;
 
     const shape = shapeChanged ? await shapeFromSpec(spec) : undefined;
     if (!live || !tracked.has(rec.el)) return;
 
     const patch = {};
-    if (shapeChanged || forceRepaint) {
+    if (shapeChanged || themeChanged || forceRepaint) {
       rec.spec = spec;
+      rec.theme = theme;
+      paletteCache = { theme: null, value: null };
       rec.sourceObj.paint(spec);
       if (shape) {
         patch.shape = shape;
         rec.shapeKey = spec.key;
       }
     }
-    if (opticsChanged) {
+    if (opticsChanged || themeChanged || forceRepaint) {
       Object.assign(patch, opt);
       rec.opticsKey = oKey;
     }
-    if (Object.keys(patch).length > 0 || forceRepaint) {
+    if (Object.keys(patch).length > 0 || themeChanged || forceRepaint) {
       bumpActivity();
       capturingDrawFn = true;
       try { rec.mount.update(patch); } finally { capturingDrawFn = false; }
@@ -569,6 +605,7 @@
       zIndex,
       interactive,
       fallbackRadius,
+      theme: spec ? currentTheme() : null,
       shapeKey: spec ? spec.key : null,
       opticsKey: opticsKey(opt),
       resizeTimer: 0,
@@ -629,50 +666,83 @@
 
   async function init() {
     if (live || !enabled) return;
-    sessionSeq++;
-    try {
-      G = window.__glassen;
-      if (!G) throw new Error('glassen bundle not loaded');
-      const probeGl = document.createElement('canvas').getContext('webgl2');
-      if (!probeGl) {
-        throw new Error('WebGL 2 unavailable in this renderer');
-      }
+    if (initInFlight) return initInFlight;
+    const gen = ++sessionSeq;
+    initInFlight = (async () => {
       try {
-        const dbg = probeGl.getExtension('WEBGL_debug_renderer_info');
-        const renderer = String(dbg ? probeGl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : probeGl.getParameter(probeGl.RENDERER) || '');
-        softwareGL = /swiftshader|llvmpipe|software|mesa offscreen/i.test(renderer);
-      } catch { softwareGL = false; }
-      try { probeGl.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* ignore */ }
-      await G.initGlass(G.wasmBytes);
+        G = window.__glassen;
+        if (!G) throw new Error('glassen bundle not loaded');
+        const probeGl = document.createElement('canvas').getContext('webgl2');
+        if (!probeGl) {
+          throw new Error('WebGL 2 unavailable in this renderer');
+        }
+        try {
+          const dbg = probeGl.getExtension('WEBGL_debug_renderer_info');
+          const renderer = String(dbg ? probeGl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : probeGl.getParameter(probeGl.RENDERER) || '');
+          softwareGL = /swiftshader|llvmpipe|software|mesa offscreen/i.test(renderer);
+        } catch { softwareGL = false; }
+        try { probeGl.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* ignore */ }
+        await G.initGlass(G.wasmBytes);
+        if (gen !== sessionSeq || !enabled) return;
 
-      document.body.classList.add('glassen-on');
-      installRafPacer();
+        document.body.classList.add('glassen-on');
+        installRafPacer();
 
-      /* Single compact WebGL2 surface strictly for the composer deck */
-      const dock = $('.composer-dock');
-      if (!dock) throw new Error('.composer-dock not found');
-      const { surface: dockSurface } = await buildCompactSurface(dock);
+        /* Single compact WebGL2 surface strictly for the composer deck */
+        const dock = $('.composer-dock');
+        if (!dock) throw new Error('.composer-dock not found');
+        const { surface: dockSurface } = await buildCompactSurface(dock);
+        if (gen !== sessionSeq || !enabled) { teardown(); return; }
 
-      await mountLens(dockSurface, $('#composer-card'), {
-        zIndex: 2,
-        interactive: true,
-        fallbackRadius: 9,
-      });
-
-      const chatView = $('#view-chat');
-      if (chatView) {
-        const viewObs = new MutationObserver(() => {
-          if (chatView.classList.contains('active')) bumpActivity();
+        await mountLens(dockSurface, $('#composer-card'), {
+          zIndex: 2,
+          interactive: true,
+          fallbackRadius: 9,
         });
-        viewObs.observe(chatView, { attributes: true, attributeFilter: ['class'] });
-        observers.push(viewObs);
-      }
+        if (gen !== sessionSeq || !enabled) { teardown(); return; }
 
-      live = true;
-      console.log(`[glassen] init ok — composer-only lens on 1 compact surface (softwareGL=${softwareGL})`);
-    } catch (err) {
-      console.error('[glassen] init failed', err);
+        const chatView = $('#view-chat');
+        if (chatView) {
+          const viewObs = new MutationObserver(() => {
+            if (chatView.classList.contains('active')) {
+              bumpActivity();
+              requestAnimationFrame(() => refreshThemeInPlace());
+            }
+          });
+          viewObs.observe(chatView, { attributes: true, attributeFilter: ['class'] });
+          observers.push(viewObs);
+        }
+
+        live = true;
+        console.log(`[glassen] init ok — composer-only lens on 1 compact surface (softwareGL=${softwareGL})`);
+      } catch (err) {
+        console.error('[glassen] init failed', err);
+        teardown();
+      } finally {
+        initInFlight = null;
+      }
+    })();
+    return initInFlight;
+  }
+
+  function shouldEnableForCurrentTheme() {
+    if (envDisabled) return false;
+    if (userPref === true) return true;
+    if (userPref === false) return false;
+    return !CNC_THEMES.has(currentTheme());
+  }
+
+  function syncForTheme() {
+    const want = shouldEnableForCurrentTheme();
+    enabled = want;
+    const box = $('#set-glassen-ui');
+    if (box) box.checked = want;
+    if (want && !live) {
+      init();
+    } else if (!want && (live || initInFlight)) {
       teardown();
+    } else if (want && live) {
+      refreshThemeInPlace();
     }
   }
 
@@ -683,14 +753,26 @@
       if (window.modestyDesktop && window.modestyDesktop.getConfig) {
         cfg = (await window.modestyDesktop.getConfig()) || {};
       }
-    } catch { /* preload unavailable: default on */ }
-    enabled = cfg.glassenUi !== false;
+    } catch { /* preload unavailable: use theme-aware default */ }
+
+    envDisabled = cfg.glassenUi === false && cfg.glassenUiPref !== false;
+    if (typeof cfg.glassenUiPref === 'boolean') {
+      userPref = cfg.glassenUiPref;
+    } else if (cfg.glassenUi === false) {
+      userPref = false;
+    } else {
+      userPref = null;
+    }
+
+    enabled = shouldEnableForCurrentTheme();
 
     const box = $('#set-glassen-ui');
     if (box) {
       box.checked = enabled;
       box.addEventListener('change', async () => {
         const want = box.checked;
+        userPref = want;
+        envDisabled = false;
         try {
           if (window.modestyDesktop && window.modestyDesktop.setGlassenUi) {
             await window.modestyDesktop.setGlassenUi(want);
@@ -704,9 +786,8 @@
     if (enabled) init();
 
     new MutationObserver(() => {
-      if (!enabled || !live) return;
       clearTimeout(themeTimer);
-      themeTimer = setTimeout(refreshThemeInPlace, 80);
+      themeTimer = setTimeout(syncForTheme, 80);
     }).observe(document.body, { attributes: true, attributeFilter: ['data-theme'] });
 
     window.addEventListener('pagehide', teardown);

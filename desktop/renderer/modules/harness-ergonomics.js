@@ -24,6 +24,7 @@
     let bgPopoverOpen = false;
     let bgPollTimer = null;
     let bgPollInFlight = false;
+    let bgPollErrorCount = 0;
     let tailTimer = null;
     let tailInFlight = false;
     let activeTailTaskId = null;
@@ -747,14 +748,27 @@
       }
     }
 
+    function scheduleBgPoll() {
+      if (bgPollTimer) clearTimeout(bgPollTimer);
+      const ms = bgPollErrorCount > 0
+        ? Math.min(120000, 8000 * Math.pow(2, bgPollErrorCount))
+        : 8000;
+      bgPollTimer = setTimeout(() => pollTasks(false), ms);
+    }
+
     async function pollTasks(force = false) {
-      if (!force && document.hidden) return;
+      if (!force && document.hidden) {
+        scheduleBgPoll();
+        return;
+      }
       if (bgPollInFlight) return;
       bgPollInFlight = true;
+      if (force) bgPollErrorCount = 0;
       try {
         const res = await host.apiFetch('/api/tasks');
         if (!res.ok) {
-          // Silent on 404 / unavailable
+          // Exponential backoff on 404 / unavailable so we never hammer missing endpoints
+          bgPollErrorCount = Math.min(bgPollErrorCount + 1, 5);
           if (bgTasks.length) {
             bgTasks = [];
             renderBgTasksChip();
@@ -762,6 +776,7 @@
           }
           return;
         }
+        bgPollErrorCount = 0;
         const data = await res.json().catch(() => null);
         const rawList = Array.isArray(data)
           ? data
@@ -770,9 +785,10 @@
         renderBgTasksChip();
         if (bgPopoverOpen) renderBgTasksPopover();
       } catch {
-        // Silent if offline
+        bgPollErrorCount = Math.min(bgPollErrorCount + 1, 5);
       } finally {
         bgPollInFlight = false;
+        scheduleBgPoll();
       }
     }
 
@@ -1062,10 +1078,14 @@
         }
       });
 
-      // Start graceful 8s background tasks poll (silent on 404/offline, pauses when hidden)
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && bgPollErrorCount === 0) {
+          pollTasks(false);
+        }
+      });
+
+      // Start graceful background tasks poll (exponential backoff on 404/offline, pauses when hidden)
       pollTasks(true);
-      if (bgPollTimer) clearInterval(bgPollTimer);
-      bgPollTimer = setInterval(() => pollTasks(false), 8000);
     }
 
     return {
