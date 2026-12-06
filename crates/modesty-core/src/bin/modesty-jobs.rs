@@ -200,7 +200,8 @@ fn real_main() -> Result<()> {
                     cfg.model = m;
                 }
             }
-            let rt = tokio::runtime::Builder::new_current_thread()
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
                 .enable_all()
                 .build()
                 .context("failed to build Tokio runtime for milestone effector")?;
