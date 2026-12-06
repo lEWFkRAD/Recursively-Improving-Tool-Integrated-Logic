@@ -19,7 +19,7 @@ class PolicyDenied(PermissionError):
     """Raised when a path, command, or probe violates the Tier 1 read-only security policy."""
 
 
-DEFAULT_ALLOWED_ROOTS = ("/home/user",)
+DEFAULT_ALLOWED_ROOTS = (str(Path.home()),)
 
 # Directory names denied anywhere beneath an allowed root (case-insensitive).
 DENIED_DIR_NAMES = frozenset({

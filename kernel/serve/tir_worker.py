@@ -272,8 +272,8 @@ class TirWorker:
                 start = max(1, total - cnt + 1)
                 end = total
             else:
-                start = max(1, int(params.get("start_line") or 1))
-                req_end = int(params.get("end_line") or (start + self.policy.max_read_lines - 1))
+                start = max(1, int(params.get("start_line") or params.get("start") or 1))
+                req_end = int(params.get("end_line") or params.get("end") or (start + self.policy.max_read_lines - 1))
                 end = min(total, max(start, min(req_end, start + self.policy.max_read_lines - 1)))
             if total == 0:
                 return f"{target} (0 lines, empty)"
