@@ -66,7 +66,7 @@ npm --prefix desktop run check
 
 ## Pull Request Process
 
-1. **Fork & Branch:** Create a focused branch from `main` (e.g., `feat/mcp-timeout` or `fix/sse-utf8-split`).
+1. **Branch:** Create a focused branch from `main` named for the owner: `jeff/<slug>` or `nicho/<slug>` (e.g. `nicho/3090-prefill`). No direct pushes to `main` — every change lands through a PR, squash-merged, with CI green. The full rules live in [docs/GOVERNANCE.md](docs/GOVERNANCE.md).
 2. **Small, Focused Diffs:** Keep each PR scoped to one feature, bug fix, or optimization.
 3. **Add Tests:** New behavior and bug fixes must include unit or integration tests (`cargo test --workspace`). If optimizing a hot path or binary size, include before/after measurements in the PR description.
 4. **Conventional Commits:** Prefer clear prefixes (`feat:`, `fix:`, `perf:`, `docs:`, `refactor:`, `test:`, `ci:`).

@@ -1,0 +1,62 @@
+name: Release (draft only)
+
+# CD RULE: merging to main NEVER deploys anything.
+# A release happens only when Jeff pushes a version tag (v*) or runs this
+# workflow manually. The workflow builds, tests, and creates a DRAFT GitHub
+# Release. Jeff reviews and publishes the draft himself — publishing is the
+# manual approval step. Onyx production is updated only by Jeff manually
+# pulling on the box. There is no deploy step in this workflow, by design.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing version tag to build a draft release for (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-draft:
+    name: Build, test & create draft release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Run workspace tests (release gate)
+        run: cargo test --workspace
+
+      - name: Build optimized release binary
+        run: cargo build --release
+
+      - name: Smoke test
+        run: |
+          ./target/release/modesty --version
+          ./target/release/modesty personas
+
+      - name: Create DRAFT release (Jeff publishes manually)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release for $TAG already exists; uploading binary to it."
+          else
+            gh release create "$TAG" --draft --title "Modesty $TAG" \
+              --notes "DRAFT — unpublished. Built from tag $TAG. Jeff: review, edit notes, then publish. Publishing does NOT deploy to onyx; onyx is a manual pull."
+          fi
+          gh release upload "$TAG" target/release/modesty --clobber

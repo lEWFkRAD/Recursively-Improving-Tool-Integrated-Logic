@@ -30,3 +30,9 @@ master.key
 *.log
 *.tmp
 .DS_Store
+
+# Xcode / Swift artifacts
+xcuserdata/
+*.xcuserstate
+DerivedData/
+.build/
