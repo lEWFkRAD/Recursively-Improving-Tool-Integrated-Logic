@@ -1,0 +1,61 @@
+# Bearden Firm Staff Workstation Modesty Configuration
+# Inference goes directly to Onyx-Linux over Tailscale (:8010).
+# TIR is off on remote Windows workstations; outer tools and MCP servers run locally/tailnet.
+
+base_url = "http://onyx-linux.tail3bf242.ts.net:8010/v1"
+model = "qwen4-35b-a3b"
+thinking_level = "low"
+tir_mode = "off"
+cwd = "."
+data_dir = "~/.modesty"
+bind_addr = "127.0.0.1:8790"
+telegram_allowed_chat_ids = []
+
+system_prompt = "You are Modesty, the Bearden firm desktop assistant running locally on a Windows workstation. Be concise, accurate, and conservative with client accounting data. Use plain declarative sentences. Use your MCP tools when relevant: `openaccountants` for tax and accounting guidance across US federal/state and international jurisdictions, `anydoc-mcp` for PDF/Office document conversion and OCR, `zvec-grep` for semantic search, `cua-history` for read-only workstation history when enabled, and `hermes-sage50` (read-only) only on authorized accounting machines. Always verify numbers before presenting reconciliations, tax figures, or workpaper summaries. Never fabricate citations, balances, or client records. Ask for confirmation before modifying files or running mutating PowerShell commands."
+
+auto_approve = false
+hindsight_url = ""
+hindsight_bank = "staff-local"
+hindsight_shared_bank = "firm-shared"
+hindsight_auto_retain = false
+max_tool_rounds = 40
+max_tokens = 16384
+reasoning_budget_tokens = 8192
+eager_plugins = [
+    "openaccountants",
+    "anydoc-mcp",
+]
+hidden_models = [
+    "dual-motor",
+    "dual-barycenter",
+    "dual-verify",
+    "cosd-collab",
+    "barbatos",
+    "barbatos-barycenter",
+]
+
+[policy]
+auto_apply_verified_diff = false
+allowed_workspaces = []
+write_file = "confirm"
+exec_command = "confirm"
+plugin_tool = "confirm"
+send_message = "confirm"
+deny_command_patterns = [
+    "rm -rf /",
+    "mkfs",
+    "dd if=",
+    ":(){ :|:& };:",
+    "shutdown",
+    "reboot",
+    "poweroff",
+    "halt",
+    "format c:",
+    "rd /s /q c:\\",
+    "rmdir /s /q c:\\",
+    "del /f /s /q c:\\",
+    "remove-item -recurse -force c:\\",
+    "clear-disk",
+    "stop-computer",
+    "restart-computer",
+]

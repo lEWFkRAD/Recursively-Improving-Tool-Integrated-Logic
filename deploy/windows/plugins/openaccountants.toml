@@ -1,0 +1,7 @@
+name = "openaccountants"
+transport = "http"
+url = "https://shatner.tail3bf242.ts.net:8092/mcp"
+secret_scopes = []
+description = "OpenAccountants tax and accounting reference guides (256 jurisdictions) on SHATNER"
+enabled = true
+eager = true

@@ -1,0 +1,12 @@
+name = "cua-history"
+transport = "stdio"
+command = "C:\\ProgramData\\Bearden\\Cua\\bin\\cua-driver.exe"
+args = ["mcp"]
+secret_scopes = []
+description = "Read-only workstation activity history via local Bearden Cua daemon"
+enabled = true
+eager = false
+tools_include = ["history_status", "history_query"]
+
+[env]
+CUA_DRIVER_HOME = "C:\\ProgramData\\Bearden\\Cua\\package-home"

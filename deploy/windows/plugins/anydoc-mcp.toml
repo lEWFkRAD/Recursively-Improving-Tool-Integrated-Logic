@@ -1,0 +1,7 @@
+name = "anydoc-mcp"
+transport = "http"
+url = "https://shatner.tail3bf242.ts.net:8091/mcp"
+secret_scopes = []
+description = "Shared firm document conversion and OCR MCP server on SHATNER"
+enabled = true
+eager = true

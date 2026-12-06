@@ -582,9 +582,11 @@ async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
             "vram_total_mib": basalt.vram_total_mib,
             "temp_c": basalt.temp_c,
         },
+        "firm_config_active": rt.config.firm_config_active,
         "hindsight": {
             "healthy": hindsight.healthy,
             "bank": hindsight.bank,
+            "shared_bank": hindsight.shared_bank,
             "database": hindsight.database,
             "auto_retain": hindsight.auto_retain,
         },
@@ -1478,12 +1480,54 @@ struct OpenAiChatReq {
     reasoning_effort: Option<String>,
 }
 
-const OPENAI_SESSION_MAX_ENTRIES: usize = 256;
-const OPENAI_SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+fn resolve_openai_scope_and_persona(
+    headers: &HeaderMap,
+    session_key: &str,
+    rt: &ModestyRuntime,
+) -> Result<(Option<String>, Option<String>), (StatusCode, String)> {
+    let header_scope = headers
+        .get("x-modesty-scope")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    let header_persona = headers
+        .get("x-modesty-persona")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
 
-fn openai_sessions() -> &'static TokioMutex<HashMap<String, (String, std::time::Instant)>> {
-    static MAP: OnceLock<TokioMutex<HashMap<String, (String, std::time::Instant)>>> = OnceLock::new();
-    MAP.get_or_init(|| TokioMutex::new(HashMap::new()))
+    let is_kindle_journal = session_key
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("kindle-journal-");
+
+    let scope = match header_scope.as_deref() {
+        Some("default") => None,
+        Some(name) => {
+            if rt.scopes().get(name).is_none() {
+                return Err((StatusCode::BAD_REQUEST, format!("unknown scope: {name}")));
+            }
+            Some(name.to_string())
+        }
+        None if is_kindle_journal && rt.scopes().get("personal").is_some() => {
+            Some("personal".to_string())
+        }
+        None => None,
+    };
+
+    let persona = match header_persona.as_deref() {
+        Some(name) => {
+            let p = modesty_core::persona_by_name(name)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("unknown persona: {name}")))?;
+            Some(p.name.to_string())
+        }
+        None if is_kindle_journal => Some("journal".to_string()),
+        None => None,
+    };
+
+    Ok((scope, persona))
 }
 
 fn extract_openai_text(content: &Value) -> String {
@@ -1652,33 +1696,45 @@ async fn api_openai_chat_completions(
         .or_else(|| req.user.clone().filter(|s| !s.trim().is_empty()))
         .unwrap_or_else(|| "openai-default".to_string());
 
+    let (req_scope, req_persona) = resolve_openai_scope_and_persona(&headers, &session_key, &rt)?;
+
     // If the caller passed an existing Modesty sessions.db ID (e.g. Kindle Scribe
     // GamePad send-back to the originating Modesty chat), attach directly to that
-    // exact session instead of creating a separate OpenAI-mapped session.
+    // exact session; otherwise resolve a durable external_key mapping in SQLite so
+    // Kindle journaling threads keep continuity across daemon restarts.
     let sid = if rt.sessions.session_exists(&session_key).await.unwrap_or(false) {
         session_key.clone()
     } else {
-        let now = std::time::Instant::now();
-        let mut map = openai_sessions().lock().await;
-        map.retain(|_, (_, last_used)| now.duration_since(*last_used) < OPENAI_SESSION_TTL);
-        if let Some((existing, last_used)) = map.get_mut(&session_key) {
-            *last_used = now;
-            existing.clone()
+        let default_title = if session_key
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("kindle-journal-")
+        {
+            "Kindle Scribe Journal"
         } else {
-            if map.len() >= OPENAI_SESSION_MAX_ENTRIES {
-                if let Some(oldest_key) = map
-                    .iter()
-                    .min_by_key(|(_, (_, ts))| *ts)
-                    .map(|(k, _)| k.clone())
-                {
-                    map.remove(&oldest_key);
-                }
-            }
-            let created = rt.create_session().await;
-            map.insert(session_key.clone(), (created.clone(), now));
-            created
+            "New session"
+        };
+        match rt
+            .sessions
+            .get_or_create_by_external_key(&session_key, default_title)
+            .await
+        {
+            Ok((id, _created)) => id,
+            Err(_) => rt.create_session().await,
         }
     };
+
+    // Pin scope and persona strictly on this session row (never mutating global
+    // live_scope / live_system_prompt for concurrent desktop or coding sessions).
+    if let Some(ref scope_name) = req_scope {
+        let _ = rt.sessions.set_session_scope(&sid, Some(scope_name)).await;
+    }
+    if let Some(ref persona_name) = req_persona {
+        let _ = rt
+            .sessions
+            .set_session_persona(&sid, Some(persona_name))
+            .await;
+    }
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
     if let Some(m) = req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1732,11 +1788,14 @@ async fn api_openai_chat_completions(
     if !reasoning.trim().is_empty() {
         message["reasoning_content"] = json!(reasoning);
     }
+    let active_scope = rt.sessions.get_session_scope(&sid).await.ok().flatten();
     Ok(Json(json!({
         "id": format!("chatcmpl-{}", trace.id),
         "object": "chat.completion",
         "created": chrono::Utc::now().timestamp(),
         "model": model,
+        "modesty_session_id": sid,
+        "modesty_scope": active_scope,
         "choices": [{
             "index": 0,
             "message": message,
@@ -9937,5 +9996,44 @@ mod tests {
         let mut h = HeaderMap::new();
         h.insert(header::HOST, HeaderValue::from_static("modesty.onyxisystems.com.:443"));
         assert!(is_public_host(&h));
+    }
+
+    #[test]
+    fn openai_scope_and_persona_resolution_for_kindle_journal() {
+        let tmp = std::env::temp_dir().join(format!("modesty-journal-gw-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let cfg = ModestyConfig {
+            data_dir: tmp.to_string_lossy().to_string(),
+            cwd: tmp.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&tmp, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+
+        // Explicit headers resolve cleanly
+        let mut h = HeaderMap::new();
+        h.insert("x-modesty-scope", HeaderValue::from_static("personal"));
+        h.insert("x-modesty-persona", HeaderValue::from_static("journal"));
+        let (sc, ps) = resolve_openai_scope_and_persona(&h, "kindle-direct-abc", &rt).unwrap();
+        assert_eq!(sc.as_deref(), Some("personal"));
+        assert_eq!(ps.as_deref(), Some("journal"));
+
+        // Defense-in-depth: kindle-journal-* session key auto-pins personal + journal
+        let empty = HeaderMap::new();
+        let (sc2, ps2) = resolve_openai_scope_and_persona(&empty, "kindle-journal-daily", &rt).unwrap();
+        assert_eq!(sc2.as_deref(), Some("personal"));
+        assert_eq!(ps2.as_deref(), Some("journal"));
+
+        // Unknown scope or persona fails closed with 400
+        let mut bad = HeaderMap::new();
+        bad.insert("x-modesty-scope", HeaderValue::from_static("nonexistent-scope"));
+        let err = resolve_openai_scope_and_persona(&bad, "s1", &rt).unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+
+        let mut bad_p = HeaderMap::new();
+        bad_p.insert("x-modesty-persona", HeaderValue::from_static("nonexistent-persona"));
+        let err_p = resolve_openai_scope_and_persona(&bad_p, "s1", &rt).unwrap_err();
+        assert_eq!(err_p.0, StatusCode::BAD_REQUEST);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

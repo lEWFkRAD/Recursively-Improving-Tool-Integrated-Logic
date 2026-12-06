@@ -1601,15 +1601,37 @@ fn fenced_code_ranges(content: &str) -> Vec<(usize, usize)> {
     ranges
 }
 
-/// Extract every well-formed `<tool_call>` block outside fenced code blocks from `content`.
-/// Returns the cleaned prose plus the calls, or `None` when no complete
+fn think_block_ranges(content: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut off = 0usize;
+    while let Some(rel_open) = content[off..].find("<think>") {
+        let start = off + rel_open;
+        let after = start + "<think>".len();
+        if let Some(rel_close) = content[after..].find("</think>") {
+            let end = after + rel_close + "</think>".len();
+            ranges.push((start, end));
+            off = end;
+        } else {
+            ranges.push((start, content.len()));
+            break;
+        }
+    }
+    ranges
+}
+
+/// Extract every well-formed `<tool_call>` block outside fenced code blocks and `<think>` blocks
+/// from `content`. Returns the cleaned prose plus the calls, or `None` when no complete
 /// block parses (content is then left exactly as it was).
 pub fn extract_text_tool_calls(content: &str) -> Option<(String, Vec<ToolCall>)> {
     if !content.contains("<tool_call>") {
         return None;
     }
     let fences = fenced_code_ranges(content);
-    let in_fence = |pos: usize| fences.iter().any(|&(s, e)| pos >= s && pos < e);
+    let thinks = think_block_ranges(content);
+    let in_excluded = |pos: usize| {
+        fences.iter().any(|&(s, e)| pos >= s && pos < e)
+            || thinks.iter().any(|&(s, e)| pos >= s && pos < e)
+    };
 
     let mut calls: Vec<ToolCall> = Vec::new();
     let mut cleaned = String::with_capacity(content.len());
@@ -1621,7 +1643,7 @@ pub fn extract_text_tool_calls(content: &str) -> Option<(String, Vec<ToolCall>)>
             break;
         };
         let abs_start = base_offset + start;
-        if in_fence(abs_start) {
+        if in_excluded(abs_start) {
             let skip = start + "<tool_call>".len();
             cleaned.push_str(&rest[..skip]);
             base_offset += skip;

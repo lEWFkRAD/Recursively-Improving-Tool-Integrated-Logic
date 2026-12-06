@@ -1,0 +1,15 @@
+# Opt-in firm client data MCP manifest (token-gated).
+# Store the bearer token in Modesty's encrypted vault first:
+#   modesty secret set firm bearden_clients_token
+# Then copy this file to ~/.modesty/plugins/bearden_clients.toml.
+
+name = "bearden_clients"
+transport = "http"
+url = "https://shatner.tail3bf242.ts.net:8094/mcp"
+secret_scopes = ["firm"]
+description = "Bearden firm client data MCP (authorized machines only)"
+enabled = true
+eager = false
+
+[headers]
+Authorization = "Bearer secret://firm/bearden_clients_token"

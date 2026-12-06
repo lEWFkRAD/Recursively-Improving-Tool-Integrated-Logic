@@ -1,0 +1,7 @@
+name = "zvec-grep"
+transport = "http"
+url = "https://shatner.tail3bf242.ts.net:8093/zvec"
+secret_scopes = []
+description = "Shared firm semantic and vector search MCP server on SHATNER"
+enabled = true
+eager = false

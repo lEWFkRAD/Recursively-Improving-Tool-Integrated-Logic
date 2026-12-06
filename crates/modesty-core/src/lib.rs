@@ -248,8 +248,15 @@ pub struct ModestyConfig {
     pub hindsight_url: String,
     #[serde(default = "default_hindsight_bank")]
     pub hindsight_bank: String,
+    /// Optional shared read-only firm Hindsight bank (e.g. `firm-shared`) queried
+    /// alongside the desk's private/scope `hindsight_bank` during recall.
+    #[serde(default)]
+    pub hindsight_shared_bank: Option<String>,
     #[serde(default = "default_true")]
     pub hindsight_auto_retain: bool,
+    /// Runtime-only marker set to `true` when `config.firm.toml` was loaded and enforced.
+    #[serde(skip)]
+    pub firm_config_active: bool,
     #[serde(default = "default_max_tool_rounds")]
     pub max_tool_rounds: usize,
     #[serde(default = "default_max_tokens")]
@@ -289,7 +296,9 @@ impl Default for ModestyConfig {
             auto_approve: false,
             hindsight_url: default_hindsight_url(),
             hindsight_bank: default_hindsight_bank(),
+            hindsight_shared_bank: None,
             hindsight_auto_retain: true,
+            firm_config_active: false,
             max_tool_rounds: default_max_tool_rounds(),
             max_tokens: default_max_tokens(),
             reasoning_budget_tokens: default_reasoning_budget_tokens(),
@@ -349,23 +358,122 @@ impl ModestyConfig {
         Ok(())
     }
 
-    pub fn load_or_default(path: Option<&Path>) -> Self {
-        let mut cfg = Self::default();
-        let candidate = match path {
-            Some(p) => Some(p.to_path_buf()),
-            None => {
-                let p = Self::expand_path(DEFAULT_DATA_DIR).join("config.toml");
-                if p.exists() { Some(p) } else { None }
-            }
-        };
-        if let Some(p) = candidate {
-            if let Ok(text) = std::fs::read_to_string(&p) {
-                if let Ok(parsed) = toml::from_str::<ModestyConfig>(&text) {
-                    cfg = parsed;
-                }
+    fn strictest_decision(a: EffectDecision, b: EffectDecision) -> EffectDecision {
+        use EffectDecision::{Auto, Confirm, Deny};
+        match (a, b) {
+            (Deny, _) | (_, Deny) => Deny,
+            (Confirm, _) | (_, Confirm) => Confirm,
+            (Auto, Auto) => Auto,
+        }
+    }
+
+    fn merge_dedup_ci(base: &[String], extra: &[String]) -> Vec<String> {
+        let mut out = base.to_vec();
+        for item in extra {
+            if !out.iter().any(|existing| existing.eq_ignore_ascii_case(item)) {
+                out.push(item.clone());
             }
         }
-        cfg
+        out
+    }
+
+    /// Merge a fleet-managed `config.firm.toml` base with local user overrides from
+    /// `config.toml`, enforcing hard firm security locks so local edits can never
+    /// weaken deny patterns, approval posture, hidden models, or shared-bank guardrails.
+    pub fn merge_firm_and_local(firm: ModestyConfig, user: ModestyConfig) -> ModestyConfig {
+        let mut merged = firm.clone();
+        merged.firm_config_active = true;
+
+        // Allowed local user customizations
+        if !user.cwd.trim().is_empty() && user.cwd.trim() != "." {
+            merged.cwd = user.cwd;
+        }
+        if !user.bind_addr.trim().is_empty() {
+            merged.bind_addr = user.bind_addr;
+        }
+        merged.thinking_level = user.thinking_level;
+        if user.persona.is_some() {
+            merged.persona = user.persona;
+        }
+        let user_model = user.model.trim();
+        if !user_model.is_empty() && !firm.is_model_hidden(user_model) {
+            merged.model = user_model.to_string();
+        }
+        if user.max_tokens > 0 && (firm.max_tokens == 0 || user.max_tokens <= firm.max_tokens) {
+            merged.max_tokens = user.max_tokens;
+        }
+        if user.reasoning_budget_tokens > 0
+            && (firm.reasoning_budget_tokens == 0
+                || user.reasoning_budget_tokens <= firm.reasoning_budget_tokens)
+        {
+            merged.reasoning_budget_tokens = user.reasoning_budget_tokens;
+        }
+        // Allow per-desk private bank override, but never allow redirecting private bank
+        // onto the shared firm bank.
+        let user_bank = user.hindsight_bank.trim();
+        let shared_bank = firm
+            .hindsight_shared_bank
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("");
+        if !user_bank.is_empty() && !user_bank.eq_ignore_ascii_case(shared_bank) {
+            merged.hindsight_bank = user_bank.to_string();
+        }
+
+        // Hard firm security locks (cannot be weakened by local config.toml)
+        merged.auto_approve = firm.auto_approve && user.auto_approve;
+        merged.hindsight_auto_retain = firm.hindsight_auto_retain && user.hindsight_auto_retain;
+        merged.hidden_models = Self::merge_dedup_ci(&firm.hidden_models, &user.hidden_models);
+        merged.policy.auto_apply_verified_diff =
+            firm.policy.auto_apply_verified_diff && user.policy.auto_apply_verified_diff;
+        merged.policy.write_file =
+            Self::strictest_decision(firm.policy.write_file, user.policy.write_file);
+        merged.policy.exec_command =
+            Self::strictest_decision(firm.policy.exec_command, user.policy.exec_command);
+        merged.policy.plugin_tool =
+            Self::strictest_decision(firm.policy.plugin_tool, user.policy.plugin_tool);
+        merged.policy.send_message =
+            Self::strictest_decision(firm.policy.send_message, user.policy.send_message);
+        merged.policy.deny_command_patterns = Self::merge_dedup_ci(
+            &firm.policy.deny_command_patterns,
+            &user.policy.deny_command_patterns,
+        );
+
+        merged
+    }
+
+    pub fn load_or_default(path: Option<&Path>) -> Self {
+        let user_path = match path {
+            Some(p) => p.to_path_buf(),
+            None => Self::expand_path(DEFAULT_DATA_DIR).join("config.toml"),
+        };
+        let firm_path = user_path
+            .parent()
+            .map(|dir| dir.join("config.firm.toml"));
+
+        let parsed_firm = firm_path
+            .as_ref()
+            .filter(|p| p.is_file())
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|text| toml::from_str::<ModestyConfig>(&text).ok());
+
+        let parsed_user = if user_path.is_file() {
+            std::fs::read_to_string(&user_path)
+                .ok()
+                .and_then(|text| toml::from_str::<ModestyConfig>(&text).ok())
+        } else {
+            None
+        };
+
+        match (parsed_firm, parsed_user) {
+            (Some(firm), Some(user)) => Self::merge_firm_and_local(firm, user),
+            (Some(mut firm), None) => {
+                firm.firm_config_active = true;
+                firm
+            }
+            (None, Some(user)) => user,
+            (None, None) => Self::default(),
+        }
     }
 
     pub fn load_kernel_token(&self) -> Option<String> {
@@ -506,7 +614,7 @@ impl ScopesFile {
                         .to_string(),
                 ),
                 accent_hint: "sage".to_string(),
-                enabled_plugins: vec![],
+                enabled_plugins: vec!["kindle-pages".to_string()],
             },
         );
         scopes.insert(
@@ -2093,6 +2201,12 @@ impl SessionStore {
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN reasoning_content TEXT", []);
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN images TEXT", []);
         let _ = conn.execute("ALTER TABLE sessions ADD COLUMN scope TEXT", []);
+        let _ = conn.execute("ALTER TABLE sessions ADD COLUMN persona TEXT", []);
+        let _ = conn.execute("ALTER TABLE sessions ADD COLUMN external_key TEXT", []);
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_external_key ON sessions(external_key)",
+            [],
+        );
         Ok(())
     }
 
@@ -2264,6 +2378,62 @@ impl SessionStore {
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
+    }
+
+    pub async fn set_session_persona(
+        &self,
+        session_id: &str,
+        persona: Option<&str>,
+    ) -> Result<bool> {
+        let cleaned = persona.map(str::trim).filter(|s| !s.is_empty());
+        let conn = self.conn.lock().await;
+        let n = conn.execute(
+            "UPDATE sessions SET persona = ?1, updated_at = ?2 WHERE id = ?3",
+            params![cleaned, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub async fn get_session_persona(&self, session_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().await;
+        let mut stmt = conn.prepare_cached("SELECT persona FROM sessions WHERE id = ?1")?;
+        let res = stmt.query_row(params![session_id], |r| r.get::<_, Option<String>>(0));
+        match res {
+            Ok(s) => Ok(s.filter(|v| !v.trim().is_empty())),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Resolve a durable session ID for an external caller key (e.g. Kindle Scribe thread key),
+    /// creating a new session row if none exists yet. Survives daemon restarts so multi-day
+    /// journaling threads keep uninterrupted continuity.
+    pub async fn get_or_create_by_external_key(
+        &self,
+        external_key: &str,
+        default_title: &str,
+    ) -> Result<(String, bool)> {
+        let key = external_key.trim();
+        if key.is_empty() {
+            let id = self.create_session(default_title).await?;
+            return Ok((id, true));
+        }
+        let conn = self.conn.lock().await;
+        let existing: std::result::Result<String, rusqlite::Error> = conn.query_row(
+            "SELECT id FROM sessions WHERE external_key = ?1 ORDER BY updated_at DESC LIMIT 1",
+            params![key],
+            |r| r.get(0),
+        );
+        if let Ok(id) = existing {
+            return Ok((id, false));
+        }
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let mut stmt = conn.prepare_cached(
+            "INSERT INTO sessions(id, title, created_at, updated_at, external_key) VALUES (?1, ?2, ?3, ?3, ?4)",
+        )?;
+        stmt.execute(params![id, default_title, now, key])?;
+        Ok((id, true))
     }
 
     pub async fn session_exists(&self, session_id: &str) -> Result<bool> {
@@ -3002,8 +3172,9 @@ struct ToolLoopGuard {
     last_call_sig: Option<String>,
     consecutive_same_call: usize,
     total_call_counts: HashMap<String, usize>,
-    last_error_sig: Option<String>,
-    consecutive_same_error: usize,
+    recent_sigs: std::collections::VecDeque<String>,
+    per_tool_error_streaks: HashMap<String, (String, usize)>,
+    recent_preambles: std::collections::VecDeque<String>,
     tool_trip_counts: HashMap<String, usize>,
     suppressed_tools: std::collections::HashSet<String>,
     total_trips: usize,
@@ -3011,10 +3182,38 @@ struct ToolLoopGuard {
 
 impl ToolLoopGuard {
     const CONSECUTIVE_CALL_LIMIT: usize = 3;
-    const TOTAL_SAME_CALL_LIMIT: usize = 4;
+    const TOTAL_SAME_CALL_LIMIT: usize = 3;
     const POLLING_CONSECUTIVE_LIMIT: usize = 12;
     const CONSECUTIVE_ERROR_LIMIT: usize = 3;
     const MAX_TOTAL_TRIPS: usize = 4;
+    const RECENT_SIG_WINDOW: usize = 20;
+
+    fn is_mutating_sig(sig: &str) -> bool {
+        sig.starts_with("edit_file::")
+            || sig.starts_with("write_file::")
+            || sig.starts_with("apply_verified_diff::")
+    }
+
+    /// Detect repeating multi-tool cycles of period 2..=4 (e.g. `A,B,C,A,B,C`) in `recent_sigs`.
+    fn detect_recent_cycle(&self) -> Option<usize> {
+        let n = self.recent_sigs.len();
+        for p in 2..=4 {
+            if n < 2 * p {
+                continue;
+            }
+            let mut matched = true;
+            for i in 0..p {
+                if self.recent_sigs[n - p + i] != self.recent_sigs[n - 2 * p + i] {
+                    matched = false;
+                    break;
+                }
+            }
+            if matched {
+                return Some(p);
+            }
+        }
+        None
+    }
 
     /// Check whether this tool call should be short-circuited BEFORE execution.
     /// Returns `Some(synthetic_message)` when blocked.
@@ -3029,6 +3228,11 @@ impl ToolLoopGuard {
             self.last_call_sig = Some(sig.clone());
             self.consecutive_same_call = 1;
         }
+        if self.recent_sigs.len() >= Self::RECENT_SIG_WINDOW {
+            self.recent_sigs.pop_front();
+        }
+        self.recent_sigs.push_back(sig.clone());
+
         let total = self.total_call_counts.entry(sig).or_insert(0);
         *total += 1;
         let total_hits = *total;
@@ -3044,10 +3248,16 @@ impl ToolLoopGuard {
         } else {
             Self::TOTAL_SAME_CALL_LIMIT
         };
+        let cycle_period = if polling {
+            None
+        } else {
+            self.detect_recent_cycle()
+        };
 
         let tripped = already_suppressed
             || self.consecutive_same_call >= consec_limit
-            || total_hits >= total_limit;
+            || total_hits >= total_limit
+            || cycle_period.is_some();
 
         if !tripped {
             return None;
@@ -3063,6 +3273,14 @@ impl ToolLoopGuard {
             self.suppressed_tools.insert(tool_name.to_string());
         }
 
+        if let Some(p) = cycle_period {
+            return Some(format!(
+                "[HARNESS LOOP GUARD: Blocked repeating {p}-step tool call cycle involving `{tool_name}`. \
+                 STOP repeating the same command sequence — it will not produce new information. \
+                 Switch to a different approach or answer the user directly with what you have.]"
+            ));
+        }
+
         Some(format!(
             "[HARNESS LOOP GUARD: Blocked repeated call #{total_hits} to `{tool_name}` with identical arguments. \
              STOP calling `{tool_name}` — it will not produce new information. \
@@ -3071,19 +3289,58 @@ impl ToolLoopGuard {
         ))
     }
 
+    /// Record a malformed or truncated tool-call JSON argument error so repeated broken
+    /// calls cannot bypass the loop guard and spin for all `max_tool_rounds`.
+    fn record_malformed_call(&mut self, tool_name: &str) {
+        self.total_trips += 1;
+        let trips_for_tool = self
+            .tool_trip_counts
+            .entry(tool_name.to_string())
+            .or_insert(0);
+        *trips_for_tool += 1;
+        if *trips_for_tool >= 3 {
+            self.suppressed_tools.insert(tool_name.to_string());
+        }
+    }
+
+    /// Detect when the model repeats the exact same assistant preamble text across
+    /// consecutive tool rounds (e.g. Qwen4 repeating a 175-char intro on every turn).
+    fn note_assistant_preamble(&mut self, content: &str) -> bool {
+        let norm: String = content
+            .trim()
+            .chars()
+            .take(200)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if norm.len() < 40 {
+            return false;
+        }
+        let prev_matches = self.recent_preambles.iter().filter(|p| *p == &norm).count();
+        if self.recent_preambles.len() >= 8 {
+            self.recent_preambles.pop_front();
+        }
+        self.recent_preambles.push_back(norm);
+        if prev_matches >= 2 {
+            self.total_trips += 1;
+            return true;
+        }
+        false
+    }
+
     /// Record tool execution result so identical consecutive errors also trip the breaker
-    /// (even if arguments varied slightly). Returns an optional appended warning.
+    /// (even if arguments varied slightly or unrelated read tools ran in between).
     fn record_after_exec(&mut self, tool_name: &str, ok: bool, output: &str) -> Option<String> {
         if ok {
             // Reset repeat counters for verification/read commands after successful file edits
-            // so iterative edit->test cycles (5+ cargo test runs) are never falsely blocked.
+            // so iterative edit->test cycles (5+ cargo test runs) are never falsely blocked,
+            // while keeping edit-call signatures so A->B->A edit oscillations are still caught.
             if matches!(tool_name, "edit_file" | "write_file" | "apply_verified_diff") {
-                self.total_call_counts.clear();
+                self.total_call_counts.retain(|sig, _| Self::is_mutating_sig(sig));
+                self.recent_sigs.retain(|sig| Self::is_mutating_sig(sig));
                 self.consecutive_same_call = 0;
                 self.last_call_sig = None;
             }
-            self.last_error_sig = None;
-            self.consecutive_same_error = 0;
+            self.per_tool_error_streaks.remove(tool_name);
             return None;
         }
         let err_norm: String = output
@@ -3093,14 +3350,19 @@ impl ToolLoopGuard {
             .collect::<String>()
             .to_ascii_lowercase();
         let err_sig = format!("{tool_name}::{err_norm}");
-        if self.last_error_sig.as_deref() == Some(err_sig.as_str()) {
-            self.consecutive_same_error += 1;
-        } else {
-            self.last_error_sig = Some(err_sig);
-            self.consecutive_same_error = 1;
-        }
+        let streak = match self.per_tool_error_streaks.get_mut(tool_name) {
+            Some((prev_sig, count)) if prev_sig == &err_sig => {
+                *count += 1;
+                *count
+            }
+            _ => {
+                self.per_tool_error_streaks
+                    .insert(tool_name.to_string(), (err_sig, 1));
+                1
+            }
+        };
 
-        if self.consecutive_same_error >= Self::CONSECUTIVE_ERROR_LIMIT {
+        if streak >= Self::CONSECUTIVE_ERROR_LIMIT {
             self.total_trips += 1;
             let trips_for_tool = self
                 .tool_trip_counts
@@ -3111,7 +3373,7 @@ impl ToolLoopGuard {
             return Some(format!(
                 "\n\n[HARNESS LOOP GUARD: `{tool_name}` has failed with the same error {} times in a row and is now disabled for the rest of this turn. \
                  Switch to a different tool or respond directly to the user.]",
-                self.consecutive_same_error
+                streak
             ));
         }
         None
@@ -3138,6 +3400,63 @@ impl ToolLoopGuard {
                 .collect(),
         )
     }
+}
+
+/// Detect degenerate consecutive text repetition inside a live SSE stream (`content` or `reasoning`).
+/// Returns `Some(trim_to_byte_len)` keeping at most 1 copy of the repeating unit when a block of
+/// 16..=400 bytes (with >= 12 non-whitespace bytes) repeats >= 4 consecutive times, OR when a short
+/// unit (1..=15 bytes) repeats consecutively across >= 64 bytes.
+fn detect_stream_repetition_loop(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    if n < 128 {
+        return None;
+    }
+    let window_start = n.saturating_sub(2400);
+    let tail = &bytes[window_start..];
+    let tn = tail.len();
+
+    // 1. Short-unit repetition (1..=15 bytes) spanning >= 64 bytes (e.g. "aaaa...", "the the the...")
+    for p in 1..=15usize {
+        let reps = 64usize.div_ceil(p).max(8);
+        let span = p * reps;
+        if tn < span {
+            continue;
+        }
+        let unit = &tail[tn - p..];
+        if unit.iter().all(|b| b.is_ascii_whitespace()) {
+            continue;
+        }
+        if (1..reps).all(|k| &tail[tn - (k + 1) * p..tn - k * p] == unit) {
+            let mut keep = n - span + p;
+            while keep < n && !text.is_char_boundary(keep) {
+                keep += 1;
+            }
+            return Some(keep);
+        }
+    }
+
+    // 2. Sentence/paragraph repetition (16..=400 bytes) repeated 4 consecutive times
+    let max_p = 400usize.min(tn / 4);
+    for p in 16..=max_p {
+        let span = p * 4;
+        let unit = &tail[tn - p..];
+        let non_ws = unit.iter().filter(|b| !b.is_ascii_whitespace()).count();
+        if non_ws < 12 {
+            continue;
+        }
+        if &tail[tn - 2 * p..tn - p] == unit
+            && &tail[tn - 3 * p..tn - 2 * p] == unit
+            && &tail[tn - 4 * p..tn - 3 * p] == unit
+        {
+            let mut keep = n - span + p;
+            while keep < n && !text.is_char_boundary(keep) {
+                keep += 1;
+            }
+            return Some(keep);
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -3207,10 +3526,15 @@ pub struct BasaltRequestOptions {
     pub disable_tir: bool,
 }
 
+fn slice_is_empty<T>(s: &[T]) -> bool {
+    s.is_empty()
+}
+
 #[derive(Serialize)]
 struct ChatCompletionPayload<'a> {
     model: &'a str,
     messages: &'a [ChatMessage],
+    #[serde(skip_serializing_if = "slice_is_empty")]
     tools: &'a [Value],
     stream: bool,
     stream_options: StreamOptionsPayload,
@@ -3218,6 +3542,14 @@ struct ChatCompletionPayload<'a> {
     max_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_p: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_k: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_p: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    presence_penalty: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3985,8 +4317,18 @@ impl BasaltClient {
                 if let Some(mt) = eff_max_tokens {
                     body["max_tokens"] = json!(mt);
                 }
-                if let Some(t) = opts.temperature {
+                let is_qwen_model = trimmed_model.to_ascii_lowercase().contains("qwen");
+                let eff_temp = opts.temperature.or_else(|| is_qwen_model.then_some(0.7));
+                if let Some(t) = eff_temp {
                     body["temperature"] = json!(t);
+                }
+                if is_qwen_model {
+                    body["top_p"] = json!(0.95);
+                    body["top_k"] = json!(20);
+                    body["min_p"] = json!(0.0);
+                    if eff_temp.unwrap_or(0.0) > 0.0 {
+                        body["presence_penalty"] = json!(1.0);
+                    }
                 }
                 if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
                     body["reasoning_effort"] = json!(effort);
@@ -4019,8 +4361,18 @@ impl BasaltClient {
                 if let Some(mt) = eff_max_tokens {
                     body["max_tokens"] = json!(mt);
                 }
-                if let Some(t) = opts.temperature {
+                let is_qwen_model = trimmed_model.to_ascii_lowercase().contains("qwen");
+                let eff_temp = opts.temperature.or_else(|| is_qwen_model.then_some(0.7));
+                if let Some(t) = eff_temp {
                     body["temperature"] = json!(t);
+                }
+                if is_qwen_model {
+                    body["top_p"] = json!(0.95);
+                    body["top_k"] = json!(20);
+                    body["min_p"] = json!(0.0);
+                    if eff_temp.unwrap_or(0.0) > 0.0 {
+                        body["presence_penalty"] = json!(1.0);
+                    }
                 }
                 if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
                     body["reasoning_effort"] = json!(effort);
@@ -4048,6 +4400,8 @@ impl BasaltClient {
                 let eff_max_tokens = opts
                     .max_tokens_override
                     .or_else(|| (self.config.max_tokens > 0).then_some(self.config.max_tokens));
+                let is_qwen_model = trimmed_model.to_ascii_lowercase().contains("qwen");
+                let eff_temp = opts.temperature.or_else(|| is_qwen_model.then_some(0.7));
                 let payload = ChatCompletionPayload {
                     model: trimmed_model,
                     messages,
@@ -4057,7 +4411,11 @@ impl BasaltClient {
                         include_usage: true,
                     },
                     max_tokens: eff_max_tokens,
-                    temperature: opts.temperature,
+                    temperature: eff_temp,
+                    top_p: is_qwen_model.then_some(0.95),
+                    top_k: is_qwen_model.then_some(20),
+                    min_p: is_qwen_model.then_some(0.0),
+                    presence_penalty: (is_qwen_model && eff_temp.unwrap_or(0.0) > 0.0).then_some(1.0),
                     reasoning_effort: Some(thinking_level.reasoning_effort()),
                     reasoning_budget: thinking_level.reasoning_budget_flag(),
                     reasoning_budget_tokens: thinking_level
@@ -4161,16 +4519,18 @@ impl BasaltClient {
         const MAX_SSE_LINE_BYTES: usize = 8 * 1024 * 1024;
         const SSE_CHUNK_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
         let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
+        let mut last_content_loop_check = 0usize;
+        let mut last_reasoning_loop_check = 0usize;
 
-        let mut process_line = |raw_line_bytes: &[u8]| {
+        let mut process_line = |raw_line_bytes: &[u8]| -> bool {
             let line_cow = String::from_utf8_lossy(raw_line_bytes);
             let line = line_cow.trim();
             let Some(rest) = line.strip_prefix("data:") else {
-                return;
+                return false;
             };
             let data = rest.trim();
             if data.is_empty() || data == "[DONE]" {
-                return;
+                return false;
             }
             if let Ok(parsed) = serde_json::from_str::<SseChunk<'_>>(data) {
                 if let Some(u) = parsed.usage {
@@ -4214,7 +4574,11 @@ impl BasaltClient {
                         }
                     }
                     if let Some(d) = choice.delta {
-                    if let Some(r) = d.reasoning_content.or(d.reasoning) {
+                    if let Some(r) = d
+                        .reasoning_content
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| d.reasoning.filter(|s| !s.is_empty()))
+                    {
                         if !r.is_empty() {
                             if t_first_tok.is_none() {
                                 t_first_tok = Some(Instant::now());
@@ -4362,8 +4726,32 @@ impl BasaltClient {
                     }
                 }
             }
+            if content.len().saturating_sub(last_content_loop_check) >= 128 {
+                last_content_loop_check = content.len();
+                if let Some(trim_to) = detect_stream_repetition_loop(&content) {
+                    content.truncate(trim_to);
+                    finish_reason = Some("loop_guard".to_string());
+                    let _ = tx.send(StreamEvent::ReasoningDelta {
+                        text: "\n[Harness: detected repetitive output loop — aborted stream early]\n".to_string(),
+                    });
+                    return true;
+                }
+            }
+            if reasoning.len().saturating_sub(last_reasoning_loop_check) >= 256 {
+                last_reasoning_loop_check = reasoning.len();
+                if let Some(trim_to) = detect_stream_repetition_loop(&reasoning) {
+                    reasoning.truncate(trim_to);
+                    finish_reason = Some("loop_guard".to_string());
+                    let _ = tx.send(StreamEvent::ReasoningDelta {
+                        text: "\n[Harness: detected repetitive reasoning loop — aborted stream early]\n".to_string(),
+                    });
+                    return true;
+                }
+            }
+            false
         };
 
+        let mut stream_loop_aborted = false;
         loop {
             let next_chunk = match tokio::time::timeout(SSE_CHUNK_IDLE_TIMEOUT, stream.next()).await {
                 Ok(Some(res)) => res?,
@@ -4384,15 +4772,21 @@ impl BasaltClient {
             raw_buf.extend_from_slice(&next_chunk);
             let mut start = 0usize;
             while let Some(rel) = raw_buf[start..].iter().position(|&b| b == b'\n') {
-                process_line(&raw_buf[start..start + rel]);
+                if process_line(&raw_buf[start..start + rel]) {
+                    stream_loop_aborted = true;
+                    break;
+                }
                 start += rel + 1;
             }
             if start > 0 {
                 raw_buf.drain(..start);
             }
+            if stream_loop_aborted {
+                break;
+            }
         }
-        if !raw_buf.is_empty() {
-            process_line(&raw_buf);
+        if !stream_loop_aborted && !raw_buf.is_empty() {
+            let _ = process_line(&raw_buf);
             raw_buf.clear();
         }
 
@@ -4540,6 +4934,8 @@ impl BasaltClient {
 pub struct HindsightStatus {
     pub url: String,
     pub bank: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_bank: Option<String>,
     pub auto_retain: bool,
     pub healthy: bool,
     pub database: String,
@@ -4559,6 +4955,7 @@ pub struct HindsightClient {
     http: reqwest::Client,
     pub base_url: String,
     pub bank: String,
+    pub shared_bank: Option<String>,
     pub auto_retain: bool,
 }
 
@@ -4570,10 +4967,17 @@ impl HindsightClient {
             .pool_max_idle_per_host(2)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let shared_bank = config
+            .hindsight_shared_bank
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         Self {
             http,
             base_url: config.hindsight_url.trim_end_matches('/').to_string(),
             bank: config.hindsight_bank.clone(),
+            shared_bank,
             auto_retain: config.hindsight_auto_retain,
         }
     }
@@ -4591,10 +4995,14 @@ impl HindsightClient {
         let mut st = HindsightStatus {
             url: self.base_url.clone(),
             bank: self.bank.clone(),
+            shared_bank: self.shared_bank.clone(),
             auto_retain: self.auto_retain,
             healthy: false,
             database: String::new(),
         };
+        if self.base_url.is_empty() {
+            return st;
+        }
         let url = format!("{}/health", self.base_url);
         if let Ok(resp) = self
             .http
@@ -4615,11 +5023,14 @@ impl HindsightClient {
         st
     }
 
-    pub async fn recall(&self, query: &str, budget: &str, max_tokens: u32) -> Result<String> {
-        let url = format!(
-            "{}/v1/default/banks/{}/memories/recall",
-            self.base_url, self.bank
-        );
+    async fn recall_single_bank(
+        &self,
+        bank: &str,
+        query: &str,
+        budget: &str,
+        max_tokens: u32,
+    ) -> Result<Vec<String>> {
+        let url = format!("{}/v1/default/banks/{}/memories/recall", self.base_url, bank);
         let resp = self
             .http
             .post(&url)
@@ -4648,6 +5059,55 @@ impl HindsightClient {
                 lines.push(format!("{}. [{}] {}", i + 1, kind, text));
             }
         }
+        Ok(lines)
+    }
+
+    pub async fn recall(&self, query: &str, budget: &str, max_tokens: u32) -> Result<String> {
+        if self.base_url.is_empty() {
+            return Ok("Hindsight memory is not configured on this workstation.".to_string());
+        }
+        let shared = self
+            .shared_bank
+            .as_deref()
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(&self.bank));
+
+        if let Some(shared_name) = shared {
+            let half_tokens = (max_tokens / 2).max(256);
+            let (priv_res, shared_res) = tokio::join!(
+                self.recall_single_bank(&self.bank, query, budget, half_tokens),
+                self.recall_single_bank(shared_name, query, budget, half_tokens),
+            );
+            let mut sections = Vec::new();
+            if let Ok(lines) = &priv_res {
+                if !lines.is_empty() {
+                    sections.push(format!(
+                        "[Private / Scope Bank: {}]\n{}",
+                        self.bank,
+                        lines.join("\n")
+                    ));
+                }
+            }
+            if let Ok(lines) = &shared_res {
+                if !lines.is_empty() {
+                    sections.push(format!(
+                        "[Firm Shared Bank: {}]\n{}",
+                        shared_name,
+                        lines.join("\n")
+                    ));
+                }
+            }
+            if !sections.is_empty() {
+                return Ok(sections.join("\n\n"));
+            }
+            if let (Err(e1), Err(_)) = (priv_res, shared_res) {
+                return Err(e1);
+            }
+            return Ok("No matching Hindsight memories found.".to_string());
+        }
+
+        let lines = self
+            .recall_single_bank(&self.bank, query, budget, max_tokens)
+            .await?;
         if lines.is_empty() {
             Ok("No matching Hindsight memories found.".to_string())
         } else {
@@ -11061,7 +11521,20 @@ impl ModestyRuntime {
         scope: Option<&ScopeDefinition>,
         profile: &ModelProfile,
     ) -> String {
-        let raw_base = self.live_system_prompt.read().await.clone();
+        self.compose_system_prompt_for_scope_and_profile_with_base(scope, profile, None)
+            .await
+    }
+
+    pub async fn compose_system_prompt_for_scope_and_profile_with_base(
+        &self,
+        scope: Option<&ScopeDefinition>,
+        profile: &ModelProfile,
+        base_override: Option<&str>,
+    ) -> String {
+        let raw_base = match base_override.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(ov) => ov.to_string(),
+            None => self.live_system_prompt.read().await.clone(),
+        };
         let base = tool_adapt::adapt_system_prompt_for_profile(&raw_base, profile);
         let mut sections = vec![base];
         let soul = self.read_memory_file("SOUL.md");
@@ -11772,11 +12245,15 @@ impl ModestyRuntime {
             "kindle_page_publish"
                 | "kindle_page_patch"
                 | "kindle_webpage_publish"
+                | "kindle_journal_worksheet"
+                | "kindle_journal_digest_publish"
                 | "live_page_publish"
                 | "live_page_patch"
                 | "live_page_publish_url"
         ) || (plugin.eq_ignore_ascii_case("kindle-pages")
-            && (tool.contains("publish") || tool.contains("patch")));
+            && (tool.contains("publish")
+                || tool.contains("patch")
+                || tool.contains("worksheet")));
         if !is_kindle_publish {
             return args.clone();
         }
@@ -11961,7 +12438,18 @@ impl ModestyRuntime {
         profile: &ModelProfile,
     ) -> (String, Option<String>) {
         let scope_name = scope.map(|s| s.name.clone());
-        let base_prompt = self.live_system_prompt.read().await.clone();
+        let session_persona_prompt = self
+            .sessions
+            .get_session_persona(session_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|name| persona_by_name(&name))
+            .map(|p| p.system_prompt.to_string());
+        let base_prompt = match session_persona_prompt.as_deref() {
+            Some(p) => p.to_string(),
+            None => self.live_system_prompt.read().await.clone(),
+        };
         let mode_key = profile.prompt_cache_key();
         let seq = self
             .session_prompt_seq
@@ -12007,7 +12495,11 @@ impl ModestyRuntime {
         }
 
         let sys_prompt = self
-            .compose_system_prompt_for_scope_and_profile(scope, profile)
+            .compose_system_prompt_for_scope_and_profile_with_base(
+                scope,
+                profile,
+                session_persona_prompt.as_deref(),
+            )
             .await;
         let mem_snap = self.read_memory_file("MEMORY.md");
         {
@@ -13188,7 +13680,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
             let round_finish_reason = completion.finish_reason.clone();
             let mut guarded_calls: Vec<(ToolCall, String, Option<String>)> =
                 Vec::with_capacity(completion.tool_calls.len());
-            let mut round_loop_tripped = false;
+            let mut round_loop_tripped = loop_guard.note_assistant_preamble(&completion.content);
             for raw_tc in completion.tool_calls {
                 let wire_name = raw_tc.name.clone();
                 let norm_tc = tool_adapt::normalize_tool_call(&raw_tc);
@@ -13207,6 +13699,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                         bm
                     }
                     _ => {
+                        loop_guard.record_malformed_call(&norm_tc.name);
+                        round_loop_tripped = true;
                         let fr = round_finish_reason.as_deref().unwrap_or("unknown");
                         Some(format!(
                             "Error: malformed or truncated JSON arguments for tool '{}' (finish_reason={fr}). Retry with valid JSON or split large edits into smaller calls.",
@@ -13611,6 +14105,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                         messages.push(tool_msg);
                     }
                     ToolExecResult::Denied { tc, wire_name, outcome } => {
+                        let _ = loop_guard.record_after_exec(&tc.name, false, &outcome.output);
                         let _ = tx.send(StreamEvent::ToolExecuted {
                             tool: tc.name.clone(),
                             outcome: outcome.clone(),
@@ -13670,6 +14165,13 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 name: None,
                 tool_calls: None, images: None,
             });
+            let mut wrap_opts = basalt_opts.clone();
+            wrap_opts.max_tokens_override = Some(
+                wrap_opts
+                    .max_tokens_override
+                    .map(|m| m.min(2048))
+                    .unwrap_or(2048),
+            );
             if let Ok(wrap) = self
                 .basalt
                 .stream_chat_with_options(
@@ -13677,7 +14179,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                     active_thinking,
                     &messages,
                     &[],
-                    &basalt_opts,
+                    &wrap_opts,
                     tx.clone(),
                 )
                 .await
@@ -14625,7 +15127,11 @@ impl jobs::Effector for RuntimeMilestoneEffector {
                 "job_{}",
                 &ctx.job_id[..ctx.job_id.floor_char_boundary(8.min(ctx.job_id.len()))]
             )),
-            temperature: Some(0.0),
+            temperature: Some(if self.model.to_ascii_lowercase().contains("qwen") {
+                0.3
+            } else {
+                0.0
+            }),
             kiln_overlay,
             kiln_loop_mode,
             kiln_priority: Some("background".to_string()),
@@ -15983,8 +16489,31 @@ impl ModestyRuntime {
             "hindsight_retain" => {
                 let raw = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
                 let ctx = args.get("context").and_then(|v| v.as_str());
+                let to_shared = args.get("shared").and_then(|v| v.as_bool()).unwrap_or(false);
+                if to_shared && scope.is_some_and(|s| s.no_rsi_export) {
+                    let sname = scope.map(|s| s.name.as_str()).unwrap_or("private");
+                    return Some(EffectOutcome {
+                        ok: false,
+                        status: "scope_denied".to_string(),
+                        output: format!(
+                            "DENIED: cannot retain to shared firm Hindsight bank from private scope '{sname}' (no_rsi_export=true); omit shared=true to retain into this scope's isolated bank."
+                        ),
+                        audit_id: Uuid::new_v4().to_string(),
+                    });
+                }
                 let clean = self.scrub(raw);
-                let hs = self.hindsight_for_scope(scope);
+                let mut hs = self.hindsight_for_scope(scope);
+                if to_shared {
+                    if let Some(shared_bank) = self
+                        .config
+                        .hindsight_shared_bank
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        hs = hs.with_bank(shared_bank);
+                    }
+                }
                 match hs.retain(&clean, ctx, None).await {
                     Ok(out) => Some(EffectOutcome {
                         ok: true,
@@ -16547,6 +17076,53 @@ mod tests {
         assert_eq!(cfg.model, "qwen4-35b-a3b");
         assert_eq!(cfg.tir_mode, "kernel_merge");
         assert!(cfg.system_prompt.contains("Modesty"));
+    }
+
+    #[test]
+    fn firm_config_layered_merge_enforces_security_locks() {
+        let dir = std::env::temp_dir().join(format!("modesty-firm-cfg-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut firm = ModestyConfig::default();
+        firm.base_url = "http://onyx-linux.tail3bf242.ts.net:8010/v1".into();
+        firm.tir_mode = "off".into();
+        firm.auto_approve = false;
+        firm.hindsight_auto_retain = false;
+        firm.hindsight_bank = "staff-default".into();
+        firm.hindsight_shared_bank = Some("firm-shared".into());
+        firm.hidden_models = vec!["barbatos".into()];
+        firm.policy.write_file = EffectDecision::Confirm;
+        firm.policy.exec_command = EffectDecision::Confirm;
+        firm.policy.deny_command_patterns = vec!["format c:".into(), "rm -rf /".into()];
+        firm.save_to(&dir.join("config.firm.toml")).unwrap();
+
+        let mut user = ModestyConfig::default();
+        user.cwd = "C:/Users/Susan/Work".into();
+        user.thinking_level = ThinkingLevel::High;
+        user.model = "barbatos".into(); // hidden by firm -> must be ignored
+        user.auto_approve = true; // must stay locked false
+        user.hindsight_auto_retain = true; // must stay locked false
+        user.hindsight_bank = "firm-shared".into(); // cannot hijack shared bank
+        user.policy.write_file = EffectDecision::Auto; // cannot weaken Confirm
+        user.policy.exec_command = EffectDecision::Deny; // stricter is honored
+        user.policy.deny_command_patterns = vec!["custom-bad".into()];
+        user.save_to(&dir.join("config.toml")).unwrap();
+
+        let loaded = ModestyConfig::load_or_default(Some(&dir.join("config.toml")));
+        assert!(loaded.firm_config_active);
+        assert_eq!(loaded.cwd, "C:/Users/Susan/Work");
+        assert_eq!(loaded.thinking_level, ThinkingLevel::High);
+        assert_eq!(loaded.model, firm.model);
+        assert!(!loaded.auto_approve);
+        assert!(!loaded.hindsight_auto_retain);
+        assert_eq!(loaded.hindsight_bank, "staff-default");
+        assert_eq!(loaded.hindsight_shared_bank.as_deref(), Some("firm-shared"));
+        assert_eq!(loaded.policy.write_file, EffectDecision::Confirm);
+        assert_eq!(loaded.policy.exec_command, EffectDecision::Deny);
+        assert!(loaded.policy.deny_command_patterns.iter().any(|p| p == "format c:"));
+        assert!(loaded.policy.deny_command_patterns.iter().any(|p| p == "custom-bad"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -17254,6 +17830,77 @@ encrypt_melange_timeline = false
             Some("Pot Roast Notes"),
         );
         assert!(other.get("session_id").is_none());
+
+        // Journal worksheet & digest publishers also receive origin routing metadata
+        let ws = ModestyRuntime::inject_kindle_page_origin(
+            "kindle-pages",
+            "kindle_journal_worksheet",
+            &json!({"template": "daily-checkin"}),
+            &sid,
+            Some("Morning Check-in"),
+        );
+        assert_eq!(ws["source"], "modesty");
+        assert_eq!(ws["session_id"], sid);
+        assert_eq!(ws["session_title"], "Morning Check-in");
+    }
+
+    #[tokio::test]
+    async fn journal_session_isolation_external_key_and_persona_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = ModestyConfig {
+            data_dir: tmp.path().to_string_lossy().to_string(),
+            cwd: tmp.path().to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+        // Durable external_key mapping survives repeated lookups
+        let (sid1, created1) = rt
+            .sessions
+            .get_or_create_by_external_key("kindle-journal-daily", "Kindle Journal")
+            .await
+            .unwrap();
+        assert!(created1);
+        let (sid2, created2) = rt
+            .sessions
+            .get_or_create_by_external_key("kindle-journal-daily", "Kindle Journal")
+            .await
+            .unwrap();
+        assert!(!created2);
+        assert_eq!(sid1, sid2);
+
+        // Pin private personal scope and journal persona strictly on this session
+        rt.sessions
+            .set_session_scope(&sid1, Some("personal"))
+            .await
+            .unwrap();
+        rt.sessions
+            .set_session_persona(&sid1, Some("journal"))
+            .await
+            .unwrap();
+        assert_eq!(
+            rt.sessions.get_session_persona(&sid1).await.unwrap().as_deref(),
+            Some("journal")
+        );
+
+        let scope = rt.resolve_scope(Some(&sid1)).await.expect("personal scope");
+        assert!(scope.no_rsi_export);
+        assert!(scope.enabled_plugins.iter().any(|p| p == "kindle-pages"));
+        assert!(!should_record_rsi_for_scope(Some(&scope)));
+
+        let (journal_prompt, _) = rt
+            .session_system_prompt_and_memory_delta(&sid1, Some(&scope))
+            .await;
+        assert!(journal_prompt.contains("Mental-Health Journaling mode"));
+        assert!(journal_prompt.contains("LOCKED (no_rsi_export=true)"));
+
+        // Sibling default session keeps the global live_system_prompt and is untouched
+        let other_sid = rt.create_session().await;
+        assert_eq!(rt.resolve_scope(Some(&other_sid)).await.map(|s| s.name), None);
+        let (default_prompt, _) = rt
+            .session_system_prompt_and_memory_delta(&other_sid, None)
+            .await;
+        assert!(!default_prompt.contains("Mental-Health Journaling mode"));
     }
 
     #[tokio::test]
@@ -19088,6 +19735,43 @@ mod harness_iteration_tests {
             mk("read_file", json!({"path": "/tmp/bar.py"})),
             mk("search_files", json!({"pattern": "foo"})),
         ]));
+    }
+
+    #[test]
+    fn loop_guard_catches_multi_step_tool_cycles_and_malformed_calls() {
+        let mut g = ToolLoopGuard::default();
+        let a = json!({"command": "dumpsys A"});
+        let b = json!({"command": "dumpsys B"});
+        let c = json!({"command": "dumpsys C"});
+        // Cycle 1: A -> B -> C passes
+        assert!(g.check_before_exec("terminal", &a).is_none());
+        assert!(g.check_before_exec("terminal", &b).is_none());
+        assert!(g.check_before_exec("terminal", &c).is_none());
+        // Cycle 2: A -> B passes, completing C trips 3-step cycle detector immediately
+        assert!(g.check_before_exec("terminal", &a).is_none());
+        assert!(g.check_before_exec("terminal", &b).is_none());
+        let blocked = g.check_before_exec("terminal", &c);
+        assert!(blocked.as_deref().is_some_and(|m| m.contains("3-step tool call cycle")));
+
+        // Malformed calls increment trips and force wrap-up instead of spinning 80 rounds
+        let mut g2 = ToolLoopGuard::default();
+        for _ in 0..4 {
+            g2.record_malformed_call("edit_file");
+        }
+        assert!(g2.should_force_wrap_up());
+    }
+
+    #[test]
+    fn stream_repetition_detector_catches_and_trims_repeated_sentence() {
+        let sentence = "The APK is installed and the launcher restarted. The logs show it's still probing but hasn't locked yet. Let me check if music is actually playing and what session it's using:\n\n";
+        let looped = sentence.repeat(5);
+        let trim_to = detect_stream_repetition_loop(&looped)
+            .expect("must detect 4+ consecutive repetitions of a sentence");
+        assert!(trim_to < looped.len());
+        assert_eq!(&looped[..trim_to], sentence.repeat(2));
+        // Normal non-looping text must not false-trigger
+        let normal = "Step 1: inspect the build.\nStep 2: run cargo test.\nStep 3: verify all endpoints return 200 OK.\nStep 4: report the summary cleanly.\n";
+        assert!(detect_stream_repetition_loop(normal).is_none());
     }
 }
 

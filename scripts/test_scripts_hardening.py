@@ -14,6 +14,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import coevolution_router  # noqa: E402
+import kindle_pages_mcp  # noqa: E402
 import modesty_sentinel  # noqa: E402
 import personal_data_mcp  # noqa: E402
 import team_wiki_mcp  # noqa: E402
@@ -151,6 +152,94 @@ class ScriptsHardeningTests(unittest.TestCase):
             self.assertFalse(dq["needs_bng_refresh"])
             self.assertEqual(dq["total_scored_turns"], 10)
             self.assertGreater(dq["avg_tok_s"], 200.0)
+
+    def test_kindle_journal_store_summary_and_worksheets(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as td:
+            jdir = Path(td) / "journal"
+            prev = os.environ.get("MODESTY_JOURNAL_DIR")
+            os.environ["MODESTY_JOURNAL_DIR"] = str(jdir)
+            try:
+                r1 = kindle_pages_mcp._call_tool(
+                    "kindle_journal_log",
+                    {
+                        "entry_text": "Felt stretched thin after back-to-back calls, took a walk.",
+                        "kind": "checkin",
+                        "date": "2026-12-05",
+                        "mood": 3,
+                        "energy": 2,
+                        "anxiety": 4,
+                        "sleep_hours": 6.5,
+                        "themes": ["work-load", "recovery"],
+                        "triggers": ["back-to-back meetings"],
+                        "wins": ["took a 20-min walk"],
+                        "ai_reflection": "Noticing the drain early and taking a walk helped break the loop.",
+                        "next_step": "Block a 15-minute buffer between calls tomorrow.",
+                    },
+                )
+                self.assertTrue(r1["ok"])
+                self.assertTrue(r1["private_no_rsi"])
+                self.assertTrue((jdir / "entries.jsonl").exists())
+                self.assertTrue((jdir / "2026-12-05.md").exists())
+                # Owner-only permissions enforced on private journal files
+                self.assertEqual(os.stat(jdir / "entries.jsonl").st_mode & 0o777, 0o600)
+
+                kindle_pages_mcp._call_tool(
+                    "kindle_journal_log",
+                    {
+                        "entry_text": "Slept well and kept my morning quiet before opening Slack.",
+                        "kind": "checkin",
+                        "date": "2026-12-06",
+                        "mood": 4,
+                        "energy": 4,
+                        "anxiety": 2,
+                        "sleep_hours": 7.5,
+                        "themes": ["recovery", "boundaries"],
+                        "wins": ["quiet morning routine"],
+                    },
+                )
+
+                recent = kindle_pages_mcp._call_tool("kindle_journal_recent", {"days": 30, "theme": "recovery"})
+                self.assertEqual(recent["count"], 2)
+
+                summary = kindle_pages_mcp._call_tool("kindle_journal_summary", {"days": 30})
+                self.assertEqual(summary["entry_count"], 2)
+                self.assertEqual(summary["mood"]["avg"], 3.5)
+                self.assertEqual(summary["sleep_hours"]["avg"], 7.0)
+                self.assertEqual(summary["top_themes"][0]["theme"], "recovery")
+
+                # Worksheet rendering escapes untrusted prompt text and includes semantic DOM regions
+                title, ws_html = kindle_pages_mcp._render_worksheet_html(
+                    "cbt-reframe",
+                    custom_prompt="Notice <script>alert(1)</script> thoughts gently",
+                )
+                self.assertIn("CBT Thought Record", title)
+                self.assertIn('data-live-region="automatic-thought"', ws_html)
+                self.assertNotIn("<script>", ws_html)
+                self.assertIn("&lt;script&gt;", ws_html)
+
+                # Digest rendering includes SVG sparkline and escapes narrative HTML
+                d_title, d_html = kindle_pages_mcp._render_digest_html(
+                    summary,
+                    reflection_summary="Steadier energy when mornings stay protected.",
+                    questions=["What helped most on <b>Dec 6</b>?"],
+                )
+                self.assertIn("Reflection Digest", d_title)
+                self.assertIn("<svg", d_html)
+                self.assertIn("&lt;b&gt;Dec 6&lt;/b&gt;", d_html)
+                self.assertNotIn("<script", d_html.lower())
+
+                # Invalid scores and session IDs fail closed
+                with self.assertRaises(ValueError):
+                    kindle_pages_mcp._call_tool("kindle_journal_log", {"entry_text": "x", "mood": 9})
+                with self.assertRaises(ValueError):
+                    kindle_pages_mcp._call_tool("kindle_session_read", {"session_id": "../etc/passwd"})
+            finally:
+                if prev is None:
+                    os.environ.pop("MODESTY_JOURNAL_DIR", None)
+                else:
+                    os.environ["MODESTY_JOURNAL_DIR"] = prev
 
 
 if __name__ == "__main__":

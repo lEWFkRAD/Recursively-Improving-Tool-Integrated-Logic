@@ -1,0 +1,27 @@
+# Opt-in read-only Sage 50 U.S./Peachtree MCP manifest.
+# Do NOT enable globally across all staff PCs; enable only on authorized
+# accounting workstations via `install-staff.ps1 -EnableSage50`.
+# Never place credentials or company paths in this file.
+
+name = "hermes-sage50"
+transport = "stdio"
+command = "python"
+args = ["-u", "__SAGE50_SCRIPT__"]
+secret_scopes = []
+description = "Bounded read-only Sage 50 U.S./Peachtree lookups (company, customer, vendor, account, invoice)"
+enabled = true
+eager = false
+tools_include = [
+    "sage50_health",
+    "sage50_company_info",
+    "sage50_lookup_customer",
+    "sage50_lookup_vendor",
+    "sage50_lookup_account",
+    "sage50_lookup_invoice",
+]
+
+[env]
+PYTHONUTF8 = "1"
+PYTHONDONTWRITEBYTECODE = "1"
+HERMES_SAGE50_MODE = "read-only"
+HERMES_SAGE50_PROFILE = "accounting-sage"

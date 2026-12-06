@@ -1,0 +1,15 @@
+# Zero-SSH Streamable HTTP team-wiki MCP manifest for staff workstations.
+# Store this desk's per-user token in Modesty's encrypted vault first:
+#   modesty secret set firm team_wiki_token
+# Then copy this file to ~/.modesty/plugins/team-wiki.toml.
+
+name = "team-wiki"
+transport = "http"
+url = "http://shatner.tail3bf242.ts.net:8095/mcp"
+secret_scopes = ["firm"]
+description = "Bearden firm team wiki over HTTPS/Tailscale with per-user write confinement (zero SSH keys)"
+enabled = true
+eager = false
+
+[headers]
+Authorization = "Bearer secret://firm/team_wiki_token"

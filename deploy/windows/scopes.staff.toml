@@ -1,0 +1,43 @@
+# Bearden Firm Sovereign Workspace Scopes Contract (Windows Workstations)
+# Every firm scope enforces `no_rsi_export = true` so client accounting data
+# can never be exported into RSI training datasets.
+
+[scopes.accounting]
+label = "Accounting"
+tint = "#38b27c"
+allowed_roots = []
+denied_subpaths = [
+    ".modesty/vault.enc",
+    ".modesty/master.key",
+    ".ssh",
+]
+hindsight_bank = "accounting"
+no_rsi_export = true
+encrypt_melange_timeline = true
+enabled_plugins = [
+    "anydoc-mcp",
+    "openaccountants",
+    "zvec-grep",
+    "cua-history",
+    "hermes-sage50",
+    "bearden_clients",
+]
+
+[scopes.default]
+label = "General"
+tint = "#5b8def"
+allowed_roots = []
+denied_subpaths = [
+    ".modesty/vault.enc",
+    ".modesty/master.key",
+    ".ssh",
+]
+hindsight_bank = "accounting"
+no_rsi_export = true
+encrypt_melange_timeline = false
+enabled_plugins = [
+    "anydoc-mcp",
+    "openaccountants",
+    "zvec-grep",
+    "cua-history",
+]
