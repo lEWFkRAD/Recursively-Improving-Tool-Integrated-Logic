@@ -3014,6 +3014,7 @@ pub fn set_control(store: &JobStore, job_id: &str, actor: &Actor, control: Contr
         json!({ "control": control.as_str() }),
         None,
     )?;
+    let _ = store.rebuild_cache(job_id);
     Ok(())
 }
 
@@ -3029,6 +3030,7 @@ pub fn approve_step(store: &JobStore, job_id: &str, step_id: &str, actor: &Actor
         json!({ "step": step_id }),
         None,
     )?;
+    let _ = store.rebuild_cache(job_id);
     Ok(())
 }
 
@@ -3044,6 +3046,7 @@ pub fn deny_step(store: &JobStore, job_id: &str, step_id: &str, actor: &Actor) -
         json!({ "step": step_id }),
         None,
     )?;
+    let _ = store.rebuild_cache(job_id);
     Ok(())
 }
 
@@ -3168,6 +3171,7 @@ pub fn verify_job(
         json!({ "step": step.id, "passes": passes, "detail": detail }),
         None,
     )?;
+    let _ = store.rebuild_cache(job_id);
     Ok(passes)
 }
 
@@ -4055,6 +4059,56 @@ mod tests {
         let (cached_json, _) = store.cached_state(&job).unwrap().unwrap();
         let cached: Value = serde_json::from_str(&cached_json).unwrap();
         assert_eq!(cached["status"], "completed");
+    }
+
+    #[test]
+    fn verify_and_control_sync_job_records_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::open(&dir.path().join("jobs.db")).unwrap();
+        let mut v = step("v", StepClass::Verify, Idempotency::Keyed, StepAction::Noop);
+        v.expect = Some(ExpectSpec {
+            file: "ok.txt".to_string(),
+            exists: true,
+            contains: Some("hi".to_string()),
+            ..ExpectSpec::default()
+        });
+        let p = plan(vec![
+            step(
+                "w",
+                StepClass::SideEffecting,
+                Idempotency::Keyed,
+                StepAction::WriteFile {
+                    path: "ok.txt".to_string(),
+                    content: "hi\n".to_string(),
+                },
+            ),
+            v,
+        ]);
+        let job = store.create_job(&p, &sys()).unwrap();
+        let human = Actor::new("op", ActorRole::Human);
+        set_control(&store, &job, &human, Control::Pause).unwrap();
+        assert!(!store.reconcile(&job).unwrap().drifted);
+        set_control(&store, &job, &human, Control::Run).unwrap();
+        assert!(!store.reconcile(&job).unwrap().drifted);
+
+        let eff = FsEffector;
+        let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
+        assert!(matches!(outcome, RunOutcome::AwaitingVerification { .. }));
+        let verifier = Actor::new("verifier", ActorRole::Verifier);
+        assert!(verify_job(&store, &job, &verifier, dir.path()).unwrap());
+        let report = store.reconcile(&job).unwrap();
+        assert!(!report.drifted, "verify_job must sync job_records cache");
+        let (cached_json, _) = store.cached_state(&job).unwrap().unwrap();
+        let cached: Value = serde_json::from_str(&cached_json).unwrap();
+        assert_eq!(cached["status"], "running");
+        assert!(cached["current_step"].is_null());
+        // Final run_job pass writes completion_report and marks terminal completed.
+        let final_out = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
+        assert!(matches!(final_out, RunOutcome::Completed));
+        assert!(!store.reconcile(&job).unwrap().drifted);
+        let (done_json, _) = store.cached_state(&job).unwrap().unwrap();
+        let done: Value = serde_json::from_str(&done_json).unwrap();
+        assert_eq!(done["status"], "completed");
     }
 
     #[test]
