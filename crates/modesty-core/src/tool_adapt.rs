@@ -746,6 +746,7 @@ Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifyin
 
     let lower = base_prompt.to_ascii_lowercase();
     let mentions_tir = lower.contains("basalt tir")
+        || lower.contains("barbatos")
         || lower.contains("inkling-2-mini")
         || lower.contains("kernel_merge")
         || lower.contains("fs_inspect")

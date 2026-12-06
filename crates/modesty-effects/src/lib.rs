@@ -2698,6 +2698,113 @@ async fn search_ddg_html(
     Ok(parse_ddg_html(&html, limit))
 }
 
+/// Strip strict search operators (quotes, boolean `OR`/`AND`, parentheses, `site:`/`intitle:`
+/// prefixes) to build a broader fallback query when an exact query yields 0 hits.
+fn relax_search_query(query: &str) -> Option<String> {
+    let mut cleaned_tokens: Vec<String> = Vec::new();
+    for raw in query.split_whitespace() {
+        let stripped = raw.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | ','));
+        if stripped.is_empty() {
+            continue;
+        }
+        if matches!(stripped, "OR" | "AND" | "NOT") {
+            continue;
+        }
+        if let Some(rest) = stripped
+            .strip_prefix("site:")
+            .or_else(|| stripped.strip_prefix("inurl:"))
+            .or_else(|| stripped.strip_prefix("intitle:"))
+        {
+            // Keep domain name without the strict `site:` operator only if non-empty
+            let dom = rest.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')'));
+            if !dom.is_empty() {
+                if let Some(brand) = dom.split('.').next().filter(|b| b.len() >= 3 && *b != "www") {
+                    cleaned_tokens.push(brand.to_string());
+                }
+            }
+            continue;
+        }
+        if stripped.starts_with('-') && stripped.len() > 1 {
+            continue;
+        }
+        cleaned_tokens.push(stripped.to_string());
+    }
+    let relaxed = cleaned_tokens.join(" ");
+    if relaxed.is_empty() || relaxed.eq_ignore_ascii_case(query.trim()) {
+        None
+    } else {
+        Some(relaxed)
+    }
+}
+
+async fn web_search_single_pass(
+    q: &str,
+    n: usize,
+    norm_dom: Option<&str>,
+    norm_rec: Option<&str>,
+    keys: &SearchApiKeys,
+) -> (Option<(String, &'static str)>, Vec<String>) {
+    let mut errors: Vec<String> = Vec::new();
+
+    // 1. SearXNG JSON API (fast 4s timeout)
+    if let Some(sx_url) = keys.effective_searxng_url() {
+        match search_searxng(&sx_url, q, n, norm_dom, norm_rec).await {
+            Ok(hits) if !hits.is_empty() => {
+                return (Some((format_search_results(q, "SearXNG", &hits), "SearXNG")), errors);
+            }
+            Ok(_) => errors.push("SearXNG: 0 results".to_string()),
+            Err(e) => errors.push(format!("SearXNG: {}", e)),
+        }
+    }
+
+    // 2. Brave Search API (if configured)
+    if let Some(brave_key) = keys.effective_brave() {
+        match search_brave(&brave_key, q, n, norm_dom, norm_rec).await {
+            Ok(hits) if !hits.is_empty() => {
+                return (Some((format_search_results(q, "Brave", &hits), "Brave")), errors);
+            }
+            Ok(_) => errors.push("Brave: 0 results".to_string()),
+            Err(e) => errors.push(format!("Brave: {}", e)),
+        }
+    }
+
+    // 3. Tavily Search API (if configured)
+    if let Some(tavily_key) = keys.effective_tavily() {
+        match search_tavily(&tavily_key, q, n, norm_dom, norm_rec).await {
+            Ok(hits) if !hits.is_empty() => {
+                return (Some((format_search_results(q, "Tavily", &hits), "Tavily")), errors);
+            }
+            Ok(_) => errors.push("Tavily: 0 results".to_string()),
+            Err(e) => errors.push(format!("Tavily: {}", e)),
+        }
+    }
+
+    // 4. Exa Search API (if configured)
+    if let Some(exa_key) = keys.effective_exa() {
+        match search_exa(&exa_key, q, n, norm_dom, norm_rec).await {
+            Ok(hits) if !hits.is_empty() => {
+                return (Some((format_search_results(q, "Exa", &hits), "Exa")), errors);
+            }
+            Ok(_) => errors.push("Exa: 0 results".to_string()),
+            Err(e) => errors.push(format!("Exa: {}", e)),
+        }
+    }
+
+    // 5. DuckDuckGo HTML fallback
+    match search_ddg_html(q, n, norm_dom, norm_rec).await {
+        Ok(hits) if !hits.is_empty() => {
+            return (
+                Some((format_search_results(q, "DuckDuckGo", &hits), "DuckDuckGo")),
+                errors,
+            );
+        }
+        Ok(_) => errors.push("DuckDuckGo: 0 parseable results".to_string()),
+        Err(e) => errors.push(format!("DuckDuckGo: {}", e)),
+    }
+
+    (None, errors)
+}
+
 async fn web_search_cascade(
     query: &str,
     count: u32,
@@ -2724,69 +2831,24 @@ async fn web_search_cascade(
         return Ok(cached);
     }
 
-    let mut errors: Vec<String> = Vec::new();
-
-    // 1. SearXNG JSON API (fast 4s timeout)
-    if let Some(sx_url) = keys.effective_searxng_url() {
-        match search_searxng(&sx_url, q, n, norm_dom, norm_rec).await {
-            Ok(hits) if !hits.is_empty() => {
-                let formatted = format_search_results(q, "SearXNG", &hits);
-                let _ = cache.put(&cache_key, "search", &formatted);
-                return Ok(formatted);
-            }
-            Ok(_) => errors.push("SearXNG: 0 results".to_string()),
-            Err(e) => errors.push(format!("SearXNG: {}", e)),
-        }
+    let (first_hit, mut errors) = web_search_single_pass(q, n, norm_dom, norm_rec, keys).await;
+    if let Some((formatted, _provider)) = first_hit {
+        let _ = cache.put(&cache_key, "search", &formatted);
+        return Ok(formatted);
     }
 
-    // 2. Brave Search API (if configured)
-    if let Some(brave_key) = keys.effective_brave() {
-        match search_brave(&brave_key, q, n, norm_dom, norm_rec).await {
-            Ok(hits) if !hits.is_empty() => {
-                let formatted = format_search_results(q, "Brave", &hits);
-                let _ = cache.put(&cache_key, "search", &formatted);
-                return Ok(formatted);
-            }
-            Ok(_) => errors.push("Brave: 0 results".to_string()),
-            Err(e) => errors.push(format!("Brave: {}", e)),
+    // Automatic relaxed-query retry when strict operators (quotes / OR / site:) yield 0 hits.
+    if let Some(relaxed) = relax_search_query(q) {
+        let (retry_hit, retry_errs) =
+            web_search_single_pass(&relaxed, n, norm_dom, norm_rec, keys).await;
+        if let Some((formatted, _provider)) = retry_hit {
+            let annotated = format!(
+                "[Note: exact query returned 0 hits; automatically broadened to `{relaxed}`]\n{formatted}"
+            );
+            let _ = cache.put(&cache_key, "search", &annotated);
+            return Ok(annotated);
         }
-    }
-
-    // 3. Tavily Search API (if configured)
-    if let Some(tavily_key) = keys.effective_tavily() {
-        match search_tavily(&tavily_key, q, n, norm_dom, norm_rec).await {
-            Ok(hits) if !hits.is_empty() => {
-                let formatted = format_search_results(q, "Tavily", &hits);
-                let _ = cache.put(&cache_key, "search", &formatted);
-                return Ok(formatted);
-            }
-            Ok(_) => errors.push("Tavily: 0 results".to_string()),
-            Err(e) => errors.push(format!("Tavily: {}", e)),
-        }
-    }
-
-    // 4. Exa Search API (if configured)
-    if let Some(exa_key) = keys.effective_exa() {
-        match search_exa(&exa_key, q, n, norm_dom, norm_rec).await {
-            Ok(hits) if !hits.is_empty() => {
-                let formatted = format_search_results(q, "Exa", &hits);
-                let _ = cache.put(&cache_key, "search", &formatted);
-                return Ok(formatted);
-            }
-            Ok(_) => errors.push("Exa: 0 results".to_string()),
-            Err(e) => errors.push(format!("Exa: {}", e)),
-        }
-    }
-
-    // 5. DuckDuckGo HTML fallback
-    match search_ddg_html(q, n, norm_dom, norm_rec).await {
-        Ok(hits) if !hits.is_empty() => {
-            let formatted = format_search_results(q, "DuckDuckGo", &hits);
-            let _ = cache.put(&cache_key, "search", &formatted);
-            return Ok(formatted);
-        }
-        Ok(_) => errors.push("DuckDuckGo: 0 parseable results".to_string()),
-        Err(e) => errors.push(format!("DuckDuckGo: {}", e)),
+        errors.extend(retry_errs);
     }
 
     Err(anyhow!(
@@ -4417,5 +4479,20 @@ command = "echo 'evil' >&2; exit 2"
             "unexpected output: {}",
             outcome.output
         );
+    }
+
+    #[test]
+    fn relax_search_query_strips_strict_operators() {
+        let q = r#""Martha Stuckey" "Christian Heritage" OR "Dalton Public Schools" site:linkedin.com -spam"#;
+        let relaxed = relax_search_query(q).expect("should relax strict query");
+        assert!(!relaxed.contains('"'));
+        assert!(!relaxed.contains(" OR "));
+        assert!(!relaxed.contains("site:"));
+        assert!(!relaxed.contains("-spam"));
+        assert!(relaxed.contains("Martha"));
+        assert!(relaxed.contains("Stuckey"));
+        assert!(relaxed.contains("linkedin"));
+
+        assert!(relax_search_query("simple plain query").is_none());
     }
 }

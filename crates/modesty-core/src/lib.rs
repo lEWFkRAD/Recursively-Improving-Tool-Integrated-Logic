@@ -80,7 +80,7 @@ fn default_true() -> bool {
     true
 }
 
-const SYSTEM_PROMPT: &str = "You are Modesty, a self-modifiable Rust + Electron agent harness running Inkling-2-Mini on Basalt TIR v4 with `kernel_merge`. \
+const SYSTEM_PROMPT: &str = "You are Modesty, a self-modifiable Rust + Electron agent harness running Inkling-2-Mini on Barbatos Twin-Reactor (native TIR / `kernel_merge` when available). \
 Use native TIR tools (`fs_inspect`, `kb_recall`, `sys_probe`, `fork_think`, `python_calc`, `tax_lookup`, \
 `sandbox_shell`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`) for reading, recall, and isolated verification — native TIR hops run inside a single GPU turn and cost zero outer tool rounds. \
 For large logs or datasets (>500 lines), multi-file inspections, or shell checks, batch related commands into ONE `sandbox_shell`, `exec`, or `python_calc` call instead of firing many separate tiny `grep`/`sed`/`cat` tool rounds. \
@@ -2234,11 +2234,14 @@ impl SessionStore {
             });
 
         let conn = self.conn.lock().await;
-        // 15-minute cooldown deduplication by issue_hash
+        // Deduplicate by issue_hash:
+        // 1) If an open case already exists for this issue_hash, always update it in place
+        //    (never spawn duplicate open rows every 15 minutes).
+        // 2) For recently resolved/dismissed cases, honor a 15-minute cooldown before reopening.
         let existing: Option<SentinelCase> = conn
             .query_row(
                 "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
-                 FROM sentinel_cases WHERE issue_hash = ?1 ORDER BY updated_at DESC LIMIT 1",
+                 FROM sentinel_cases WHERE issue_hash = ?1 ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1",
                 params![&issue_hash],
                 Self::row_to_sentinel_case,
             )
@@ -2248,32 +2251,32 @@ impl SessionStore {
             let within_cooldown = chrono::DateTime::parse_from_rfc3339(&prev.updated_at)
                 .map(|dt| (now - dt.with_timezone(&Utc)).num_seconds() < 900)
                 .unwrap_or(false);
+            if prev.status == "open" {
+                let next_summary = if input.summary.trim().is_empty() {
+                    prev.summary.clone()
+                } else {
+                    input.summary.clone()
+                };
+                let next_proof = if input.proof.trim().is_empty() {
+                    prev.proof.clone()
+                } else {
+                    input.proof.clone()
+                };
+                let next_diff = input.diff.or(prev.diff.clone());
+                let next_rec = input.melange_recording.or(prev.melange_recording.clone());
+                conn.execute(
+                    "UPDATE sentinel_cases SET summary = ?1, proof = ?2, diff = ?3, melange_recording = ?4, updated_at = ?5 WHERE id = ?6",
+                    params![next_summary, next_proof, next_diff, next_rec, now_str, prev.id],
+                )?;
+                let updated = conn.query_row(
+                    "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+                     FROM sentinel_cases WHERE id = ?1",
+                    params![prev.id],
+                    Self::row_to_sentinel_case,
+                )?;
+                return Ok((updated, false));
+            }
             if within_cooldown {
-                if prev.status == "open" {
-                    let next_summary = if input.summary.trim().is_empty() {
-                        prev.summary.clone()
-                    } else {
-                        input.summary.clone()
-                    };
-                    let next_proof = if input.proof.trim().is_empty() {
-                        prev.proof.clone()
-                    } else {
-                        input.proof.clone()
-                    };
-                    let next_diff = input.diff.or(prev.diff.clone());
-                    let next_rec = input.melange_recording.or(prev.melange_recording.clone());
-                    conn.execute(
-                        "UPDATE sentinel_cases SET summary = ?1, proof = ?2, diff = ?3, melange_recording = ?4, updated_at = ?5 WHERE id = ?6",
-                        params![next_summary, next_proof, next_diff, next_rec, now_str, prev.id],
-                    )?;
-                    let updated = conn.query_row(
-                        "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
-                         FROM sentinel_cases WHERE id = ?1",
-                        params![prev.id],
-                        Self::row_to_sentinel_case,
-                    )?;
-                    return Ok((updated, false));
-                }
                 return Ok((prev, false));
             }
         }
@@ -2763,6 +2766,15 @@ pub fn fold_completed_turns_history_with_todos(
     history: &mut [ChatMessage],
     todos: &[TodoItem],
 ) -> bool {
+    fold_completed_turns_history_with_stats(history, todos).0 > 0
+}
+
+/// Same as `fold_completed_turns_history_with_todos`, returning `(folded_messages, est_tokens_saved)`
+/// so outer harness KV folding is accurately reflected in RSI telemetry.
+pub fn fold_completed_turns_history_with_stats(
+    history: &mut [ChatMessage],
+    todos: &[TodoItem],
+) -> (u32, u64) {
     const FOLD_THRESHOLD_BYTES: usize = 6144;
     const KEEP_RECENT_USER_TURNS: usize = 3;
     const FOLD_HEAD_BYTES: usize = 480;
@@ -2774,7 +2786,7 @@ pub fn fold_completed_turns_history_with_todos(
         .filter_map(|(i, m)| (m.role == "user").then_some(i))
         .collect();
     let Some(&last_user_idx) = user_positions.last() else {
-        return false;
+        return (0, 0);
     };
     // Keep tool outputs for the active turn plus the 2 preceding completed turns verbatim.
     let tool_fold_cutoff_idx = if user_positions.len() > KEEP_RECENT_USER_TURNS {
@@ -2784,8 +2796,14 @@ pub fn fold_completed_turns_history_with_todos(
     };
 
     let mut last_folded_idx: Option<usize> = None;
+    let mut folded_count: u32 = 0;
+    let mut bytes_saved: u64 = 0;
     for (idx, msg) in history[..last_user_idx].iter_mut().enumerate() {
-        msg.reasoning_content = None;
+        if let Some(rc) = msg.reasoning_content.take() {
+            if !rc.is_empty() {
+                bytes_saved = bytes_saved.saturating_add(rc.len() as u64);
+            }
+        }
         if let Some(imgs) = msg.images.take() {
             if !imgs.is_empty() && msg.content.trim().is_empty() {
                 msg.content = "[attached image omitted from prior turn]".to_string();
@@ -2807,6 +2825,9 @@ pub fn fold_completed_turns_history_with_todos(
             msg.content = format!(
                 "[folded prior tool output ({tool_name}): {orig_len} bytes, {line_count} lines]\n{head}\n...\n{tail}"
             );
+            bytes_saved = bytes_saved
+                .saturating_add(orig_len.saturating_sub(msg.content.len()) as u64);
+            folded_count += 1;
             last_folded_idx = Some(idx);
         }
     }
@@ -2825,9 +2846,204 @@ pub fn fold_completed_turns_history_with_todos(
             summary.push(']');
             history[idx].content.push_str(&summary);
         }
-        true
-    } else {
-        false
+    }
+    (folded_count, bytes_saved / 4)
+}
+
+/// Canonicalize a JSON value with recursively sorted object keys so identical tool
+/// arguments hash to the exact same string regardless of key order or whitespace.
+fn canonical_json_string(val: &Value) -> String {
+    match val {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let mut out = String::from("{");
+            for (i, k) in keys.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let _ = serde_json::to_string(k).map(|s| out.push_str(&s));
+                out.push(':');
+                out.push_str(&canonical_json_string(&map[*k]));
+            }
+            out.push('}');
+            out
+        }
+        Value::Array(arr) => {
+            let mut out = String::from("[");
+            for (i, item) in arr.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&canonical_json_string(item));
+            }
+            out.push(']');
+            out
+        }
+        other => other.to_string(),
+    }
+}
+
+fn is_polling_tool_call(tool_name: &str, args: &Value) -> bool {
+    if matches!(
+        tool_name,
+        "mcp__fleet__fleet_message_status" | "bg_task" | "job" | "subagent"
+    ) {
+        if tool_name == "mcp__fleet__fleet_message_status" {
+            return true;
+        }
+        let action = args
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        return matches!(
+            action.as_str(),
+            "wait" | "inspect" | "poll" | "logs" | "status" | "list"
+        );
+    }
+    false
+}
+
+/// Per-turn tool-call doom-loop circuit breaker.
+///
+/// Catches identical `(tool, canonical_args)` repetition streaks and identical
+/// consecutive tool-error streaks, short-circuits redundant executions, suppresses
+/// repeatedly-stuck tools from the schema sent on subsequent rounds, and forces a
+/// clean wrap-up reply if a model refuses to break out of a loop.
+#[derive(Debug, Default)]
+struct ToolLoopGuard {
+    last_call_sig: Option<String>,
+    consecutive_same_call: usize,
+    total_call_counts: HashMap<String, usize>,
+    last_error_sig: Option<String>,
+    consecutive_same_error: usize,
+    tool_trip_counts: HashMap<String, usize>,
+    suppressed_tools: std::collections::HashSet<String>,
+    total_trips: usize,
+}
+
+impl ToolLoopGuard {
+    const CONSECUTIVE_CALL_LIMIT: usize = 3;
+    const TOTAL_SAME_CALL_LIMIT: usize = 4;
+    const POLLING_CONSECUTIVE_LIMIT: usize = 12;
+    const CONSECUTIVE_ERROR_LIMIT: usize = 3;
+    const MAX_TOTAL_TRIPS: usize = 4;
+
+    /// Check whether this tool call should be short-circuited BEFORE execution.
+    /// Returns `Some(synthetic_message)` when blocked.
+    fn check_before_exec(&mut self, tool_name: &str, args: &Value) -> Option<String> {
+        let canon_args = canonical_json_string(args);
+        let sig = format!("{tool_name}::{canon_args}");
+        let polling = is_polling_tool_call(tool_name, args);
+
+        if self.last_call_sig.as_deref() == Some(sig.as_str()) {
+            self.consecutive_same_call += 1;
+        } else {
+            self.last_call_sig = Some(sig.clone());
+            self.consecutive_same_call = 1;
+        }
+        let total = self.total_call_counts.entry(sig).or_insert(0);
+        *total += 1;
+        let total_hits = *total;
+
+        let already_suppressed = self.suppressed_tools.contains(tool_name);
+        let consec_limit = if polling {
+            Self::POLLING_CONSECUTIVE_LIMIT
+        } else {
+            Self::CONSECUTIVE_CALL_LIMIT
+        };
+        let total_limit = if polling {
+            Self::POLLING_CONSECUTIVE_LIMIT + 4
+        } else {
+            Self::TOTAL_SAME_CALL_LIMIT
+        };
+
+        let tripped = already_suppressed
+            || self.consecutive_same_call >= consec_limit
+            || total_hits >= total_limit;
+
+        if !tripped {
+            return None;
+        }
+
+        self.total_trips += 1;
+        let trips_for_tool = self
+            .tool_trip_counts
+            .entry(tool_name.to_string())
+            .or_insert(0);
+        *trips_for_tool += 1;
+        if *trips_for_tool >= 2 {
+            self.suppressed_tools.insert(tool_name.to_string());
+        }
+
+        Some(format!(
+            "[HARNESS LOOP GUARD: Blocked repeated call #{total_hits} to `{tool_name}` with identical arguments. \
+             STOP calling `{tool_name}` — it will not produce new information. \
+             Either switch to a different tool (`read_file`, `search_files`, `list_dir`, `terminal`, etc.) to make progress, \
+             or answer the user directly with what you have.]"
+        ))
+    }
+
+    /// Record tool execution result so identical consecutive errors also trip the breaker
+    /// (even if arguments varied slightly). Returns an optional appended warning.
+    fn record_after_exec(&mut self, tool_name: &str, ok: bool, output: &str) -> Option<String> {
+        if ok {
+            self.last_error_sig = None;
+            self.consecutive_same_error = 0;
+            return None;
+        }
+        let err_norm: String = output
+            .trim()
+            .chars()
+            .take(140)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let err_sig = format!("{tool_name}::{err_norm}");
+        if self.last_error_sig.as_deref() == Some(err_sig.as_str()) {
+            self.consecutive_same_error += 1;
+        } else {
+            self.last_error_sig = Some(err_sig);
+            self.consecutive_same_error = 1;
+        }
+
+        if self.consecutive_same_error >= Self::CONSECUTIVE_ERROR_LIMIT {
+            self.total_trips += 1;
+            let trips_for_tool = self
+                .tool_trip_counts
+                .entry(tool_name.to_string())
+                .or_insert(0);
+            *trips_for_tool += 1;
+            self.suppressed_tools.insert(tool_name.to_string());
+            return Some(format!(
+                "\n\n[HARNESS LOOP GUARD: `{tool_name}` has failed with the same error {} times in a row and is now disabled for the rest of this turn. \
+                 Switch to a different tool or respond directly to the user.]",
+                self.consecutive_same_error
+            ));
+        }
+        None
+    }
+
+    fn should_force_wrap_up(&self) -> bool {
+        self.total_trips >= Self::MAX_TOTAL_TRIPS
+    }
+
+    fn filter_tools(&self, base_tools: &[Value]) -> Option<Vec<Value>> {
+        if self.suppressed_tools.is_empty() {
+            return None;
+        }
+        Some(
+            base_tools
+                .iter()
+                .filter(|t| {
+                    t.pointer("/function/name")
+                        .and_then(|v| v.as_str())
+                        .map(|n| !self.suppressed_tools.contains(n))
+                        .unwrap_or(true)
+                })
+                .cloned()
+                .collect(),
+        )
     }
 }
 
@@ -5638,7 +5854,7 @@ impl BackgroundTaskManager {
 pub const SUBAGENT_MAX_CONCURRENT: usize = 4;
 pub const SUBAGENT_MAX_DEPTH: u8 = 1;
 const SUBAGENT_MAX_EVENTS: usize = 200;
-const SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS: u64 = 300;
+const SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS: u64 = 600;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubagentInfo {
@@ -6643,8 +6859,8 @@ impl SubagentManager {
         let entries = Arc::clone(&self.entries);
         let sessions = self.sessions.clone();
         let parent_tx_worker = parent_tx.clone();
-        let max_steps_clamped = max_steps.clamp(1, 20);
-        let exec_timeout = execution_timeout_secs.clamp(15, 900);
+        let max_steps_clamped = max_steps.clamp(1, 40);
+        let exec_timeout = execution_timeout_secs.clamp(15, 1800);
 
         self.spawn_future_scoped(
             current_depth,
@@ -7631,7 +7847,7 @@ async fn run_subagent_worker(
         ..BasaltRequestOptions::default()
     };
 
-    let steps = max_steps.clamp(1, 20);
+    let steps = max_steps.clamp(1, 40);
     let total_steps_cap = step_offset.saturating_add(steps);
     let mut total_tir_hops = prior_tir_hops;
     let mut total_tool_calls = prior_tool_calls;
@@ -7640,17 +7856,22 @@ async fn run_subagent_worker(
     let mut empty_continuations = 0u32;
     let mut pending_nudge: Option<String> = None;
     let mut checkpoint_taken = false;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(execution_timeout_secs.clamp(15, 900));
+    let mut sub_loop_guard = ToolLoopGuard::default();
+    let step_timeout_secs = execution_timeout_secs.clamp(15, 1800);
+    let hard_wall_secs = step_timeout_secs.saturating_mul(3).clamp(900, 3600);
+    let hard_wall_deadline = tokio::time::Instant::now() + Duration::from_secs(hard_wall_secs);
 
     SubagentManager::sync_messages(&entries, &sessions, id, &messages, None);
 
     let mut step_idx = 0usize;
     while step_idx < steps {
-        // Respect execution deadline
-        if tokio::time::Instant::now() >= deadline {
+        // Per-step inactivity deadline (reset on every completed step) bounded by the hard wall cap
+        // so actively-progressing coding subagents aren't assassinated mid-build at 300s.
+        let now_inst = tokio::time::Instant::now();
+        if now_inst >= hard_wall_deadline {
             let partial = if final_content.trim().is_empty() {
                 format!(
-                    "Subagent reached execution timeout ({execution_timeout_secs}s) after {step_idx} steps."
+                    "Subagent reached overall wall-clock limit ({hard_wall_secs}s) after {step_idx} steps."
                 )
             } else {
                 scrub_with_rwlock(&ctx.redactor, &final_content)
@@ -7663,6 +7884,10 @@ async fn run_subagent_worker(
                 messages,
             );
         }
+        let deadline = std::cmp::min(
+            now_inst + Duration::from_secs(step_timeout_secs),
+            hard_wall_deadline,
+        );
 
         // Wait while paused; exit cleanly on graceful stop.
         loop {
@@ -7810,11 +8035,13 @@ async fn run_subagent_worker(
         });
 
         let seen_interrupt = *interrupt_rx.borrow();
+        let filtered_sub_tools = sub_loop_guard.filter_tools(&sub_tools);
+        let active_sub_tools: &[Value] = filtered_sub_tools.as_deref().unwrap_or(&sub_tools);
         let stream_fut = ctx.basalt.stream_chat_with_options(
             &ctx.active_model,
             ctx.active_thinking,
             &messages,
-            &sub_tools,
+            active_sub_tools,
             &opts,
             sub_tx,
         );
@@ -8051,7 +8278,12 @@ async fn run_subagent_worker(
                 None,
             );
 
-            let tool_out = if !allowed {
+            let parsed_sub_args: Value =
+                serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+            let loop_blocked_msg = sub_loop_guard.check_before_exec(&tc.name, &parsed_sub_args);
+            let mut tool_out = if let Some(block_msg) = loop_blocked_msg {
+                block_msg
+            } else if !allowed {
                 format!(
                     "DENIED: tool '{}' is not permitted in this subagent.",
                     tc.name
@@ -8060,6 +8292,17 @@ async fn run_subagent_worker(
                 execute_subagent_tool(&ctx, &tc, scope_name.as_deref(), &mut last_verify_passed)
                     .await
             };
+            let tool_ok = !tool_out.starts_with("DENIED:")
+                && !tool_out.starts_with("Blocked by")
+                && !tool_out.starts_with("[HARNESS LOOP GUARD:")
+                && !tool_out.contains(" error:");
+            if !tool_out.starts_with("[HARNESS LOOP GUARD:") {
+                if let Some(err_warn) =
+                    sub_loop_guard.record_after_exec(&tc.name, tool_ok, &tool_out)
+                {
+                    tool_out.push_str(&err_warn);
+                }
+            }
             let scrubbed = scrub_with_rwlock(&ctx.redactor, &tool_out);
             let compact = offload_large_tool_output(
                 &ctx.data_dir,
@@ -8067,9 +8310,6 @@ async fn run_subagent_worker(
                 &tc.name,
                 &scrubbed,
             );
-            let tool_ok = !scrubbed.starts_with("DENIED:")
-                && !scrubbed.starts_with("Blocked by")
-                && !scrubbed.contains(" error:");
             SubagentManager::record_progress(
                 &entries,
                 parent_tx.as_ref(),
@@ -8095,6 +8335,13 @@ async fn run_subagent_worker(
         }
 
         SubagentManager::sync_messages(&entries, &sessions, id, &messages, None);
+        if sub_loop_guard.should_force_wrap_up() {
+            if final_content.trim().is_empty() {
+                final_content =
+                    "Subagent stopped by loop guard after repeated identical tool calls.".to_string();
+            }
+            break;
+        }
         step_idx += 1;
     }
 
@@ -12079,7 +12326,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
             .get_session_todos(session_id)
             .await
             .unwrap_or_default();
-        let _ = fold_completed_turns_history_with_todos(&mut history, &session_todos);
+        let (outer_kv_folds, outer_kv_tokens_saved) =
+            fold_completed_turns_history_with_stats(&mut history, &session_todos);
         let mut messages = Vec::with_capacity(history.len() + 16);
         messages.push(ChatMessage {
             role: "system".to_string(),
@@ -12124,8 +12372,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
         let mut total_reasoning_tokens = 0u64;
         let mut total_kv_rollbacks = 0u32;
         let mut total_kv_reclaimed = 0u64;
-        let mut total_kv_folds = 0u32;
-        let mut total_kv_saved = 0u64;
+        let mut total_kv_folds = outer_kv_folds;
+        let mut total_kv_saved = outer_kv_tokens_saved;
         let mut total_client_tools = 0u32;
         let mut last_decode_tok_s = 0.0f64;
         let mut final_content = String::new();
@@ -12145,10 +12393,12 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
 
         let max_rounds = self.config.max_tool_rounds.clamp(10, 200);
         let mut hit_round_cap = false;
+        let mut hit_loop_guard = false;
         let mut cancelled = false;
         let mut tir_continuations = 0u32;
         let mut empty_continuations = 0u32;
         let mut pending_tir_nudge: Option<String> = None;
+        let mut loop_guard = ToolLoopGuard::default();
 
         for round in 0..max_rounds {
             if *cancel_rx.borrow() {
@@ -12177,22 +12427,65 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 });
             }
 
-            let completion = tokio::select! {
-                biased;
-                _ = wait_turn_cancelled(&mut cancel_rx) => {
-                    cancelled = true;
-                    break;
+            let filtered_tools_buf = loop_guard.filter_tools(&tools);
+            let round_tools: &[Value] = filtered_tools_buf.as_deref().unwrap_or(&tools);
+
+            let mut image_fallback_attempted = false;
+            let completion = loop {
+                let res = tokio::select! {
+                    biased;
+                    _ = wait_turn_cancelled(&mut cancel_rx) => {
+                        cancelled = true;
+                        break None;
+                    }
+                    r = self
+                        .basalt
+                        .stream_chat_with_options(
+                            &active_model,
+                            active_thinking,
+                            &messages,
+                            round_tools,
+                            &basalt_opts,
+                            tx.clone(),
+                        ) => r,
+                };
+                match res {
+                    Ok(c) => break Some(c),
+                    Err(e) => {
+                        let has_inline_images = messages
+                            .iter()
+                            .any(|m| m.images.as_ref().is_some_and(|v| !v.is_empty()));
+                        if round == 0 && has_inline_images && !image_fallback_attempted {
+                            image_fallback_attempted = true;
+                            let err_short: String =
+                                self.scrub(&e.to_string()).chars().take(180).collect();
+                            for m in messages.iter_mut() {
+                                m.images = None;
+                            }
+                            let _ = tx.send(StreamEvent::ReasoningDelta {
+                                text: format!(
+                                    "\n[Harness: active model `{active_model}` rejected inline image payload ({err_short}) — retrying without inline image bytes]\n"
+                                ),
+                            });
+                            messages.push(ChatMessage {
+                                role: "user".to_string(),
+                                content: format!(
+                                    "[Harness note: the active model `{active_model}` could not accept the inline image payload ({err_short}). The uploaded image is saved on disk at the path noted in the previous user message. Let the user know clearly that `{active_model}` could not view the image directly (suggest switching to a vision-capable model like `qwen4-35b-a3b` or `nous/google/gemini-4-neon`, or inspect the file metadata/path if helpful).]"
+                                ),
+                                reasoning_content: None,
+                                tool_call_id: None,
+                                name: None,
+                                tool_calls: None,
+                                images: None,
+                            });
+                            continue;
+                        }
+                        return Err(e);
+                    }
                 }
-                res = self
-                    .basalt
-                    .stream_chat_with_options(
-                        &active_model,
-                        active_thinking,
-                        &messages,
-                        &tools,
-                        &basalt_opts,
-                        tx.clone(),
-                    ) => res?,
+            };
+            let Some(completion) = completion else {
+                break;
             };
             // Strip any ephemeral per-round harness nudge before appending persistent turn messages
             messages.truncate(base_len);
@@ -12330,7 +12623,33 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 .map(|tc| (tc.id.clone(), tc.name.clone()))
                 .collect();
             let round_verify_passed = last_verify_passed;
-            let futs = completion.tool_calls.into_iter().map(|raw_tc| {
+
+            // Pre-check each tool call against ToolLoopGuard BEFORE parallel execution so
+            // repeated stuck calls are short-circuited cleanly without burning backend/MCP calls.
+            let mut guarded_calls: Vec<(ToolCall, String, Option<String>)> =
+                Vec::with_capacity(completion.tool_calls.len());
+            let mut round_loop_tripped = false;
+            for raw_tc in completion.tool_calls {
+                let wire_name = raw_tc.name.clone();
+                let norm_tc = tool_adapt::normalize_tool_call(&raw_tc);
+                let parsed_args: Value =
+                    serde_json::from_str(&norm_tc.arguments).unwrap_or_else(|_| json!({}));
+                let block_msg = loop_guard.check_before_exec(&norm_tc.name, &parsed_args);
+                if block_msg.is_some() {
+                    round_loop_tripped = true;
+                }
+                guarded_calls.push((raw_tc, wire_name, block_msg));
+            }
+            if round_loop_tripped {
+                let _ = tx.send(StreamEvent::ReasoningDelta {
+                    text: "\n[Harness: loop guard blocked a repeated stuck tool call]\n".to_string(),
+                });
+                pending_tir_nudge = Some(
+                    "[Harness note: loop guard intercepted a repeated stuck tool call. Do NOT call that tool again; use a different tool (e.g. read_file, search_files, terminal) or give your final reply directly.]".to_string(),
+                );
+            }
+
+            let futs = guarded_calls.into_iter().map(|(raw_tc, wire_name, loop_block_msg)| {
                 let scope_ref = active_scope.as_ref();
                 let scope_name_ref = scope_name.as_deref();
                 let tx_ref = &tx;
@@ -12341,8 +12660,21 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 let turn_id_ref = turn_id.as_str();
                 let turn_label_ref = turn_label.as_str();
                 async move {
-                    let wire_name = raw_tc.name.clone();
                     let tc = tool_adapt::normalize_tool_call(&raw_tc);
+                    if let Some(block_reason) = loop_block_msg {
+                        return ToolExecResult::Executed {
+                            tc,
+                            wire_name,
+                            outcome: EffectOutcome {
+                                ok: false,
+                                status: "loop_blocked".to_string(),
+                                output: block_reason,
+                                audit_id: Uuid::new_v4().to_string(),
+                            },
+                            verified_diff: false,
+                            verify_state_update: None,
+                        };
+                    }
                     let args: Value =
                         serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
                     let target_path = args
@@ -12632,6 +12964,20 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                         if verified_diff {
                             verified_diff_applied = true;
                         }
+                        // Track repeated identical errors on executed tools (skip already loop-blocked entries).
+                        if outcome.status != "loop_blocked" {
+                            if let Some(err_warn) = loop_guard.record_after_exec(
+                                &tc.name,
+                                outcome.ok,
+                                &outcome.output,
+                            ) {
+                                outcome.output.push_str(&err_warn);
+                                pending_tir_nudge = Some(format!(
+                                    "[Harness note: `{}` failed repeatedly with the same error and was disabled for this turn. Switch to a different tool or answer the user directly.]",
+                                    tc.name
+                                ));
+                            }
+                        }
                         // Module 8: Smart output offloading (> 6 KB or > 120 lines)
                         outcome.output = offload_large_tool_output(
                             &data_dir,
@@ -12700,19 +13046,31 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 cancelled = true;
                 break;
             }
+            if loop_guard.should_force_wrap_up() {
+                hit_loop_guard = true;
+                let _ = tx.send(StreamEvent::ReasoningDelta {
+                    text: "\n[Harness: loop guard tripped repeatedly — switching to final text-only response]\n".to_string(),
+                });
+                break;
+            }
             if round + 1 == max_rounds {
                 hit_round_cap = true;
             }
         }
 
-        // Guaranteed final summary turn if we reached max_tool_rounds right after a tool call
-        // so the user never sees a silent mid-task stop.
-        if hit_round_cap && !cancelled {
+        // Guaranteed final summary turn if we reached max_tool_rounds or tripped the loop guard
+        // right after a tool call so the user never sees a silent mid-task stop.
+        if (hit_round_cap || hit_loop_guard) && !cancelled {
+            let wrap_note = if hit_loop_guard {
+                "[Harness note: tool loop guard stopped repeated stuck tool calls for this turn. Do not call more tools; give a clear, honest answer using what you have so far and explain if anything still needs to be checked.]".to_string()
+            } else {
+                format!(
+                    "[Harness note: reached {max_rounds}-round tool cap for this turn. Do not call more tools; concisely report what you completed, what you found, and what remains so the user can tell you to continue.]"
+                )
+            };
             messages.push(ChatMessage {
                 role: "user".to_string(),
-                content: format!(
-                    "[Harness note: reached {max_rounds}-round tool cap for this turn. Do not call more tools; concisely report what you completed, what you found, and what remains so the user can tell you to continue.]"
-                ),
+                content: wrap_note,
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
@@ -13746,7 +14104,7 @@ impl ModestyRuntime {
                 let timeout_secs = args
                     .get("timeout_secs")
                     .and_then(|v| v.as_u64())
-                    .unwrap_or(180);
+                    .unwrap_or(300);
                 let model_override = args
                     .get("model")
                     .and_then(|v| v.as_str())
@@ -13826,7 +14184,7 @@ impl ModestyRuntime {
                                 audit_id: Uuid::new_v4().to_string(),
                             };
                         }
-                        let deadline = Duration::from_secs(timeout_secs.clamp(5, 600));
+                        let deadline = Duration::from_secs(timeout_secs.clamp(5, 1800));
                         let done = tokio::time::timeout(deadline, async {
                             loop {
                                 if let Some(fin) = watch_rx.borrow().clone() {
@@ -13881,7 +14239,7 @@ impl ModestyRuntime {
                 let timeout_secs = args
                     .get("timeout_secs")
                     .and_then(|v| v.as_u64())
-                    .unwrap_or(180);
+                    .unwrap_or(300);
                 let items = self
                     .subagents
                     .wait_scoped(Some(session_id), ids, timeout_secs)
@@ -14061,7 +14419,7 @@ impl ModestyRuntime {
                 let timeout_secs = args
                     .get("timeout_secs")
                     .and_then(|v| v.as_u64())
-                    .unwrap_or(180);
+                    .unwrap_or(300);
 
                 let resume_ctx = self
                     .build_subagent_worker_ctx(
@@ -14094,7 +14452,7 @@ impl ModestyRuntime {
                     Ok((resumed, info, watch_rx_opt)) => {
                         if should_wait {
                             if let Some(mut watch_rx) = watch_rx_opt {
-                                let deadline = Duration::from_secs(timeout_secs.clamp(5, 600));
+                                let deadline = Duration::from_secs(timeout_secs.clamp(5, 1800));
                                 let done = tokio::time::timeout(deadline, async {
                                     loop {
                                         if let Some(fin) = watch_rx.borrow().clone() {
@@ -17119,7 +17477,7 @@ no_rsi_export = true
         let (sys_tir, _) = rt
             .session_system_prompt_and_memory_delta_for_profile(&sid, None, &tir_profile)
             .await;
-        assert!(sys_tir.contains("Basalt TIR v4"));
+        assert!(sys_tir.contains("Barbatos Twin-Reactor"));
 
         // Switch active model to local non-TIR qwen4-35b-a3b: prompt cache MUST refresh!
         rt.set_model("qwen4-35b-a3b").await;
@@ -17782,6 +18140,121 @@ mod live_html_draft_tests {
         assert_eq!(path, None);
         assert!(html.contains("Live Build & Preview"));
         assert!(html.ends_with("<p>Streaming"));
+    }
+}
+
+#[cfg(test)]
+mod harness_iteration_tests {
+    use super::*;
+
+    #[test]
+    fn loop_guard_breaks_identical_calls_and_suppresses_stuck_tool() {
+        let mut g = ToolLoopGuard::default();
+        let a1 = json!({"tab_id": "default", "depth": 1});
+        let a2 = json!({"depth": 1, "tab_id": "default"}); // different key order, same canonical args
+        assert!(g.check_before_exec("mcp__browser__browser_snapshot", &a1).is_none());
+        assert!(g.check_before_exec("mcp__browser__browser_snapshot", &a2).is_none());
+        // 3rd identical call trips the breaker
+        let block1 = g.check_before_exec("mcp__browser__browser_snapshot", &a1);
+        assert!(block1.is_some());
+        assert!(g.filter_tools(&[json!({"function": {"name": "mcp__browser__browser_snapshot"}})]).is_none());
+        // 4th identical call suppresses the stuck tool from future schemas
+        let block2 = g.check_before_exec("mcp__browser__browser_snapshot", &a1);
+        assert!(block2.is_some());
+        let tools = vec![
+            json!({"function": {"name": "mcp__browser__browser_snapshot"}}),
+            json!({"function": {"name": "read_file"}}),
+        ];
+        let filtered = g.filter_tools(&tools).expect("stuck tool should be suppressed");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0]["function"]["name"], "read_file");
+        // Additional trips force wrap-up
+        assert!(g.check_before_exec("mcp__browser__browser_snapshot", &a1).is_some());
+        assert!(g.check_before_exec("mcp__browser__browser_snapshot", &a1).is_some());
+        assert!(g.should_force_wrap_up());
+    }
+
+    #[test]
+    fn loop_guard_breaks_consecutive_identical_errors_with_varying_args() {
+        let mut g = ToolLoopGuard::default();
+        let err = "RPC error from 'browser': No active browser tab";
+        assert!(g.record_after_exec("mcp__browser__browser_snapshot", false, err).is_none());
+        assert!(g.record_after_exec("mcp__browser__browser_snapshot", false, err).is_none());
+        let warn = g.record_after_exec("mcp__browser__browser_snapshot", false, err);
+        assert!(warn.is_some());
+        assert!(g.suppressed_tools.contains("mcp__browser__browser_snapshot"));
+    }
+
+    #[test]
+    fn loop_guard_allows_normal_polling_tools_past_3_calls() {
+        let mut g = ToolLoopGuard::default();
+        let args = json!({"action": "wait", "ids": ["sub-123"]});
+        for _ in 0..8 {
+            assert!(g.check_before_exec("subagent", &args).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn sentinel_upsert_updates_open_case_in_place_past_cooldown() {
+        let store = SessionStore::in_memory().unwrap();
+        let (c1, created1) = store
+            .upsert_sentinel_case(NewSentinelCase {
+                issue_hash: Some("deadbeef12345678".into()),
+                source: "fleet".into(),
+                title: "Failed unit: qwen4-35b.service".into(),
+                summary: "first failure".into(),
+                proof: "failed".into(),
+                repo_path: None,
+                diff: None,
+                melange_recording: None,
+                severity: Some("error".into()),
+            })
+            .await
+            .unwrap();
+        assert!(created1);
+        // Backdate updated_at by 1 hour (> 900s cooldown)
+        {
+            let conn = store.conn.lock().await;
+            conn.execute(
+                "UPDATE sentinel_cases SET updated_at = '2020-01-01T00:00:00+00:00' WHERE id = ?1",
+                params![&c1.id],
+            )
+            .unwrap();
+        }
+        let (c2, created2) = store
+            .upsert_sentinel_case(NewSentinelCase {
+                issue_hash: Some("deadbeef12345678".into()),
+                source: "fleet".into(),
+                title: "Failed unit: qwen4-35b.service".into(),
+                summary: "second failure".into(),
+                proof: "still failed".into(),
+                repo_path: None,
+                diff: None,
+                melange_recording: None,
+                severity: Some("error".into()),
+            })
+            .await
+            .unwrap();
+        assert!(!created2, "open case should update in place, not insert duplicate");
+        assert_eq!(c1.id, c2.id);
+        assert_eq!(c2.summary, "second failure");
+        let open = store.list_sentinel_cases(Some("open")).await.unwrap();
+        assert_eq!(open.len(), 1);
+    }
+
+    #[test]
+    fn outer_kv_fold_stats_counts_folds_and_saved_tokens() {
+        let big_out = "line of output\n".repeat(600); // > 6144 bytes
+        let mut history = vec![
+            ChatMessage { role: "user".into(), content: "turn 1".into(), reasoning_content: None, tool_call_id: None, name: None, tool_calls: None, images: None },
+            ChatMessage { role: "tool".into(), content: big_out, reasoning_content: None, tool_call_id: Some("1".into()), name: Some("terminal".into()), tool_calls: None, images: None },
+            ChatMessage { role: "user".into(), content: "turn 2".into(), reasoning_content: None, tool_call_id: None, name: None, tool_calls: None, images: None },
+            ChatMessage { role: "user".into(), content: "turn 3".into(), reasoning_content: None, tool_call_id: None, name: None, tool_calls: None, images: None },
+            ChatMessage { role: "user".into(), content: "turn 4".into(), reasoning_content: None, tool_call_id: None, name: None, tool_calls: None, images: None },
+        ];
+        let (folds, saved_toks) = fold_completed_turns_history_with_stats(&mut history, &[]);
+        assert_eq!(folds, 1);
+        assert!(saved_toks > 1000, "expected >1000 estimated tokens saved, got {saved_toks}");
     }
 }
 

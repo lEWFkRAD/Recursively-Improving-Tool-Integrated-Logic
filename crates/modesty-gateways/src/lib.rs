@@ -4442,6 +4442,49 @@ fn is_inline_text_file(name: &str, mime: &str, bytes: &[u8]) -> bool {
     text_ext && std::str::from_utf8(bytes).is_ok()
 }
 
+/// Downscale oversized uploaded images (> 700 KB) for inline vision payloads and
+/// session previews using Pillow while keeping the full-resolution original on disk.
+/// Falls back cleanly to the original data URL if Python/Pillow is unavailable.
+fn optimize_vision_image_for_inference(
+    saved_path: &std::path::Path,
+    orig_bytes_len: usize,
+    fallback_data_url: &str,
+) -> String {
+    const MAX_INLINE_IMAGE_BYTES: usize = 700_000;
+    if orig_bytes_len <= MAX_INLINE_IMAGE_BYTES {
+        return fallback_data_url.to_string();
+    }
+    let py_script = r#"
+import base64, io, sys
+from PIL import Image, ImageOps
+p = sys.argv[1]
+with Image.open(p) as im:
+    im = ImageOps.exif_transpose(im)
+    if im.mode not in ("RGB", "L"):
+        im = im.convert("RGB")
+    im.thumbnail((1568, 1568), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=82, optimize=True)
+    sys.stdout.write("data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii"))
+"#;
+    let out = std::process::Command::new("python3")
+        .arg("-c")
+        .arg(py_script)
+        .arg(saved_path)
+        .output();
+    if let Ok(o) = out {
+        if o.status.success() {
+            if let Ok(s) = String::from_utf8(o.stdout) {
+                let trimmed = s.trim();
+                if trimmed.starts_with("data:image/") && trimmed.len() < fallback_data_url.len() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+    }
+    fallback_data_url.to_string()
+}
+
 /// Persist uploaded images/files safely into `<data_dir>/uploads/` and return
 /// `(vision_image_data_urls, prompt_notes)`.
 fn persist_uploaded_attachments(
@@ -4462,7 +4505,7 @@ fn persist_uploaded_attachments(
         if trimmed.is_empty() {
             continue;
         }
-        vision_images.push(trimmed.to_string());
+        let mut final_data_url = trimmed.to_string();
         if let Some((mime_opt, bytes)) = decode_upload_b64(trimmed) {
             let ext = match mime_opt.as_deref().unwrap_or("image/png") {
                 "image/jpeg" | "image/jpg" => "jpg",
@@ -4474,6 +4517,7 @@ fn persist_uploaded_attachments(
             let fname = format!("{stamp}-{short}-image-{}.{ext}", idx + 1);
             let path = uploads_dir.join(&fname);
             if std::fs::write(&path, &bytes).is_ok() {
+                final_data_url = optimize_vision_image_for_inference(&path, bytes.len(), trimmed);
                 notes.push(format!(
                     "[Attached image #{} ({}, saved at {})]",
                     idx + 1,
@@ -4482,6 +4526,7 @@ fn persist_uploaded_attachments(
                 ));
             }
         }
+        vision_images.push(final_data_url);
     }
 
     for f in files {
@@ -4506,7 +4551,13 @@ fn persist_uploaded_attachments(
 
         if mime.to_ascii_lowercase().starts_with("image/") {
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            vision_images.push(format!("data:{mime};base64,{b64}"));
+            let raw_data_url = format!("data:{mime};base64,{b64}");
+            let opt_url = if saved_ok {
+                optimize_vision_image_for_inference(&dest, bytes.len(), &raw_data_url)
+            } else {
+                raw_data_url
+            };
+            vision_images.push(opt_url);
             notes.push(format!(
                 "[Attached image: {safe_name} ({}, saved at {path_str})]",
                 format_bytes_human(bytes.len())
@@ -4641,8 +4692,21 @@ async fn api_chat(
                 });
             }
             Err(e) => {
+                let scrubbed = rt_clone.scrub(&e.to_string());
+                warn!("chat turn failed (session={sid}): {scrubbed}");
+                let err_reply = format!("[Modesty error: {scrubbed}]");
+                let err_msg = modesty_core::ChatMessage {
+                    role: "assistant".to_string(),
+                    content: err_reply,
+                    reasoning_content: None,
+                    tool_call_id: None,
+                    name: None,
+                    tool_calls: None,
+                    images: None,
+                };
+                let _ = rt_clone.sessions.append_message(&sid, &err_msg).await;
                 let _ = tx.send(StreamEvent::Error {
-                    message: e.to_string(),
+                    message: scrubbed,
                 });
             }
         }
@@ -5435,22 +5499,45 @@ async fn api_gateways_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Valu
     }))
 }
 
+/// Strip URLs and any `/bot<token>` credentials from a `reqwest::Error` before
+/// logging or storing it in gateway status state.
+fn sanitize_telegram_err(err: reqwest::Error) -> String {
+    sanitize_telegram_text(&err.without_url().to_string())
+}
+
+fn sanitize_telegram_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(pos) = rest.find("api.telegram.org/bot") {
+        out.push_str(&rest[..pos]);
+        out.push_str("api.telegram.org/bot[REDACTED]");
+        let after = &rest[pos + "api.telegram.org/bot".len()..];
+        if let Some(slash) = after.find(|c: char| c == '/' || c.is_whitespace() || c == ')' || c == '"') {
+            rest = &after[slash..];
+        } else {
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 async fn validate_telegram_token(bot_token: &str) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| sanitize_telegram_err(e))?;
     let base = format!("https://api.telegram.org/bot{bot_token}");
     let resp = client
         .get(format!("{base}/getMe"))
         .send()
         .await
-        .map_err(|e| format!("network error reaching api.telegram.org: {e}"))?;
+        .map_err(|e| format!("network error reaching api.telegram.org: {}", sanitize_telegram_err(e)))?;
     let status = resp.status();
     let body: Value = resp
         .json()
         .await
-        .map_err(|e| format!("invalid JSON from Telegram ({status}): {e}"))?;
+        .map_err(|e| format!("invalid JSON from Telegram ({status}): {}", sanitize_telegram_err(e)))?;
     if body["ok"].as_bool() != Some(true) {
         let desc = body["description"]
             .as_str()
@@ -8909,7 +8996,7 @@ pub async fn run_telegram_gateway(
         let resp = match client.get(&url).send().await {
             Ok(r) => r,
             Err(e) => {
-                let msg = format!("poll network error: {e}");
+                let msg = format!("poll network error: {}", sanitize_telegram_err(e));
                 warn!("telegram {msg}");
                 gw_state().lock().await.telegram_error = Some(msg);
                 tokio::time::sleep(std::time::Duration::from_secs(4)).await;
@@ -8920,7 +9007,7 @@ pub async fn run_telegram_gateway(
         let body: Value = match resp.json().await {
             Ok(v) => v,
             Err(e) => {
-                let msg = format!("bad response ({status}): {e}");
+                let msg = format!("bad response ({status}): {}", sanitize_telegram_err(e));
                 warn!("telegram {msg}");
                 gw_state().lock().await.telegram_error = Some(msg);
                 tokio::time::sleep(std::time::Duration::from_secs(4)).await;
@@ -9236,7 +9323,7 @@ async fn send_telegram(client: &reqwest::Client, base: &str, chat_id: i64, text:
                     warn!("telegram sendMessage failed ({st}): {body}");
                 }
             }
-            Err(e) => warn!("telegram sendMessage error: {e}"),
+            Err(e) => warn!("telegram sendMessage error: {}", sanitize_telegram_err(e)),
             _ => {}
         }
     }
@@ -9324,7 +9411,7 @@ async fn send_telegram_photo(
             false
         }
         Err(e) => {
-            warn!("telegram sendPhoto error: {e}");
+            warn!("telegram sendPhoto error: {}", sanitize_telegram_err(e));
             false
         }
     }
@@ -11049,5 +11136,13 @@ mod tests {
 
         server.abort();
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sanitize_telegram_text_redacts_bot_token() {
+        let raw = "error sending request for url (https://api.telegram.org/bot123456:SECRET_TOKEN_XYZ/getUpdates?timeout=30)";
+        let clean = sanitize_telegram_text(raw);
+        assert!(!clean.contains("123456:SECRET_TOKEN_XYZ"));
+        assert!(clean.contains("api.telegram.org/bot[REDACTED]/getUpdates?timeout=30"));
     }
 }

@@ -415,6 +415,8 @@ def check_rust_repo_readonly(repo_dir: Path) -> dict[str, Any]:
             cmd = [
                 bwrap,
                 "--ro-bind", "/", "/",
+                "--proc", "/proc",
+                "--dev", "/dev",
                 "--tmpfs", "/tmp",
                 "--bind", tmp_target, tmp_target,
                 "--unshare-net",
@@ -558,6 +560,8 @@ def check_beancount_readonly(bc_file: Path) -> dict[str, Any]:
             cmd = [
                 bwrap,
                 "--ro-bind", "/", "/",
+                "--proc", "/proc",
+                "--dev", "/dev",
                 "--tmpfs", "/tmp",
                 "--unshare-net",
                 "--die-with-parent",
