@@ -8,6 +8,13 @@ const fs = require('fs');
 const { fileURLToPath } = require('url');
 const { pickOzonePlatform } = require('./linux-display');
 const { createLogger } = require('./logger');
+const { APP_USER_MODEL_ID } = require('./app-identity');
+
+// Set before any window or notification exists so Windows attributes them
+// to the Modesty shortcut instead of the generic electron.exe identity.
+if (process.platform === 'win32') {
+  app.setAppUserModelId(APP_USER_MODEL_ID);
+}
 
 const log = createLogger('modesty-desktop', { fileName: 'desktop.log' });
 log.attachProcessHooks(app);

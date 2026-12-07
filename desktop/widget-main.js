@@ -19,6 +19,12 @@ const fs = require('fs');
 const { fileURLToPath } = require('url');
 const { pickOzonePlatform } = require('./linux-display');
 const { createLogger } = require('./logger');
+const { WIDGET_APP_USER_MODEL_ID } = require('./app-identity');
+
+// The widget is its own app on the taskbar, separate from the main window.
+if (process.platform === 'win32') {
+  app.setAppUserModelId(WIDGET_APP_USER_MODEL_ID);
+}
 
 const log = createLogger('modesty-widget', { fileName: 'widget.log' });
 log.attachProcessHooks(app);
