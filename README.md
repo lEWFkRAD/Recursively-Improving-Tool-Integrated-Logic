@@ -302,3 +302,40 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md), [CODE
 - **TurboFit**: adaptive local-inference runtime and Hermes Agent provider by Christopher Hardwick (SouthpawIN); Jeffrey A. Watts is a contributor.
 
 Licensed under the [MIT License](LICENSE).
+
+## Beta Testing
+
+Want to try Modesty before it's fully polished? Here's how:
+
+### Quick Install (Linux x86_64)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lEWFkRAD/modesty/v0.1.0/install.sh | bash
+```
+
+This downloads the prebuilt binary to `~/.local/bin/modesty`. Make sure that directory is in your PATH.
+
+### Build from Source
+
+If you're on Windows or macOS, or prefer to build yourself:
+
+```bash
+git clone https://github.com/lEWFkRAD/modesty.git
+cd modesty
+cargo build --release
+./target/release/modesty --version
+```
+
+### What You Get
+
+- **Single 13MB Rust binary** — no Python/Node runtime required for the core harness
+- **Desktop GUI** (Electron), **native TUI**, and **iOS companion app**
+- **Durable long-running jobs** with crash-resumable state
+- **Subagent fleet delegation** — spawn parallel specialists
+- **MCP plugins**, encrypted secrets vault, Build Watch telemetry
+
+### Feedback
+
+Found a bug? Have a feature request? Open an issue at https://github.com/lEWFkRAD/modesty/issues
+
+We're actively iterating. Your feedback shapes what comes next.
