@@ -14255,6 +14255,21 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                     saved_chars += old_len.saturating_sub(compacted.len());
                     msg.content = compacted;
                 }
+                // Long conversation messages (not just tool output) are what
+                // actually fill a multi-hour session. Trim those too, keeping
+                // head + tail so decisions and conclusions survive.
+                if msg.role != "tool" && msg.content.len() > 2400 {
+                    let old_len = msg.content.len();
+                    let head_end = msg.content.floor_char_boundary(800.min(old_len));
+                    let tail_start = msg.content.ceil_char_boundary(old_len.saturating_sub(400));
+                    let head = &msg.content[..head_end];
+                    let tail = &msg.content[tail_start..];
+                    let compacted = format!(
+                        "{head}\n... [compacted {old_len} chars from earlier message to stay within context window] ...\n{tail}"
+                    );
+                    saved_chars += old_len.saturating_sub(compacted.len());
+                    msg.content = compacted;
+                }
             }
             saved_chars
         };
@@ -14264,8 +14279,11 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                 cancelled = true;
                 break;
             }
-            // Proactive intra-turn compaction before hitting model context ceiling (~180K est. tokens)
-            if round > 0 && estimate_msg_tokens(&messages) > 180_000 {
+            // Proactive intra-turn compaction before hitting model context ceiling (~180K est. tokens).
+            // Runs on round 0 as well: a new turn can load a history that is
+            // already at the ceiling (e.g. "continue" on a long session), and
+            // skipping round 0 sends that history straight into an overflow.
+            if estimate_msg_tokens(&messages) > 180_000 {
                 let saved = compact_intra_turn(&mut messages, 6);
                 if saved > 0 {
                     let _ = tx.send(StreamEvent::ReasoningDelta {
@@ -14331,10 +14349,45 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                             || err_lower.contains("context length")
                             || err_lower.contains("prompt length")
                             || err_lower.contains("maximum context")
-                            || err_lower.contains("too many tokens");
+                            || err_lower.contains("too many tokens")
+                            // Barbatos / Qwen4SlotStateGpu wording (live failure
+                            // 2026-12-07: "context overflow in prefill:
+                            // pos=327220 + rows=512 > max_ctx=327680")
+                            || err_lower.contains("context overflow")
+                            || err_lower.contains("max_ctx")
+                            || err_lower.contains("overflow in prefill");
                         if is_context_overflow && !overflow_compaction_attempted {
                             overflow_compaction_attempted = true;
-                            let saved = compact_intra_turn(&mut messages, 4);
+                            let mut saved = compact_intra_turn(&mut messages, 4);
+                            // Trimming alone cannot rescue a session whose
+                            // history itself is at the ceiling. As a last
+                            // resort drop the oldest messages (keeping the
+                            // system prompt and the last 4) and leave a
+                            // marker saying what was dropped.
+                            if estimate_msg_tokens(&messages) > 200_000 && messages.len() > 6 {
+                                let drop_end = messages.len().saturating_sub(4);
+                                if drop_end > 1 {
+                                    let dropped_chars: usize = messages[1..drop_end]
+                                        .iter()
+                                        .map(|m| m.content.len())
+                                        .sum();
+                                    let dropped_count = drop_end - 1;
+                                    messages.drain(1..drop_end);
+                                    messages.insert(1, ChatMessage {
+                                        role: "user".to_string(),
+                                        content: format!(
+                                            "[Harness: context overflow — dropped {dropped_count} oldest messages (~{} est. tokens) to fit the context window. Recent messages are preserved verbatim; earlier detail was in those dropped messages.]",
+                                            dropped_chars / 4
+                                        ),
+                                        reasoning_content: None,
+                                        tool_call_id: None,
+                                        name: None,
+                                        tool_calls: None,
+                                        images: None,
+                                    });
+                                    saved += dropped_chars;
+                                }
+                            }
                             if saved > 0 {
                                 let _ = tx.send(StreamEvent::ReasoningDelta {
                                     text: format!(
