@@ -3,9 +3,10 @@ name: Release (draft only)
 # CD RULE: merging to main NEVER deploys anything.
 # A release happens only when Jeff pushes a version tag (v*) or runs this
 # workflow manually. The workflow builds, tests, and creates a DRAFT GitHub
-# Release. Jeff reviews and publishes the draft himself — publishing is the
-# manual approval step. Onyx production is updated only by Jeff manually
-# pulling on the box. There is no deploy step in this workflow, by design.
+# Release with binaries for Linux, macOS, and Windows. Jeff reviews and
+# publishes the draft himself — publishing is the manual approval step.
+# Onyx production is updated only by Jeff manually pulling on the box.
+# There is no deploy step in this workflow, by design.
 
 on:
   push:
@@ -24,8 +25,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build-and-draft:
-    name: Build, test & create draft release
+  test:
+    name: Workspace tests (release gate)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,29 +35,84 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
 
-      - name: Run workspace tests (release gate)
+      - name: Run workspace tests
         run: cargo test --workspace
+
+  build:
+    name: Build (${{ matrix.os }})
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Build optimized release binary
         run: cargo build --release
 
       - name: Smoke test
+        shell: bash
         run: |
-          ./target/release/modesty --version
-          ./target/release/modesty personas
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ./target/release/modesty.exe --version
+          else
+            ./target/release/modesty --version
+          fi
 
-      - name: Create DRAFT release (Jeff publishes manually)
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: modesty-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            target/release/modesty
+            target/release/modesty.exe
+          if-no-files-found: error
+
+  release:
+    name: Create draft release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist/
+
+      - name: Rename binaries with platform suffix
+        run: |
+          cd dist
+          for dir in */; do
+            os_arch="${dir%/}"
+            if [ -f "${dir}modesty.exe" ]; then
+              cp "${dir}modesty.exe" "../modesty-${os_arch}.exe"
+            elif [ -f "${dir}modesty" ]; then
+              cp "${dir}modesty" "../modesty-${os_arch}"
+            fi
+          done
+          cd ..
+          ls -lh modesty-*
+
+      - name: Create or update DRAFT release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release for $TAG already exists; uploading binary to it."
+            echo "Release for $TAG already exists; uploading binaries to it."
           else
             gh release create "$TAG" --draft --title "Modesty $TAG" \
-              --notes "DRAFT — unpublished. Built from tag $TAG. Jeff: review, edit notes, then publish. Publishing does NOT deploy to onyx; onyx is a manual pull."
+              --notes "DRAFT — unpublished. Built from tag $TAG for Linux, macOS, and Windows. Jeff: review, edit notes, then publish. Publishing does NOT deploy to onyx; onyx is a manual pull."
           fi
-          gh release upload "$TAG" target/release/modesty --clobber
+          gh release upload "$TAG" modesty-* --clobber

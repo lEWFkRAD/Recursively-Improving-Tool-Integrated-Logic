@@ -12,12 +12,18 @@ ARCH=$(uname -m)
 
 case "${OS}-${ARCH}" in
   linux-x86_64)
-    BINARY="modesty-linux-x86_64"
+    BINARY="modesty-Linux-X64"
+    ;;
+  darwin-arm64)
+    BINARY="modesty-macOS-ARM64"
+    ;;
+  darwin-x86_64)
+    BINARY="modesty-macOS-X64"
     ;;
   *)
     echo "Error: unsupported platform ${OS}-${ARCH}"
-    echo "For now, only Linux x86_64 is available as a prebuilt binary."
-    echo "Windows and macOS users can build from source or wait for the next release."
+    echo "Windows users: download modesty-Windows-X64.exe from the release page."
+    echo "Other platforms: build from source or wait for a future release."
     exit 1
     ;;
 esac
