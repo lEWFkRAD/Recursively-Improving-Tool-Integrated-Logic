@@ -5647,6 +5647,28 @@ pub fn parse_skill_frontmatter(raw: &str, fallback_name: &str) -> (String, Strin
     (final_name, final_desc, body.trim().to_string())
 }
 
+/// Render a relative path with `/` separators on every platform. Used for
+/// paths shown to the model or compared as text, where Windows would otherwise
+/// produce `scripts\lint.sh`. Built from components, so a Unix filename that
+/// contains a backslash is left alone.
+pub(crate) fn slash_path(rel: &Path) -> String {
+    use std::path::Component;
+    let mut out = String::new();
+    for c in rel.components() {
+        match c {
+            Component::Prefix(p) => out.push_str(&p.as_os_str().to_string_lossy()),
+            Component::RootDir => out.push('/'),
+            other => {
+                if !out.is_empty() && !out.ends_with('/') {
+                    out.push('/');
+                }
+                out.push_str(&other.as_os_str().to_string_lossy());
+            }
+        }
+    }
+    out
+}
+
 fn collect_skill_helper_files(skill_dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     fn walk(base: &Path, cur: &Path, depth: usize, out: &mut Vec<String>) {
@@ -5662,7 +5684,7 @@ fn collect_skill_helper_files(skill_dir: &Path) -> Vec<String> {
                 walk(base, &p, depth + 1, out);
             } else if p.is_file() {
                 if let Ok(rel) = p.strip_prefix(base) {
-                    let rel_s = rel.to_string_lossy().to_string();
+                    let rel_s = slash_path(rel);
                     if rel_s != "SKILL.md" {
                         out.push(rel_s);
                     }
@@ -5907,6 +5929,11 @@ impl Drop for TempPathGuard {
 
 const MAX_COMPLETED_RECORDS: usize = 64;
 
+/// Git flags for checkpoint snapshot/restore. Checkpoints live in private refs
+/// with a temp index, so they must round-trip file bytes exactly: without this,
+/// Git for Windows' default `core.autocrlf=true` restores LF files as CRLF.
+const CHECKPOINT_BYTE_EXACT: [&str; 2] = ["-c", "core.autocrlf=false"];
+
 #[derive(Debug, Clone)]
 pub struct CheckpointManager {
     repo_dir: PathBuf,
@@ -6060,6 +6087,7 @@ impl CheckpointManager {
         }
 
         let add = std::process::Command::new("git")
+            .args(CHECKPOINT_BYTE_EXACT)
             .arg("-C")
             .arg(&root)
             .env("GIT_INDEX_FILE", &tmp_index)
@@ -6218,6 +6246,7 @@ impl CheckpointManager {
             }
         }
         let apply = std::process::Command::new("git")
+            .args(CHECKPOINT_BYTE_EXACT)
             .arg("-C")
             .arg(&root)
             .env("GIT_INDEX_FILE", &tmp_index)
@@ -18510,6 +18539,17 @@ encrypt_melange_timeline = false
                 & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn slash_path_uses_forward_slashes_on_every_platform() {
+        let rel = PathBuf::from("scripts").join("ci").join("lint.sh");
+        assert_eq!(slash_path(&rel), "scripts/ci/lint.sh");
+        assert_eq!(slash_path(Path::new("lint.sh")), "lint.sh");
+        let abs = std::env::temp_dir().join("x").join("y.txt");
+        let s = slash_path(&abs);
+        assert!(!s.contains('\\'), "{s}");
+        assert!(s.ends_with("/x/y.txt"), "{s}");
     }
 
     #[test]

@@ -1068,12 +1068,8 @@ pub fn render_list_dir(
                 continue;
             }
             if matches!(name.as_ref(), "target" | "node_modules" | ".git") {
-                let rel = entry
-                    .path()
-                    .strip_prefix(base)
-                    .unwrap_or(&entry.path())
-                    .to_string_lossy()
-                    .to_string();
+                let path = entry.path();
+                let rel = crate::slash_path(path.strip_prefix(base).unwrap_or(&path));
                 lines.push(format!("{rel}/ (skipped)"));
                 if lines.len() >= MAX_ENTRIES {
                     *truncated = true;
@@ -1085,11 +1081,7 @@ pub fn render_list_dir(
                 continue;
             };
             let path = entry.path();
-            let rel = path
-                .strip_prefix(base)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .to_string();
+            let rel = crate::slash_path(path.strip_prefix(base).unwrap_or(&path));
             if ft.is_dir() {
                 lines.push(format!("{rel}/"));
                 if lines.len() >= MAX_ENTRIES {

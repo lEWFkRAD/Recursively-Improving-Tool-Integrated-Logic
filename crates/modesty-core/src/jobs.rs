@@ -5605,6 +5605,11 @@ mod tests {
             assert!(st.success(), "git {args:?} failed");
         };
         git(&repo, &["init", "-q"]);
+        // Job worktrees deliberately follow the repo's own line-ending config
+        // (they become real branches). Pin it here so the byte-level asserts
+        // do not depend on the machine's global git config (Git for Windows
+        // defaults to core.autocrlf=true).
+        git(&repo, &["config", "core.autocrlf", "false"]);
         git(&repo, &["add", "-A"]);
         git(
             &repo,
