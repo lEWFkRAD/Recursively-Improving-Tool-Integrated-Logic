@@ -471,6 +471,14 @@ if (!gotSingleInstanceLock) {
     });
   }
 
+  function getClientOrigin() {
+    try {
+      return String(os.hostname() || '').trim();
+    } catch {
+      return '';
+    }
+  }
+
   ipcMain.handle('modesty:get-config', (event) => {
     assertTrustedSender(event);
     const prefs = loadDesktopPrefs();
@@ -479,6 +487,7 @@ if (!gotSingleInstanceLock) {
       apiToken: API_TOKEN,
       bindAddr: getSpawnBindAddr(),
       homeDir: os.homedir(),
+      clientOrigin: getClientOrigin(),
       glassWindow: ACTIVE_GLASS_WINDOW,
       glassWindowSaved: Boolean(prefs.glassWindow),
       glassenUi: ACTIVE_GLASSEN_UI,
@@ -693,6 +702,7 @@ if (!gotSingleInstanceLock) {
       'authorization',
       'x-csrf-token',
       'x-basalt-scope',
+      'x-modesty-client',
       'accept',
     ]);
     const outHeaders = {};

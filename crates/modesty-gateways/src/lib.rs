@@ -19,9 +19,9 @@ use axum::{
     Json, Router,
 };
 use modesty_core::{
-    BasaltStatus, ChatMessage, MemorySnapshot, ModestyConfig, ModestyRuntime, MorningDeskSnapshot,
-    NewSentinelCase, SentinelCase, SessionSummary, SpeculateEvent, SpeculateOptions, StreamEvent,
-    ThinkingLevel,
+    normalize_session_origin, BasaltStatus, ChatMessage, MemorySnapshot, ModestyConfig,
+    ModestyRuntime, MorningDeskSnapshot, NewSentinelCase, SentinelCase, SessionSummary,
+    SpeculateEvent, SpeculateOptions, StreamEvent, ThinkingLevel,
 };
 use modesty_effects::{
     AuditRecord, AuditVerifyReport, EffectDecision, EffectOutcome, EffectPolicy, PendingApproval,
@@ -66,6 +66,8 @@ struct ChatRequest {
     #[serde(default)]
     scope: Option<String>,
     #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
     images: Vec<String>,
     #[serde(default)]
     files: Vec<UploadedFile>,
@@ -88,9 +90,27 @@ struct WebhookRequest {
     session_id: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct CreateSessionReq {
+    #[serde(default)]
+    origin: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 struct SessionCreated {
     id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
+}
+
+fn extract_session_origin(body_origin: Option<&str>, headers: &HeaderMap) -> Option<String> {
+    if let Some(origin) = normalize_session_origin(body_origin) {
+        return Some(origin);
+    }
+    let header_val = headers
+        .get("x-modesty-client")
+        .and_then(|v| v.to_str().ok());
+    normalize_session_origin(header_val)
 }
 
 const PWA_ICON_PNG: &[u8] = include_bytes!("../../../desktop/icon.png");
@@ -2185,9 +2205,26 @@ async fn api_rsi_export(
     })))
 }
 
-async fn api_create_session(State(rt): State<Arc<ModestyRuntime>>) -> Json<SessionCreated> {
-    let id = rt.create_session().await;
-    Json(SessionCreated { id })
+async fn api_create_session(
+    State(rt): State<Arc<ModestyRuntime>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<SessionCreated>, (StatusCode, String)> {
+    // Lenient by design: the pre-origin handler ignored the request body
+    // entirely, so a non-empty body that does not parse as a
+    // CreateSessionReq is treated as an empty create request instead of
+    // failing session creation with a 400. Only a body that parses
+    // contributes its origin field.
+    let body_origin = if body.iter().all(|b| b.is_ascii_whitespace()) {
+        None
+    } else {
+        serde_json::from_slice::<CreateSessionReq>(&body)
+            .ok()
+            .and_then(|req| req.origin)
+    };
+    let origin = extract_session_origin(body_origin.as_deref(), &headers);
+    let id = rt.create_session_with_origin(origin.as_deref()).await;
+    Ok(Json(SessionCreated { id, origin }))
 }
 
 #[derive(Deserialize)]
@@ -2603,6 +2640,7 @@ async fn api_cancel_session_turn(
 
 async fn api_chat(
     State(rt): State<Arc<ModestyRuntime>>,
+    headers: HeaderMap,
     Json(body): Json<ChatRequest>,
 ) -> axum::response::Response {
     let req_model = body
@@ -2630,7 +2668,10 @@ async fn api_chat(
     }
     let sid = match body.session_id {
         Some(id) if !id.is_empty() => id,
-        _ => rt.create_session().await,
+        _ => {
+            let origin = extract_session_origin(body.origin.as_deref(), &headers);
+            rt.create_session_with_origin(origin.as_deref()).await
+        }
     };
     if let Some(sc) = body
         .scope
@@ -9194,6 +9235,7 @@ mod tests {
             updated_at: "2026-12-04T10:00:00Z".to_string(),
             message_count: 3,
             scope: None,
+            origin: None,
         };
         let code_msg = ChatMessage {
             role: "assistant".to_string(),
@@ -9255,6 +9297,62 @@ mod tests {
         assert_eq!(file.content, "/tmp/x/report.html");
         assert_eq!(file.session_id, "s1");
         assert_eq!(file.message_index, 2);
+    }
+
+    #[tokio::test]
+    async fn create_session_accepts_empty_valid_and_non_json_bodies() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("modesty-gw-test-{}", uuid::Uuid::new_v4()));
+        let data_dir = tmp_dir.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+        let app = build_router(rt);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/api/sessions");
+
+        // Empty body: the historical create call.
+        let resp = client.post(&url).send().await.unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let created: Value = resp.json().await.unwrap();
+        assert!(created["id"].as_str().is_some_and(|s| !s.is_empty()));
+
+        // Valid JSON body: the origin field is honored.
+        let resp = client
+            .post(&url)
+            .json(&json!({"origin": "TestBox"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let created: Value = resp.json().await.unwrap();
+        assert_eq!(created["origin"], "TestBox");
+
+        // Non-JSON body: must not 400. The pre-origin handler ignored the
+        // body entirely, and existing clients may post form/plain bodies.
+        let resp = client
+            .post(&url)
+            .header("content-type", "text/plain")
+            .body("not json")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let created: Value = resp.json().await.unwrap();
+        assert!(created["id"].as_str().is_some_and(|s| !s.is_empty()));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]
@@ -11122,5 +11220,144 @@ mod tests {
             "referenced_message": {"author": {"id": bot_id}}
         });
         assert!(discord_message_tags_bot(&reply_to_bot, bot_id, &roles));
+    }
+
+    #[tokio::test]
+    async fn api_sessions_records_returns_and_persists_origin() {
+        let tmp =
+            std::env::temp_dir().join(format!("modesty-sess-origin-{}", uuid::Uuid::new_v4()));
+        let data_dir = tmp.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+        let app = build_router(rt);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Empty POST creates session with no origin (null in list, omitted in create response)
+        let r_empty: Value = client
+            .post(format!("{base}/api/sessions"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let id_empty = r_empty["id"].as_str().unwrap().to_string();
+        assert!(r_empty.get("origin").is_none());
+
+        // 2. X-Modesty-Client header sets origin
+        let r_hdr: Value = client
+            .post(format!("{base}/api/sessions"))
+            .header("X-Modesty-Client", "Jeff-B")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let id_hdr = r_hdr["id"].as_str().unwrap().to_string();
+        assert_eq!(r_hdr["origin"].as_str(), Some("Jeff-B"));
+
+        // 3. JSON body supports UTF-8 hostnames (e.g. macOS/iOS smart apostrophe)
+        let r_body: Value = client
+            .post(format!("{base}/api/sessions"))
+            .json(&json!({"origin": "Jeff\u{2019}s iPhone"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let id_body = r_body["id"].as_str().unwrap().to_string();
+        assert_eq!(r_body["origin"].as_str(), Some("Jeff\u{2019}s iPhone"));
+
+        // 4. Non-empty body origin takes precedence over X-Modesty-Client header
+        let r_both: Value = client
+            .post(format!("{base}/api/sessions"))
+            .header("X-Modesty-Client", "header-host")
+            .json(&json!({"origin": "body-host"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let id_both = r_both["id"].as_str().unwrap().to_string();
+        assert_eq!(r_both["origin"].as_str(), Some("body-host"));
+
+        // 5. Whitespace-only body origin falls back to X-Modesty-Client header
+        let r_fallback: Value = client
+            .post(format!("{base}/api/sessions"))
+            .header("X-Modesty-Client", "fallback-host")
+            .json(&json!({"origin": "   "}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let id_fallback = r_fallback["id"].as_str().unwrap().to_string();
+        assert_eq!(r_fallback["origin"].as_str(), Some("fallback-host"));
+
+        // 6. Malformed non-empty JSON no longer fails with 400: the body
+        // is treated as an empty create request (the pre-origin handler
+        // ignored bodies entirely), so origin falls back to the header.
+        let r_bad: Value = client
+            .post(format!("{base}/api/sessions"))
+            .header("Content-Type", "application/json")
+            .header("X-Modesty-Client", "lenient-host")
+            .body("{not-json")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let id_bad = r_bad["id"].as_str().unwrap().to_string();
+        assert_eq!(r_bad["origin"].as_str(), Some("lenient-host"));
+
+        // 7. GET /api/sessions returns each session's origin accurately
+        let list: Vec<SessionSummary> = client
+            .get(format!("{base}/api/sessions"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let origin_of = |id: &str| list.iter().find(|s| s.id == id).unwrap().origin.clone();
+        assert_eq!(origin_of(&id_empty), None);
+        assert_eq!(origin_of(&id_hdr).as_deref(), Some("Jeff-B"));
+        assert_eq!(origin_of(&id_body).as_deref(), Some("Jeff\u{2019}s iPhone"));
+        assert_eq!(origin_of(&id_both).as_deref(), Some("body-host"));
+        assert_eq!(origin_of(&id_fallback).as_deref(), Some("fallback-host"));
+        assert_eq!(origin_of(&id_bad).as_deref(), Some("lenient-host"));
+
+        // 8. Survives runtime restart (re-read from sessions.db on disk)
+        server.abort();
+        let store = modesty_core::SessionStore::open(&data_dir.join("sessions.db")).unwrap();
+        let reloaded = store.list_sessions().await.unwrap();
+        let persisted_of = |id: &str| reloaded.iter().find(|s| s.id == id).unwrap().origin.clone();
+        assert_eq!(persisted_of(&id_empty), None);
+        assert_eq!(persisted_of(&id_hdr).as_deref(), Some("Jeff-B"));
+        assert_eq!(
+            persisted_of(&id_body).as_deref(),
+            Some("Jeff\u{2019}s iPhone")
+        );
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

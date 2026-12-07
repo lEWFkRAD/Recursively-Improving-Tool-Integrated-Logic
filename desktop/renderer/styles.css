@@ -754,6 +754,7 @@ html, body {
 .session-item:hover { background: var(--bg-hover); color: var(--text); }
 .session-item.active { background: var(--bg-active); color: var(--text); font-weight: 500; }
 .session-item.empty-sess { opacity: 0.65; }
+.session-item.has-origin { padding: 5px 9px; }
 
 .session-day-divider {
   display: flex;
@@ -778,7 +779,16 @@ html, body {
   opacity: 0.7;
 }
 
+.session-meta {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: 1px;
+}
+
 .session-title {
+  display: block;
   flex: 1;
   min-width: 0;
   line-height: 22px;
@@ -787,9 +797,27 @@ html, body {
   white-space: nowrap;
 }
 
+.session-item.has-origin .session-title {
+  flex: 0 0 auto;
+  line-height: 18px;
+}
+
+.session-origin {
+  display: block;
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 14px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .session-actions {
   display: none;
   align-items: center;
+  flex-shrink: 0;
   gap: 2px;
 }
 .session-item:hover .session-actions,
@@ -2496,6 +2524,12 @@ body[data-theme="synthwave"][data-sys-state="busy"] .composer-hairline {
   font: inherit;
   font-size: 12.5px;
   outline: none;
+}
+
+.session-meta .session-rename-input {
+  flex: 0 0 auto;
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .code-head-btns {

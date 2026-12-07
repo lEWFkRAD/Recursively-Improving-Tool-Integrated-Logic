@@ -547,9 +547,16 @@ if (!gotLock) {
   // IPC handlers (strict senderFrame validation on all widget:* channels)
   ipcMain.handle('widget:get-config', (event) => {
     assertTrustedWidgetSender(event);
+    let clientOrigin = '';
+    try {
+      clientOrigin = String(os.hostname() || '').trim();
+    } catch {
+      clientOrigin = '';
+    }
     return {
       apiBase: API_BASE,
       apiToken: API_TOKEN,
+      clientOrigin,
       shortcut: SHORTCUT_ACCEL,
       platform: process.platform,
       prefs,

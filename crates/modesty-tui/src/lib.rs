@@ -9827,6 +9827,7 @@ mod tests {
                 updated_at: "2026-12-01T00:00:00Z".into(),
                 message_count: i as usize,
                 scope: None,
+                origin: None,
             })
             .collect();
         state.modal = Some(ActiveModal::SessionPicker {
@@ -10715,6 +10716,7 @@ mod tests {
                         updated_at: "2026-12-05T00:00:00Z".into(),
                         message_count: 3,
                         scope: None,
+                        origin: None,
                     }],
                     selected: 0,
                 },

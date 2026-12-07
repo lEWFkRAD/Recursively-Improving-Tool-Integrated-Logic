@@ -3,6 +3,7 @@ const $$ = (s) => Array.from(document.querySelectorAll(s));
 
 let API = 'http://127.0.0.1:8790';
 let HOME_DIR = '';
+let CLIENT_ORIGIN = '';
 let API_TOKEN = '';
 let CSRF_TOKEN = '';
 let currentSession = null;
@@ -85,6 +86,19 @@ const VIEW_TITLES = {
   settings: 'Settings',
 };
 
+function isAsciiHeaderValue(val) {
+  return typeof val === 'string' && val.length > 0 && /^[\x20-\x7e]+$/.test(val);
+}
+
+function buildCreateSessionInit() {
+  if (!CLIENT_ORIGIN) return { method: 'POST' };
+  return {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ origin: CLIENT_ORIGIN }),
+  };
+}
+
 function buildHeaders(extra) {
   const headers = Object.assign({}, extra || {});
   if (API_TOKEN && !headers.Authorization) {
@@ -92,6 +106,9 @@ function buildHeaders(extra) {
   }
   if (CSRF_TOKEN && !headers['X-CSRF-Token']) {
     headers['X-CSRF-Token'] = CSRF_TOKEN;
+  }
+  if (isAsciiHeaderValue(CLIENT_ORIGIN) && !headers['X-Modesty-Client']) {
+    headers['X-Modesty-Client'] = CLIENT_ORIGIN;
   }
   const activeScope = window.StudioModules?.ScopeFrame?.getActive?.();
   if (activeScope?.name && !headers['X-Basalt-Scope']) {
@@ -1612,7 +1629,7 @@ async function createNewChat() {
   }
   const myEpoch = sessionEpoch;
   try {
-    const r = await apiFetch('/api/sessions', { method: 'POST' });
+    const r = await apiFetch('/api/sessions', buildCreateSessionInit());
     if (myEpoch !== sessionEpoch) return;
     if (r.ok) {
       const d = await r.json();
@@ -1971,7 +1988,7 @@ async function refreshSessions(force = false) {
       return true;
     }
     const todayKey = new Date().toDateString();
-    const sig = `${todayKey}|${q}|${currentSession || ''}|` + cachedSessions.map((s) => `${s.id}:${s.title || ''}:${s.message_count || 0}:${sessionDayBucket(s.updated_at)}`).join(';');
+    const sig = `${todayKey}|${q}|${currentSession || ''}|` + cachedSessions.map((s) => `${s.id}:${s.title || ''}:${s.origin || ''}:${s.message_count || 0}:${sessionDayBucket(s.updated_at)}`).join(';');
     if (!force && sig === lastSessionsSig && el.children.length > 0) {
       window.StudioModules?.SplitChat?.refreshSessions?.();
       return true;
@@ -1998,16 +2015,30 @@ async function refreshSessions(force = false) {
           $('#header-title').textContent = currentSessionTitle;
         }
       }
+      const origin = typeof s.origin === 'string' ? s.origin.trim() : '';
       const item = document.createElement('div');
       item.dataset.sessionId = s.id;
       item.className = 'session-item'
         + (s.id === currentSession ? ' active' : '')
-        + (cnt === 0 ? ' empty-sess' : '');
+        + (cnt === 0 ? ' empty-sess' : '')
+        + (origin ? ' has-origin' : '');
+
+      const metaWrap = document.createElement('div');
+      metaWrap.className = 'session-meta';
 
       const titleSpan = document.createElement('span');
       titleSpan.className = 'session-title';
       titleSpan.textContent = label;
       titleSpan.title = label;
+      metaWrap.appendChild(titleSpan);
+
+      if (origin) {
+        const originSpan = document.createElement('span');
+        originSpan.className = 'session-origin';
+        originSpan.textContent = origin;
+        originSpan.title = origin;
+        metaWrap.appendChild(originSpan);
+      }
 
       const actions = document.createElement('div');
       actions.className = 'session-actions';
@@ -2101,7 +2132,7 @@ async function refreshSessions(force = false) {
       actions.appendChild(splitBtn);
       actions.appendChild(renBtn);
       actions.appendChild(delBtn);
-      item.appendChild(titleSpan);
+      item.appendChild(metaWrap);
       item.appendChild(actions);
       item.onclick = () => {
         if (window.StudioModules?.SplitChat?.routeSessionClick?.(s.id, label)) return;
@@ -3517,18 +3548,22 @@ async function send() {
     .map((a) => ({ name: a.name, mime: a.mime, data: a.dataUrl }));
 
   try {
+    const chatPayload = {
+      session_id: streamSessionId,
+      message: text,
+      model: activeModel,
+      thinking_level: activeThinkingLevel,
+      scope: window.StudioModules?.ScopeFrame?.getActive?.()?.name || 'code',
+      images: payloadImages,
+      files: payloadFiles,
+    };
+    if (!streamSessionId && CLIENT_ORIGIN) {
+      chatPayload.origin = CLIENT_ORIGIN;
+    }
     const res = await apiStreamFetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        session_id: streamSessionId,
-        message: text,
-        model: activeModel,
-        thinking_level: activeThinkingLevel,
-        scope: window.StudioModules?.ScopeFrame?.getActive?.()?.name || 'code',
-        images: payloadImages,
-        files: payloadFiles,
-      }),
+      body: JSON.stringify(chatPayload),
       signal: myAbort.signal,
     });
     await consumeSseStream(res, null, { streamEpoch, streamSessionId });
@@ -4112,6 +4147,7 @@ async function init() {
     }
     if (desktopCfg?.apiBase) API = String(desktopCfg.apiBase).replace(/\/+$/, '');
     if (desktopCfg?.homeDir) HOME_DIR = desktopCfg.homeDir;
+    if (desktopCfg?.clientOrigin) CLIENT_ORIGIN = String(desktopCfg.clientOrigin).trim();
     if (desktopCfg?.apiToken) API_TOKEN = desktopCfg.apiToken;
     if (desktopCfg?.csrfToken) CSRF_TOKEN = desktopCfg.csrfToken;
   }
@@ -4129,6 +4165,7 @@ async function init() {
   // Wire Sovereign Studio host & initialize all 6 zero-build modules
   const studioHost = {
     getApi: () => API,
+    getClientOrigin: () => CLIENT_ORIGIN,
     getHeaders: buildHeaders,
     apiFetch,
     getSessionId: () => currentSession,

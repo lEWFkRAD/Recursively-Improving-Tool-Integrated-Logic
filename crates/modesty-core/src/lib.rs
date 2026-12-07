@@ -2163,6 +2163,41 @@ impl Serialize for ChatMessage {
     }
 }
 
+/// Maximum length (in Unicode scalar values) stored for a session's client origin label.
+const MAX_SESSION_ORIGIN_CHARS: usize = 128;
+
+/// Clean an optional client-supplied session origin label (e.g. machine hostname).
+/// Strips control characters, collapses whitespace, caps length, and returns `None` when empty.
+pub fn normalize_session_origin(raw: Option<&str>) -> Option<String> {
+    let mut out = String::new();
+    let mut prev_space = true;
+    for ch in raw?.chars() {
+        if ch.is_control() {
+            if ch.is_whitespace() && !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        out.push(ch);
+        prev_space = false;
+    }
+    let capped: String = out.trim().chars().take(MAX_SESSION_ORIGIN_CHARS).collect();
+    let trimmed = capped.trim_end();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub id: String,
@@ -2171,6 +2206,8 @@ pub struct SessionSummary {
     pub message_count: usize,
     #[serde(default)]
     pub scope: Option<String>,
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -2289,6 +2326,15 @@ impl SessionStore {
         let _ = conn.execute("ALTER TABLE sessions ADD COLUMN scope TEXT", []);
         let _ = conn.execute("ALTER TABLE sessions ADD COLUMN persona TEXT", []);
         let _ = conn.execute("ALTER TABLE sessions ADD COLUMN external_key TEXT", []);
+        // The origin column is written by every session insert, so a
+        // failed migration must surface here instead of silently degrading
+        // session creation at runtime. Only the expected re-run case (the
+        // column is already present) is ignored, like the ALTERs above.
+        match conn.execute("ALTER TABLE sessions ADD COLUMN origin TEXT", []) {
+            Ok(_) => {}
+            Err(e) if e.to_string().contains("duplicate column name") => {}
+            Err(e) => return Err(e.into()),
+        }
         let _ = conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_sessions_external_key ON sessions(external_key)",
             [],
@@ -2297,13 +2343,22 @@ impl SessionStore {
     }
 
     pub async fn create_session(&self, title: &str) -> Result<String> {
+        self.create_session_with_origin(title, None).await
+    }
+
+    pub async fn create_session_with_origin(
+        &self,
+        title: &str,
+        origin: Option<&str>,
+    ) -> Result<String> {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
+        let cleaned_origin = normalize_session_origin(origin);
         let conn = self.conn.lock().await;
         let mut stmt = conn.prepare_cached(
-            "INSERT INTO sessions(id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
+            "INSERT INTO sessions(id, title, created_at, updated_at, origin) VALUES (?1, ?2, ?3, ?3, ?4)",
         )?;
-        stmt.execute(params![id, title, now])?;
+        stmt.execute(params![id, title, now, cleaned_origin])?;
         Ok(id)
     }
 
@@ -2401,17 +2456,21 @@ impl SessionStore {
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
         let conn = self.conn.lock().await;
         let mut stmt = conn.prepare_cached(
-            "SELECT s.id, s.title, s.updated_at, COUNT(m.id), s.scope
+            "SELECT s.id, s.title, s.updated_at, COUNT(m.id), s.scope, s.origin
              FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
              GROUP BY s.id ORDER BY s.updated_at DESC",
         )?;
         let rows = stmt.query_map([], |r| {
+            let origin = r
+                .get::<_, Option<String>>(5)?
+                .and_then(|v| normalize_session_origin(Some(&v)));
             Ok(SessionSummary {
                 id: r.get(0)?,
                 title: r.get(1)?,
                 updated_at: r.get(2)?,
                 message_count: r.get::<_, i64>(3)? as usize,
                 scope: r.get(4)?,
+                origin,
             })
         })?;
         let mut out = Vec::new();
@@ -2424,7 +2483,7 @@ impl SessionStore {
     pub async fn search(&self, query: &str) -> Result<Vec<SessionSummary>> {
         let conn = self.conn.lock().await;
         let mut stmt = conn.prepare_cached(
-            "SELECT DISTINCT s.id, s.title, s.updated_at, COUNT(m.id), s.scope
+            "SELECT DISTINCT s.id, s.title, s.updated_at, COUNT(m.id), s.scope, s.origin
              FROM sessions s
              JOIN messages m ON m.session_id = s.id
              JOIN messages_fts f ON f.rowid = m.id
@@ -2433,12 +2492,16 @@ impl SessionStore {
              ORDER BY s.updated_at DESC",
         )?;
         let rows = stmt.query_map(params![query], |r| {
+            let origin = r
+                .get::<_, Option<String>>(5)?
+                .and_then(|v| normalize_session_origin(Some(&v)));
             Ok(SessionSummary {
                 id: r.get(0)?,
                 title: r.get(1)?,
                 updated_at: r.get(2)?,
                 message_count: r.get::<_, i64>(3)? as usize,
                 scope: r.get(4)?,
+                origin,
             })
         })?;
         let mut out = Vec::new();
@@ -12204,8 +12267,12 @@ impl ModestyRuntime {
     }
 
     pub async fn create_session(&self) -> String {
+        self.create_session_with_origin(None).await
+    }
+
+    pub async fn create_session_with_origin(&self, origin: Option<&str>) -> String {
         self.sessions
-            .create_session("New session")
+            .create_session_with_origin("New session", origin)
             .await
             .unwrap_or_else(|_| Uuid::new_v4().to_string())
     }
@@ -14498,10 +14565,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                             if estimate_msg_tokens(&messages) > 200_000 && messages.len() > 6 {
                                 let drop_end = messages.len().saturating_sub(4);
                                 if drop_end > 1 {
-                                    let dropped_chars: usize = messages[1..drop_end]
-                                        .iter()
-                                        .map(|m| m.content.len())
-                                        .sum();
+                                    let dropped_chars: usize =
+                                        messages[1..drop_end].iter().map(|m| m.content.len()).sum();
                                     let dropped_count = drop_end - 1;
                                     messages.drain(1..drop_end);
                                     messages.insert(1, ChatMessage {
@@ -18155,6 +18220,85 @@ mod tests {
         let hits = store.search("basalt").await.unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, sid);
+        assert_eq!(hits[0].origin, None);
+    }
+
+    #[tokio::test]
+    async fn session_origin_persists_migrates_and_normalizes() {
+        let tmp = std::env::temp_dir().join(format!("modesty-origin-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db_path = tmp.join("sessions.db");
+
+        // Create a pre-MOD-41 sessions table without an `origin` column.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE sessions (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    scope TEXT,
+                    persona TEXT,
+                    external_key TEXT
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sessions(id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
+                params!["legacy-1", "Old chat", "2026-12-06T12:00:00Z"],
+            )
+            .unwrap();
+        }
+
+        let store = SessionStore::open(&db_path).unwrap();
+        let desktop_id = store
+            .create_session_with_origin("Desktop thread", Some("  Jeff-B\r\n "))
+            .await
+            .unwrap();
+        let blank_id = store
+            .create_session_with_origin("Blank origin", Some(" \t\r\n\x00 "))
+            .await
+            .unwrap();
+        let long_raw = format!("é{}", "x".repeat(200));
+        let long_id = store
+            .create_session_with_origin("Long origin", Some(&long_raw))
+            .await
+            .unwrap();
+        store
+            .append_message(
+                &desktop_id,
+                &ChatMessage {
+                    role: "user".into(),
+                    content: "uniqueoriginphrase".into(),
+                    reasoning_content: None,
+                    tool_call_id: None,
+                    name: None,
+                    tool_calls: None,
+                    images: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let search_hits = store.search("uniqueoriginphrase").await.unwrap();
+        assert_eq!(search_hits.len(), 1);
+        assert_eq!(search_hits[0].origin.as_deref(), Some("Jeff-B"));
+        drop(store);
+
+        // Reopen to verify origin survives restart and legacy sessions remain None.
+        let reopened = SessionStore::open(&db_path).unwrap();
+        let listed = reopened.list_sessions().await.unwrap();
+        let by_id = |id: &str| listed.iter().find(|s| s.id == id).unwrap().origin.clone();
+        assert_eq!(by_id("legacy-1"), None);
+        assert_eq!(by_id(&desktop_id).as_deref(), Some("Jeff-B"));
+        assert_eq!(by_id(&blank_id), None);
+        let stored_long = by_id(&long_id).unwrap();
+        assert_eq!(stored_long.chars().count(), MAX_SESSION_ORIGIN_CHARS);
+        assert!(stored_long.starts_with('é'));
+
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test]

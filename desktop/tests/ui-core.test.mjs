@@ -311,3 +311,31 @@ test('M-01 hardware telemetry styling for Read File, Shell Command, and inline t
   assert.match(css, /:is\(body\[data-theme="rack"\],\s*body\[data-theme="nocturne"\]\)\s+\.approval-card\b/, 'M-01 themes must style .approval-card');
   assert.match(css, /:is\(body\[data-theme="rack"\],\s*body\[data-theme="nocturne"\]\)\s+\.ask-user-card\b/, 'M-01 themes must style .ask-user-card');
 });
+
+test('Session origin (MOD-41): hostname IPC, safe header/body propagation, and muted panel sub-label', () => {
+  const main = read('main.js');
+  const wm = read('widget-main.js');
+  const app = read('renderer/app.js');
+  const sc = read('renderer/modules/split-chat.js');
+  const widget = read('widget/widget.js');
+  const css = read('renderer/styles.css');
+
+  assert.match(main, /clientOrigin\s*:\s*getClientOrigin\(\)/, 'main.js get-config must expose clientOrigin');
+  assert.match(main, /os\.hostname\(\)/, 'main.js must read os.hostname() for default clientOrigin');
+  assert.match(main, /'x-modesty-client'/, 'main.js stream proxy must allow X-Modesty-Client header');
+  assert.match(wm, /os\.hostname\(\)/, 'widget-main.js must read os.hostname() for clientOrigin');
+  assert.match(wm, /clientOrigin/, 'widget-main.js get-config must expose clientOrigin');
+
+  assert.match(app, /isAsciiHeaderValue\(CLIENT_ORIGIN\)[\s\S]{0,80}X-Modesty-Client/, 'app.js must guard X-Modesty-Client to printable ASCII');
+  assert.match(app, /JSON\.stringify\(\{\s*origin:\s*CLIENT_ORIGIN\s*\}\)/, 'app.js must send UTF-8 origin in POST /api/sessions body');
+  assert.match(app, /if\s*\(\s*!streamSessionId\s*&&\s*CLIENT_ORIGIN\s*\)/, 'app.js must include origin on auto-created /api/chat sessions');
+  assert.match(app, /s\.origin\s*\|\|\s*''/, 'refreshSessions signature must include s.origin');
+  assert.match(app, /originSpan\.className\s*=\s*'session-origin'/, 'refreshSessions must render .session-origin when origin is set');
+  assert.match(app, /originSpan\.textContent\s*=\s*origin/, 'refreshSessions must assign origin via textContent (no innerHTML)');
+  assert.match(sc, /JSON\.stringify\(\{\s*origin:\s*clientOrigin\s*\}\)/, 'split-chat must send origin when creating pane session');
+  assert.match(widget, /X-Modesty-Client/, 'widget.js must attach X-Modesty-Client when ASCII-safe');
+  assert.match(widget, /JSON\.stringify\(\{\s*origin:\s*clientOrigin\s*\}\)/, 'widget.js must send origin in POST /api/sessions body');
+
+  assert.match(css, /\.session-origin\s*\{[\s\S]*?color:\s*var\(--text-dim\)/, '.session-origin must use WCAG-checked --text-dim token');
+  assert.match(css, /\.session-origin\s*\{[\s\S]*?font-weight:\s*400/, '.session-origin must stay unbolded on active session items');
+});

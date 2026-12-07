@@ -7,6 +7,7 @@
 
   let apiBase = 'http://127.0.0.1:8790';
   let apiToken = '';
+  let clientOrigin = '';
   let shortcutAccel = 'CommandOrControl+Shift+M';
   let hostPlatform = 'linux';
   let prefs = {
@@ -86,6 +87,9 @@
   function apiHeaders(extra = {}) {
     const h = { ...extra };
     if (apiToken) h.Authorization = `Bearer ${apiToken}`;
+    if (clientOrigin && /^[\x20-\x7e]+$/.test(clientOrigin) && !h['X-Modesty-Client']) {
+      h['X-Modesty-Client'] = clientOrigin;
+    }
     return h;
   }
 
@@ -408,7 +412,15 @@
       throw new DOMException('Session reset', 'AbortError');
     }
     if (currentSession) return currentSession;
-    const res = await apiFetch('/api/sessions', { method: 'POST', signal });
+    const reqInit = clientOrigin
+      ? {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ origin: clientOrigin }),
+          signal,
+        }
+      : { method: 'POST', signal };
+    const res = await apiFetch('/api/sessions', reqInit);
     if (expectedEpoch !== sessionEpoch) {
       throw new DOMException('Session reset', 'AbortError');
     }
@@ -844,6 +856,7 @@
     const cfg = await window.modestyWidget.getConfig();
     if (cfg?.apiBase) apiBase = String(cfg.apiBase).replace(/\/+$/, '');
     if (cfg?.apiToken) apiToken = cfg.apiToken;
+    if (cfg?.clientOrigin) clientOrigin = String(cfg.clientOrigin).trim();
     if (cfg?.shortcut) shortcutAccel = cfg.shortcut;
     if (cfg?.platform) hostPlatform = cfg.platform;
     if (cfg?.prefs) applyPrefsToUi(cfg.prefs);

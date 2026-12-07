@@ -448,7 +448,15 @@
 
     async function createPaneSession(pane) {
       try {
-        const r = await host.apiFetch('/api/sessions', { method: 'POST' });
+        const clientOrigin = String(host.getClientOrigin?.() || '').trim();
+        const init = clientOrigin
+          ? {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ origin: clientOrigin }),
+            }
+          : { method: 'POST' };
+        const r = await host.apiFetch('/api/sessions', init);
         if (r.ok) {
           const d = await r.json();
           pane.sessionId = d.id;
