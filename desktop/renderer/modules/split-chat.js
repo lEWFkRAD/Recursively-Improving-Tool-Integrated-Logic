@@ -500,7 +500,8 @@
         const sendBtn = pane.el.querySelector('.split-send-btn');
         if (sendBtn) sendBtn.textContent = 'Stop';
         try {
-          const res = await host.apiFetch(`/api/approvals/${encodeURIComponent(ap.id)}/decide-stream`, {
+          const streamFetch = host.apiStreamFetch || host.apiFetch;
+          const res = await streamFetch(`/api/approvals/${encodeURIComponent(ap.id)}/decide-stream`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: pane.abort.signal,
@@ -755,8 +756,9 @@
           }
         };
 
+        const readChunk = host.readChunkWithStallWatchdog || ((r) => r.read());
         while (true) {
-          const { done, value } = await reader.read();
+          const { done, value } = await readChunk(reader);
           if (done) {
             buf += dec.decode();
             buf = buf.replace(/\r\n/g, '\n');
@@ -824,7 +826,8 @@
         const activeScope = window.StudioModules?.ScopeFrame?.getActive?.()?.name
           || host.getActiveScope?.()?.name
           || 'code';
-        const res = await host.apiFetch('/api/chat', {
+        const streamFetch = host.apiStreamFetch || host.apiFetch;
+        const res = await streamFetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

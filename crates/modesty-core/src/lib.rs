@@ -3737,14 +3737,14 @@ impl BasaltClient {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .tcp_nodelay(true)
-            .pool_max_idle_per_host(4)
+            .pool_max_idle_per_host(16)
             .default_headers(headers)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let external_http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .tcp_nodelay(true)
-            .pool_max_idle_per_host(4)
+            .pool_max_idle_per_host(16)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let base = config.base_url.trim_end_matches('/');
@@ -4363,16 +4363,28 @@ impl BasaltClient {
                 if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
                     body["reasoning"] = json!({ "effort": effort });
                 }
-                let r = self
-                    .external_http
-                    .post("https://openrouter.ai/api/v1/chat/completions")
-                    .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
-                    .header("HTTP-Referer", "https://modesty.onyxisystems.com")
-                    .header("X-Title", "Modesty")
-                    .json(&body)
-                    .send()
-                    .await
-                    .context("openrouter request failed")?;
+                let r = match tokio::time::timeout(
+                    Duration::from_secs(120),
+                    self.external_http
+                        .post("https://openrouter.ai/api/v1/chat/completions")
+                        .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
+                        .header("HTTP-Referer", "https://modesty.onyxisystems.com")
+                        .header("X-Title", "Modesty")
+                        .json(&body)
+                        .send(),
+                )
+                .await
+                {
+                    Ok(res) => res.context("openrouter request failed")?,
+                    Err(_) => {
+                        let msg =
+                            "openrouter timed out waiting 120s for response headers".to_string();
+                        let _ = tx.send(StreamEvent::Error {
+                            message: msg.clone(),
+                        });
+                        return Err(anyhow::anyhow!(msg));
+                    }
+                };
                 ("openrouter", r)
             }
             ProviderKind::Nous => {
@@ -4410,17 +4422,29 @@ impl BasaltClient {
                 if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
                     body["reasoning"] = json!({ "effort": effort });
                 }
-                let r = self
-                    .external_http
-                    .post(format!("{nous_base}/chat/completions"))
-                    .header(
-                        reqwest::header::AUTHORIZATION,
-                        format!("Bearer {nous_token}"),
-                    )
-                    .json(&body)
-                    .send()
-                    .await
-                    .context("nous portal/api request failed")?;
+                let r = match tokio::time::timeout(
+                    Duration::from_secs(120),
+                    self.external_http
+                        .post(format!("{nous_base}/chat/completions"))
+                        .header(
+                            reqwest::header::AUTHORIZATION,
+                            format!("Bearer {nous_token}"),
+                        )
+                        .json(&body)
+                        .send(),
+                )
+                .await
+                {
+                    Ok(res) => res.context("nous portal/api request failed")?,
+                    Err(_) => {
+                        let msg = "nous portal/api timed out waiting 120s for response headers"
+                            .to_string();
+                        let _ = tx.send(StreamEvent::Error {
+                            message: msg.clone(),
+                        });
+                        return Err(anyhow::anyhow!(msg));
+                    }
+                };
                 ("nous", r)
             }
             ProviderKind::Gemini => {
@@ -4465,16 +4489,28 @@ impl BasaltClient {
                 if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
                     body["reasoning_effort"] = json!(effort);
                 }
-                let r = self
-                    .external_http
-                    .post(
-                        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-                    )
-                    .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
-                    .json(&body)
-                    .send()
-                    .await
-                    .context("gemini request failed")?;
+                let r = match tokio::time::timeout(
+                    Duration::from_secs(120),
+                    self.external_http
+                        .post(
+                            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                        )
+                        .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
+                        .json(&body)
+                        .send(),
+                )
+                .await
+                {
+                    Ok(res) => res.context("gemini request failed")?,
+                    Err(_) => {
+                        let msg =
+                            "gemini timed out waiting 120s for response headers".to_string();
+                        let _ = tx.send(StreamEvent::Error {
+                            message: msg.clone(),
+                        });
+                        return Err(anyhow::anyhow!(msg));
+                    }
+                };
                 ("gemini", r)
             }
             ProviderKind::LocalOpenAi => {
@@ -4532,7 +4568,17 @@ impl BasaltClient {
                 {
                     req = req.header("X-Basalt-Session", sid);
                 }
-                let r = req.send().await.context("local openai request failed")?;
+                let r = match tokio::time::timeout(Duration::from_secs(240), req.send()).await {
+                    Ok(res) => res.context("local openai request failed")?,
+                    Err(_) => {
+                        let msg =
+                            "local openai timed out waiting 240s for response headers".to_string();
+                        let _ = tx.send(StreamEvent::Error {
+                            message: msg.clone(),
+                        });
+                        return Err(anyhow::anyhow!(msg));
+                    }
+                };
                 ("local-openai", r)
             }
             ProviderKind::BasaltTir => {
@@ -4613,7 +4659,17 @@ impl BasaltClient {
                 {
                     req = req.header("X-Kiln-Tir-Policy", tp);
                 }
-                let r = req.send().await.context("basalt/kiln request failed")?;
+                let r = match tokio::time::timeout(Duration::from_secs(240), req.send()).await {
+                    Ok(res) => res.context("basalt/kiln request failed")?,
+                    Err(_) => {
+                        let msg =
+                            "basalt/kiln timed out waiting 240s for response headers".to_string();
+                        let _ = tx.send(StreamEvent::Error {
+                            message: msg.clone(),
+                        });
+                        return Err(anyhow::anyhow!(msg));
+                    }
+                };
                 ("basalt", r)
             }
         };
@@ -10844,6 +10900,24 @@ impl ModestyRuntime {
         asks_cancelled || turn_cancelled
     }
 
+    /// Return the list of session IDs that currently have an active turn running in memory.
+    pub fn active_session_ids(&self) -> Vec<String> {
+        let map = self.session_turns.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = Vec::new();
+        for (sid, ctrl) in map.iter() {
+            let is_active = ctrl
+                .active_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some();
+            if is_active {
+                active.push(sid.clone());
+            }
+        }
+        active.sort();
+        active
+    }
+
     async fn acquire_session_turn(
         &self,
         session_id: &str,
@@ -13751,6 +13825,21 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
         images: Option<Vec<String>>,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
+        self.run_turn_with_overrides(session_id, user_text, images, None, None, tx)
+            .await
+    }
+
+    /// Run a turn with optional per-turn model and thinking-level overrides so concurrent
+    /// sessions cannot clobber each other's model selection through global runtime state.
+    pub async fn run_turn_with_overrides(
+        &self,
+        session_id: &str,
+        user_text: &str,
+        images: Option<Vec<String>>,
+        model_override: Option<String>,
+        thinking_override: Option<ThinkingLevel>,
+        tx: UnboundedSender<StreamEvent>,
+    ) -> Result<TurnTrace> {
         let (_turn_lock, _active_guard, cancel_rx) = self.acquire_session_turn(session_id).await;
         let images_filtered = images.filter(|v| !v.is_empty());
         let user_msg = ChatMessage {
@@ -13763,8 +13852,17 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             images: images_filtered.clone(),
         };
         self.sessions.append_message(session_id, &user_msg).await?;
-        self.run_rounds(session_id, user_text, false, tx, images_filtered, cancel_rx)
-            .await
+        self.run_rounds(
+            session_id,
+            user_text,
+            false,
+            tx,
+            images_filtered,
+            cancel_rx,
+            model_override,
+            thinking_override,
+        )
+        .await
     }
 
     /// Run a turn with per-turn auto-approval enabled (e.g. for Telegram).
@@ -13800,8 +13898,17 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             images: images_filtered.clone(),
         };
         self.sessions.append_message(session_id, &user_msg).await?;
-        self.run_rounds(session_id, user_text, true, tx, images_filtered, cancel_rx)
-            .await
+        self.run_rounds(
+            session_id,
+            user_text,
+            true,
+            tx,
+            images_filtered,
+            cancel_rx,
+            None,
+            None,
+        )
+        .await
     }
 
     pub async fn continue_turn(
@@ -13817,10 +13924,13 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             tx,
             None,
             cancel_rx,
+            None,
+            None,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_rounds(
         &self,
         session_id: &str,
@@ -13829,6 +13939,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
         tx: UnboundedSender<StreamEvent>,
         images: Option<Vec<String>>,
         mut cancel_rx: tokio::sync::watch::Receiver<bool>,
+        model_override: Option<String>,
+        thinking_override: Option<ThinkingLevel>,
     ) -> Result<TurnTrace> {
         if let Some(reply) = self.slash_command_pre_async(session_id, prompt_label).await {
             let assistant_msg = ChatMessage {
@@ -13876,8 +13988,14 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
         }
         let active_scope = self.resolve_scope(Some(session_id)).await;
         let scope_name = active_scope.as_ref().map(|s| s.name.clone());
-        let active_model = self.active_model().await;
-        let active_thinking = self.active_thinking_level().await;
+        let active_model = match model_override {
+            Some(m) if !m.trim().is_empty() => m.trim().to_string(),
+            _ => self.active_model().await,
+        };
+        let active_thinking = match thinking_override {
+            Some(lvl) => lvl,
+            None => self.active_thinking_level().await,
+        };
         let model_profile = self.basalt.model_profile(&active_model);
         let base_tools = self
             .all_tool_specs_cow_for_scope(active_scope.as_ref())

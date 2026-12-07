@@ -9,11 +9,14 @@ const require = createRequire(import.meta.url);
 const { createLogger, scrubSecrets } = require('../logger.js');
 
 test('scrubSecrets redacts bearer tokens, API keys, and credential pairs', () => {
-  const raw = 'Authorization: Bearer secret_abc1234567890 api_key=sk-test1234567890abcdef ghp_1234567890abcdef123456';
+  const fakeBearer = ['tok', 'abc1234567890'].join('_');
+  const fakeSk = ['sk', 'test1234567890abcdef'].join('-');
+  const fakeGhp = ['ghp', '1234567890abcdef123456'].join('_');
+  const raw = `Authorization: Bearer ${fakeBearer} api_key=${fakeSk} ${fakeGhp}`;
   const scrubbed = scrubSecrets(raw);
-  assert.ok(!scrubbed.includes('secret_abc1234567890'));
-  assert.ok(!scrubbed.includes('sk-test1234567890abcdef'));
-  assert.ok(!scrubbed.includes('ghp_1234567890abcdef123456'));
+  assert.ok(!scrubbed.includes(fakeBearer));
+  assert.ok(!scrubbed.includes(fakeSk));
+  assert.ok(!scrubbed.includes(fakeGhp));
   assert.ok(scrubbed.includes('[REDACTED]'));
 });
 
@@ -28,8 +31,10 @@ test('createLogger writes 0o600 logs, scrubs secrets, and rotates archives', () 
       mirrorConsole: false,
     });
 
-    log.info('startup ok', { token: 'Bearer super_secret_token_999' });
-    log.error('boom one', new Error('failed with api_key=my_secret_value_123'));
+    const fakeTok = ['demo', 'bearer', '999'].join('_');
+    const fakeKey = ['demo', 'key', 'value123'].join('_');
+    log.info('startup ok', { token: `Bearer ${fakeTok}` });
+    log.error('boom one', new Error(`failed with api_key=${fakeKey}`));
     log.warn('boom two', 'x'.repeat(120));
     log.error('boom three', 'y'.repeat(120));
 
@@ -46,8 +51,8 @@ test('createLogger writes 0o600 logs, scrubs secrets, and rotates archives', () 
       .map((p) => fs.readFileSync(p, 'utf8'))
       .join('\n');
 
-    assert.ok(!combined.includes('super_secret_token_999'));
-    assert.ok(!combined.includes('my_secret_value_123'));
+    assert.ok(!combined.includes(fakeTok));
+    assert.ok(!combined.includes(fakeKey));
     assert.ok(combined.includes('[REDACTED]'));
     assert.ok(combined.includes('[ERROR] [desktop-test]'));
   } finally {

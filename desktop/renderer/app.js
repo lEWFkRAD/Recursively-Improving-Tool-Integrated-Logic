@@ -107,6 +107,142 @@ function apiFetch(path, opts) {
   return fetch(url, initOpts);
 }
 
+const SSE_CLIENT_STALL_MS = 45000;
+
+function readChunkWithStallWatchdog(reader, stallMs = SSE_CLIENT_STALL_MS) {
+  let timer = null;
+  return new Promise((resolve, reject) => {
+    timer = setTimeout(() => {
+      timer = null;
+      const err = new Error(`Stream stalled for ${Math.round(stallMs / 1000)}s without keepalive`);
+      err.name = 'StreamStallError';
+      try { reader.cancel().catch(() => {}); } catch {}
+      reject(err);
+    }, stallMs);
+    reader.read().then(
+      (res) => {
+        if (timer) { clearTimeout(timer); timer = null; }
+        resolve(res);
+      },
+      (err) => {
+        if (timer) { clearTimeout(timer); timer = null; }
+        reject(err);
+      }
+    );
+  });
+}
+
+async function apiStreamFetch(path, opts = {}) {
+  const canUseDesktopStream =
+    typeof window !== 'undefined' &&
+    typeof window.modestyDesktop?.openStream === 'function' &&
+    typeof path === 'string' &&
+    path.startsWith('/api/');
+  if (!canUseDesktopStream) {
+    return apiFetch(path, opts);
+  }
+
+  const signal = opts.signal;
+  if (signal?.aborted) {
+    const abortErr = new Error('The operation was aborted.');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+
+  const headers = buildHeaders(opts.headers);
+  let controllerRef = null;
+  let closed = false;
+  let streamHandle = null;
+  const queued = [];
+
+  const body = new ReadableStream({
+    start(controller) {
+      controllerRef = controller;
+      while (queued.length > 0) {
+        controller.enqueue(queued.shift());
+      }
+    },
+    cancel() {
+      closed = true;
+      streamHandle?.abort?.();
+    },
+  });
+
+  const onAbort = () => {
+    if (closed) return;
+    closed = true;
+    streamHandle?.abort?.();
+    try {
+      const abortErr = new Error('The operation was aborted.');
+      abortErr.name = 'AbortError';
+      controllerRef?.error(abortErr);
+    } catch {}
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    streamHandle = await window.modestyDesktop.openStream(
+      {
+        path,
+        method: opts.method || 'POST',
+        headers,
+        body: opts.body != null ? String(opts.body) : null,
+      },
+      {
+        onChunk(chunk) {
+          if (closed) return;
+          const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+          if (controllerRef) {
+            try { controllerRef.enqueue(bytes); } catch {}
+          } else {
+            queued.push(bytes);
+          }
+        },
+        onEnd() {
+          signal?.removeEventListener('abort', onAbort);
+          if (closed) return;
+          closed = true;
+          try { controllerRef?.close(); } catch {}
+        },
+        onError(message) {
+          signal?.removeEventListener('abort', onAbort);
+          if (closed) return;
+          closed = true;
+          try { controllerRef?.error(new Error(message || 'Stream error')); } catch {}
+        },
+      }
+    );
+  } catch (err) {
+    signal?.removeEventListener('abort', onAbort);
+    throw err;
+  }
+
+  if (signal?.aborted) {
+    onAbort();
+    const abortErr = new Error('The operation was aborted.');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+
+  return {
+    ok: streamHandle.ok,
+    status: streamHandle.status,
+    body,
+    async text() {
+      const reader = body.getReader();
+      const dec = new TextDecoder();
+      let out = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        out += dec.decode(value, { stream: true });
+      }
+      out += dec.decode();
+      return out;
+    },
+  };
+}
+
 /* ── Studio Event Bus & Ephemeral Calm Toasts ───────────────────────────── */
 
 const studioListeners = new Map();
@@ -3136,7 +3272,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
 
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readChunkWithStallWatchdog(reader);
       if (done) {
         const tailText = dec.decode(new Uint8Array(0), { stream: false });
         await appendAndDrainSse(tailText, true);
@@ -3204,7 +3340,7 @@ function makeApprovalCard(ap, container) {
     setStreamingUi(true);
     let decided = false;
     try {
-      const r = await apiFetch(`/api/approvals/${encodeURIComponent(ap.id)}/decide-stream`, {
+      const r = await apiStreamFetch(`/api/approvals/${encodeURIComponent(ap.id)}/decide-stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ approve }),
@@ -3329,7 +3465,7 @@ async function send() {
     .map((a) => ({ name: a.name, mime: a.mime, data: a.dataUrl }));
 
   try {
-    const res = await apiFetch('/api/chat', {
+    const res = await apiStreamFetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -3968,6 +4104,8 @@ async function init() {
     addMessage,
     scrollChat,
     showToast,
+    apiStreamFetch,
+    readChunkWithStallWatchdog,
     buildSandboxedSrcdoc,
     copyToClipboard,
     splitStableMarkdownBlocks,

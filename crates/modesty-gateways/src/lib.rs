@@ -560,6 +560,7 @@ async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     let auto_approve = rt.effects.is_auto_approve();
     let active_model = rt.active_model().await;
     let thinking_level = rt.active_thinking_level().await;
+    let active_sessions = rt.active_session_ids();
     let goal = rt.load_goal();
 
     let g = gw_state().lock().await;
@@ -598,6 +599,7 @@ async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
         "pid": std::process::id(),
         "uptime_secs": uptime_secs,
         "git_rev": git_rev,
+        "active_sessions": active_sessions,
         "basalt": {
             "reachable": basalt.reachable,
             "telemetry": basalt.telemetry,
@@ -2421,12 +2423,13 @@ async fn api_chat(
     State(rt): State<Arc<ModestyRuntime>>,
     Json(body): Json<ChatRequest>,
 ) -> axum::response::Response {
-    if let Some(m) = body
+    let req_model = body
         .model
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
+        .map(ToString::to_string);
+    if let Some(ref m) = req_model {
         if let Err(err) = rt.basalt.validate_model_route(m) {
             return (
                 StatusCode::BAD_REQUEST,
@@ -2436,11 +2439,11 @@ async fn api_chat(
         }
         rt.set_model(m).await;
     }
-    if let Some(lvl) = body
+    let req_thinking = body
         .thinking_level
         .as_deref()
-        .and_then(ThinkingLevel::parse_str)
-    {
+        .and_then(ThinkingLevel::parse_str);
+    if let Some(lvl) = req_thinking {
         rt.set_thinking_level(lvl).await;
     }
     let sid = match body.session_id {
@@ -2502,7 +2505,14 @@ async fn api_chat(
     let stream_sid = sid.clone();
     tokio::spawn(async move {
         match rt_clone
-            .run_turn_with_images(&sid, &full_msg, images_opt, tx.clone())
+            .run_turn_with_overrides(
+                &sid,
+                &full_msg,
+                images_opt,
+                req_model,
+                req_thinking,
+                tx.clone(),
+            )
             .await
         {
             Ok(_) => {
@@ -4352,10 +4362,7 @@ fn discord_message_tags_bot(msg: &Value, bot_user_id: &str, bot_role_ids: &[Stri
     if !bot_user_id.is_empty() {
         let user_mentioned = msg["mentions"]
             .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .any(|u| u["id"].as_str() == Some(bot_user_id))
-            })
+            .map(|arr| arr.iter().any(|u| u["id"].as_str() == Some(bot_user_id)))
             .unwrap_or(false);
         if user_mentioned {
             return true;

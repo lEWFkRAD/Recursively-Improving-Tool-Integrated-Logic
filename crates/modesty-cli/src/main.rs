@@ -570,8 +570,7 @@ async fn build_runtime(
                         }
                     });
                 } else {
-                    let _ =
-                        modesty_gateways::refresh_expiring_oauth_plugins(&runtime, false).await;
+                    let _ = modesty_gateways::refresh_expiring_oauth_plugins(&runtime, false).await;
                     let mut reg = runtime.plugins.lock().await;
                     let vault_guard = runtime.vault.read().await;
                     let results = reg.start_all(&vault_guard).await;

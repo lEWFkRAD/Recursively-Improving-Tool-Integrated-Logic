@@ -65,6 +65,26 @@ let mainWindow = null;
 let backendProc = null;
 let isQuitting = false;
 let cachedDesktopPrefs = null;
+const streamHttpAgent = new http.Agent({ keepAlive: true, maxSockets: Infinity });
+const streamHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: Infinity });
+const activeStreams = new Map();
+
+function abortStreamById(streamId) {
+  const entry = activeStreams.get(streamId);
+  if (!entry) return false;
+  activeStreams.delete(streamId);
+  try { entry.res?.destroy(); } catch {}
+  try { entry.req?.destroy(); } catch {}
+  return true;
+}
+
+function abortStreamsForSender(senderId) {
+  for (const [id, entry] of Array.from(activeStreams.entries())) {
+    if (entry.senderId === senderId) {
+      abortStreamById(id);
+    }
+  }
+}
 
 function parseSafeExternalUrl(raw) {
   try {
@@ -363,7 +383,12 @@ if (!gotSingleInstanceLock) {
     });
 
     const initialScale = normalizeUiScale(loadDesktopPrefs().uiScale);
+    const wcId = mainWindow.webContents.id;
     log.attachWebContentsHooks(mainWindow.webContents, 'main');
+    mainWindow.webContents.on('destroyed', () => abortStreamsForSender(wcId));
+    mainWindow.webContents.on('did-start-navigation', (_ev, _url, _inPlace, isMainFrame) => {
+      if (isMainFrame) abortStreamsForSender(wcId);
+    });
     mainWindow.webContents.on('did-finish-load', () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.setZoomFactor(normalizeUiScale(loadDesktopPrefs().uiScale));
@@ -628,6 +653,125 @@ if (!gotSingleInstanceLock) {
     return true;
   });
 
+  // Unlimited-socket HTTP/HTTPS streaming bridge for /api/* SSE turns so Electron never
+  // hits Chromium's 6-connection-per-origin HTTP/1.1 cap when running 5+ concurrent sessions.
+  ipcMain.handle('modesty:stream-open', (event, opts) => {
+    assertTrustedSender(event);
+    const streamId = String(opts?.streamId || '').trim();
+    const reqPath = String(opts?.path || '').trim();
+    const method = String(opts?.method || 'POST').toUpperCase();
+    if (!streamId || streamId.length > 64) {
+      return Promise.reject(new Error('Invalid streamId'));
+    }
+    if (!reqPath.startsWith('/api/') || reqPath.includes('..') || /[\r\n]/.test(reqPath)) {
+      return Promise.reject(new Error('Disallowed stream path'));
+    }
+    if (!['GET', 'POST'].includes(method)) {
+      return Promise.reject(new Error('Disallowed stream method'));
+    }
+
+    let targetUrl;
+    try {
+      targetUrl = new URL(`${API_BASE}${reqPath}`);
+    } catch (err) {
+      return Promise.reject(new Error(`Invalid gateway URL: ${err.message}`));
+    }
+    const client = targetUrl.protocol === 'https:' ? https : targetUrl.protocol === 'http:' ? http : null;
+    if (!client) {
+      return Promise.reject(new Error('Unsupported gateway protocol'));
+    }
+
+    const ALLOWED_REQ_HEADERS = new Set([
+      'content-type',
+      'authorization',
+      'x-csrf-token',
+      'x-basalt-scope',
+      'accept',
+    ]);
+    const outHeaders = {};
+    const inHeaders = opts?.headers && typeof opts.headers === 'object' ? opts.headers : {};
+    for (const [k, v] of Object.entries(inHeaders)) {
+      const kl = k.toLowerCase();
+      if (ALLOWED_REQ_HEADERS.has(kl) && v != null && !/[\r\n]/.test(String(v))) {
+        outHeaders[k] = String(v);
+      }
+    }
+    if (API_TOKEN && !Object.keys(outHeaders).some((k) => k.toLowerCase() === 'authorization')) {
+      outHeaders.Authorization = `Bearer ${API_TOKEN}`;
+    }
+    if (!Object.keys(outHeaders).some((k) => k.toLowerCase() === 'accept')) {
+      outHeaders.Accept = 'text/event-stream';
+    }
+
+    const bodyBuf = opts?.body != null ? Buffer.from(String(opts.body), 'utf8') : null;
+    if (bodyBuf) {
+      outHeaders['Content-Length'] = String(bodyBuf.length);
+    }
+
+    const sender = event.sender;
+    const senderId = sender.id;
+    const sendSafe = (channel, payload) => {
+      try {
+        if (!sender.isDestroyed()) sender.send(channel, payload);
+      } catch {}
+    };
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const req = client.request(
+        targetUrl,
+        {
+          method,
+          headers: outHeaders,
+          agent: targetUrl.protocol === 'https:' ? streamHttpsAgent : streamHttpAgent,
+        },
+        (res) => {
+          const status = res.statusCode || 0;
+          const ok = status >= 200 && status < 300;
+          activeStreams.set(streamId, { req, res, senderId });
+
+          res.on('data', (chunk) => {
+            sendSafe('modesty:stream-chunk', { streamId, chunk: new Uint8Array(chunk) });
+          });
+          res.on('end', () => {
+            activeStreams.delete(streamId);
+            sendSafe('modesty:stream-end', { streamId });
+          });
+          res.on('error', (err) => {
+            activeStreams.delete(streamId);
+            log.warn(`stream ${streamId} response error`, err);
+            sendSafe('modesty:stream-error', { streamId, message: err.message || 'Stream read error' });
+          });
+
+          if (!settled) {
+            settled = true;
+            resolve({ ok, status });
+          }
+        }
+      );
+
+      activeStreams.set(streamId, { req, res: null, senderId });
+
+      req.on('error', (err) => {
+        activeStreams.delete(streamId);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        } else {
+          sendSafe('modesty:stream-error', { streamId, message: err.message || 'Stream request error' });
+        }
+      });
+
+      if (bodyBuf) req.write(bodyBuf);
+      req.end();
+    });
+  });
+
+  ipcMain.handle('modesty:stream-abort', (event, streamId) => {
+    assertTrustedSender(event);
+    return abortStreamById(String(streamId || ''));
+  });
+
   app.on('second-instance', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -675,6 +819,9 @@ if (!gotSingleInstanceLock) {
   app.on('before-quit', () => {
     isQuitting = true;
     log.info('before-quit');
+    for (const id of Array.from(activeStreams.keys())) {
+      abortStreamById(id);
+    }
     killBackendProc({ keepAliveTimer: true });
   });
 

@@ -2050,16 +2050,14 @@ for line in sys.stdin:
                 }
                 let raw = String::from_utf8_lossy(&buf[..n]).to_string();
                 let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
-                let sid = head
-                    .lines()
-                    .find_map(|l| {
-                        let (k, v) = l.split_once(':')?;
-                        if k.eq_ignore_ascii_case("mcp-session-id") {
-                            Some(v.trim().to_string())
-                        } else {
-                            None
-                        }
-                    });
+                let sid = head.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.eq_ignore_ascii_case("mcp-session-id") {
+                        Some(v.trim().to_string())
+                    } else {
+                        None
+                    }
+                });
                 let req: Value = serde_json::from_str(body.trim()).unwrap_or(Value::Null);
                 let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
                 let id = req.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -2090,7 +2088,11 @@ for line in sys.stdin:
                             .to_string(),
                     )
                 } else {
-                    ("500 Internal Server Error", String::new(), "unexpected".into())
+                    (
+                        "500 Internal Server Error",
+                        String::new(),
+                        "unexpected".into(),
+                    )
                 };
 
                 let http = format!(
@@ -2109,7 +2111,10 @@ for line in sys.stdin:
         client.initialize().await.unwrap();
         assert_eq!(client.session_id.as_deref(), Some("sid-1"));
 
-        let out = client.call_tool("search", json!({"q": "test"})).await.unwrap();
+        let out = client
+            .call_tool("search", json!({"q": "test"}))
+            .await
+            .unwrap();
         assert_eq!(out, "recovered-ok");
         assert_eq!(client.session_id.as_deref(), Some("sid-2"));
 
