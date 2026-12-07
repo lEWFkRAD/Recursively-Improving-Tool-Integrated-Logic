@@ -295,4 +295,10 @@ Modesty enforces **hard, fail-closed safety invariants** (detailed in [SECURITY.
 
 Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) before opening a pull request.
 
+## Credits
+
+- **Modesty**: built by Jeffrey A. Watts of Onyx Intelligence Systems LLC, with Nicho and Glizzy.
+- **Barbatos**: the Onyx native-TIR inference engine Modesty runs on, built by Jeffrey A. Watts.
+- **TurboFit**: adaptive local-inference runtime and Hermes Agent provider by Christopher Hardwick (SouthpawIN); Jeffrey A. Watts is a contributor.
+
 Licensed under the [MIT License](LICENSE).
