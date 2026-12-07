@@ -253,8 +253,16 @@
       modal = document.createElement('div');
       modal.id = 'nocturne-slash-modal';
       modal.className = 'nocturne-modal-backdrop';
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+      modal.setAttribute('aria-label', 'Slash Commands');
       document.body.appendChild(modal);
     }
+
+    const closeSlashModal = () => {
+      modal.classList.add('hidden');
+      window.StudioModules?.ModalManager?.close?.(modal);
+    };
 
     let filterQ = '';
     let filterCat = 'All';
@@ -277,7 +285,7 @@
               <h3>Slash Commands</h3>
               <div class="nocturne-modal-sub">${cmds.length} built-in &amp; custom prompts — type <code>/</code> in chat anytime.</div>
             </div>
-            <button type="button" class="icon-btn" id="slash-modal-close">✕</button>
+            <button type="button" class="icon-btn" id="slash-modal-close" aria-label="Close" title="Close (Esc)">×</button>
           </div>
           <div class="nocturne-modal-toolbar">
             <input type="text" id="slash-modal-search" class="nocturne-search" placeholder="Search commands (html, debug, brief…)" value="${escapeHtml(filterQ)}" />
@@ -312,8 +320,8 @@
         </div>
       `;
 
-      modal.querySelector('#slash-modal-close')?.addEventListener('click', () => modal.classList.add('hidden'));
-      modal.onclick = (e) => { if (e.target === modal) modal.classList.add('hidden'); };
+      modal.querySelector('#slash-modal-close')?.addEventListener('click', closeSlashModal);
+      modal.onclick = (e) => { if (e.target === modal) closeSlashModal(); };
       const searchEl = modal.querySelector('#slash-modal-search');
       if (searchEl && preserveFocus) {
         searchEl.focus();
@@ -328,7 +336,7 @@
           if (e.target.closest('.nocturne-del-btn')) return;
           const found = allCommands().find((x) => x.trigger === card.dataset.trig);
           if (found) {
-            modal.classList.add('hidden');
+            closeSlashModal();
             applyCommand(found);
           }
         });
@@ -354,6 +362,7 @@
 
     modal.classList.remove('hidden');
     renderModal();
+    window.StudioModules?.ModalManager?.open?.(modal, closeSlashModal, { initialFocus: '#slash-modal-search' });
   }
 
   // ── 3. Artifact Library Modal (HTML/SVG live runner + Code) ───────────────
@@ -447,8 +456,16 @@
       modal = document.createElement('div');
       modal.id = 'nocturne-artifact-modal';
       modal.className = 'nocturne-modal-backdrop';
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+      modal.setAttribute('aria-label', 'Artifact Library');
       document.body.appendChild(modal);
     }
+
+    const closeArtifactModal = () => {
+      modal.classList.add('hidden');
+      window.StudioModules?.ModalManager?.close?.(modal);
+    };
 
     let filter = 'all';
     let q = '';
@@ -483,12 +500,12 @@
               <div style="display:flex;gap:8px;align-items:center;">
                 <button type="button" class="nocturne-mini-btn" id="art-copy">Copy</button>
                 <button type="button" class="nocturne-mini-btn" id="art-dl">Download</button>
-                <button type="button" class="icon-btn" id="art-close">✕</button>
+                <button type="button" class="icon-btn" id="art-close" aria-label="Close" title="Close (Esc)">×</button>
               </div>
             </div>
             <div class="nocturne-modal-body" style="padding:0;height:72vh;">
               ${isHtml
-                ? `<iframe id="art-iframe" sandbox="allow-scripts" style="width:100%;height:100%;border:none;background:#0d0d11;"></iframe>`
+                ? `<iframe id="art-iframe" sandbox="allow-scripts" style="width:100%;height:100%;border:none;background:var(--bg);"></iframe>`
                 : `<pre style="margin:0;padding:18px;overflow:auto;height:100%;font-size:12.5px;white-space:pre-wrap;"><code></code></pre>`}
             </div>
           </div>
@@ -508,8 +525,8 @@
         modal.querySelector('#art-back')?.addEventListener('click', () => { previewItem = null; render(); });
         modal.querySelector('#art-copy')?.addEventListener('click', () => navigator.clipboard?.writeText(previewItem.content));
         modal.querySelector('#art-dl')?.addEventListener('click', () => downloadArtifact(previewItem));
-        modal.querySelector('#art-close')?.addEventListener('click', () => modal.classList.add('hidden'));
-        modal.onclick = (e) => { if (e.target === modal) modal.classList.add('hidden'); };
+        modal.querySelector('#art-close')?.addEventListener('click', closeArtifactModal);
+        modal.onclick = (e) => { if (e.target === modal) closeArtifactModal(); };
         return;
       }
 
@@ -521,7 +538,7 @@
               <h3>Artifact Library</h3>
               <div class="nocturne-modal-sub">Interactive HTML apps, SVGs, and code blocks across your workspace.</div>
             </div>
-            <button type="button" class="icon-btn" id="art-close">✕</button>
+            <button type="button" class="icon-btn" id="art-close" aria-label="Close" title="Close (Esc)">×</button>
           </div>
           <div class="nocturne-modal-toolbar">
             <input type="text" id="art-search" class="nocturne-search" placeholder="Search artifacts…" value="${escapeHtml(q)}" />
@@ -566,8 +583,8 @@
         if (snippets[idx]) snippets[idx].textContent = (it.content || '').trim().slice(0, 220);
       });
 
-      modal.querySelector('#art-close')?.addEventListener('click', () => modal.classList.add('hidden'));
-      modal.onclick = (e) => { if (e.target === modal) modal.classList.add('hidden'); };
+      modal.querySelector('#art-close')?.addEventListener('click', closeArtifactModal);
+      modal.onclick = (e) => { if (e.target === modal) closeArtifactModal(); };
       const artSearchEl = modal.querySelector('#art-search');
       if (artSearchEl && typeof selStart === 'number') {
         artSearchEl.focus();
@@ -602,6 +619,7 @@
 
     modal.classList.remove('hidden');
     render();
+    window.StudioModules?.ModalManager?.open?.(modal, closeArtifactModal, { initialFocus: '#art-search' });
   }
 
   // ── 4. Topbar Artifacts Button + Inference Routers Quick-Setup Card ───────
@@ -627,6 +645,7 @@
         const m = document.getElementById('nocturne-artifact-modal');
         if (m && !m.classList.contains('hidden')) {
           m.classList.add('hidden');
+          window.StudioModules?.ModalManager?.close?.(m);
         } else {
           openArtifactModal();
         }
@@ -876,6 +895,9 @@
       modal = document.createElement('div');
       modal.id = 'nocturne-model-modal';
       modal.className = 'nocturne-modal-backdrop';
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+      modal.setAttribute('aria-label', 'Model and Thinking Effort');
       document.body.appendChild(modal);
     }
 
@@ -898,6 +920,7 @@
     function closeModelModal() {
       cancelPendingSearch();
       modal.classList.add('hidden');
+      window.StudioModules?.ModalManager?.close?.(modal);
     }
 
     // Cancel any leftover timer from a previous openModelModal() call
@@ -976,7 +999,7 @@
               <h3>Model &amp; Thinking Effort</h3>
               <div class="nocturne-modal-sub">Active: <code>${escapeHtml(modelState.active)}</code> · Star ★ models to pin them across Mac, Linux &amp; iOS.</div>
             </div>
-            <button type="button" class="icon-btn" id="nm-close">✕</button>
+            <button type="button" class="icon-btn" id="nm-close" aria-label="Close" title="Close (Esc)">×</button>
           </div>
 
           <div class="nm-effort-bar">
@@ -1161,7 +1184,7 @@
 
     modal.classList.remove('hidden');
     renderModal(false);
-    setTimeout(() => modal.querySelector('#nm-search-input')?.focus(), 20);
+    window.StudioModules?.ModalManager?.open?.(modal, closeModelModal, { initialFocus: '#nm-search-input' });
     refreshModelState(true).then(() => {
       if (!modal.classList.contains('hidden')) renderModal(false);
     });

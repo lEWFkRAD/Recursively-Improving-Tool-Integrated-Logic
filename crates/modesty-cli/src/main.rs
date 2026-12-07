@@ -515,6 +515,8 @@ async fn build_runtime(
                             if let Err(err) = res {
                                 if err != "disabled" {
                                     tracing::warn!("plugin '{}' failed to prepare: {}", name, err);
+                                    let mut reg = rt_bg.plugins.lock().await;
+                                    reg.record_error(name, err);
                                 }
                             }
                         }
@@ -533,6 +535,8 @@ async fn build_runtime(
                                     }
                                     Err(err) => {
                                         tracing::warn!("plugin '{}' failed to start: {}", name, err);
+                                        let mut reg = rt_bg.plugins.lock().await;
+                                        reg.record_error(name, err);
                                     }
                                 }
                             }
@@ -1559,18 +1563,29 @@ fn cmd_ui(args: &[String]) -> Result<()> {
 
 async fn cmd_plugins(runtime: &Arc<ModestyRuntime>) -> Result<()> {
     let reg = runtime.plugins.lock().await;
-    let manifests = reg.list_manifests();
-    println!("Manifests ({}):", manifests.len());
-    for m in manifests {
+    let statuses = reg.plugin_statuses();
+    println!("Plugins & Connectors ({}):", statuses.len());
+    for st in statuses {
+        let m = &st.manifest;
+        let state = if st.connected {
+            format!("connected ({}R/{}W)", st.read_only_count, st.write_count)
+        } else if !m.enabled {
+            "disabled".to_string()
+        } else if let Some(err) = &st.last_error {
+            format!("error: {err}")
+        } else {
+            "disconnected".to_string()
+        };
         println!(
-            "  {} [{:?}] enabled={} scopes={:?}",
-            m.name, m.transport, m.enabled, m.secret_scopes
+            "  {} [{:?}] {} scopes={:?}",
+            m.name, m.transport, state, m.secret_scopes
         );
     }
     let tools = reg.list_tools();
     println!("Active MCP tools ({}):", tools.len());
     for t in tools {
-        println!("  {} — {}", t.qualified_name, t.description);
+        let tag = if t.read_only { "[R]" } else { "[W]" };
+        println!("  {} {} — {}", tag, t.qualified_name, t.description);
     }
     Ok(())
 }

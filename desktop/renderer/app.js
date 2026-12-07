@@ -58,7 +58,7 @@ const VIEW_TITLES = {
   approvals: 'Approvals',
   rsi: 'Briefing',
   audit: 'Activity Log',
-  plugins: 'Keys & Plugins',
+  plugins: 'Connectors & Keys',
   settings: 'Settings',
 };
 
@@ -1036,6 +1036,10 @@ function openLightbox(src, caption) {
   const safeSrc = resolveAssetSrc(src);
   if (!safeSrc) return;
   let lb = document.getElementById('modesty-lightbox');
+  const closeLightbox = () => {
+    lb.classList.remove('open');
+    window.StudioModules?.ModalManager?.close?.(lb);
+  };
   if (!lb) {
     lb = document.createElement('div');
     lb.id = 'modesty-lightbox';
@@ -1045,7 +1049,10 @@ function openLightbox(src, caption) {
     lb.setAttribute('aria-label', 'Image preview');
     lb.innerHTML = `<div class="lightbox-inner"><img id="lb-img" alt="" /><div class="lightbox-bar"><span id="lb-cap"></span><div class="lightbox-btns"><button id="lb-open" class="btn-ghost">Open External</button><button id="lb-close" class="btn-ghost">Close</button></div></div></div>`;
     lb.addEventListener('click', (e) => {
-      if (e.target === lb || e.target.id === 'lb-close') lb.classList.remove('open');
+      if (e.target === lb || e.target.id === 'lb-close') {
+        lb.classList.remove('open');
+        window.StudioModules?.ModalManager?.close?.(lb);
+      }
     });
     document.body.appendChild(lb);
   }
@@ -1059,7 +1066,7 @@ function openLightbox(src, caption) {
     }
   };
   lb.classList.add('open');
-  lb.querySelector('#lb-close')?.focus();
+  window.StudioModules?.ModalManager?.open?.(lb, closeLightbox, { initialFocus: '#lb-close' });
 }
 
 document.addEventListener('keydown', (e) => {
@@ -1123,9 +1130,12 @@ document.addEventListener('keydown', (e) => {
       slashTray.classList.add('hidden');
       return;
     }
-    // Check for any other open modal, dialog, lens, or popover before aborting a stream
+    // Check ModalManager & any open modal, dialog, lens, or popover before aborting a stream
+    if (window.StudioModules?.ModalManager?.closeTop?.()) {
+      return;
+    }
     const openOverlay = document.querySelector(
-      '.modal-backdrop:not(.hidden), .studio-popover:not(.hidden), [role="dialog"].open, [role="dialog"]:not(.hidden):not(#modesty-lightbox)'
+      '.nocturne-modal-backdrop:not(.hidden), .modal-backdrop:not(.hidden), .studio-popover:not(.hidden), [role="dialog"].open, [role="dialog"]:not(.hidden):not(#modesty-lightbox)'
     );
     if (openOverlay) {
       openOverlay.classList.add('hidden');
@@ -3669,24 +3679,28 @@ async function loadPluginsAndVault() {
       }
     }
 
-    const pl = $('#plugins-list');
-    pl.innerHTML = '';
-    const manifests = pr.manifests || [];
-    const tools = pr.tools || [];
-    if (!manifests.length && !tools.length) {
-      pl.innerHTML = '<div class="muted">No MCP plugins installed in ~/.modesty/plugins yet.</div>';
+    if (window.ModestyConnectors && typeof window.ModestyConnectors.refresh === 'function') {
+      await window.ModestyConnectors.refresh();
     } else {
-      for (const m of manifests) {
-        const div = document.createElement('div');
-        div.className = 'audit-row';
-        div.innerHTML = `<div class="audit-head"><span>${escHtml(m.name)}</span><span>${m.enabled ? 'enabled' : 'disabled'}</span></div><div class="muted">scopes: ${escHtml((m.secret_scopes || []).join(', ') || 'none')}</div>`;
-        pl.appendChild(div);
-      }
-      for (const t of tools) {
-        const div = document.createElement('div');
-        div.className = 'audit-row';
-        div.innerHTML = `<div class="audit-head"><span>${escHtml(t.qualified_name)}</span></div><div class="muted">${escHtml(t.description || '')}</div>`;
-        pl.appendChild(div);
+      const pl = $('#plugins-list');
+      pl.innerHTML = '';
+      const manifests = pr.manifests || [];
+      const tools = pr.tools || [];
+      if (!manifests.length && !tools.length) {
+        pl.innerHTML = '<div class="muted">No MCP plugins installed in ~/.modesty/plugins yet.</div>';
+      } else {
+        for (const m of manifests) {
+          const div = document.createElement('div');
+          div.className = 'audit-row';
+          div.innerHTML = `<div class="audit-head"><span>${escHtml(m.name)}</span><span>${m.enabled ? 'enabled' : 'disabled'}</span></div><div class="muted">scopes: ${escHtml((m.secret_scopes || []).join(', ') || 'none')}</div>`;
+          pl.appendChild(div);
+        }
+        for (const t of tools) {
+          const div = document.createElement('div');
+          div.className = 'audit-row';
+          div.innerHTML = `<div class="audit-head"><span>${escHtml(t.qualified_name)}</span></div><div class="muted">${escHtml(t.description || '')}</div>`;
+          pl.appendChild(div);
+        }
       }
     }
   } catch {}
@@ -3741,6 +3755,7 @@ async function loadSettings() {
     $('#set-auto-diff').checked = pol.auto_apply_verified_diff !== false;
     $('#set-pol-write').value = pol.write_file || 'confirm';
     $('#set-pol-exec').value = pol.exec_command || 'confirm';
+    if ($('#set-pol-plugin-read')) $('#set-pol-plugin-read').value = pol.plugin_tool_read || 'auto';
     $('#set-pol-plugin').value = pol.plugin_tool || 'confirm';
     $('#set-pol-msg').value = pol.send_message || 'confirm';
     $('#set-workspaces').value = (pol.allowed_workspaces || []).join('\n');
@@ -3842,6 +3857,7 @@ async function savePolicySettings() {
         auto_apply_verified_diff: $('#set-auto-diff').checked,
         write_file: $('#set-pol-write').value,
         exec_command: $('#set-pol-exec').value,
+        plugin_tool_read: $('#set-pol-plugin-read')?.value || 'auto',
         plugin_tool: $('#set-pol-plugin').value,
         send_message: $('#set-pol-msg').value,
         allowed_workspaces: splitLines($('#set-workspaces').value),
@@ -4049,18 +4065,33 @@ async function init() {
     }
     return dropVeilEl;
   };
+  const hasActiveModalForDrop = () => Boolean(
+    window.StudioModules?.ModalManager?.hasOpenModal?.()
+    || document.querySelector('.nocturne-modal-backdrop:not(.hidden)')
+  );
   window.addEventListener('dragenter', (e) => {
+    if (hasActiveModalForDrop()) return;
     if (Array.from(e.dataTransfer?.types || []).includes('Files')) {
       dropDepth++;
       ensureDropVeil().classList.remove('hidden');
     }
   });
   window.addEventListener('dragleave', () => {
+    if (hasActiveModalForDrop()) {
+      dropDepth = 0;
+      if (dropVeilEl) dropVeilEl.classList.add('hidden');
+      return;
+    }
     dropDepth = Math.max(0, dropDepth - 1);
     if (dropDepth === 0 && dropVeilEl) dropVeilEl.classList.add('hidden');
   });
   window.addEventListener('dragover', (e) => { e.preventDefault(); });
   window.addEventListener('drop', (e) => {
+    if (hasActiveModalForDrop()) {
+      dropDepth = 0;
+      if (dropVeilEl) dropVeilEl.classList.add('hidden');
+      return;
+    }
     e.preventDefault();
     dropDepth = 0;
     if (dropVeilEl) dropVeilEl.classList.add('hidden');
@@ -4306,16 +4337,17 @@ async function init() {
 
   // Workspace Chrome preferences (minimal resting canvas by default; toggleable in Settings)
   const CHROME_PREF_KEYS = [
-    ['chrome-theme-dots', 'chromeThemeDots'],
-    ['chrome-topbar-tools', 'chromeTopbarTools'],
-    ['chrome-topbar-status', 'chromeTopbarStatus'],
-    ['chrome-composer-extra', 'chromeComposerExtra'],
+    ['chrome-theme-dots', 'chromeThemeDots', false],
+    ['chrome-topbar-tools', 'chromeTopbarTools', false],
+    ['chrome-topbar-status', 'chromeTopbarStatus', false],
+    ['chrome-composer-extra', 'chromeComposerExtra', false],
+    ['chrome-m01-rail', 'chromeM01Rail', true],
   ];
   let savedChrome = {};
   try { savedChrome = JSON.parse(localStorage.getItem('modesty_chrome_prefs') || '{}') || {}; } catch {}
   const applyChromePrefs = () => {
-    CHROME_PREF_KEYS.forEach(([id, dataKey]) => {
-      const on = Boolean(savedChrome[id]);
+    CHROME_PREF_KEYS.forEach(([id, dataKey, defaultOn]) => {
+      const on = id in savedChrome ? Boolean(savedChrome[id]) : Boolean(defaultOn);
       document.body.dataset[dataKey] = on ? '1' : '0';
       const el = document.getElementById(id);
       if (el) el.checked = on;

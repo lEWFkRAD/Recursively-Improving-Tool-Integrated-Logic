@@ -45,74 +45,8 @@
     } catch {}
   }
 
-  function injectStyles() {
-    if (document.getElementById('modesty-word-peek-styles')) return;
-    const style = document.createElement('style');
-    style.id = 'modesty-word-peek-styles';
-    style.textContent = `
-      .wp-pill {
-        position: fixed; z-index: 9500;
-        background: var(--accent, #5b8def); color: #fff;
-        border: 0; border-radius: 999px; padding: 4px 11px;
-        font-size: 11.5px; font-weight: 600; cursor: pointer;
-        box-shadow: 0 6px 18px rgba(0,0,0,0.35);
-      }
-      .wp-pill.hidden { display: none; }
-      .wp-panel {
-        position: fixed; right: 20px; bottom: 20px; z-index: 9550;
-        width: min(440px, 92vw); max-height: 76vh;
-        background: var(--bg-panel, #181a22); color: var(--text, #eef0f6);
-        border: 1px solid var(--border, rgba(255,255,255,0.14));
-        border-radius: 13px; display: flex; flex-direction: column; overflow: hidden;
-        box-shadow: 0 20px 56px rgba(0,0,0,0.52);
-      }
-      .wp-panel.hidden { display: none; }
-      .wp-head {
-        display: flex; align-items: center; gap: 8px; padding: 10px 14px;
-        border-bottom: 1px solid var(--border, rgba(255,255,255,0.1));
-      }
-      .wp-title { font-size: 13px; font-weight: 650; }
-      .wp-spacer { flex: 1; }
-      .wp-btn {
-        border: 1px solid var(--border, rgba(255,255,255,0.14));
-        background: var(--bg-elev, rgba(255,255,255,0.06));
-        color: var(--text, #eef0f6); border-radius: 6px;
-        padding: 4px 9px; font-size: 11.5px; cursor: pointer;
-      }
-      .wp-btn.primary { background: var(--accent, #5b8def); color: #fff; border-color: transparent; }
-      .wp-quote {
-        margin: 10px 14px 6px; padding: 8px 10px; border-left: 3px solid var(--accent, #5b8def);
-        background: rgba(255,255,255,0.04); border-radius: 6px;
-        font-size: 12px; color: var(--text-muted, #b4bacb);
-        max-height: 92px; overflow-y: auto; white-space: pre-wrap;
-      }
-      .wp-thread {
-        flex: 1; overflow-y: auto; padding: 8px 14px; display: flex; flex-direction: column; gap: 8px;
-      }
-      .wp-msg {
-        padding: 8px 10px; border-radius: 8px; font-size: 12.5px; line-height: 1.5;
-        white-space: pre-wrap; overflow-wrap: anywhere;
-      }
-      .wp-msg.user { background: rgba(91, 141, 239, 0.16); align-self: flex-end; max-width: 92%; }
-      .wp-msg.assistant { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08); }
-      .wp-msg.note { background: rgba(56, 178, 124, 0.14); border: 1px solid rgba(56, 178, 124, 0.32); }
-      .wp-foot {
-        padding: 10px 14px; border-top: 1px solid var(--border, rgba(255,255,255,0.1));
-        display: flex; flex-direction: column; gap: 8px;
-      }
-      .wp-row { display: flex; gap: 6px; align-items: center; }
-      .wp-input {
-        flex: 1; background: var(--bg-elev, rgba(255,255,255,0.06));
-        color: var(--text, #eef0f6); border: 1px solid var(--border, rgba(255,255,255,0.14));
-        border-radius: 7px; padding: 6px 9px; font-size: 12px;
-      }
-    `;
-    document.head.appendChild(style);
-  }
-
   function ensureUi() {
     if (!pillEl) {
-      injectStyles();
       pillEl = document.createElement('button');
       pillEl.type = 'button';
       pillEl.className = 'wp-pill hidden';

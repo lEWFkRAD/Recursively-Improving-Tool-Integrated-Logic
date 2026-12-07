@@ -263,7 +263,7 @@
       openPopover('locked-' + title, `
         <div class="popover-head">
           <span>🔒 ${esc(title)}</span>
-          <button type="button" class="icon-btn-xs" id="mel-pop-close">×</button>
+          <button type="button" class="icon-btn-xs" id="mel-pop-close" aria-label="Close" title="Close (Esc)">×</button>
         </div>
         <div class="popover-body-msg">${esc(reason)}</div>
       `);
@@ -281,7 +281,7 @@
       openPopover('try', `
         <div class="popover-head">
           <span>Try it differently from step ${state.currentStep}</span>
-          <button type="button" class="icon-btn-xs" id="mel-pop-close">×</button>
+          <button type="button" class="icon-btn-xs" id="mel-pop-close" aria-label="Close" title="Close (Esc)">×</button>
         </div>
         <div class="popover-body-msg">This makes a What-if copy. The original stays on the shelf, untouched.</div>
         <textarea id="mel-try-input" rows="2" class="mel-pop-input" placeholder="New instruction at this step…"></textarea>
@@ -344,7 +344,7 @@
       openPopover('note', `
         <div class="popover-head">
           <span>Pin a note to step ${state.currentStep}</span>
-          <button type="button" class="icon-btn-xs" id="mel-pop-close">×</button>
+          <button type="button" class="icon-btn-xs" id="mel-pop-close" aria-label="Close" title="Close (Esc)">×</button>
         </div>
         <div class="popover-body-msg">Saved directly inside the recording so everyone who opens it sees this sticky note.</div>
         <textarea id="mel-note-input" rows="2" class="mel-pop-input" placeholder="Write a sticky note…"></textarea>
@@ -408,7 +408,7 @@
       openPopover('rules', `
         <div class="popover-head">
           <span>House rules</span>
-          <button type="button" class="icon-btn-xs" id="mel-pop-close">×</button>
+          <button type="button" class="icon-btn-xs" id="mel-pop-close" aria-label="Close" title="Close (Esc)">×</button>
         </div>
         ${body}
       `);

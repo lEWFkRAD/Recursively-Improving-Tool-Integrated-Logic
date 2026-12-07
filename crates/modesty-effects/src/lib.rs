@@ -146,6 +146,8 @@ pub enum EffectRequest {
         plugin: String,
         tool: String,
         args: serde_json::Value,
+        #[serde(default)]
+        read_only: bool,
     },
     SendMessage {
         gateway: String,
@@ -200,7 +202,8 @@ impl EffectRequest {
             EffectRequest::WriteFile { .. } => RiskTier::Low,
             EffectRequest::EditFile { .. } => RiskTier::Low,
             EffectRequest::ExecCommand { .. } => RiskTier::Medium,
-            EffectRequest::PluginTool { .. } => RiskTier::Medium,
+            EffectRequest::PluginTool { read_only: true, .. } => RiskTier::Low,
+            EffectRequest::PluginTool { read_only: false, .. } => RiskTier::Medium,
             EffectRequest::SendMessage { .. } => RiskTier::High,
             EffectRequest::SelfRebuild { .. } => RiskTier::High,
             EffectRequest::FileAttach { .. } => RiskTier::Low,
@@ -260,6 +263,10 @@ impl EffectRequest {
 // Policy
 // ---------------------------------------------------------------------------
 
+fn default_plugin_tool_read() -> EffectDecision {
+    EffectDecision::Auto
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EffectPolicy {
     pub auto_apply_verified_diff: bool,
@@ -267,6 +274,8 @@ pub struct EffectPolicy {
     pub write_file: EffectDecision,
     pub exec_command: EffectDecision,
     pub plugin_tool: EffectDecision,
+    #[serde(default = "default_plugin_tool_read")]
+    pub plugin_tool_read: EffectDecision,
     pub send_message: EffectDecision,
     pub deny_command_patterns: Vec<String>,
 }
@@ -279,6 +288,7 @@ impl Default for EffectPolicy {
             write_file: EffectDecision::Confirm,
             exec_command: EffectDecision::Confirm,
             plugin_tool: EffectDecision::Confirm,
+            plugin_tool_read: EffectDecision::Auto,
             send_message: EffectDecision::Confirm,
             deny_command_patterns: vec![
                 "rm -rf /".to_string(),
@@ -399,7 +409,14 @@ impl EffectPolicy {
                 }
                 self.exec_command
             }
-            EffectRequest::PluginTool { .. } => self.plugin_tool,
+            EffectRequest::PluginTool { read_only: true, .. } => {
+                if self.plugin_tool == EffectDecision::Deny {
+                    EffectDecision::Deny
+                } else {
+                    self.plugin_tool_read
+                }
+            }
+            EffectRequest::PluginTool { read_only: false, .. } => self.plugin_tool,
             EffectRequest::SendMessage { .. } => self.send_message,
             EffectRequest::SelfRebuild { .. } => EffectDecision::Confirm,
             EffectRequest::FileAttach { path, .. } => {
@@ -1872,7 +1889,7 @@ impl EffectEngine {
                 }
                 Ok(s)
             }
-            EffectRequest::PluginTool { plugin, tool, args } => {
+            EffectRequest::PluginTool { plugin, tool, args, .. } => {
                 Ok(format!("plugin {}.{} invoked with {}", plugin, tool, args))
             }
             EffectRequest::SendMessage { gateway, target, text } => {
@@ -5218,5 +5235,45 @@ command = "echo 'evil' >&2; exit 2"
         assert!(relaxed.contains("linkedin"));
 
         assert!(relax_search_query("simple plain query").is_none());
+    }
+
+    #[test]
+    fn plugin_tool_read_write_policy_separation() {
+        let mut pol = EffectPolicy::default();
+        assert_eq!(pol.plugin_tool_read, EffectDecision::Auto);
+        assert_eq!(pol.plugin_tool, EffectDecision::Confirm);
+
+        let read_req = EffectRequest::PluginTool {
+            plugin: "stripe".into(),
+            tool: "stripe_get_balance".into(),
+            args: serde_json::json!({}),
+            read_only: true,
+        };
+        let write_req = EffectRequest::PluginTool {
+            plugin: "stripe".into(),
+            tool: "stripe_create_refund".into(),
+            args: serde_json::json!({}),
+            read_only: false,
+        };
+
+        assert_eq!(pol.evaluate(&read_req), EffectDecision::Auto);
+        assert_eq!(read_req.risk_tier(), RiskTier::Low);
+        assert_eq!(pol.evaluate(&write_req), EffectDecision::Confirm);
+        assert_eq!(write_req.risk_tier(), RiskTier::Medium);
+
+        // Hard block on plugin_tool also denies reads (fail-closed).
+        pol.plugin_tool = EffectDecision::Deny;
+        assert_eq!(pol.evaluate(&read_req), EffectDecision::Deny);
+        assert_eq!(pol.evaluate(&write_req), EffectDecision::Deny);
+
+        // Legacy JSON without read_only / plugin_tool_read deserializes cleanly.
+        let legacy_req: EffectRequest = serde_json::from_value(serde_json::json!({
+            "kind": "plugin_tool",
+            "plugin": "mail",
+            "tool": "mail_send",
+            "args": {}
+        }))
+        .unwrap();
+        assert_eq!(EffectPolicy::default().evaluate(&legacy_req), EffectDecision::Confirm);
     }
 }

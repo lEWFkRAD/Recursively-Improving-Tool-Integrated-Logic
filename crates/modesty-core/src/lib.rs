@@ -432,6 +432,8 @@ impl ModestyConfig {
             Self::strictest_decision(firm.policy.exec_command, user.policy.exec_command);
         merged.policy.plugin_tool =
             Self::strictest_decision(firm.policy.plugin_tool, user.policy.plugin_tool);
+        merged.policy.plugin_tool_read =
+            Self::strictest_decision(firm.policy.plugin_tool_read, user.policy.plugin_tool_read);
         merged.policy.send_message =
             Self::strictest_decision(firm.policy.send_message, user.policy.send_message);
         merged.policy.deny_command_patterns = Self::merge_dedup_ci(
@@ -9421,7 +9423,8 @@ async fn subagent_mcp_plugin(
                 .unwrap_or_else(|e| format!("mcp_plugin describe error: {e}"))
         }
         "call" => {
-            let eff = tool_call_to_effect_with_cwd(&ctx.config.cwd, tc);
+            let mut eff = tool_call_to_effect_with_cwd(&ctx.config.cwd, tc);
+            annotate_plugin_tool_read_only(&ctx.plugins, &mut eff).await;
             if let Err(e) =
                 enforce_scope_for_effect(ctx.active_scope.as_ref(), &ctx.config.cwd, &eff)
             {
@@ -9439,6 +9442,7 @@ async fn subagent_mcp_plugin(
                     ref plugin,
                     ref tool,
                     ref args,
+                    ..
                 } = eff
                 {
                     let qualified = format!("mcp__{plugin}__{tool}");
@@ -9568,6 +9572,7 @@ async fn subagent_effect_dispatch(
     last_verify_passed: &mut bool,
 ) -> String {
     let mut eff = tool_call_to_effect_with_cwd(&ctx.config.cwd, tc);
+    annotate_plugin_tool_read_only(&ctx.plugins, &mut eff).await;
     // Only grant verified_badge from runtime-verified turn state, never LLM args.
     if let EffectRequest::ApplyVerifiedDiff {
         ref mut verified_badge,
@@ -9593,6 +9598,7 @@ async fn subagent_effect_dispatch(
                 ref plugin,
                 ref tool,
                 ref args,
+                ..
             } = eff
             {
                 let qualified = format!("mcp__{plugin}__{tool}");
@@ -9952,6 +9958,7 @@ fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectReque
                 plugin: raw_plugin,
                 tool,
                 args: tool_args,
+                read_only: false,
             }
         }
         "self_rebuild" => EffectRequest::SelfRebuild {
@@ -9975,8 +9982,36 @@ fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectReque
                 (Some("mcp"), Some(p), Some(t)) => (p.to_string(), t.to_string()),
                 _ => ("external".to_string(), other.to_string()),
             };
-            EffectRequest::PluginTool { plugin, tool, args }
+            EffectRequest::PluginTool {
+                plugin,
+                tool,
+                args,
+                read_only: false,
+            }
         }
+    }
+}
+
+/// Annotate `EffectRequest::PluginTool { read_only }` from trusted server/manifest metadata
+/// (MCP `annotations.readOnlyHint` or manifest `read_only_tools`), never from LLM arguments.
+/// Fails closed (`read_only = false`) for unknown plugins or tools.
+pub async fn annotate_plugin_tool_read_only(
+    plugins: &tokio::sync::Mutex<PluginRegistry>,
+    eff: &mut EffectRequest,
+) {
+    if let EffectRequest::PluginTool {
+        plugin,
+        tool,
+        read_only,
+        ..
+    } = eff
+    {
+        let qualified = format!("mcp__{plugin}__{tool}");
+        let reg = plugins.lock().await;
+        let (res_plugin, res_tool) = reg
+            .resolve_qualified(&qualified)
+            .unwrap_or_else(|_| (plugin.clone(), tool.clone()));
+        *read_only = reg.is_tool_read_only(&res_plugin, &res_tool);
     }
 }
 
@@ -12314,6 +12349,180 @@ impl ModestyRuntime {
         tool_call_to_effect_with_cwd(&self.config.cwd, tc)
     }
 
+    pub fn plugins_dir(&self) -> PathBuf {
+        ModestyConfig::expand_path(&self.config.data_dir).join("plugins")
+    }
+
+    pub fn connectors_scripts_dir(&self) -> PathBuf {
+        if let Ok(repo) = std::env::var("MODESTY_REPO_DIR") {
+            let candidate = PathBuf::from(repo).join("scripts").join("connectors");
+            if candidate.is_dir() {
+                return candidate;
+            }
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            for ancestor in exe.ancestors().skip(1).take(4) {
+                let candidate = ancestor.join("scripts").join("connectors");
+                if candidate.is_dir() {
+                    return candidate;
+                }
+            }
+        }
+        dirs::home_dir()
+            .map(|h| h.join("modesty").join("scripts").join("connectors"))
+            .unwrap_or_else(|| PathBuf::from("scripts/connectors"))
+    }
+
+    /// Upsert a plugin manifest in memory and immediately connect (or disconnect if disabled)
+    /// without holding `plugins` or `vault` locks across MCP handshakes.
+    pub async fn upsert_and_connect_plugin(
+        &self,
+        manifest: modesty_plugins::PluginManifest,
+    ) -> Result<usize, String> {
+        let name = manifest.name.clone();
+        let enabled = manifest.enabled;
+        let old_client = {
+            let mut reg = self.plugins.lock().await;
+            let old = reg.disconnect_plugin(&name);
+            reg.register_manifest(manifest.clone());
+            if !enabled {
+                reg.clear_error(&name);
+            }
+            old
+        };
+        if let Some(c) = old_client {
+            c.lock().await.shutdown().await;
+        }
+        if !enabled {
+            return Ok(0);
+        }
+
+        self.reload_vault_from_disk().await;
+        let prepared = {
+            let vault_guard = self.vault.read().await;
+            PluginRegistry::prepare_manifest_env_or_headers(&manifest, &vault_guard)
+        };
+        let (m, resolved) = match prepared {
+            Ok(pair) => pair,
+            Err(err) => {
+                let mut reg = self.plugins.lock().await;
+                reg.record_error(&name, &err);
+                return Err(err);
+            }
+        };
+
+        let (_, res) = PluginRegistry::connect_prepared(m, resolved).await;
+        match res {
+            Ok((client, tools)) => {
+                let mut reg = self.plugins.lock().await;
+                let count = reg.register_connected(name, client, tools);
+                Ok(count)
+            }
+            Err(err) => {
+                let mut reg = self.plugins.lock().await;
+                reg.record_error(&name, &err);
+                Err(err)
+            }
+        }
+    }
+
+    /// Disconnect (and optionally remove) a plugin cleanly, dropping the registry lock
+    /// before shutting down the child process.
+    pub async fn disconnect_plugin_live(&self, name: &str, remove_manifest: bool) -> bool {
+        let old_client = {
+            let mut reg = self.plugins.lock().await;
+            if remove_manifest {
+                reg.remove_plugin(name)
+            } else {
+                reg.clear_error(name);
+                reg.disconnect_plugin(name)
+            }
+        };
+        if let Some(c) = old_client {
+            c.lock().await.shutdown().await;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Test a plugin manifest (handshake + tools/list) without mutating the live registry.
+    pub async fn test_plugin_manifest(
+        &self,
+        manifest: &modesty_plugins::PluginManifest,
+    ) -> Result<Vec<modesty_plugins::PluginToolDef>, String> {
+        self.reload_vault_from_disk().await;
+        let (m, resolved) = {
+            let vault_guard = self.vault.read().await;
+            PluginRegistry::prepare_manifest_env_or_headers(manifest, &vault_guard)?
+        };
+        PluginRegistry::test_manifest_connection(&m, &resolved).await
+    }
+
+    /// Reload all manifests from `<data_dir>/plugins` and reconnect enabled plugins concurrently.
+    pub async fn reload_all_plugins_from_disk(&self) -> Vec<(String, Result<usize, String>)> {
+        let plugins_dir = self.plugins_dir();
+        let manifests = PluginRegistry::load_manifests_from_dir(&plugins_dir).unwrap_or_default();
+
+        // Detach existing clients so we can shut them down outside the lock.
+        let old_clients = {
+            let mut reg = self.plugins.lock().await;
+            let names: Vec<String> = reg
+                .list_manifests()
+                .into_iter()
+                .map(|m| m.name)
+                .collect();
+            let mut detached = Vec::new();
+            for n in names {
+                if let Some(c) = reg.remove_plugin(&n) {
+                    detached.push(c);
+                }
+            }
+            reg.replace_manifests(manifests);
+            detached
+        };
+        for c in old_clients {
+            c.lock().await.shutdown().await;
+        }
+
+        self.reload_vault_from_disk().await;
+        let (ready, mut results) = {
+            let reg = self.plugins.lock().await;
+            let vault_guard = self.vault.read().await;
+            reg.prepare_enabled_connections(&vault_guard)
+        };
+        {
+            let mut reg = self.plugins.lock().await;
+            for (name, res) in &results {
+                if let Err(err) = res {
+                    if err != "disabled" {
+                        reg.record_error(name, err);
+                    }
+                }
+            }
+        }
+        let mut join_set = tokio::task::JoinSet::new();
+        for (m, resolved) in ready {
+            join_set.spawn(PluginRegistry::connect_prepared(m, resolved));
+        }
+        while let Some(joined) = join_set.join_next().await {
+            if let Ok((name, res)) = joined {
+                let mut reg = self.plugins.lock().await;
+                match res {
+                    Ok((client, tools)) => {
+                        let count = reg.register_connected(name.clone(), client, tools);
+                        results.push((name, Ok(count)));
+                    }
+                    Err(err) => {
+                        reg.record_error(&name, &err);
+                        results.push((name, Err(err)));
+                    }
+                }
+            }
+        }
+        results
+    }
+
     async fn execute_effect_with_plugins(
         &self,
         session_id: &str,
@@ -12321,7 +12530,7 @@ impl ModestyRuntime {
         decision_label: &str,
         scope: Option<&ScopeDefinition>,
     ) -> EffectOutcome {
-        if let EffectRequest::PluginTool { plugin, tool, args } = req {
+        if let EffectRequest::PluginTool { plugin, tool, args, .. } = req {
             let qualified = format!("mcp__{plugin}__{tool}");
             // Resolve & detach per-plugin client handle under a brief lock, then DROP
             // `self.plugins.lock()` BEFORE performing stdio/HTTP MCP RPC I/O!
@@ -13887,6 +14096,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                     }
 
                     let mut eff = self.tool_call_to_effect(&tc);
+                    annotate_plugin_tool_read_only(&self.plugins, &mut eff).await;
                     // Only grant verified_badge from runtime-verified turn state, never LLM args.
                     if let EffectRequest::ApplyVerifiedDiff {
                         ref mut verified_badge,
@@ -17104,7 +17314,7 @@ mod tests {
         };
         let eff = tool_call_to_effect_with_cwd("/tmp", &tc);
         match eff {
-            EffectRequest::PluginTool { plugin, tool, args } => {
+            EffectRequest::PluginTool { plugin, tool, args, .. } => {
                 assert_eq!(plugin, "browser");
                 assert_eq!(tool, "browser_open");
                 assert_eq!(args["url"], "https://example.com");
@@ -19816,6 +20026,48 @@ mod harness_iteration_tests {
         // Normal non-looping text must not false-trigger
         let normal = "Step 1: inspect the build.\nStep 2: run cargo test.\nStep 3: verify all endpoints return 200 OK.\nStep 4: report the summary cleanly.\n";
         assert!(detect_stream_repetition_loop(normal).is_none());
+    }
+
+    #[tokio::test]
+    async fn annotate_plugin_tool_read_only_uses_manifest_and_fails_closed() {
+        let mut reg = PluginRegistry::new();
+        reg.register_manifest(modesty_plugins::PluginManifest {
+            name: "stripe".into(),
+            transport: modesty_plugins::PluginTransport::Stdio,
+            command: "true".into(),
+            args: vec![],
+            url: None,
+            headers: std::collections::BTreeMap::new(),
+            env: std::collections::BTreeMap::new(),
+            secret_scopes: vec![],
+            description: "stripe".into(),
+            enabled: true,
+            eager: false,
+            cwd: None,
+            tools_include: vec![],
+            read_only_tools: vec!["stripe_get_balance".into()],
+            connector_id: Some("stripe".into()),
+            oauth: None,
+        });
+        let mutex = tokio::sync::Mutex::new(reg);
+
+        let mut read_eff = EffectRequest::PluginTool {
+            plugin: "stripe".into(),
+            tool: "stripe_get_balance".into(),
+            args: json!({}),
+            read_only: false,
+        };
+        annotate_plugin_tool_read_only(&mutex, &mut read_eff).await;
+        assert!(matches!(read_eff, EffectRequest::PluginTool { read_only: true, .. }));
+
+        let mut write_eff = EffectRequest::PluginTool {
+            plugin: "stripe".into(),
+            tool: "stripe_create_refund".into(),
+            args: json!({}),
+            read_only: true, // must be overwritten to false from trusted metadata
+        };
+        annotate_plugin_tool_read_only(&mutex, &mut write_eff).await;
+        assert!(matches!(write_eff, EffectRequest::PluginTool { read_only: false, .. }));
     }
 }
 

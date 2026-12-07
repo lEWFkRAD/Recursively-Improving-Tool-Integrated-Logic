@@ -570,7 +570,7 @@
             <div class="subagents-modal-head-actions">
               <button type="button" class="btn-secondary small" id="sa-modal-spawn-btn">+ Spawn</button>
               <button type="button" class="btn-secondary small" id="sa-modal-refresh-btn">Refresh</button>
-              <button type="button" class="icon-btn" id="sa-modal-close-btn" aria-label="Close">✕</button>
+              <button type="button" class="icon-btn" id="sa-modal-close-btn" aria-label="Close" title="Close (Esc)">×</button>
             </div>
           </div>
           <div class="subagents-modal-body">
@@ -1085,6 +1085,7 @@
       state.open = true;
       state.spawnOpen = Boolean(openSpawn);
       backdrop.classList.remove('hidden');
+      window.StudioModules?.ModalManager?.open?.(backdrop, close, { initialFocus: '#sa-modal-close-btn' });
       if (targetId) {
         state.selectedId = targetId;
         const sid = currentSessionId();
@@ -1109,7 +1110,11 @@
     function close() {
       state.open = false;
       if (!state.sideOpen) stopDetailStream();
-      document.getElementById('subagents-modal')?.classList.add('hidden');
+      const backdrop = document.getElementById('subagents-modal');
+      if (backdrop) {
+        backdrop.classList.add('hidden');
+        window.StudioModules?.ModalManager?.close?.(backdrop);
+      }
     }
 
     function handleSubagentStart(ev, msgRow) {

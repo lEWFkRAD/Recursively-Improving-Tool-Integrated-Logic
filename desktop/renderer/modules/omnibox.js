@@ -46,7 +46,7 @@
 
       const scopeItems = scopes.map((sc) => ({
         group: 'Scopes',
-        icon: sc.no_rsi_export ? '🔒' : '◆',
+        icon: sc.no_rsi_export ? '◈' : '◆',
         title: `Scope: ${sc.label}`,
         sub: sc.name === activeScope ? `Active · ${sc.badge}` : sc.badge,
         shortcut: sc.name === activeScope ? 'Active' : '',
@@ -57,7 +57,7 @@
       const actionItems = [
         {
           group: 'Actions',
-          icon: '⏯',
+          icon: '▷',
           title: 'Toggle Melange Ribbon',
           sub: 'Open or hide the 2-row recording timeline bar',
           shortcut: 'Ctrl+R',
@@ -66,11 +66,11 @@
         },
         {
           group: 'Actions',
-          icon: '⚡',
+          icon: '❖',
           title: 'Toggle Spec ×4',
           sub: window.StudioModules.GhostRace?.isEnabled()
             ? 'Currently Spec ×4 — switch back to Single mode'
-            : 'Race 4 parallel Basalt branches inside bwrap',
+            : 'Race 4 parallel sandboxed branches and pick the best result',
           shortcut: 'Ctrl+Shift+S',
           search: 'toggle spec x4 speculate ghost tournament parallel',
           run: () => window.StudioModules.GhostRace?.toggle(),
@@ -86,7 +86,7 @@
         },
         {
           group: 'Actions',
-          icon: '☀',
+          icon: '☼',
           title: 'Open Briefing',
           sub: 'Overnight summary, staged updates, and performance telemetry',
           shortcut: '',
@@ -104,7 +104,7 @@
         },
         {
           group: 'Actions',
-          icon: '⚡',
+          icon: '◎',
           title: 'Open Subagent Fleet',
           sub: 'Track active subagents, watch live trace, steer or follow up',
           shortcut: 'Ctrl+Shift+U',
@@ -122,7 +122,7 @@
         },
         {
           group: 'Actions',
-          icon: '⚙',
+          icon: '≡',
           title: 'Open Durable Jobs',
           sub: 'Inspect long-running jobs, approve parked steps, pause or kill',
           shortcut: 'Ctrl+Shift+J',
@@ -137,6 +137,15 @@
           shortcut: 'Ctrl+Shift+D',
           search: 'split chat two chats side by side dual panel drag',
           run: () => window.StudioModules.SplitChat?.toggle?.(),
+        },
+        {
+          group: 'Actions',
+          icon: '▤',
+          title: 'Open Document Reader (AnyDoc / OCR)',
+          sub: 'Scan PDFs, images, DOCX, XLSX, or CSV and insert extracted text into chat',
+          shortcut: 'Ctrl+Shift+O',
+          search: 'open document reader anydoc ocr pdf scan extract docx xlsx csv',
+          run: () => window.StudioModules.DocumentReader?.open?.(),
         },
         {
           group: 'Actions',
@@ -368,6 +377,7 @@
       isOpen = true;
       selectedIdx = 0;
       backdrop.classList.remove('hidden');
+      window.StudioModules?.ModalManager?.open?.(backdrop, close, { autoFocus: false });
       input.value = typeof initialPrefix === 'string' ? initialPrefix : '';
       renderList();
       requestAnimationFrame(() => {
@@ -379,7 +389,9 @@
     function close() {
       if (!isOpen) return;
       isOpen = false;
-      $('#omnibox-backdrop')?.classList.add('hidden');
+      const backdrop = $('#omnibox-backdrop');
+      backdrop?.classList.add('hidden');
+      window.StudioModules?.ModalManager?.close?.(backdrop, { restoreFocus: false });
       if (previousFocus && typeof previousFocus.focus === 'function' && document.contains(previousFocus)) {
         previousFocus.focus();
       }

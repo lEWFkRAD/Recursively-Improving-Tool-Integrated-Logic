@@ -235,7 +235,7 @@ if ($HeartbeatUrl -and $HeartbeatToken -and -not $SkipTask) {
     [System.IO.File]::WriteAllText($HbTokenFile, $HeartbeatToken.Trim(), (New-Object System.Text.UTF8Encoding($false)))
     & icacls $HbTokenFile /inheritance:r /grant:r "${env:USERNAME}:(F)" /Q | Out-Null
     $hbAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$HbScript`" -TargetUrl `"$HeartbeatUrl`" -BindAddr `"$BindAddr`" -Channel $Channel"
-    $hbTrig = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 15) -RepetitionDuration ([TimeSpan]::MaxValue)
+    $hbTrig = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 15)
     $hbSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
     Register-ScheduledTask -TaskName "Modesty Heartbeat" -Action $hbAction -Trigger $hbTrig -Settings $hbSettings -Force | Out-Null
     Write-Host "[modesty-install] Registered 'Modesty Heartbeat' task -> $HeartbeatUrl"

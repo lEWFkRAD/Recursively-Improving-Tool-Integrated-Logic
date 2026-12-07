@@ -31,8 +31,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::Mutex as TokioMutex;
 
+mod connectors;
 mod doc_reader;
 mod excel;
+mod oauth;
 mod push;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
@@ -1297,6 +1299,7 @@ struct SettingsUpdateReq {
     write_file: Option<EffectDecision>,
     exec_command: Option<EffectDecision>,
     plugin_tool: Option<EffectDecision>,
+    plugin_tool_read: Option<EffectDecision>,
     send_message: Option<EffectDecision>,
     allowed_workspaces: Option<Vec<String>>,
     deny_command_patterns: Option<Vec<String>>,
@@ -1378,6 +1381,7 @@ async fn api_save_settings(
     if let Some(d) = req.write_file { pol.write_file = d; }
     if let Some(d) = req.exec_command { pol.exec_command = d; }
     if let Some(d) = req.plugin_tool { pol.plugin_tool = d; }
+    if let Some(d) = req.plugin_tool_read { pol.plugin_tool_read = d; }
     if let Some(d) = req.send_message { pol.send_message = d; }
     if let Some(ws) = req.allowed_workspaces { pol.allowed_workspaces = ws; }
     if let Some(dp) = req.deny_command_patterns { pol.deny_command_patterns = dp; }
@@ -1837,9 +1841,11 @@ async fn api_plugins(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     let reg = rt.plugins.lock().await;
     let manifests = reg.list_manifests();
     let tools = reg.list_tools();
+    let statuses = reg.plugin_statuses();
     Json(json!({
         "manifests": manifests,
         "tools": tools,
+        "statuses": statuses,
     }))
 }
 
@@ -2970,11 +2976,12 @@ async fn public_host_token_gate(
     }
 
     let path = req.uri().path();
-    // Auth endpoints & Twilio HMAC-verified webhook handle their own authentication
+    // Auth endpoints, OAuth state-verified callback, & Twilio HMAC-verified webhook handle their own authentication
     if path == "/api/auth/login"
         || path == "/api/auth/logout"
         || path == "/api/auth/check"
         || path == "/api/sms/twilio"
+        || path == "/api/connectors/oauth/callback"
     {
         return next.run(req).await;
     }
@@ -7281,6 +7288,20 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/settings", get(api_get_settings).post(api_save_settings))
         .route("/api/memory", get(api_get_memory).post(api_save_memory))
         .route("/api/plugins", get(api_plugins))
+        .route("/api/connectors", get(connectors::api_connectors_list))
+        .route("/api/connectors/install", post(connectors::api_connectors_install))
+        .route("/api/connectors/reload-all", post(connectors::api_connectors_reload_all))
+        .route("/api/connectors/oauth/start", post(oauth::api_connectors_oauth_start))
+        .route("/api/connectors/oauth/callback", get(oauth::api_connectors_oauth_callback))
+        .route("/api/connectors/oauth/status/:state", get(oauth::api_connectors_oauth_status))
+        .route("/api/connectors/github/import-gh", post(oauth::api_connectors_github_import_gh))
+        .route("/api/connectors/:name/refresh-token", post(oauth::api_connectors_oauth_refresh))
+        .route("/api/connectors/:name/test", post(connectors::api_connectors_test))
+        .route("/api/connectors/:name/tools", get(connectors::api_connectors_tools))
+        .route("/api/connectors/:name/call", post(connectors::api_connectors_call))
+        .route("/api/connectors/:name/toggle", post(connectors::api_connectors_toggle))
+        .route("/api/connectors/:name/reload", post(connectors::api_connectors_reload))
+        .route("/api/connectors/:name", delete(connectors::api_connectors_delete))
         .route("/v1/models", get(api_openai_models))
         .route("/v1/chat/completions", post(api_openai_chat_completions))
         .route("/api/oneshot", post(api_oneshot))

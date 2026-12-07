@@ -1,12 +1,15 @@
 /* Modesty Desktop — Document Reader Module (Zero-Build, XSS-Safe)
- * - Native sidebar button + Ctrl+Shift+D shortcut to open Document Reader modal
+ * - Native composer keycap next to Attach (+) + Ctrl+Shift+O shortcut + Ctrl+K Omnibox entry
+ * - Built on Modesty's native .nocturne-modal frame so all 15 themes (Rack M-01, Paper, etc.) match
  * - Supports local Document Reader OCR daemon (live page previews + text + history)
  *   and transparent fallback to SHATNER anydoc-mcp / inline text extraction
  * - Drag-and-drop or pick PDF/PNG/JPEG/TIFF/BMP/DOCX/XLSX/CSV/TXT files (up to 10 files, 25 MiB each)
- * - Copy extracted text or insert directly into the Modesty chat composer
+ * - Copy extracted text or insert directly into the Modesty chat composer (#msg)
  */
 (() => {
   'use strict';
+
+  window.StudioModules = window.StudioModules || {};
 
   const MAX_FILES = 10;
   const MAX_BYTES = 25 * 1024 * 1024;
@@ -16,9 +19,13 @@
   let apiBase = 'http://127.0.0.1:8790';
   let apiToken = '';
   let modalEl = null;
+  let triggerBtn = null;
   let open = false;
   let pollTimer = null;
   let busy = false;
+  let dragDepth = 0;
+  let statusBanner = '';
+  let statusTone = 'muted'; // muted | ok | err
   let backendInfo = { available: false, backend: 'none', state: null };
   let inlineResults = [];
   let selectedJobId = null;
@@ -51,6 +58,14 @@
     return m ? m[1] : '';
   }
 
+  function formatCompactStats(text) {
+    const str = String(text || '');
+    const chars = str.length;
+    const lines = str ? str.split(/\r?\n/).length : 0;
+    const words = str.trim() ? str.trim().split(/\s+/).length : 0;
+    return `${words.toLocaleString()} words · ${lines.toLocaleString()} lines · ${chars.toLocaleString()} chars`;
+  }
+
   function fileToBase64(file) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -64,185 +79,152 @@
     });
   }
 
-  function injectStyles() {
-    if (document.getElementById('modesty-doc-reader-styles')) return;
-    const style = document.createElement('style');
-    style.id = 'modesty-doc-reader-styles';
-    style.textContent = `
-      .dr-overlay {
-        position: fixed; inset: 0; z-index: 9200;
-        background: rgba(8, 10, 16, 0.72); backdrop-filter: blur(8px);
-        display: flex; align-items: center; justify-content: center; padding: 24px;
-      }
-      .dr-overlay.hidden { display: none; }
-      .dr-modal {
-        width: min(1080px, 94vw); height: min(760px, 88vh);
-        background: var(--bg-panel, #181a22); color: var(--text, #eef0f6);
-        border: 1px solid var(--border, rgba(255,255,255,0.12));
-        border-radius: 14px; display: flex; flex-direction: column; overflow: hidden;
-        box-shadow: 0 24px 64px rgba(0,0,0,0.48);
-      }
-      .dr-head {
-        display: flex; align-items: center; gap: 10px; padding: 12px 16px;
-        border-bottom: 1px solid var(--border, rgba(255,255,255,0.1));
-      }
-      .dr-title { font-weight: 650; font-size: 14px; }
-      .dr-badge {
-        font-size: 11px; padding: 2px 8px; border-radius: 999px;
-        background: rgba(120, 190, 160, 0.16); color: var(--accent, #7dd3c0);
-        border: 1px solid rgba(120, 190, 160, 0.35);
-      }
-      .dr-badge.offline {
-        background: rgba(235, 110, 110, 0.14); color: #f08a8a;
-        border-color: rgba(235, 110, 110, 0.32);
-      }
-      .dr-spacer { flex: 1; }
-      .dr-btn {
-        border: 1px solid var(--border, rgba(255,255,255,0.14));
-        background: var(--bg-elev, rgba(255,255,255,0.06));
-        color: var(--text, #eef0f6); border-radius: 7px;
-        padding: 5px 11px; font-size: 12px; cursor: pointer;
-      }
-      .dr-btn:hover { filter: brightness(1.12); }
-      .dr-btn.primary {
-        background: var(--accent, #5b8def); color: #fff; border-color: transparent;
-      }
-      .dr-dropbar {
-        display: flex; align-items: center; gap: 10px; padding: 10px 16px;
-        border-bottom: 1px solid var(--border, rgba(255,255,255,0.1));
-        font-size: 12px; color: var(--text-muted, #9aa0b2);
-      }
-      .dr-dropbar.dragover {
-        background: rgba(91, 141, 239, 0.14); color: var(--text, #fff);
-      }
-      .dr-body {
-        display: grid; grid-template-columns: 240px 1fr; flex: 1; min-height: 0;
-      }
-      .dr-list {
-        border-right: 1px solid var(--border, rgba(255,255,255,0.1));
-        overflow-y: auto; padding: 8px;
-      }
-      .dr-item {
-        width: 100%; text-align: left; border: 1px solid transparent;
-        background: transparent; color: var(--text, #eef0f6);
-        padding: 8px 10px; border-radius: 8px; cursor: pointer;
-        display: flex; flex-direction: column; gap: 3px; margin-bottom: 4px;
-      }
-      .dr-item:hover { background: rgba(255,255,255,0.05); }
-      .dr-item.active {
-        background: rgba(91, 141, 239, 0.16);
-        border-color: rgba(91, 141, 239, 0.42);
-      }
-      .dr-item-name {
-        font-size: 12px; font-weight: 600; white-space: nowrap;
-        overflow: hidden; text-overflow: ellipsis;
-      }
-      .dr-item-meta { font-size: 11px; color: var(--text-muted, #9aa0b2); }
-      .dr-viewer {
-        display: flex; flex-direction: column; min-width: 0; min-height: 0;
-      }
-      .dr-viewer-bar {
-        display: flex; align-items: center; gap: 8px; padding: 8px 12px;
-        border-bottom: 1px solid var(--border, rgba(255,255,255,0.1));
-        font-size: 12px;
-      }
-      .dr-split {
-        display: grid; grid-template-columns: 1fr 1fr; flex: 1; min-height: 0;
-      }
-      .dr-split.text-only { grid-template-columns: 1fr; }
-      .dr-pane {
-        overflow: auto; padding: 14px; min-height: 0;
-      }
-      .dr-pane + .dr-pane {
-        border-left: 1px solid var(--border, rgba(255,255,255,0.1));
-      }
-      .dr-pre {
-        margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
-        font-family: var(--font-mono, Consolas, monospace);
-        font-size: 12.5px; line-height: 1.55; user-select: text;
-      }
-      .dr-page-img { width: 100%; display: block; border-radius: 6px; }
-      .dr-empty {
-        padding: 36px 20px; text-align: center; color: var(--text-muted, #9aa0b2);
-        font-size: 13px;
-      }
-    `;
-    document.head.appendChild(style);
+  function setStatusMessage(msg, tone = 'muted') {
+    statusBanner = msg || '';
+    statusTone = tone;
+    const el = document.getElementById('dr-status-note');
+    if (el) {
+      el.textContent = statusBanner;
+      el.className = 'dr-status-note' + (statusBanner ? '' : ' hidden') + (tone !== 'muted' ? ` ${tone}` : '');
+    }
+  }
+
+  function updateTriggerState() {
+    if (!triggerBtn) return;
+    triggerBtn.classList.toggle('active', open);
+    triggerBtn.setAttribute('aria-pressed', open ? 'true' : 'false');
   }
 
   function buildModal() {
     if (modalEl) return modalEl;
-    injectStyles();
-    const overlay = document.createElement('div');
-    overlay.id = 'doc-reader-overlay';
-    overlay.className = 'dr-overlay hidden';
-    overlay.setAttribute('role', 'dialog');
-    overlay.setAttribute('aria-label', 'Document Reader');
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'doc-reader-overlay';
+    backdrop.className = 'nocturne-modal-backdrop hidden';
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.setAttribute('aria-labelledby', 'dr-modal-title');
 
     const modal = document.createElement('div');
-    modal.className = 'dr-modal';
+    modal.className = 'nocturne-modal wide doc-reader-modal';
 
+    // Header (matches native .nocturne-modal-head)
     const head = document.createElement('div');
-    head.className = 'dr-head';
-    const title = document.createElement('span');
-    title.className = 'dr-title';
+    head.className = 'nocturne-modal-head';
+
+    const headCopy = document.createElement('div');
+    headCopy.className = 'dr-head-copy';
+
+    const titleRow = document.createElement('div');
+    titleRow.className = 'dr-title-row';
+
+    const title = document.createElement('h3');
+    title.id = 'dr-modal-title';
     title.textContent = 'Document Reader';
+
     const badge = document.createElement('span');
-    badge.className = 'dr-badge';
+    badge.className = 'state-pill dr-backend-pill';
     badge.id = 'dr-backend-badge';
-    badge.textContent = 'Checking...';
-    const spacer = document.createElement('span');
-    spacer.className = 'dr-spacer';
+    badge.textContent = 'Checking…';
+
+    titleRow.append(title, badge);
+
+    const sub = document.createElement('div');
+    sub.className = 'nocturne-modal-sub';
+    sub.innerHTML = 'Scan &amp; OCR PDFs, images, and Office files via AnyDoc · select text for Word Peek (<code>Alt+P</code>) · <code>Ctrl+Shift+O</code>';
+
+    headCopy.append(titleRow, sub);
+
+    const headActions = document.createElement('div');
+    headActions.className = 'dr-head-actions';
 
     const fileInput = document.createElement('input');
     fileInput.type = 'file';
     fileInput.multiple = true;
     fileInput.accept = ACCEPT;
-    fileInput.style.display = 'none';
+    fileInput.className = 'hidden';
     fileInput.id = 'dr-file-input';
 
     const scanBtn = document.createElement('button');
     scanBtn.type = 'button';
-    scanBtn.className = 'dr-btn primary';
+    scanBtn.className = 'btn-primary dr-scan-cta';
     scanBtn.id = 'dr-scan-btn';
-    scanBtn.textContent = 'Scan documents';
+    scanBtn.textContent = 'Scan files';
     scanBtn.addEventListener('click', () => fileInput.click());
 
     const refreshBtn = document.createElement('button');
     refreshBtn.type = 'button';
-    refreshBtn.className = 'dr-btn';
-    refreshBtn.textContent = 'Refresh';
+    refreshBtn.className = 'nocturne-mini-btn';
+    refreshBtn.id = 'dr-refresh-btn';
+    refreshBtn.textContent = '↻ Refresh';
     refreshBtn.addEventListener('click', () => refreshStatus());
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
-    closeBtn.className = 'dr-btn';
-    closeBtn.textContent = 'Close';
+    closeBtn.className = 'icon-btn';
+    closeBtn.id = 'dr-close-btn';
+    closeBtn.setAttribute('aria-label', 'Close Document Reader');
+    closeBtn.title = 'Close (Esc)';
+    closeBtn.textContent = '×';
     closeBtn.addEventListener('click', closeModal);
 
-    head.append(title, badge, spacer, fileInput, scanBtn, refreshBtn, closeBtn);
+    headActions.append(fileInput, scanBtn, refreshBtn, closeBtn);
+    head.append(headCopy, headActions);
 
-    const dropbar = document.createElement('div');
-    dropbar.className = 'dr-dropbar';
-    dropbar.id = 'dr-dropbar';
-    dropbar.textContent = 'Drop PDF, PNG, JPEG, TIFF, DOCX, XLSX, CSV, or TXT files here (up to 10 files, 25 MiB each). Select extracted text to use Word Peek.';
-
+    // Body (2-column workbench matching .jobs-layout / .subagents-modal-body)
     const body = document.createElement('div');
     body.className = 'dr-body';
+
+    const rail = document.createElement('aside');
+    rail.className = 'dr-rail';
+
+    const dropzone = document.createElement('button');
+    dropzone.type = 'button';
+    dropzone.className = 'dr-dropzone';
+    dropzone.id = 'dr-dropzone';
+    dropzone.innerHTML =
+      '<span class="dr-drop-ico" aria-hidden="true">' +
+        '<svg viewBox="0 0 16 16" width="16" height="16">' +
+          '<path d="M8 10.5V3.5M5.2 6.2L8 3.4l2.8 2.8" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="M3 11.5v1a1 1 0 001 1h8a1 1 0 001-1v-1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>' +
+        '</svg>' +
+      '</span>' +
+      '<span class="dr-drop-title" id="dr-drop-title">Drop files or browse</span>' +
+      '<span class="dr-drop-hint">PDF · PNG · JPG · DOCX · XLSX · CSV · TXT</span>';
+    dropzone.addEventListener('click', () => fileInput.click());
+
+    const statusNote = document.createElement('div');
+    statusNote.className = 'dr-status-note hidden';
+    statusNote.id = 'dr-status-note';
+    statusNote.setAttribute('aria-live', 'polite');
+
+    const listHead = document.createElement('div');
+    listHead.className = 'dr-list-head';
+    const listLabel = document.createElement('span');
+    listLabel.textContent = 'Documents';
+    const listCount = document.createElement('span');
+    listCount.className = 'dr-list-count';
+    listCount.id = 'dr-list-count';
+    listCount.textContent = '0';
+    listHead.append(listLabel, listCount);
+
     const list = document.createElement('div');
     list.className = 'dr-list';
     list.id = 'dr-list';
-    const viewer = document.createElement('div');
+
+    rail.append(dropzone, statusNote, listHead, list);
+
+    const viewer = document.createElement('section');
     viewer.className = 'dr-viewer';
     viewer.id = 'dr-viewer';
-    body.append(list, viewer);
 
-    modal.append(head, dropbar, body);
-    overlay.append(modal);
-    document.body.append(overlay);
+    body.append(rail, viewer);
+    modal.append(head, body);
+    backdrop.append(modal);
+    document.body.append(backdrop);
 
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) closeModal();
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeModal();
     });
     fileInput.addEventListener('change', () => {
       if (fileInput.files?.length) {
@@ -250,48 +232,79 @@
         fileInput.value = '';
       }
     });
+    modal.addEventListener('dragenter', (e) => {
+      e.preventDefault();
+      dragDepth++;
+      dropzone.classList.add('dragover');
+      modal.classList.add('dragover');
+    });
     modal.addEventListener('dragover', (e) => {
       e.preventDefault();
-      dropbar.classList.add('dragover');
     });
-    modal.addEventListener('dragleave', () => dropbar.classList.remove('dragover'));
+    modal.addEventListener('dragleave', (e) => {
+      e.preventDefault();
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) {
+        dropzone.classList.remove('dragover');
+        modal.classList.remove('dragover');
+      }
+    });
     modal.addEventListener('drop', (e) => {
       e.preventDefault();
-      dropbar.classList.remove('dragover');
+      dragDepth = 0;
+      dropzone.classList.remove('dragover');
+      modal.classList.remove('dragover');
       const files = [...(e.dataTransfer?.files || [])];
       if (files.length) handleUploadFiles(files);
     });
 
-    modalEl = overlay;
-    return overlay;
+    modalEl = backdrop;
+    return backdrop;
   }
 
-  function setStatusMessage(msg) {
-    const bar = document.getElementById('dr-dropbar');
-    if (bar) bar.textContent = msg;
+  function setBusyUi(isBusy, label) {
+    busy = isBusy;
+    const scanBtn = document.getElementById('dr-scan-btn');
+    const dropTitle = document.getElementById('dr-drop-title');
+    const dropzone = document.getElementById('dr-dropzone');
+    if (scanBtn) {
+      scanBtn.disabled = isBusy;
+      scanBtn.textContent = isBusy ? 'Scanning…' : 'Scan files';
+    }
+    if (dropTitle) {
+      dropTitle.textContent = isBusy ? (label || 'Scanning…') : 'Drop files or browse';
+    }
+    if (dropzone) {
+      dropzone.classList.toggle('is-busy', isBusy);
+      dropzone.disabled = isBusy;
+    }
   }
 
   async function handleUploadFiles(files) {
     if (busy) return;
     if (files.length > MAX_FILES) {
-      setStatusMessage(`Choose at most ${MAX_FILES} files at once.`);
+      setStatusMessage(`Choose at most ${MAX_FILES} files at once.`, 'err');
       return;
     }
     for (const f of files) {
       const ext = fileExt(f.name);
       if (!ALLOWED_EXTS.has(ext)) {
-        setStatusMessage(`Unsupported file type: ${f.name}`);
+        setStatusMessage(`Unsupported file type: ${f.name}`, 'err');
         return;
       }
       if (f.size <= 0 || f.size > MAX_BYTES) {
-        setStatusMessage(`${f.name} must be between 1 byte and 25 MiB.`);
+        setStatusMessage(`${f.name} must be between 1 byte and 25 MiB.`, 'err');
         return;
       }
     }
-    busy = true;
-    setStatusMessage(`Scanning ${files.length} file(s)...`);
+    setBusyUi(true, `Scanning ${files.length} file${files.length === 1 ? '' : 's'}…`);
+    setStatusMessage(`Scanning ${files.length} file${files.length === 1 ? '' : 's'}…`, 'muted');
     try {
-      for (const f of files) {
+      for (let idx = 0; idx < files.length; idx++) {
+        const f = files[idx];
+        if (files.length > 1) {
+          setBusyUi(true, `Scanning ${idx + 1}/${files.length}…`);
+        }
         const b64 = await fileToBase64(f);
         const res = await apiFetch('/api/doc-reader/upload', {
           method: 'POST',
@@ -310,17 +323,18 @@
             filename: res.filename || f.name,
             backend: res.backend || 'anydoc-mcp',
             text: res.text,
-            ts: new Date().toLocaleTimeString(),
+            ts: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           });
           selectedJobId = id;
+          selectedPage = 1;
         }
       }
-      setStatusMessage(`Processed ${files.length} file(s).`);
+      setStatusMessage(`Scanned ${files.length} file${files.length === 1 ? '' : 's'}.`, 'ok');
       await refreshStatus();
     } catch (err) {
-      setStatusMessage(`Scan error: ${err.message || err}`);
+      setStatusMessage(`Scan error: ${err.message || err}`, 'err');
     } finally {
-      busy = false;
+      setBusyUi(false);
     }
   }
 
@@ -346,20 +360,50 @@
   }
 
   function insertIntoChat(filename, text) {
-    const promptEl = document.getElementById('prompt');
+    const promptEl = document.getElementById('msg') || document.getElementById('prompt');
     if (!promptEl) return;
     const clipped = text.length > 16000 ? `${text.slice(0, 16000)}\n...[truncated]` : text;
-    const snippet = `\n[Document Reader: ${filename}]\n${clipped}\n`;
+    const prefix = promptEl.value && !promptEl.value.endsWith('\n') ? '\n\n' : '';
+    const snippet = `${prefix}[Document Reader: ${filename}]\n${clipped}\n`;
     promptEl.value = (promptEl.value || '') + snippet;
     promptEl.dispatchEvent(new Event('input', { bubbles: true }));
     closeModal();
     promptEl.focus();
   }
 
-  async function loadPageImage(jobId, pageNum, imgEl) {
+  async function copyWithFeedback(text, btn) {
+    try {
+      await navigator.clipboard?.writeText(text);
+      const prev = btn.textContent;
+      btn.textContent = 'Copied ✓';
+      btn.classList.add('dr-copied');
+      window.setTimeout(() => {
+        btn.textContent = prev;
+        btn.classList.remove('dr-copied');
+      }, 1400);
+    } catch {
+      setStatusMessage('Clipboard write was blocked.', 'err');
+    }
+  }
+
+  async function loadPageImage(jobId, pageNum, imgEl, fallbackEl) {
     const key = `${jobId}:${pageNum}`;
+    const showImg = (src) => {
+      imgEl.onload = () => {
+        imgEl.classList.remove('hidden');
+        if (fallbackEl) fallbackEl.classList.add('hidden');
+      };
+      imgEl.onerror = () => {
+        imgEl.classList.add('hidden');
+        if (fallbackEl) {
+          fallbackEl.textContent = 'Page preview unavailable';
+          fallbackEl.classList.remove('hidden');
+        }
+      };
+      imgEl.src = src;
+    };
     if (pageImageCache.has(key)) {
-      imgEl.src = pageImageCache.get(key);
+      showImg(pageImageCache.get(key));
       return;
     }
     try {
@@ -367,9 +411,15 @@
       if (data?.data) {
         const src = `data:${data.content_type || 'image/jpeg'};base64,${data.data}`;
         pageImageCache.set(key, src);
-        imgEl.src = src;
+        showImg(src);
+        return;
       }
     } catch {}
+    imgEl.classList.add('hidden');
+    if (fallbackEl) {
+      fallbackEl.textContent = 'Page preview unavailable';
+      fallbackEl.classList.remove('hidden');
+    }
   }
 
   function render() {
@@ -377,59 +427,109 @@
     const badge = document.getElementById('dr-backend-badge');
     if (badge) {
       const b = backendInfo.backend || 'none';
-      badge.className = 'dr-badge' + (backendInfo.available ? '' : ' offline');
-      badge.textContent =
-        b === 'local-ocr' ? 'Local OCR' : b === 'anydoc-mcp' ? 'AnyDoc MCP' : 'Offline';
+      const label = b === 'local-ocr' ? 'Local OCR' : b === 'anydoc-mcp' ? 'AnyDoc MCP' : 'Offline';
+      badge.className = 'state-pill dr-backend-pill' + (backendInfo.available ? ' live' : ' offline');
+      badge.textContent = label;
     }
 
     const listEl = document.getElementById('dr-list');
+    const listCount = document.getElementById('dr-list-count');
     const viewerEl = document.getElementById('dr-viewer');
     if (!listEl || !viewerEl) return;
 
     const items = allItems();
+    if (listCount) listCount.textContent = String(items.length);
     if (!selectedJobId && items.length) selectedJobId = items[0].id;
     const active = items.find((i) => i.id === selectedJobId) || items[0] || null;
     if (active) selectedJobId = active.id;
+    else selectedJobId = null;
 
     listEl.textContent = '';
     if (!items.length) {
       const empty = document.createElement('div');
-      empty.className = 'dr-empty';
+      empty.className = 'dr-rail-empty';
       empty.textContent = backendInfo.available
-        ? 'No documents scanned yet. Click Scan documents or drop files here.'
-        : 'No OCR backend detected. Enable anydoc-mcp or start the local Document Reader service.';
+        ? 'No documents yet. Drop a file above or click Scan files.'
+        : 'No OCR backend detected. Enable anydoc-mcp in Keys & Plugins or start local OCR.';
       listEl.append(empty);
     } else {
       for (const it of items) {
+        const row = document.createElement('div');
+        row.className = 'dr-item-row' + (active && it.id === active.id ? ' active' : '');
+
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'dr-item' + (active && it.id === active.id ? ' active' : '');
-        const name = document.createElement('div');
+        btn.className = 'dr-item';
+        const fname = it.kind === 'inline' ? it.item.filename : (it.job.filename || it.job.source_name || it.id);
+        const ext = (fileExt(fname) || 'doc').toUpperCase();
+
+        const top = document.createElement('div');
+        top.className = 'dr-item-top';
+        const extChip = document.createElement('span');
+        extChip.className = 'dr-ext-chip';
+        extChip.textContent = ext;
+        const name = document.createElement('span');
         name.className = 'dr-item-name';
+        name.textContent = fname;
+        top.append(extChip, name);
+
         const meta = document.createElement('div');
         meta.className = 'dr-item-meta';
         if (it.kind === 'inline') {
-          name.textContent = it.item.filename;
-          meta.textContent = `${it.item.backend} · ${it.item.ts}`;
+          const bk = it.item.backend === 'anydoc-mcp' ? 'AnyDoc' : it.item.backend;
+          meta.textContent = `${bk} · ${it.item.ts}`;
         } else {
-          name.textContent = it.job.filename || it.job.source_name || it.id;
-          meta.textContent = String(it.job.state || 'ready');
+          const pc = Array.isArray(it.job.pages) ? it.job.pages.length : Number(it.job.page_count || 0);
+          meta.textContent = `${String(it.job.state || 'ready')}${pc > 0 ? ` · ${pc}p` : ''}`;
         }
-        btn.append(name, meta);
+
+        btn.append(top, meta);
         btn.addEventListener('click', () => {
           selectedJobId = it.id;
           selectedPage = 1;
           render();
         });
-        listEl.append(btn);
+        row.append(btn);
+
+        if (it.kind === 'inline') {
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.className = 'dr-item-del';
+          del.title = 'Remove from list';
+          del.setAttribute('aria-label', `Remove ${fname}`);
+          del.textContent = '×';
+          del.addEventListener('click', (e) => {
+            e.stopPropagation();
+            inlineResults = inlineResults.filter((r) => r.id !== it.id);
+            if (selectedJobId === it.id) selectedJobId = null;
+            render();
+          });
+          row.append(del);
+        }
+
+        listEl.append(row);
       }
     }
 
     viewerEl.textContent = '';
     if (!active) {
       const empty = document.createElement('div');
-      empty.className = 'dr-empty';
-      empty.textContent = 'Select or drop a document to view recognized text and page previews.';
+      empty.className = 'dr-empty-stage';
+      empty.innerHTML =
+        '<div class="dr-empty-ico" aria-hidden="true">' +
+          '<svg viewBox="0 0 24 24" width="28" height="28">' +
+            '<path d="M6 3h8l5 5v13H6V3z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>' +
+            '<path d="M14 3v5h5M9 12h6M9 15.5h4" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>' +
+          '</svg>' +
+        '</div>' +
+        '<div class="dr-empty-title">Ready to read documents</div>' +
+        '<div class="dr-empty-sub">Drop a PDF, scan, image, DOCX, XLSX, or CSV anywhere in this window to extract clean text and insert it into chat.</div>';
+      const emptyCta = document.createElement('button');
+      emptyCta.type = 'button';
+      emptyCta.className = 'btn-ghost';
+      emptyCta.textContent = 'Choose files to scan…';
+      emptyCta.addEventListener('click', () => document.getElementById('dr-file-input')?.click());
+      empty.append(emptyCta);
       viewerEl.append(empty);
       return;
     }
@@ -437,26 +537,38 @@
     if (active.kind === 'inline') {
       const bar = document.createElement('div');
       bar.className = 'dr-viewer-bar';
-      const lbl = document.createElement('strong');
+
+      const titleWrap = document.createElement('div');
+      titleWrap.className = 'dr-viewer-title-wrap';
+      const lbl = document.createElement('div');
+      lbl.className = 'dr-viewer-title';
       lbl.textContent = active.item.filename;
-      const sp = document.createElement('span');
-      sp.className = 'dr-spacer';
+      const stats = document.createElement('div');
+      stats.className = 'dr-viewer-stats';
+      stats.textContent = formatCompactStats(active.item.text);
+      titleWrap.append(lbl, stats);
+
+      const acts = document.createElement('div');
+      acts.className = 'dr-viewer-actions';
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
-      copyBtn.className = 'dr-btn';
+      copyBtn.className = 'nocturne-mini-btn';
       copyBtn.textContent = 'Copy text';
-      copyBtn.addEventListener('click', () => navigator.clipboard?.writeText(active.item.text));
+      copyBtn.addEventListener('click', () => copyWithFeedback(active.item.text, copyBtn));
+
       const insBtn = document.createElement('button');
       insBtn.type = 'button';
-      insBtn.className = 'dr-btn primary';
+      insBtn.className = 'btn-primary dr-insert-btn';
       insBtn.textContent = 'Insert into chat';
       insBtn.addEventListener('click', () => insertIntoChat(active.item.filename, active.item.text));
-      bar.append(lbl, sp, copyBtn, insBtn);
+
+      acts.append(copyBtn, insBtn);
+      bar.append(titleWrap, acts);
 
       const split = document.createElement('div');
       split.className = 'dr-split text-only';
       const pane = document.createElement('div');
-      pane.className = 'dr-pane';
+      pane.className = 'dr-pane dr-text-pane';
       const pre = document.createElement('pre');
       pre.className = 'dr-pre';
       pre.textContent = active.item.text;
@@ -472,51 +584,84 @@
     const totalPages = Math.max(1, pages.length || Number(job.page_count || 1));
     selectedPage = Math.min(Math.max(1, selectedPage), totalPages);
     const pageObj = pages[selectedPage - 1] || {};
-    const pageText = String(pageObj.text || job.text || 'Waiting for OCR text...');
+    const pageText = String(pageObj.text || job.text || 'Waiting for OCR text…');
 
     const bar = document.createElement('div');
     bar.className = 'dr-viewer-bar';
-    const lbl = document.createElement('strong');
-    lbl.textContent = `${job.filename || active.id} (Page ${selectedPage}/${totalPages})`;
-    const prevBtn = document.createElement('button');
-    prevBtn.type = 'button';
-    prevBtn.className = 'dr-btn';
-    prevBtn.textContent = 'Prev';
-    prevBtn.disabled = selectedPage <= 1;
-    prevBtn.addEventListener('click', () => {
-      selectedPage = Math.max(1, selectedPage - 1);
-      render();
-    });
-    const nextBtn = document.createElement('button');
-    nextBtn.type = 'button';
-    nextBtn.className = 'dr-btn';
-    nextBtn.textContent = 'Next';
-    nextBtn.disabled = selectedPage >= totalPages;
-    nextBtn.addEventListener('click', () => {
-      selectedPage = Math.min(totalPages, selectedPage + 1);
-      render();
-    });
-    const sp = document.createElement('span');
-    sp.className = 'dr-spacer';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'dr-viewer-title-wrap';
+    const lbl = document.createElement('div');
+    lbl.className = 'dr-viewer-title';
+    lbl.textContent = job.filename || active.id;
+    const stats = document.createElement('div');
+    stats.className = 'dr-viewer-stats';
+    stats.textContent = formatCompactStats(pageText);
+    titleWrap.append(lbl, stats);
+
+    const acts = document.createElement('div');
+    acts.className = 'dr-viewer-actions';
+
+    if (totalPages > 1) {
+      const pager = document.createElement('div');
+      pager.className = 'dr-pager';
+      const prevBtn = document.createElement('button');
+      prevBtn.type = 'button';
+      prevBtn.className = 'nocturne-mini-btn';
+      prevBtn.textContent = '←';
+      prevBtn.title = 'Previous page';
+      prevBtn.disabled = selectedPage <= 1;
+      prevBtn.addEventListener('click', () => {
+        selectedPage = Math.max(1, selectedPage - 1);
+        render();
+      });
+      const pageReadout = document.createElement('span');
+      pageReadout.className = 'dr-page-readout';
+      pageReadout.textContent = `${selectedPage} / ${totalPages}`;
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'nocturne-mini-btn';
+      nextBtn.textContent = '→';
+      nextBtn.title = 'Next page';
+      nextBtn.disabled = selectedPage >= totalPages;
+      nextBtn.addEventListener('click', () => {
+        selectedPage = Math.min(totalPages, selectedPage + 1);
+        render();
+      });
+      pager.append(prevBtn, pageReadout, nextBtn);
+      acts.append(pager);
+    }
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'nocturne-mini-btn';
+    copyBtn.textContent = 'Copy text';
+    copyBtn.addEventListener('click', () => copyWithFeedback(pageText, copyBtn));
+
     const insBtn = document.createElement('button');
     insBtn.type = 'button';
-    insBtn.className = 'dr-btn primary';
+    insBtn.className = 'btn-primary dr-insert-btn';
     insBtn.textContent = 'Insert into chat';
     insBtn.addEventListener('click', () => insertIntoChat(job.filename || active.id, pageText));
-    bar.append(lbl, prevBtn, nextBtn, sp, insBtn);
+
+    acts.append(copyBtn, insBtn);
+    bar.append(titleWrap, acts);
 
     const split = document.createElement('div');
     split.className = 'dr-split';
     const imgPane = document.createElement('div');
-    imgPane.className = 'dr-pane';
+    imgPane.className = 'dr-pane dr-img-pane';
+    const imgFallback = document.createElement('div');
+    imgFallback.className = 'dr-img-placeholder';
+    imgFallback.textContent = `Loading page ${selectedPage} preview…`;
     const img = document.createElement('img');
-    img.className = 'dr-page-img';
+    img.className = 'dr-page-img hidden';
     img.alt = `Page ${selectedPage}`;
-    imgPane.append(img);
-    loadPageImage(active.id, selectedPage, img);
+    imgPane.append(imgFallback, img);
+    loadPageImage(active.id, selectedPage, img, imgFallback);
 
     const txtPane = document.createElement('div');
-    txtPane.className = 'dr-pane';
+    txtPane.className = 'dr-pane dr-text-pane';
     const pre = document.createElement('pre');
     pre.className = 'dr-pre';
     pre.textContent = pageText;
@@ -530,6 +675,8 @@
     buildModal();
     open = true;
     modalEl.classList.remove('hidden');
+    window.StudioModules?.ModalManager?.open?.(modalEl, closeModal, { initialFocus: '#dr-scan-btn' });
+    updateTriggerState();
     refreshStatus();
     if (!pollTimer) {
       pollTimer = window.setInterval(() => {
@@ -540,41 +687,69 @@
 
   function closeModal() {
     open = false;
-    if (modalEl) modalEl.classList.add('hidden');
+    if (modalEl) {
+      modalEl.classList.add('hidden');
+      window.StudioModules?.ModalManager?.close?.(modalEl);
+    }
+    updateTriggerState();
     if (pollTimer) {
       window.clearInterval(pollTimer);
       pollTimer = null;
     }
   }
 
-  function mountNavButton() {
-    const nav = document.querySelector('nav.nav-sleek');
-    if (!nav || document.getElementById('nav-doc-reader-btn')) return;
+  function toggleModal() {
+    if (open) closeModal();
+    else openModal();
+  }
+
+  function mountComposerButton() {
+    // Clean up legacy sidebar button if an older state injected it
+    document.getElementById('nav-doc-reader-btn')?.remove();
+
+    const left = document.querySelector('.composer-left');
+    const attachBtn = document.getElementById('attach-btn');
+    if (!left || document.getElementById('doc-reader-btn')) return;
+
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'nav-item';
-    btn.id = 'nav-doc-reader-btn';
-    btn.title = 'Document Reader (Ctrl+Shift+D)';
+    btn.id = 'doc-reader-btn';
+    btn.className = 'attach-btn doc-reader-trigger-btn';
+    btn.title = 'Document Reader / AnyDoc OCR (Ctrl+Shift+O)';
+    btn.setAttribute('aria-label', 'Open Document Reader');
+    btn.setAttribute('aria-pressed', 'false');
     btn.innerHTML =
-      '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 2h5.5L13 5.5V14H4V2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9.5 2v3.5H13M6 8.5h5M6 11h3.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>' +
-      '<span class="nav-lbl">Docs</span>';
-    btn.addEventListener('click', openModal);
-    nav.append(btn);
+      '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">' +
+        '<path d="M4 2.2h5.2L12.8 5.8V13.8H4V2.2z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>' +
+        '<path d="M9.2 2.2v3.6h3.6M6 8.5h4.8M6 11h3.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>' +
+      '</svg>';
+    btn.addEventListener('click', toggleModal);
+
+    if (attachBtn) {
+      attachBtn.insertAdjacentElement('afterend', btn);
+    } else {
+      left.prepend(btn);
+    }
+    triggerBtn = btn;
   }
 
   async function init() {
     await resolveApiConfig();
-    mountNavButton();
+    mountComposerButton();
     document.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault();
-        if (open) closeModal();
-        else openModal();
-      } else if (e.key === 'Escape' && open) {
+        e.stopImmediatePropagation();
+        toggleModal();
+      } else if (e.key === 'Escape' && open && !window.StudioModules?.ModalManager) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
         closeModal();
       }
     });
-    window.ModestyDocReader = { open: openModal, close: closeModal };
+    const api = { open: openModal, close: closeModal, toggle: toggleModal };
+    window.ModestyDocReader = api;
+    window.StudioModules.DocumentReader = api;
   }
 
   if (document.readyState === 'loading') {

@@ -390,7 +390,7 @@
             </div>
             <div style="display:flex;gap:8px;align-items:center;">
               <button type="button" class="nocturne-mini-btn" id="jobs-refresh-btn">↻ Refresh</button>
-              <button type="button" class="icon-btn" id="jobs-close-btn" aria-label="Close">✕</button>
+              <button type="button" class="icon-btn" id="jobs-close-btn" aria-label="Close" title="Close (Esc)">×</button>
             </div>
           </div>
           <div class="jobs-layout">
@@ -450,13 +450,17 @@
       const modal = ensureModal();
       modal.classList.remove('hidden');
       renderModal();
+      window.StudioModules?.ModalManager?.open?.(modal, close, { initialFocus: '#jobs-close-btn' });
       refreshList(true);
     }
 
     function close() {
       state.open = false;
       const modal = document.getElementById('jobs-modal');
-      if (modal) modal.classList.add('hidden');
+      if (modal) {
+        modal.classList.add('hidden');
+        window.StudioModules?.ModalManager?.close?.(modal);
+      }
     }
 
     function toggle() {

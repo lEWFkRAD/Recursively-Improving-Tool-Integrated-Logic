@@ -36,6 +36,20 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PluginOAuthConfig {
+    pub token_endpoint: String,
+    pub client_id: String,
+    #[serde(default)]
+    pub token_endpoint_auth_method: String,
+    #[serde(default)]
+    pub resource: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginManifest {
     pub name: String,
@@ -68,6 +82,17 @@ pub struct PluginManifest {
     /// When non-empty, only listed tools are registered and callable.
     #[serde(default)]
     pub tools_include: Vec<String>,
+    /// Optional list of tool names explicitly classified as read-only (in addition to
+    /// MCP `annotations.readOnlyHint == true`). Unknown tools fail closed as mutating.
+    #[serde(default)]
+    pub read_only_tools: Vec<String>,
+    /// Optional built-in connector template ID (e.g. "mail", "cloudflare", "stripe", "custom_http").
+    #[serde(default)]
+    pub connector_id: Option<String>,
+    /// Optional OAuth 2.1 metadata (for remote MCP connectors authenticated via browser sign-in).
+    /// Tokens themselves are NEVER stored here — they live in `vault.enc` as `secret://<scope>/oauth_*`.
+    #[serde(default)]
+    pub oauth: Option<PluginOAuthConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +102,18 @@ pub struct PluginToolDef {
     pub qualified_name: String,
     pub description: String,
     pub input_schema: Value,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginStatusInfo {
+    pub manifest: PluginManifest,
+    pub connected: bool,
+    pub tool_count: usize,
+    pub read_only_count: usize,
+    pub write_count: usize,
+    pub last_error: Option<String>,
 }
 
 impl PluginToolDef {
@@ -88,6 +125,11 @@ impl PluginToolDef {
             .unwrap_or("")
             .to_string();
         let input_schema = tool.get("inputSchema").cloned().unwrap_or(json!({"type": "object"}));
+        let read_only = tool
+            .get("annotations")
+            .and_then(|a| a.get("readOnlyHint"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let qualified_name = format!("mcp__{}__{}", plugin, name);
         PluginToolDef {
             plugin: plugin.to_string(),
@@ -95,6 +137,7 @@ impl PluginToolDef {
             qualified_name,
             description,
             input_schema,
+            read_only,
         }
     }
 }
@@ -458,6 +501,7 @@ pub struct McpHttpClient {
 impl McpHttpClient {
     pub fn new(plugin: String, url: String, headers: BTreeMap<String, String>) -> Self {
         let client = reqwest::Client::builder()
+            .user_agent("Modesty/0.1")
             .connect_timeout(MCP_HTTP_CONNECT_TIMEOUT)
             .timeout(MCP_HTTP_REQUEST_TIMEOUT)
             // Disable redirects so secret headers (API keys, Mcp-Session-Id) cannot leak cross-origin.
@@ -735,6 +779,7 @@ pub struct PluginRegistry {
     manifests: Vec<PluginManifest>,
     clients: HashMap<String, Arc<AsyncMutex<McpClient>>>,
     tools: Vec<PluginToolDef>,
+    errors: HashMap<String, String>,
 }
 
 impl Default for PluginRegistry {
@@ -749,6 +794,7 @@ impl PluginRegistry {
             manifests: Vec::new(),
             clients: HashMap::new(),
             tools: Vec::new(),
+            errors: HashMap::new(),
         }
     }
 
@@ -782,6 +828,132 @@ impl PluginRegistry {
     pub fn register_manifest(&mut self, manifest: PluginManifest) {
         self.manifests.retain(|m| m.name != manifest.name);
         self.manifests.push(manifest);
+        self.manifests.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+
+    pub fn replace_manifests(&mut self, mut manifests: Vec<PluginManifest>) {
+        manifests.sort_by(|a, b| a.name.cmp(&b.name));
+        self.manifests = manifests;
+    }
+
+    pub fn record_error(&mut self, plugin: impl Into<String>, err: impl Into<String>) {
+        self.errors.insert(plugin.into(), err.into());
+    }
+
+    pub fn clear_error(&mut self, plugin: &str) {
+        self.errors.remove(plugin);
+    }
+
+    pub fn last_error(&self, plugin: &str) -> Option<&str> {
+        self.errors.get(plugin).map(String::as_str)
+    }
+
+    pub fn is_connected(&self, plugin: &str) -> bool {
+        self.clients.contains_key(plugin)
+    }
+
+    /// Disconnect a plugin client and drop its registered tools while keeping its manifest.
+    /// Returns the detached client handle so callers can drop the registry lock before `shutdown().await`.
+    pub fn disconnect_plugin(&mut self, name: &str) -> Option<Arc<AsyncMutex<McpClient>>> {
+        self.tools.retain(|t| t.plugin != name);
+        self.clients.remove(name)
+    }
+
+    /// Remove a plugin's manifest, tools, errors, and live client handle.
+    /// Returns the detached client handle so callers can drop the registry lock before `shutdown().await`.
+    pub fn remove_plugin(&mut self, name: &str) -> Option<Arc<AsyncMutex<McpClient>>> {
+        self.manifests.retain(|m| m.name != name);
+        self.tools.retain(|t| t.plugin != name);
+        self.errors.remove(name);
+        self.clients.remove(name)
+    }
+
+    /// Snapshot connection state for every registered manifest.
+    pub fn plugin_statuses(&self) -> Vec<PluginStatusInfo> {
+        self.manifests
+            .iter()
+            .map(|m| {
+                let connected = self.clients.contains_key(&m.name);
+                let mut tool_count = 0usize;
+                let mut read_only_count = 0usize;
+                let mut write_count = 0usize;
+                for t in self.tools.iter().filter(|t| t.plugin == m.name) {
+                    tool_count += 1;
+                    if t.read_only {
+                        read_only_count += 1;
+                    } else {
+                        write_count += 1;
+                    }
+                }
+                PluginStatusInfo {
+                    manifest: m.clone(),
+                    connected,
+                    tool_count,
+                    read_only_count,
+                    write_count,
+                    last_error: self.errors.get(&m.name).cloned(),
+                }
+            })
+            .collect()
+    }
+
+    /// Return `true` only when the plugin tool is explicitly marked read-only by
+    /// MCP `annotations.readOnlyHint == true` or manifest `read_only_tools`.
+    /// Unknown plugins/tools fail closed (`false`).
+    pub fn is_tool_read_only(&self, plugin: &str, tool: &str) -> bool {
+        if let Some(m) = self.manifests.iter().find(|m| m.name == plugin) {
+            if m.read_only_tools.iter().any(|ro| ro == tool) {
+                return true;
+            }
+        }
+        self.tools
+            .iter()
+            .find(|t| t.plugin == plugin && t.name == tool)
+            .map(|t| t.read_only)
+            .unwrap_or(false)
+    }
+
+    /// Prepare connection credentials for a single registered manifest.
+    pub fn prepare_single_connection(
+        &self,
+        name: &str,
+        vault: &SecretVault,
+    ) -> Result<(PluginManifest, BTreeMap<String, String>), String> {
+        let manifest = self
+            .manifests
+            .iter()
+            .find(|m| m.name == name)
+            .ok_or_else(|| format!("plugin '{name}' is not registered"))?;
+        if !manifest.enabled {
+            return Err("disabled".to_string());
+        }
+        Self::prepare_manifest_env_or_headers(manifest, vault)
+    }
+
+    pub fn prepare_manifest_env_or_headers(
+        manifest: &PluginManifest,
+        vault: &SecretVault,
+    ) -> Result<(PluginManifest, BTreeMap<String, String>), String> {
+        match manifest.transport {
+            PluginTransport::Stdio => {
+                Self::resolve_manifest_kv(vault, &manifest.env, &manifest.secret_scopes)
+                    .map(|env| (manifest.clone(), env))
+            }
+            PluginTransport::Http => {
+                Self::resolve_manifest_kv(vault, &manifest.headers, &manifest.secret_scopes)
+                    .map(|hdrs| (manifest.clone(), hdrs))
+            }
+        }
+    }
+
+    /// Test connecting to a manifest (handshake + `tools/list`), then cleanly shut down the probe client.
+    pub async fn test_manifest_connection(
+        manifest: &PluginManifest,
+        resolved: &BTreeMap<String, String>,
+    ) -> Result<Vec<PluginToolDef>, String> {
+        let (mut client, tools) = Self::connect_one(manifest, resolved).await?;
+        client.shutdown().await;
+        Ok(tools)
     }
 
     fn resolve_manifest_kv(
@@ -870,12 +1042,22 @@ impl PluginRegistry {
         let count = tools.len();
         self.tools.retain(|t| t.plugin != name);
         self.tools.extend(tools);
+        self.errors.remove(&name);
         self.clients.insert(name, Arc::new(AsyncMutex::new(client)));
         count
     }
 
     pub async fn start_all(&mut self, vault: &SecretVault) -> Vec<(String, Result<usize, String>)> {
         let (ready, mut results) = self.prepare_enabled_connections(vault);
+        for (name, res) in &results {
+            if let Err(err) = res {
+                if err != "disabled" {
+                    self.errors.insert(name.clone(), err.clone());
+                } else {
+                    self.errors.remove(name);
+                }
+            }
+        }
         let mut join_set = tokio::task::JoinSet::new();
         for (m, resolved) in ready {
             join_set.spawn(Self::connect_prepared(m, resolved));
@@ -887,7 +1069,10 @@ impl PluginRegistry {
                         let count = self.register_connected(name.clone(), client, tools);
                         results.push((name, Ok(count)));
                     }
-                    Err(err) => results.push((name, Err(err))),
+                    Err(err) => {
+                        self.errors.insert(name.clone(), err.clone());
+                        results.push((name, Err(err)));
+                    }
                 }
             }
         }
@@ -918,6 +1103,14 @@ impl PluginRegistry {
         if !manifest.tools_include.is_empty() {
             let allowed: HashSet<&str> = manifest.tools_include.iter().map(String::as_str).collect();
             tools.retain(|t| allowed.contains(t.name.as_str()));
+        }
+        if !manifest.read_only_tools.is_empty() {
+            let ro_set: HashSet<&str> = manifest.read_only_tools.iter().map(String::as_str).collect();
+            for t in &mut tools {
+                if ro_set.contains(t.name.as_str()) {
+                    t.read_only = true;
+                }
+            }
         }
         Ok((client, tools))
     }
@@ -1220,6 +1413,7 @@ impl PluginRegistry {
                     "plugin": t.plugin,
                     "tool": t.name,
                     "qualified_name": t.qualified_name,
+                    "read_only": t.read_only,
                     "description": compact_text(&t.description, 320),
                     "parameters": compact_tool_schema(&t.input_schema),
                 })
@@ -1352,6 +1546,7 @@ secret_scopes = ["web"]
             qualified_name: "mcp__fs__read".into(),
             description: "read a file".into(),
             input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+            read_only: true,
         });
         let specs = reg.openai_tool_specs();
         assert_eq!(specs.len(), 1);
@@ -1394,6 +1589,9 @@ for line in sys.stdin:
             eager: false,
             cwd: None,
             tools_include: vec![],
+            read_only_tools: vec![],
+            connector_id: None,
+            oauth: None,
         };
 
         let mut client = McpStdioClient::spawn(&manifest, &BTreeMap::new()).await.unwrap();
@@ -1428,6 +1626,9 @@ for line in sys.stdin:
             eager: false,
             cwd: None,
             tools_include: vec![],
+            read_only_tools: vec![],
+            connector_id: None,
+            oauth: None,
         });
         reg.register_manifest(PluginManifest {
             name: "fs__local".into(),
@@ -1443,6 +1644,9 @@ for line in sys.stdin:
             eager: false,
             cwd: None,
             tools_include: vec![],
+            read_only_tools: vec![],
+            connector_id: None,
+            oauth: None,
         });
 
         let (p1, t1) = reg.resolve_qualified("mcp__fs__local__read").unwrap();
@@ -1486,6 +1690,9 @@ for line in sys.stdin:
             eager: false,
             cwd: None,
             tools_include: vec![],
+            read_only_tools: vec![],
+            connector_id: None,
+            oauth: None,
         });
         reg.register_manifest(PluginManifest {
             name: "heavy".into(),
@@ -1501,6 +1708,9 @@ for line in sys.stdin:
             eager: false,
             cwd: None,
             tools_include: vec![],
+            read_only_tools: vec![],
+            connector_id: None,
+            oauth: None,
         });
         reg.tools.push(PluginToolDef {
             plugin: "fleet".into(),
@@ -1520,6 +1730,7 @@ for line in sys.stdin:
                     }
                 }
             }),
+            read_only: true,
         });
         reg.tools.push(PluginToolDef {
             plugin: "heavy".into(),
@@ -1527,6 +1738,7 @@ for line in sys.stdin:
             qualified_name: "mcp__heavy__parse_doc".into(),
             description: "Parse a large document".into(),
             input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+            read_only: false,
         });
 
         let eager = vec!["fleet".to_string()];
@@ -1582,5 +1794,77 @@ for line in sys.stdin:
         assert!(compacted["properties"]["title"].get("title").is_none(), "metadata 'title' inside param should still be stripped");
         assert!(compacted["properties"].get("examples").is_some(), "parameter named 'examples' must be preserved");
         assert!(compacted["properties"]["examples"].get("examples").is_none());
+    }
+
+    #[tokio::test]
+    async fn read_only_hint_manifest_override_and_lifecycle() {
+        let script = r#"
+import sys, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        resp = {"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"rw-mock"}}}
+    elif msg.get("method") == "tools/list":
+        resp = {"jsonrpc":"2.0","id":msg["id"],"result":{"tools":[
+            {"name":"list_items","description":"read items","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":True}},
+            {"name":"override_read","description":"manifest read","inputSchema":{"type":"object"}},
+            {"name":"delete_item","description":"delete item","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":False}}
+        ]}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+        let manifest = PluginManifest {
+            name: "rwmock".into(),
+            transport: PluginTransport::Stdio,
+            command: if cfg!(windows) { "python" } else { "python3" }.into(),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            url: None,
+            headers: BTreeMap::new(),
+            env: BTreeMap::new(),
+            secret_scopes: vec![],
+            description: "read/write test".into(),
+            enabled: true,
+            eager: false,
+            cwd: None,
+            tools_include: vec![],
+            read_only_tools: vec!["override_read".into()],
+            connector_id: Some("custom_stdio".into()),
+            oauth: None,
+        };
+
+        let tested = PluginRegistry::test_manifest_connection(&manifest, &BTreeMap::new())
+            .await
+            .unwrap();
+        assert_eq!(tested.len(), 3);
+        assert!(tested.iter().find(|t| t.name == "list_items").unwrap().read_only);
+        assert!(tested.iter().find(|t| t.name == "override_read").unwrap().read_only);
+        assert!(!tested.iter().find(|t| t.name == "delete_item").unwrap().read_only);
+
+        let mut reg = PluginRegistry::new();
+        reg.register_manifest(manifest.clone());
+        let (name, res) = PluginRegistry::connect_prepared(manifest, BTreeMap::new()).await;
+        let (client, tools) = res.unwrap();
+        reg.register_connected(name, client, tools);
+
+        assert!(reg.is_connected("rwmock"));
+        assert!(reg.is_tool_read_only("rwmock", "list_items"));
+        assert!(reg.is_tool_read_only("rwmock", "override_read"));
+        assert!(!reg.is_tool_read_only("rwmock", "delete_item"));
+        assert!(!reg.is_tool_read_only("rwmock", "unknown_tool"));
+
+        let statuses = reg.plugin_statuses();
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].read_only_count, 2);
+        assert_eq!(statuses[0].write_count, 1);
+
+        let detached = reg.remove_plugin("rwmock").unwrap();
+        detached.lock().await.shutdown().await;
+        assert!(!reg.is_connected("rwmock"));
+        assert!(reg.list_manifests().is_empty());
+        assert!(reg.list_tools().is_empty());
     }
 }

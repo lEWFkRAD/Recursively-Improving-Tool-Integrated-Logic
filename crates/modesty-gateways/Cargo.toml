@@ -7,6 +7,7 @@ edition.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 tokio.workspace = true
 futures-util.workspace = true
 axum.workspace = true
@@ -15,6 +16,7 @@ uuid.workspace = true
 chrono.workspace = true
 tracing.workspace = true
 base64.workspace = true
+rand.workspace = true
 sha2 = "0.10"
 subtle.workspace = true
 url.workspace = true
@@ -23,5 +25,6 @@ p256.workspace = true
 qrcode = "0.14"
 modesty-core = { path = "../modesty-core" }
 modesty-effects = { path = "../modesty-effects" }
+modesty-plugins = { path = "../modesty-plugins" }
 modesty-secrets = { path = "../modesty-secrets" }
 modesty-rsi = { path = "../modesty-rsi" }

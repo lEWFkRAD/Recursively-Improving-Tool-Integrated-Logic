@@ -71,7 +71,11 @@
           <button class="theme-dot" data-pick-theme="instrument" title="Instrument" style="background:linear-gradient(135deg,#f2efe9,#e85d2a)"></button>
           <button class="theme-dot" data-pick-theme="oled" title="OLED" style="background:linear-gradient(135deg,#0a84ff,#000000)"></button>
           <button class="theme-dot" data-pick-theme="fireside" title="Fireside" style="background:#e09b52"></button>
+          <button class="theme-dot" data-pick-theme="obsidian" title="Obsidian" style="background:linear-gradient(135deg,#0f1012,#f4f4f5)"></button>
           <button class="theme-dot" data-pick-theme="glassos" title="Glass" style="background:linear-gradient(135deg,#8ec5ff,#101726)"></button>
+          <button class="theme-dot" data-pick-theme="glassos-light" title="Glass Light" style="background:linear-gradient(135deg,#edf2fa,#2563eb)"></button>
+          <button class="theme-dot" data-pick-theme="matcha" title="Matcha" style="background:linear-gradient(135deg,#171d1a,#8cc29b)"></button>
+          <button class="theme-dot" data-pick-theme="twilight" title="Twilight" style="background:linear-gradient(135deg,#191823,#a699ed)"></button>
           <button class="theme-dot" data-pick-theme="daylight" title="Daylight" style="background:#f5efe6"></button>
           <button class="theme-dot" data-pick-theme="synthwave" title="Synthwave" style="background:linear-gradient(135deg,#38f2ff,#ff3ea5)"></button>
         </div>
@@ -213,7 +217,7 @@
             <span>Channels</span>
             <span class="nav-badge ok hidden" id="gw-active-count">0</span>
           </button>
-          <button type="button" class="subnav-tab" data-subview="plugins">Keys &amp; Plugins</button>
+          <button type="button" class="subnav-tab" data-subview="plugins">Connectors &amp; Keys</button>
           <button type="button" class="subnav-tab" data-subview="approvals">
             <span>Approvals</span>
             <span class="nav-badge warn hidden" id="approval-count">0</span>
@@ -397,9 +401,13 @@
           <div class="mel-popover hidden" id="mel-popover"></div>
           <div class="mel-row mel-row-transport">
             <div class="mel-transport-btns">
-              <button type="button" class="mel-btn" id="mel-prev" title="Previous step (←)">⏮</button>
-              <button type="button" class="mel-btn primary" id="mel-play" title="Play / Pause (Space)">▶ Play</button>
-              <button type="button" class="mel-btn" id="mel-next" title="Next step (→)">⏭</button>
+              <button type="button" class="mel-btn" id="mel-prev" title="Previous step (←)" aria-label="Previous step">
+                <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 3.5v9M12 3.8L6.5 8l5.5 4.2V3.8z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/></svg>
+              </button>
+              <button type="button" class="mel-btn primary" id="mel-play" title="Play / Pause (Space)">▶&#xFE0E; Play</button>
+              <button type="button" class="mel-btn" id="mel-next" title="Next step (→)" aria-label="Next step">
+                <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M12 3.5v9M4 3.8L9.5 8 4 12.2V3.8z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/></svg>
+              </button>
               <button type="button" class="mel-btn mel-speed" id="mel-speed" title="Playback speed">1×</button>
             </div>
             <div class="mel-scrubber-wrap" id="mel-scrubber-wrap">
@@ -424,7 +432,7 @@
           </div>
           <div class="mel-row mel-row-actions">
             <button type="button" class="mel-act-btn" id="mel-try-diff">Try it differently from here…</button>
-            <button type="button" class="mel-act-btn" id="mel-change-step">🔒 Change this step…</button>
+            <button type="button" class="mel-act-btn" id="mel-change-step">Change this step…</button>
             <button type="button" class="mel-act-btn" id="mel-note-btn">Note</button>
             <button type="button" class="mel-act-btn" id="mel-where-btn">Where did this come from?</button>
             <button type="button" class="mel-act-btn" id="mel-rules-btn">House rules</button>
@@ -653,16 +661,43 @@
         </div>
       </section>
 
-      <!-- KEYS & PLUGINS VIEW -->
+      <!-- CONNECTORS & KEYS VIEW -->
       <section class="view" id="view-plugins">
         <div class="page-scroll">
           <div class="page-column">
             <div class="page-intro row-between">
               <div>
-                <h2>Keys &amp; Plugins</h2>
-                <p>External model keys, encrypted secrets, and connected MCP tools.</p>
+                <h2>Connectors &amp; Keys</h2>
+                <p>One-click service connectors (Mail, Cloudflare, Stripe, GitHub, Linear, Slack, Notion), encrypted vault secrets, and MCP plugins.</p>
               </div>
-              <button class="btn-ghost" id="refresh-plugins">Refresh</button>
+              <div class="row-actions">
+                <button class="btn-ghost" id="btn-reload-all-connectors">Reload All</button>
+                <button class="btn-ghost" id="refresh-plugins">Refresh</button>
+              </div>
+            </div>
+
+            <div class="panel-card" id="connectors-catalog-card">
+              <div class="card-head">
+                <div>
+                  <h3>Connectors</h3>
+                  <div class="card-sub">Credentials are sealed in <code>vault.enc</code> and injected only into their scoped connector. <span id="connectors-policy-pill"></span></div>
+                </div>
+                <button type="button" class="btn-primary conn-sm" id="btn-add-custom-connector">+ Custom MCP</button>
+              </div>
+              <div class="conn-categories" id="connectors-categories"></div>
+              <div class="conn-grid" id="connectors-grid">
+                <div class="muted">Loading connectors…</div>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>Installed Plugins &amp; Tools</h3>
+                  <div class="card-sub">Active MCP servers in <code>~/.modesty/plugins</code> with live test, reload, and read/write tool inspection.</div>
+                </div>
+              </div>
+              <div id="plugins-list" class="stack"></div>
             </div>
 
             <div class="panel-card">
@@ -698,11 +733,6 @@
               <div class="card-head"><h3>Saved Secrets</h3></div>
               <div id="secrets-list" class="stack"></div>
             </div>
-
-            <div class="panel-card">
-              <div class="card-head"><h3>MCP Plugins</h3></div>
-              <div id="plugins-list" class="stack"></div>
-            </div>
           </div>
         </div>
       </section>
@@ -726,6 +756,10 @@
                 </div>
               </div>
               <div class="theme-grid theme-grid-compact">
+                <button class="theme-card" data-pick-theme="rack">
+                  <div class="theme-swatch"><span style="background:#26262a"></span><span style="background:#ff6556"></span><span style="background:#3fbdb6"></span></div>
+                  <div class="theme-card-name">Rack</div>
+                </button>
                 <button class="theme-card" data-pick-theme="barbatos">
                   <div class="theme-swatch"><span style="background:#13161d"></span><span style="background:#e8b931"></span><span style="background:#3b82f6"></span><span style="background:#e63946"></span></div>
                   <div class="theme-card-name">Barbatos</div>
@@ -757,10 +791,6 @@
                 <button class="theme-card" data-pick-theme="obsidian">
                   <div class="theme-swatch"><span style="background:#0f1012"></span><span style="background:#f4f4f5"></span><span style="background:#71717a"></span></div>
                   <div class="theme-card-name">Obsidian</div>
-                </button>
-                <button class="theme-card" data-pick-theme="rack">
-                  <div class="theme-swatch"><span style="background:#26262a"></span><span style="background:#ff6556"></span><span style="background:#3fbdb6"></span></div>
-                  <div class="theme-card-name">Rack</div>
                 </button>
                 <button class="theme-card" data-pick-theme="glassos">
                   <div class="theme-swatch"><span style="background:#101726"></span><span style="background:#8ec5ff"></span><span style="background:rgba(255,255,255,0.65)"></span></div>
@@ -963,7 +993,15 @@
                   </select>
                 </label>
                 <label>
-                  <span>Plugin Tools</span>
+                  <span>Connector Read Tools</span>
+                  <select id="set-pol-plugin-read">
+                    <option value="auto">Allow</option>
+                    <option value="confirm">Ask first</option>
+                    <option value="deny">Block</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Connector Write Tools</span>
                   <select id="set-pol-plugin">
                     <option value="confirm">Ask first</option>
                     <option value="auto">Allow</option>
@@ -1028,9 +1066,16 @@
                 <label class="toggle-row">
                   <div>
                     <div class="toggle-title">Topbar recording &amp; inspector buttons</div>
-                    <div class="toggle-sub">Always show <code>Ctrl+R</code>, Library, and <code>Ctrl+\</code> icons.</div>
+                    <div class="toggle-sub">Always show Melange (<code>Ctrl+R</code>), Artifact Library (<code>Ctrl+Shift+A</code>), and Inspector (<code>Ctrl+\</code>) icons.</div>
                   </div>
                   <input type="checkbox" id="chrome-topbar-tools" />
+                </label>
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">M-01 hardware control rail</div>
+                    <div class="toggle-sub">Show the right-edge physical fascia (Auto, Effort dial, Execute) on Rack &amp; Nocturne themes. Turn off to keep Auto and Effort in the topbar &amp; composer.</div>
+                  </div>
+                  <input type="checkbox" id="chrome-m01-rail" checked />
                 </label>
                 <label class="toggle-row">
                   <div>
@@ -1141,10 +1186,26 @@
   <!-- BACKGROUND TASKS POPOVER (anchored above sidebar .gpu-pill) -->
   <div class="studio-popover bg-tasks-popover hidden" id="bg-tasks-popover" role="dialog" aria-label="Background tasks"></div>
 
+  <!-- CONNECTOR SETUP MODAL -->
+  <div class="conn-modal-backdrop hidden" id="connector-modal-backdrop" role="dialog" aria-modal="true" aria-label="Configure Connector">
+    <div class="conn-modal">
+      <div class="conn-modal-head">
+        <div>
+          <h3 id="connector-modal-title">Configure Connector</h3>
+          <div class="card-sub" id="connector-modal-sub"></div>
+        </div>
+        <button type="button" class="btn-ghost conn-sm" id="connector-modal-close" aria-label="Close">✕</button>
+      </div>
+      <div class="conn-modal-body" id="connector-modal-body"></div>
+      <div class="conn-modal-foot" id="connector-modal-foot"></div>
+    </div>
+  </div>
+
   <!-- CALM EPHEMERAL TOAST STACK -->
   <div class="studio-toast-stack" id="studio-toast-stack" aria-live="polite"></div>
 
   <!-- Zero-build classic scripts (works identically on Electron file:// and http://) -->
+  <script src="modules/modal-manager.js"></script>
   <script src="modules/scope-frame.js"></script>
   <script src="modules/ghost-race.js"></script>
   <script src="modules/melange-ribbon.js"></script>
@@ -1154,6 +1215,7 @@
   <script src="modules/subagents-panel.js"></script>
   <script src="modules/build-watch-panel.js"></script>
   <script src="modules/jobs-panel.js"></script>
+  <script src="modules/connectors-panel.js"></script>
   <script src="modules/workbench-optics.js"></script>
   <script src="modules/split-chat.js"></script>
   <script src="app.js"></script>

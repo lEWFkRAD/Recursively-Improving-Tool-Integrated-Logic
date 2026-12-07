@@ -95,6 +95,67 @@ test('No Ctrl+Shift+A collision between Subagents and Artifacts', () => {
   assert.doesNotMatch(sa, /shiftKey[^;\n]*key\.toLowerCase\(\)\s*===\s*'a'/, 'Subagents must not collide on Ctrl+Shift+A');
 });
 
+test('Document Reader placement, native theme framing, composer target, and shortcut hygiene', () => {
+  const dr = read('renderer/modules/document-reader.js');
+  const wp = read('renderer/modules/word-peek.js');
+  const omni = read('renderer/modules/omnibox.js');
+
+  assert.doesNotMatch(dr, /querySelector\(\s*['"]nav\.nav-sleek['"]\s*\)/, 'Document Reader must not pollute 2-column nav.nav-sleek');
+  assert.match(dr, /querySelector\(\s*['"]\.composer-left['"]\s*\)/, 'Document Reader trigger mounts in .composer-left next to Attach');
+  assert.match(dr, /nocturne-modal-backdrop/, 'Document Reader must use native .nocturne-modal-backdrop');
+  assert.match(dr, /nocturne-modal wide doc-reader-modal/, 'Document Reader must use native .nocturne-modal frame');
+  assert.match(dr, /getElementById\(\s*['"]msg['"]\s*\)/, 'Insert into chat must target #msg composer textarea');
+  assert.doesNotMatch(dr, /shiftKey[^;\n]*key\.toLowerCase\(\)\s*===\s*'d'/, 'Document Reader must not collide with Split Chat on Ctrl+Shift+D');
+  assert.match(dr, /shiftKey[^;\n]*key\.toLowerCase\(\)\s*===\s*'o'/, 'Document Reader binds Ctrl+Shift+O');
+  assert.match(omni, /DocumentReader/, 'Omnibox must register Document Reader action');
+  assert.doesNotMatch(dr, /--bg-panel|--bg-elev\b|#5b8def/, 'Document Reader must not use nonexistent theme tokens or hardcoded blue');
+  assert.doesNotMatch(wp, /--bg-panel|--bg-elev\b|#5b8def/, 'Word Peek must not use nonexistent theme tokens or hardcoded blue');
+  assert.doesNotMatch(wp, /createElement\(\s*['"]style['"]\s*\)/, 'Word Peek styles must live in styles.css, not runtime <style> injection');
+});
+
+test('Phase 1 & 2 UX audit invariants: ModalManager, drop-veil guard, theme parity, typography, z-index', () => {
+  const html = read('renderer/index.html');
+  const css = read('renderer/styles.css');
+  const app = read('renderer/app.js');
+  const nu = read('renderer/modules/nocturne-upgrades.js');
+  const mm = read('renderer/modules/modal-manager.js');
+
+  // Shared ModalManager loaded first & wired for Esc + Tab focus trap
+  assert.match(html, /<script src="modules\/modal-manager\.js"><\/script>/, 'index.html must load modal-manager.js');
+  assert.match(mm, /aria-modal/, 'ModalManager must enforce aria-modal');
+  assert.match(mm, /e\.key === 'Tab'/, 'ModalManager must trap Tab focus inside active modal');
+  assert.match(mm, /e\.key === 'Escape'/, 'ModalManager must close top modal on Escape');
+
+  // Nocturne modals set role="dialog", aria-modal="true", and use ModalManager
+  assert.match(nu, /nocturne-slash-modal[\s\S]{0,240}aria-modal/, 'Slash modal must set aria-modal');
+  assert.match(nu, /nocturne-artifact-modal[\s\S]{0,240}aria-modal/, 'Artifact modal must set aria-modal');
+  assert.match(nu, /nocturne-model-modal[\s\S]{0,240}aria-modal/, 'Model modal must set aria-modal');
+  assert.doesNotMatch(nu, /background:#0d0d11/, 'Artifact preview iframe must not hardcode dark #0d0d11 background');
+
+  // Global drop-veil must not hijack file drops while a modal is open
+  assert.match(app, /hasActiveModalForDrop/, 'Global drag/drop must skip when a modal is open');
+
+  // Theme parity: all 15 themes in both sidebar dots and Settings cards, with rack first
+  const dots = [...html.matchAll(/class="theme-dot"[^>]*data-pick-theme="([^"]+)"/g)].map((m) => m[1]);
+  const cards = [...html.matchAll(/class="theme-card"[^>]*data-pick-theme="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(dots.length, 15, 'Sidebar theme dots should expose all 15 themes');
+  assert.equal(cards.length, 15, 'Settings theme cards should expose all 15 themes');
+  assert.deepEqual(dots, cards, 'Sidebar theme dots and Settings theme cards must share identical order and coverage');
+  assert.equal(dots[0], 'rack', 'Rack (official default) must be listed first');
+
+  // Typography & z-index hygiene
+  assert.doesNotMatch(css, /font-weight:\s*(550|620|650)\b/, 'Must not use phantom font-weights unavailable in static Chakra Petch TTFs');
+  assert.doesNotMatch(css, /font-family:\s*ui-monospace, SFMono-Regular, Menlo, monospace;/, 'Monospace rules must use var(--font-mono)');
+  assert.match(css, /--ui-font-size\s*:/, '--ui-font-size must be defined in :root');
+  assert.match(css, /--z-drop-veil\s*:\s*850/, '--z-drop-veil must sit below --z-modal (900)');
+  assert.match(css, /--z-lightbox\s*:/, '--z-lightbox token must be defined');
+  assert.doesNotMatch(css, /z-index:\s*(950|999)\b/, 'Drop veil and lightbox must use z-index tokens, not raw 950/999');
+
+  // M-01 rail explicit Settings toggle + deduplication of expanded composer thinking bar
+  assert.match(html, /id="chrome-m01-rail"/, 'Settings must provide M-01 hardware rail toggle');
+  assert.match(css, /:not\(\[data-chrome-m01-rail="0"\]\) #composer-think-seg/, 'M-01 rail must deduplicate #composer-think-seg too');
+});
+
 test('Desktop styles.css WCAG 2.1 AA contrast (>= 4.5:1) across all 15 themes, focus, emboss & z-index', () => {
   const css = read('renderer/styles.css');
   const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
