@@ -155,6 +155,80 @@ impl ModelProfile {
     }
 }
 
+/// Google's documented bypass sentinel: when a Gemini-originated tool call must be replayed
+/// but its `thought_signature` was lost (compaction, imported history, cache eviction), send
+/// this in place of the signature for the first function call of the turn so Gemini 3/4 do
+/// not hard-fail with HTTP 400 INVALID_ARGUMENT ("Function call is missing a thought_signature").
+pub const THOUGHT_SIGNATURE_SENTINEL: &str = "skip_thought_signature_validator";
+
+/// Extract `extra_content.google.thought_signature` from a normalized OpenAI-style
+/// `tool_calls` entry, when present and non-empty.
+pub fn thought_signature_of(call: &Value) -> Option<&str> {
+    call.get("extra_content")
+        .and_then(|e| e.get("google"))
+        .and_then(|g| g.get("thought_signature"))
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Strip provider-specific `extra_content` (e.g. Gemini `google.thought_signature`) and
+/// harness-only `tir_hops` metadata from a cloned message history before sending to
+/// non-Gemini providers (e.g. `BasaltTir`, OpenRouter, OpenAI-compatible endpoints).
+/// Enforces MOD-50 Correction 6 so unknown fields never ride outbound to strict providers.
+pub fn strip_extra_content_for_replay(messages: &[ChatMessage]) -> Vec<ChatMessage> {
+    messages
+        .iter()
+        .map(|msg| {
+            let mut msg = msg.clone();
+            msg.tir_hops = None;
+            if msg.role == "assistant" {
+                if let Some(Value::Array(tcs)) = msg.tool_calls.as_mut().map(|v| v.take()) {
+                    let stripped: Vec<Value> = tcs
+                        .into_iter()
+                        .map(|mut tc| {
+                            if let Some(obj) = tc.as_object_mut() {
+                                obj.remove("extra_content");
+                                obj.remove("thought_signature");
+                            }
+                            tc
+                        })
+                        .collect();
+                    msg.tool_calls = Some(Value::Array(stripped));
+                }
+            }
+            msg
+        })
+        .collect()
+}
+
+/// Apply Google's documented bypass sentinel to the FIRST assistant function call of any
+/// parallel set that is missing a `thought_signature` (MOD-50 Corrections 5 & 7).
+/// Sibling calls (`idx > 0`) stay strictly unsigned. Returns `true` if any sentinel was injected.
+pub fn apply_thought_signature_sentinel(messages: &mut [Value]) -> bool {
+    let mut injected = false;
+    for msg in messages.iter_mut() {
+        if msg.get("role").and_then(|v| v.as_str()) != Some("assistant") {
+            continue;
+        }
+        let Some(tcs) = msg.get_mut("tool_calls").and_then(|v| v.as_array_mut()) else {
+            continue;
+        };
+        if let Some(first) = tcs.first_mut() {
+            if thought_signature_of(first).is_none() {
+                if let Some(obj) = first.as_object_mut() {
+                    obj.insert(
+                        "extra_content".to_string(),
+                        json!({ "google": { "thought_signature": THOUGHT_SIGNATURE_SENTINEL } }),
+                    );
+                    injected = true;
+                }
+            }
+        }
+    }
+    injected
+}
+
 /// Returns true only for local models known to support Basalt in-GPU TIR kernel tools.
 pub fn is_tir_capable_local_model(lower_model: &str) -> bool {
     let m = lower_model.trim();
@@ -293,6 +367,8 @@ pub fn normalize_tool_calls_array(raw: &Value, preserve_extra_content: bool) -> 
                 "arguments": args_str,
             }),
         );
+        // Preserve provider-supplied `extra_content` verbatim when targeting Gemini without
+        // ever copying a signature from call 0 onto unsigned sibling calls (MOD-50 Correction 5).
         if preserve_extra_content {
             if let Some(extra) = obj.get("extra_content") {
                 norm.insert("extra_content".to_string(), extra.clone());
@@ -1143,6 +1219,7 @@ mod tests {
             name: None,
             tool_calls: None,
             images: None,
+            tir_hops: None,
         }
     }
 
@@ -1934,5 +2011,102 @@ mod content_gate_tests {
         assert!(!gate.is_closed());
         assert!(gate.has_pending(&acc));
         assert_eq!(gate.withheld(&acc), "<t");
+    }
+
+    #[test]
+    fn gemini_parallel_tool_calls_first_call_only_thought_signature_and_cross_provider_strip() {
+        let mk = |role: &str, content: &str| ChatMessage {
+            role: role.to_string(),
+            content: content.to_string(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+            tir_hops: None,
+        };
+        let mut assistant = mk("assistant", "");
+        assistant.tool_calls = Some(json!([
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": "{\"path\":\"a.txt\"}"},
+                "extra_content": {"google": {"thought_signature": "sig-first-only"}}
+            },
+            {
+                "id": "call_2",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": "{\"path\":\"b.txt\"}"}
+            },
+            {
+                "id": "call_3",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": "{\"path\":\"c.txt\"}"}
+            }
+        ]));
+        let history = vec![mk("user", "read all three"), assistant];
+
+        // 1. Gemini replay: first call keeps signature; siblings remain strictly unsigned.
+        let gemini_profile = ModelProfile::from_model_and_tir_mode("gemini/gemini-4-neon", "off");
+        let mut gemini_wire = adapt_messages_for_profile(&history, &gemini_profile);
+        assert!(!apply_thought_signature_sentinel(&mut gemini_wire));
+        let tcs = gemini_wire[1]["tool_calls"].as_array().expect("tool_calls");
+        assert_eq!(tcs.len(), 3);
+        assert_eq!(thought_signature_of(&tcs[0]), Some("sig-first-only"));
+        assert!(
+            tcs[1].get("extra_content").is_none(),
+            "sibling 1 must stay unsigned"
+        );
+        assert!(
+            tcs[2].get("extra_content").is_none(),
+            "sibling 2 must stay unsigned"
+        );
+
+        // 2. Lost-history fallback: sentinel goes ONLY onto first call, never siblings.
+        let mut unsigned_assistant = mk("assistant", "");
+        unsigned_assistant.tool_calls = Some(json!([
+            {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}},
+            {"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+        ]));
+        let mut lost_wire =
+            adapt_messages_for_profile(&[mk("user", "go"), unsigned_assistant], &gemini_profile);
+        assert!(apply_thought_signature_sentinel(&mut lost_wire));
+        let lost_tcs = lost_wire[1]["tool_calls"].as_array().unwrap();
+        assert_eq!(
+            thought_signature_of(&lost_tcs[0]),
+            Some(THOUGHT_SIGNATURE_SENTINEL)
+        );
+        assert!(lost_tcs[1].get("extra_content").is_none());
+
+        // 3. Cross-provider replay (OpenRouter, BasaltTir): strips extra_content and tir_hops.
+        let openai_profile =
+            ModelProfile::from_model_and_tir_mode("openrouter/openai/gpt-5", "off");
+        let openai_wire = adapt_messages_for_profile(&history, &openai_profile);
+        for tc in openai_wire[1]["tool_calls"].as_array().unwrap() {
+            assert!(tc.get("extra_content").is_none());
+            assert!(tc.get("thought_signature").is_none());
+        }
+
+        let mut with_tir = history.clone();
+        with_tir[1].tir_hops = Some(vec![modesty_rsi::TirHopRecord {
+            tool: "fs_inspect".into(),
+            summary: "read".into(),
+            ok: true,
+            latency_ms: 0.4,
+            batch_id: Some("b1".into()),
+            ..Default::default()
+        }]);
+        let basalt_wire = strip_extra_content_for_replay(&with_tir);
+        assert!(basalt_wire[1].tir_hops.is_none());
+        for tc in basalt_wire[1]
+            .tool_calls
+            .as_ref()
+            .unwrap()
+            .as_array()
+            .unwrap()
+        {
+            assert!(tc.get("extra_content").is_none());
+            assert!(tc.get("thought_signature").is_none());
+        }
     }
 }

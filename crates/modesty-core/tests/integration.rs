@@ -37,6 +37,7 @@ async fn end_to_end_secrets_redaction_and_rsi() {
             summary: format!("read token {raw_secret}"),
             ok: true,
             latency_ms: 0.8,
+            ..Default::default()
         }],
         kv_rollbacks: 0,
         kv_tokens_reclaimed: 0,
@@ -165,6 +166,7 @@ async fn tir_parser_and_session_fts() {
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             },
         )
         .await

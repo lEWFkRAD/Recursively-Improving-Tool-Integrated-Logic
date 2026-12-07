@@ -13,12 +13,24 @@ pub const PRE_TIR_MEAN_TOOLS: f64 = 9.9;
 pub const PRE_TIR_P90_TOOLS: usize = 21;
 pub const PRE_TIR_PCT_BURSTS_5PLUS: f64 = 49.3;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TirHopRecord {
     pub tool: String,
     pub summary: String,
     pub ok: bool,
     pub latency_ms: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_wall_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_preview: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -278,6 +290,9 @@ fn scrub_trace(trace: &TurnTrace, redactor: &modesty_secrets::SecretRedactor) ->
     for hop in &mut t.tir_hops {
         hop.tool = scrub_pii_and_secrets(&hop.tool, redactor);
         hop.summary = scrub_pii_and_secrets(&hop.summary, redactor);
+        if let Some(prev) = hop.output_preview.as_deref() {
+            hop.output_preview = Some(scrub_pii_and_secrets(prev, redactor));
+        }
     }
     t
 }
@@ -956,6 +971,7 @@ mod tests {
                 summary: "found".to_string(),
                 ok: true,
                 latency_ms: 1.0,
+                ..Default::default()
             }],
             kv_rollbacks: 1,
             kv_tokens_reclaimed: 5,
@@ -1187,6 +1203,7 @@ mod tests {
                     summary: format!("hop {i}"),
                     ok: true,
                     latency_ms: 2.0,
+                    ..Default::default()
                 })
                 .collect(),
             kv_rollbacks: 0,
@@ -1282,5 +1299,67 @@ mod tests {
         assert!(!exported.prompt_preview.contains("alice@example.com"));
         assert!(!exported.prompt_preview.contains(synthetic_ssn));
         assert!(!exported.prompt_preview.contains("testuser"));
+    }
+
+    #[test]
+    fn tir_hop_record_batch_fields_round_trip_and_backwards_compat() {
+        // Legacy JSON without batch fields must still deserialize cleanly.
+        let legacy: TirHopRecord = serde_json::from_str(
+            r#"{"tool":"fs_inspect","summary":"ls","ok":true,"latency_ms":1.2}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.tool, "fs_inspect");
+        assert!(legacy.batch_id.is_none());
+        assert!(legacy.execution_mode.is_none());
+
+        // Batch hops persist and reload intact through RsiStore (with preview scrubbing).
+        let store = RsiStore::in_memory().unwrap();
+        let redactor = modesty_secrets::SecretRedactor::default_patterns();
+        let mut trace = sample_trace("batch-turn", "sess-b", 0);
+        trace.tir_hops = vec![
+            TirHopRecord {
+                tool: "fs_inspect".into(),
+                summary: "ls src".into(),
+                ok: true,
+                latency_ms: 0.9,
+                batch_id: Some("b1".into()),
+                batch_index: Some(0),
+                call_id: Some("b1-0".into()),
+                execution_mode: Some("parallel".into()),
+                batch_wall_ms: Some(1.4),
+                output_preview: Some("contact alice@example.com".into()),
+            },
+            TirHopRecord {
+                tool: "read_file".into(),
+                summary: "a.rs".into(),
+                ok: true,
+                latency_ms: 0.4,
+                batch_id: Some("b1".into()),
+                batch_index: Some(1),
+                call_id: Some("b1-1".into()),
+                execution_mode: Some("parallel".into()),
+                batch_wall_ms: Some(1.4),
+                output_preview: Some("ok".into()),
+            },
+        ];
+        store.record_turn(&trace, &redactor).unwrap();
+        let reloaded = store.session_turns("sess-b", 10).unwrap();
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(reloaded[0].tir_hops.len(), 2);
+        assert_eq!(reloaded[0].tir_hops[0].batch_id.as_deref(), Some("b1"));
+        assert_eq!(reloaded[0].tir_hops[0].call_id.as_deref(), Some("b1-0"));
+        assert_eq!(
+            reloaded[0].tir_hops[0].execution_mode.as_deref(),
+            Some("parallel")
+        );
+        assert_eq!(reloaded[0].tir_hops[0].batch_wall_ms, Some(1.4));
+        assert!(
+            !reloaded[0].tir_hops[0]
+                .output_preview
+                .as_deref()
+                .unwrap_or("")
+                .contains("alice@example.com"),
+            "output_preview must be PII-scrubbed in rsi.db"
+        );
     }
 }

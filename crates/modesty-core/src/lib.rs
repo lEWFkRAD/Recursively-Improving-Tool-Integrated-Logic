@@ -29,10 +29,15 @@ use modesty_rsi::{RsiStore, TirHopRecord, TurnTrace};
 use modesty_secrets::{SecretRedactor, SecretVault};
 
 pub mod jobs;
+pub mod parallel_tools;
 pub mod peers;
 pub mod personas;
 pub mod tool_adapt;
 
+pub use parallel_tools::{
+    BatchCallDescriptor, BatchConflict, BatchExecutionReport, CallSlotOutcome, ToolBatchWave,
+    ToolMutability,
+};
 pub use personas::{persona_by_name, persona_names, Persona};
 pub use tool_adapt::{ModelFamily, ModelProfile, ProviderKind};
 
@@ -70,6 +75,14 @@ fn default_max_tokens() -> u32 {
 
 fn default_reasoning_budget_tokens() -> u32 {
     DEFAULT_REASONING_BUDGET_TOKENS
+}
+
+fn default_max_parallel_tool_calls() -> usize {
+    parallel_tools::DEFAULT_MAX_PARALLEL_TOOL_CALLS
+}
+
+fn default_tool_call_timeout_secs() -> u64 {
+    parallel_tools::DEFAULT_TOOL_CALL_TIMEOUT_SECS
 }
 
 fn default_eager_plugins() -> Vec<String> {
@@ -273,6 +286,13 @@ pub struct ModestyConfig {
     /// experimental door models without touching the door itself.
     #[serde(default)]
     pub hidden_models: Vec<String>,
+    /// Maximum concurrent read-only tool calls executed in parallel per batch wave.
+    #[serde(default = "default_max_parallel_tool_calls")]
+    pub max_parallel_tool_calls: usize,
+    /// Per-call timeout (seconds) for outer tool executions so one hung call cannot
+    /// stall a parallel batch.
+    #[serde(default = "default_tool_call_timeout_secs")]
+    pub tool_call_timeout_secs: u64,
 }
 
 impl Default for ModestyConfig {
@@ -304,6 +324,8 @@ impl Default for ModestyConfig {
             reasoning_budget_tokens: default_reasoning_budget_tokens(),
             eager_plugins: default_eager_plugins(),
             hidden_models: Vec::new(),
+            max_parallel_tool_calls: default_max_parallel_tool_calls(),
+            tool_call_timeout_secs: default_tool_call_timeout_secs(),
         }
     }
 }
@@ -1817,6 +1839,16 @@ pub enum StreamEvent {
         output_preview: String,
         latency_ms: f64,
         ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        batch_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        batch_index: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution_mode: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        batch_wall_ms: Option<f64>,
     },
     KvRollback {
         tokens_reclaimed: u64,
@@ -1901,9 +1933,17 @@ pub enum StreamEvent {
 // TIR event parser
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone)]
+struct ActiveTirBatch {
+    id: String,
+    wall_ms: Option<f64>,
+    next_idx: usize,
+}
+
 pub struct TirEventParser {
     buf: String,
     active_hop: Option<String>,
+    active_batch: Option<ActiveTirBatch>,
 }
 
 impl Default for TirEventParser {
@@ -1947,6 +1987,7 @@ impl TirEventParser {
         Self {
             buf: String::new(),
             active_hop: None,
+            active_batch: None,
         }
     }
 
@@ -1982,10 +2023,11 @@ impl TirEventParser {
         }
         self.buf.clear();
         if let Some(hop) = self.active_hop.take() {
-            if let Some(ev) = Self::parse_hop_block(&hop) {
+            if let Some(ev) = self.parse_hop_block(&hop) {
                 events.push(ev);
             }
         }
+        self.active_batch = None;
         events
     }
 
@@ -1999,10 +2041,13 @@ impl TirEventParser {
             hop.push_str(line);
             if Self::ends_with_ms(hop) || hop.len() > 1024 {
                 let block = self.active_hop.take().unwrap();
-                if let Some(ev) = Self::parse_hop_block(&block) {
+                if let Some(ev) = self.parse_hop_block(&block) {
                     out.push(ev);
                 }
             }
+            return;
+        }
+        if self.try_parse_batch_header(line) {
             return;
         }
         if let Some(ev) = self.parse_line(line) {
@@ -2014,24 +2059,122 @@ impl TirEventParser {
         }
     }
 
+    fn is_valid_id_token(s: &str) -> bool {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    }
+
+    /// Parse optional batch header:
+    /// `[tir:batch:<batch_id> count=<N> parallel=<P> serialized=<S> wall=<W>ms]`
+    /// Malformed headers are safely ignored and never panic.
+    fn try_parse_batch_header(&mut self, line: &str) -> bool {
+        let Some(after_prefix) = line.strip_prefix("[tir:batch:") else {
+            return false;
+        };
+        let Some(close) = after_prefix.find(']') else {
+            return false;
+        };
+        // Only treat as a standalone header if nothing meaningful follows `]`.
+        if !after_prefix[close + 1..].trim().is_empty() {
+            return false;
+        }
+        let inner = after_prefix[..close].trim();
+        let mut parts = inner.split_whitespace();
+        let Some(batch_id) = parts.next() else {
+            return false;
+        };
+        if !Self::is_valid_id_token(batch_id) {
+            return false;
+        }
+        let mut wall_ms: Option<f64> = None;
+        for tok in parts {
+            let Some((k, v)) = tok.split_once('=') else {
+                return false;
+            };
+            if matches!(k, "wall" | "wall_ms") {
+                let num = v.trim_end_matches("ms");
+                if let Ok(parsed) = num.parse::<f64>() {
+                    if parsed.is_finite() && parsed >= 0.0 {
+                        wall_ms = Some(parsed);
+                    }
+                }
+            }
+        }
+        self.active_batch = Some(ActiveTirBatch {
+            id: batch_id.to_string(),
+            wall_ms,
+            next_idx: 0,
+        });
+        true
+    }
+
     fn ends_with_ms(s: &str) -> bool {
         let trimmed = s.trim_end();
         trimmed.ends_with("ms)") && trimmed.rfind('(').is_some()
     }
 
-    /// Zero-regex parser for: `[tir:<tool>] <summary> => <out> (<ms>ms)` (or `[<tool>] ...`).
-    fn parse_hop_block(raw: &str) -> Option<StreamEvent> {
+    /// Zero-regex parser for single-hop and batched TIR markers:
+    /// - Single: `[tir:<tool>] <summary> => <out> (<ms>ms)` (or `[<tool>] ...`)
+    /// - Batch:  `[tir:<tool> batch=<id> idx=<I> call=<cid> mode=<parallel|serialized>] <summary> => <out> (<ms>ms)`
+    fn parse_hop_block(&mut self, raw: &str) -> Option<StreamEvent> {
         let line = raw.trim();
         let after_open = line.strip_prefix('[')?;
         let close = after_open.find(']')?;
-        let tag = &after_open[..close];
-        let tool = tag.strip_prefix("tir:").unwrap_or(tag);
+        let tag = after_open[..close].trim();
+        let mut tag_parts = tag.split_whitespace();
+        let raw_tool = tag_parts.next()?;
+        let tool = raw_tool.strip_prefix("tir:").unwrap_or(raw_tool);
         if tool.is_empty()
             || !tool
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         {
             return None;
+        }
+
+        let mut batch_id: Option<String> = None;
+        let mut batch_index: Option<usize> = None;
+        let mut call_id: Option<String> = None;
+        let mut execution_mode: Option<String> = None;
+        let mut batch_wall_ms: Option<f64> = None;
+
+        for attr in tag_parts {
+            let (k, v) = attr.split_once('=')?;
+            match k {
+                "batch" | "batch_id" => {
+                    if !Self::is_valid_id_token(v) {
+                        return None;
+                    }
+                    batch_id = Some(v.to_string());
+                }
+                "idx" | "index" => {
+                    batch_index = v.parse::<usize>().ok();
+                }
+                "call" | "call_id" => {
+                    if !Self::is_valid_id_token(v) {
+                        return None;
+                    }
+                    call_id = Some(v.to_string());
+                }
+                "mode" | "exec" => {
+                    let norm = match v.to_ascii_lowercase().as_str() {
+                        "parallel" | "par" => "parallel",
+                        "serialized" | "serial" | "seq" | "sequential" => "serialized",
+                        _ => return None,
+                    };
+                    execution_mode = Some(norm.to_string());
+                }
+                "wall" | "wall_ms" => {
+                    let num = v.trim_end_matches("ms");
+                    if let Ok(parsed) = num.parse::<f64>() {
+                        if parsed.is_finite() && parsed >= 0.0 {
+                            batch_wall_ms = Some(parsed);
+                        }
+                    }
+                }
+                _ => return None,
+            }
         }
 
         let rest = after_open[close + 1..].trim();
@@ -2051,8 +2194,25 @@ impl TirEventParser {
             return None;
         }
 
+        if let Some(ref bid) = batch_id {
+            if let Some(ref mut active) = self.active_batch {
+                if &active.id == bid {
+                    if batch_wall_ms.is_none() {
+                        batch_wall_ms = active.wall_ms;
+                    }
+                    if batch_index.is_none() {
+                        batch_index = Some(active.next_idx);
+                    }
+                    active.next_idx = batch_index.map(|i| i + 1).unwrap_or(active.next_idx + 1);
+                }
+            }
+        } else {
+            self.active_batch = None;
+        }
+
         let ok = !contains_ignore_ascii_case(out, "error:")
-            && !starts_with_ignore_ascii_case(out, "fail");
+            && !starts_with_ignore_ascii_case(out, "fail")
+            && !starts_with_ignore_ascii_case(out, "policy_denied:");
         let preview: String = out.chars().take(200).collect();
         Some(StreamEvent::TirHop {
             tool: tool.to_string(),
@@ -2060,10 +2220,15 @@ impl TirEventParser {
             output_preview: preview,
             latency_ms: ms,
             ok,
+            batch_id,
+            batch_index,
+            call_id,
+            execution_mode,
+            batch_wall_ms,
         })
     }
 
-    fn parse_line(&self, line: &str) -> Option<StreamEvent> {
+    fn parse_line(&mut self, line: &str) -> Option<StreamEvent> {
         let line = line.trim();
         if line.is_empty() {
             return None;
@@ -2102,7 +2267,7 @@ impl TirEventParser {
         }
 
         if line.starts_with('[') {
-            Self::parse_hop_block(line)
+            self.parse_hop_block(line)
         } else {
             None
         }
@@ -2129,6 +2294,10 @@ pub struct ChatMessage {
     /// Serialized as OpenAI-style content parts when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<Vec<String>>,
+    /// Structured TIR hops (including parallel batch metadata) executed during this assistant turn.
+    /// Persisted in `sessions.db` for faithful reload and UI rendering; stripped before provider replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tir_hops: Option<Vec<TirHopRecord>>,
 }
 
 impl Serialize for ChatMessage {
@@ -2158,6 +2327,11 @@ impl Serialize for ChatMessage {
         }
         if let Some(tc) = &self.tool_calls {
             map.serialize_entry("tool_calls", tc)?;
+        }
+        if let Some(hops) = &self.tir_hops {
+            if !hops.is_empty() {
+                map.serialize_entry("tir_hops", hops)?;
+            }
         }
         map.end()
     }
@@ -2335,6 +2509,11 @@ impl SessionStore {
             Err(e) if e.to_string().contains("duplicate column name") => {}
             Err(e) => return Err(e.into()),
         }
+        match conn.execute("ALTER TABLE messages ADD COLUMN tir_hops TEXT", []) {
+            Ok(_) => {}
+            Err(e) if e.to_string().contains("duplicate column name") => {}
+            Err(e) => return Err(e.into()),
+        }
         let _ = conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_sessions_external_key ON sessions(external_key)",
             [],
@@ -2369,12 +2548,17 @@ impl SessionStore {
             .images
             .as_ref()
             .map(|imgs| serde_json::to_string(imgs).unwrap_or_default());
+        let tir_hops_str = msg
+            .tir_hops
+            .as_ref()
+            .filter(|h| !h.is_empty())
+            .and_then(|hops| serde_json::to_string(hops).ok());
         let mut conn = self.conn.lock().await;
         let tx = conn.transaction()?;
         {
             let mut ins = tx.prepare_cached(
-                "INSERT INTO messages(session_id, role, content, reasoning_content, tool_call_id, name, tool_calls, images, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO messages(session_id, role, content, reasoning_content, tool_call_id, name, tool_calls, images, tir_hops, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?;
             ins.execute(params![
                 session_id,
@@ -2385,6 +2569,7 @@ impl SessionStore {
                 msg.name,
                 tool_calls_str,
                 images_str,
+                tir_hops_str,
                 now,
             ])?;
         }
@@ -2427,14 +2612,18 @@ impl SessionStore {
     pub async fn get_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>> {
         let conn = self.conn.lock().await;
         let mut stmt = conn.prepare_cached(
-            "SELECT role, content, reasoning_content, tool_call_id, name, tool_calls, images FROM messages
+            "SELECT role, content, reasoning_content, tool_call_id, name, tool_calls, images, tir_hops FROM messages
              WHERE session_id = ?1 ORDER BY id ASC",
         )?;
         let rows = stmt.query_map(params![session_id], |r| {
             let tool_calls_raw: Option<String> = r.get(5)?;
             let images_raw: Option<String> = r.get(6)?;
+            let tir_hops_raw: Option<String> = r.get(7)?;
             let images = images_raw
                 .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+                .filter(|v| !v.is_empty());
+            let tir_hops = tir_hops_raw
+                .and_then(|s| serde_json::from_str::<Vec<TirHopRecord>>(&s).ok())
                 .filter(|v| !v.is_empty());
             Ok(ChatMessage {
                 role: r.get(0)?,
@@ -2444,6 +2633,7 @@ impl SessionStore {
                 name: r.get(4)?,
                 tool_calls: tool_calls_raw.and_then(|s| serde_json::from_str(&s).ok()),
                 images,
+                tir_hops,
             })
         })?;
         let mut out = Vec::new();
@@ -3116,62 +3306,72 @@ pub fn sanitize_tool_call_history(history: &mut Vec<ChatMessage>) -> usize {
                 clean.push(msg.clone());
                 i += 1;
 
-                // Collect the immediately following contiguous run of `tool` messages.
-                let mut seen_ids: std::collections::HashSet<String> =
-                    std::collections::HashSet::new();
-                let mut matched_without_id = 0usize;
+                // Collect the immediately following contiguous run of `tool` messages,
+                // deduplicating, dropping orphans, and canonicalizing into exact `calls` order
+                // so strict providers (Gemini, Anthropic, OpenAI) never reject out-of-order replay.
                 let expected_ids: std::collections::HashSet<&str> =
                     calls.iter().map(|(id, _)| id.as_str()).collect();
+                let mut matched_by_id: HashMap<String, ChatMessage> =
+                    HashMap::with_capacity(calls.len());
+                let mut unidentified: VecDeque<ChatMessage> = VecDeque::new();
+                let mut observed_id_order: Vec<String> = Vec::with_capacity(calls.len());
 
                 while i < old.len() && old[i].role == "tool" {
                     let tmsg = &old[i];
-                    let matches_call = match tmsg.tool_call_id.as_deref() {
+                    match tmsg.tool_call_id.as_deref() {
                         Some(cid) if !cid.is_empty() => {
-                            if expected_ids.contains(cid) && !seen_ids.contains(cid) {
-                                seen_ids.insert(cid.to_string());
-                                true
+                            if expected_ids.contains(cid) && !matched_by_id.contains_key(cid) {
+                                observed_id_order.push(cid.to_string());
+                                matched_by_id.insert(cid.to_string(), tmsg.clone());
                             } else {
-                                false
+                                // Duplicate or mismatched orphan tool message
+                                repairs += 1;
                             }
                         }
                         _ => {
-                            if seen_ids.len() + matched_without_id < calls.len() {
-                                matched_without_id += 1;
-                                true
+                            if matched_by_id.len() + unidentified.len() < calls.len() {
+                                unidentified.push_back(tmsg.clone());
                             } else {
-                                false
+                                repairs += 1;
                             }
                         }
-                    };
-                    if matches_call {
-                        clean.push(tmsg.clone());
-                    } else {
-                        // Duplicate or mismatched orphan tool message
-                        repairs += 1;
                     }
                     i += 1;
                 }
 
-                // Synthesize closure tool responses for any unanswered calls in this block.
-                let mut remaining_unidentified = matched_without_id;
-                for (tc_id, tc_name) in calls {
-                    if seen_ids.contains(&tc_id) {
-                        continue;
-                    }
-                    if remaining_unidentified > 0 {
-                        remaining_unidentified -= 1;
-                        continue;
-                    }
-                    clean.push(ChatMessage {
-                        role: "tool".to_string(),
-                        content: "[tool call interrupted before completing]".to_string(),
-                        reasoning_content: None,
-                        tool_call_id: Some(tc_id),
-                        name: tc_name,
-                        tool_calls: None,
-                        images: None,
-                    });
+                // Detect whether identified responses arrived out of call order.
+                let expected_order_for_observed: Vec<&str> = calls
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .filter(|id| matched_by_id.contains_key(*id))
+                    .collect();
+                if observed_id_order
+                    .iter()
+                    .map(String::as_str)
+                    .ne(expected_order_for_observed)
+                {
                     repairs += 1;
+                }
+
+                // Emit matched responses and closures strictly in emitted `calls` order.
+                for (tc_id, tc_name) in calls {
+                    if let Some(m) = matched_by_id.remove(&tc_id) {
+                        clean.push(m);
+                    } else if let Some(m) = unidentified.pop_front() {
+                        clean.push(m);
+                    } else {
+                        clean.push(ChatMessage {
+                            role: "tool".to_string(),
+                            content: "[tool call interrupted before completing]".to_string(),
+                            reasoning_content: None,
+                            tool_call_id: Some(tc_id),
+                            name: tc_name,
+                            tool_calls: None,
+                            images: None,
+                            tir_hops: None,
+                        });
+                        repairs += 1;
+                    }
                 }
                 continue;
             }
@@ -3886,6 +4086,123 @@ struct SseChunk<'a> {
     choices: Option<Vec<SseChoice<'a>>>,
 }
 
+/// Assemble a streamed OpenAI-style tool-call delta (potentially interleaved across parallel
+/// calls by `index`) into `tc_acc`. Returns `(slot_index, name_just_arrived, args_len,
+/// entry_name, updated_args_if_changed)`.
+fn accumulate_tool_call_delta(
+    tc_acc: &mut BTreeMap<usize, ToolCall>,
+    fallback_idx: usize,
+    item: SseToolCallDelta<'_>,
+) -> (usize, bool, usize, String, Option<String>) {
+    let idx = if let Some(explicit) = item.index {
+        explicit
+    } else if let Some(cid) = item.id.as_deref().filter(|s| !s.is_empty()) {
+        if let Some((&existing, _)) = tc_acc.iter().find(|(_, tc)| tc.id == cid) {
+            existing
+        } else {
+            tc_acc
+                .keys()
+                .next_back()
+                .map(|k| k + 1)
+                .unwrap_or(fallback_idx)
+        }
+    } else if item
+        .function
+        .as_ref()
+        .and_then(|f| f.name.as_deref())
+        .is_some_and(|n| !n.is_empty())
+        && tc_acc
+            .values()
+            .next_back()
+            .is_some_and(|tc| !tc.name.is_empty())
+    {
+        tc_acc
+            .keys()
+            .next_back()
+            .map(|k| k + 1)
+            .unwrap_or(fallback_idx)
+    } else {
+        tc_acc.keys().next_back().copied().unwrap_or(fallback_idx)
+    };
+
+    let entry = tc_acc.entry(idx).or_insert_with(|| ToolCall {
+        id: String::new(),
+        name: String::new(),
+        arguments: String::new(),
+        extra_content: None,
+    });
+
+    if let Some(id) = item.id {
+        if !id.is_empty() {
+            entry.id = id.into_owned();
+        }
+    }
+
+    // Preserve any non-empty provider extra_content (e.g. Gemini thought_signature on idx 0)
+    // without letting follow-up empty `{}` / `null` / signature-less `{"google":{}}` chunks overwrite it.
+    if let Some(extra) = item.extra_content {
+        let non_empty = match &extra {
+            Value::Null => false,
+            Value::Object(m) => !m.is_empty(),
+            Value::Array(a) => !a.is_empty(),
+            Value::String(s) => !s.trim().is_empty(),
+            _ => true,
+        };
+        let existing_has_sig = entry
+            .extra_content
+            .as_ref()
+            .and_then(|v| {
+                v.get("google")
+                    .and_then(|g| g.get("thought_signature"))
+                    .or_else(|| v.get("thought_signature"))
+                    .and_then(|s| s.as_str())
+            })
+            .is_some_and(|s| !s.trim().is_empty());
+        let incoming_has_sig = extra
+            .get("google")
+            .and_then(|g| g.get("thought_signature"))
+            .or_else(|| extra.get("thought_signature"))
+            .and_then(|s| s.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
+        if non_empty && (!existing_has_sig || incoming_has_sig) {
+            entry.extra_content = Some(extra);
+        }
+    } else if let Some(sig) = item.thought_signature {
+        let non_empty = match &sig {
+            Value::Null => false,
+            Value::String(s) => !s.trim().is_empty(),
+            _ => true,
+        };
+        if non_empty {
+            entry.extra_content = Some(json!({ "google": { "thought_signature": sig } }));
+        }
+    }
+
+    let mut name_just_arrived = false;
+    let mut updated_args: Option<String> = None;
+    if let Some(func) = item.function {
+        if let Some(name) = func.name {
+            let was_empty = entry.name.is_empty();
+            entry.name.push_str(&name);
+            if was_empty && !entry.name.is_empty() {
+                name_just_arrived = true;
+            }
+        }
+        if let Some(args_val) = func.arguments {
+            match args_val {
+                Value::String(s) => entry.arguments.push_str(&s),
+                Value::Null => {}
+                other => entry.arguments.push_str(&other.to_string()),
+            }
+            updated_args = Some(entry.arguments.clone());
+        }
+    }
+
+    let args_len = entry.arguments.len();
+    let entry_name = entry.name.clone();
+    (idx, name_just_arrived, args_len, entry_name, updated_args)
+}
+
 pub struct BasaltClient {
     config: ModestyConfig,
     http: reqwest::Client,
@@ -4537,7 +4854,16 @@ impl BasaltClient {
                     });
                     return Err(anyhow::anyhow!(msg));
                 };
-                let adapted_messages = tool_adapt::adapt_messages_for_profile(messages, &profile);
+                let mut adapted_messages =
+                    tool_adapt::adapt_messages_for_profile(messages, &profile);
+                if profile.family == tool_adapt::ModelFamily::Gemini
+                    && tool_adapt::apply_thought_signature_sentinel(&mut adapted_messages)
+                {
+                    tracing::warn!(
+                        model = %remote_model,
+                        "injected Gemini thought_signature bypass sentinel on openrouter-routed Gemini turn"
+                    );
+                }
                 let adapted_tools = tool_adapt::adapt_tools_for_profile(tools, &profile, false);
                 let mut body = json!({
                     "model": remote_model,
@@ -4653,7 +4979,14 @@ impl BasaltClient {
                     });
                     return Err(anyhow::anyhow!(msg));
                 };
-                let adapted_messages = tool_adapt::adapt_messages_for_profile(messages, &profile);
+                let mut adapted_messages =
+                    tool_adapt::adapt_messages_for_profile(messages, &profile);
+                if tool_adapt::apply_thought_signature_sentinel(&mut adapted_messages) {
+                    tracing::warn!(
+                        model = %remote_model,
+                        "injected Gemini thought_signature bypass sentinel on first call of unsigned assistant tool_calls turn"
+                    );
+                }
                 let adapted_tools = tool_adapt::adapt_tools_for_profile(tools, &profile, false);
                 let mut body = json!({
                     "model": remote_model,
@@ -4784,9 +5117,12 @@ impl BasaltClient {
                     .or_else(|| (self.config.max_tokens > 0).then_some(self.config.max_tokens));
                 let is_qwen_model = trimmed_model.to_ascii_lowercase().contains("qwen");
                 let eff_temp = opts.temperature.or_else(|| is_qwen_model.then_some(0.7));
+                // MOD-50 Correction 6 + MOD-76: strip Gemini `extra_content`/`thought_signature`
+                // and harness-only `tir_hops` metadata before replaying to Barbatos.
+                let wire_messages = tool_adapt::strip_extra_content_for_replay(messages);
                 let payload = ChatCompletionPayload {
                     model: trimmed_model,
-                    messages,
+                    messages: &wire_messages,
                     tools,
                     stream: true,
                     stream_options: StreamOptionsPayload {
@@ -5028,108 +5364,45 @@ impl BasaltClient {
                         }
                         if let Some(arr) = d.tool_calls {
                             for (fallback_idx, item) in arr.into_iter().enumerate() {
-                                let idx = if let Some(explicit) = item.index {
-                                    explicit
-                                } else if let Some(cid) =
-                                    item.id.as_deref().filter(|s| !s.is_empty())
-                                {
-                                    if let Some((&existing, _)) =
-                                        tc_acc.iter().find(|(_, tc)| tc.id == cid)
+                                let (idx, name_just_arrived, args_len, entry_name, entry_args_opt) =
+                                    accumulate_tool_call_delta(&mut tc_acc, fallback_idx, item);
+                                if name_just_arrived {
+                                    tc_last_progress.insert(idx, 0);
+                                    tc_last_preview.insert(idx, 0);
+                                    let _ = tx.send(StreamEvent::ToolCallProgress {
+                                        tool: entry_name.clone(),
+                                        bytes: 0,
+                                        preview_path: None,
+                                        preview_html: None,
+                                    });
+                                }
+                                if let Some(entry_args) = entry_args_opt {
+                                    let last = *tc_last_progress.get(&idx).unwrap_or(&0);
+                                    if !entry_name.is_empty()
+                                        && args_len.saturating_sub(last) >= 256
                                     {
-                                        existing
-                                    } else {
-                                        tc_acc
-                                            .keys()
-                                            .next_back()
-                                            .map(|k| k + 1)
-                                            .unwrap_or(fallback_idx)
-                                    }
-                                } else if item
-                                    .function
-                                    .as_ref()
-                                    .and_then(|f| f.name.as_deref())
-                                    .is_some_and(|n| !n.is_empty())
-                                    && tc_acc
-                                        .values()
-                                        .next_back()
-                                        .is_some_and(|tc| !tc.name.is_empty())
-                                {
-                                    tc_acc
-                                        .keys()
-                                        .next_back()
-                                        .map(|k| k + 1)
-                                        .unwrap_or(fallback_idx)
-                                } else {
-                                    tc_acc.keys().next_back().copied().unwrap_or(fallback_idx)
-                                };
-                                let entry = tc_acc.entry(idx).or_insert_with(|| ToolCall {
-                                    id: String::new(),
-                                    name: String::new(),
-                                    arguments: String::new(),
-                                    extra_content: None,
-                                });
-                                if let Some(id) = item.id {
-                                    if !id.is_empty() {
-                                        entry.id = id.into_owned();
-                                    }
-                                }
-                                if let Some(extra) = item.extra_content {
-                                    entry.extra_content = Some(extra);
-                                } else if let Some(sig) = item.thought_signature {
-                                    entry.extra_content =
-                                        Some(json!({ "google": { "thought_signature": sig } }));
-                                }
-                                if let Some(func) = item.function {
-                                    if let Some(name) = func.name {
-                                        let was_empty = entry.name.is_empty();
-                                        entry.name.push_str(&name);
-                                        if was_empty && !entry.name.is_empty() {
-                                            tc_last_progress.insert(idx, 0);
-                                            tc_last_preview.insert(idx, 0);
-                                            let _ = tx.send(StreamEvent::ToolCallProgress {
-                                                tool: entry.name.clone(),
-                                                bytes: 0,
-                                                preview_path: None,
-                                                preview_html: None,
-                                            });
-                                        }
-                                    }
-                                    if let Some(args_val) = func.arguments {
-                                        match args_val {
-                                            Value::String(s) => entry.arguments.push_str(&s),
-                                            Value::Null => {}
-                                            other => entry.arguments.push_str(&other.to_string()),
-                                        }
-                                        let last = *tc_last_progress.get(&idx).unwrap_or(&0);
-                                        if !entry.name.is_empty()
-                                            && entry.arguments.len().saturating_sub(last) >= 256
+                                        tc_last_progress.insert(idx, args_len);
+                                        let last_pv = *tc_last_preview.get(&idx).unwrap_or(&0);
+                                        let (preview_path, preview_html) = if last_pv == 0
+                                            || args_len.saturating_sub(last_pv) >= 512
                                         {
-                                            tc_last_progress.insert(idx, entry.arguments.len());
-                                            let last_pv = *tc_last_preview.get(&idx).unwrap_or(&0);
-                                            let (preview_path, preview_html) = if last_pv == 0
-                                                || entry.arguments.len().saturating_sub(last_pv)
-                                                    >= 512
+                                            if let Some((pp, html)) =
+                                                extract_live_html_draft(&entry_name, &entry_args)
                                             {
-                                                if let Some((pp, html)) = extract_live_html_draft(
-                                                    &entry.name,
-                                                    &entry.arguments,
-                                                ) {
-                                                    tc_last_preview
-                                                        .insert(idx, entry.arguments.len());
-                                                    (pp, Some(html))
-                                                } else {
-                                                    (None, None)
-                                                }
+                                                tc_last_preview.insert(idx, args_len);
+                                                (pp, Some(html))
                                             } else {
                                                 (None, None)
-                                            };
-                                            let _ = tx.send(StreamEvent::ToolCallProgress {
-                                                tool: entry.name.clone(),
-                                                bytes: entry.arguments.len(),
-                                                preview_path,
-                                                preview_html,
-                                            });
-                                        }
+                                            }
+                                        } else {
+                                            (None, None)
+                                        };
+                                        let _ = tx.send(StreamEvent::ToolCallProgress {
+                                            tool: entry_name,
+                                            bytes: args_len,
+                                            preview_path,
+                                            preview_html,
+                                        });
                                     }
                                 }
                             }
@@ -5313,15 +5586,30 @@ impl BasaltClient {
             StreamEvent::TirHop {
                 tool,
                 summary,
-                output_preview: _,
+                output_preview,
                 latency_ms,
                 ok,
+                batch_id,
+                batch_index,
+                call_id,
+                execution_mode,
+                batch_wall_ms,
             } => {
                 tir_hops.push(TirHopRecord {
                     tool: tool.clone(),
                     summary: summary.clone(),
                     latency_ms: *latency_ms,
                     ok: *ok,
+                    batch_id: batch_id.clone(),
+                    batch_index: *batch_index,
+                    call_id: call_id.clone(),
+                    execution_mode: execution_mode.clone(),
+                    batch_wall_ms: *batch_wall_ms,
+                    output_preview: if output_preview.is_empty() {
+                        None
+                    } else {
+                        Some(output_preview.clone())
+                    },
                 });
             }
             StreamEvent::KvRollback {
@@ -8236,6 +8524,7 @@ impl SubagentManager {
                         name: None,
                         tool_calls: None,
                         images: None,
+                        tir_hops: None,
                     });
                 }
 
@@ -8924,6 +9213,7 @@ async fn run_subagent_worker(
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             },
             ChatMessage {
                 role: "user".to_string(),
@@ -8933,6 +9223,7 @@ async fn run_subagent_worker(
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             },
         ]
     };
@@ -9040,6 +9331,7 @@ async fn run_subagent_worker(
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             });
         }
 
@@ -9068,6 +9360,7 @@ async fn run_subagent_worker(
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             });
         }
 
@@ -9283,6 +9576,11 @@ async fn run_subagent_worker(
                 Some(tool_adapt::tool_calls_to_openai_value(&comp.tool_calls))
             },
             images: None,
+            tir_hops: if comp.tir_hops.is_empty() {
+                None
+            } else {
+                Some(comp.tir_hops.clone())
+            },
         });
 
         let preview_summary = scrub_with_rwlock(&ctx.redactor, &final_content);
@@ -9300,6 +9598,7 @@ async fn run_subagent_worker(
                     name: None,
                     tool_calls: None,
                     images: None,
+                    tir_hops: None,
                 });
                 step_idx += 1;
                 continue;
@@ -9307,110 +9606,223 @@ async fn run_subagent_worker(
             break;
         }
 
-        for raw_tc in comp.tool_calls {
+        // Pre-validate and plan ordered waves so read-only subagent batches execute
+        // concurrently up to `max_parallel_tool_calls`, while mutating calls stay serial
+        // and results are committed strictly in original call order.
+        struct SubCallPrep {
+            orig_id: String,
+            orig_name: String,
+            tc: ToolCall,
+            allowed: bool,
+            call_label: String,
+            loop_blocked_msg: Option<String>,
+        }
+        let mut prepped: Vec<SubCallPrep> = Vec::with_capacity(comp.tool_calls.len());
+        let mut sub_descs: Vec<BatchCallDescriptor> = Vec::with_capacity(comp.tool_calls.len());
+        for (idx, raw_tc) in comp.tool_calls.into_iter().enumerate() {
             let orig_id = raw_tc.id.clone();
             let orig_name = raw_tc.name.clone();
             let tc = tool_adapt::normalize_tool_call(&raw_tc);
             let allowed = sub_tools.iter().any(|s| {
                 s.pointer("/function/name").and_then(|v| v.as_str()) == Some(tc.name.as_str())
             });
-
-            // Auto-checkpoint before first mutating tool call in a subagent
-            if allowed
-                && !checkpoint_taken
-                && matches!(
-                    tc.name.as_str(),
-                    "write_file" | "edit_file" | "apply_verified_diff"
-                )
-            {
-                if let Some(ref cp) = ctx.checkpoints {
-                    if enforce_scope_path_for_def(ctx.active_scope.as_ref(), cp.repo_dir()).is_ok()
-                    {
-                        let cp_clone = cp.clone();
-                        let psid = ctx.parent_session_id.clone();
-                        let turn_id = format!("sub-{id}-{}", Utc::now().timestamp());
-                        let label = format!("before subagent {role} ({id}) {}", tc.name);
-                        if let Ok(Ok(Some(info))) = tokio::task::spawn_blocking(move || {
-                            cp_clone.create_checkpoint(&psid, &turn_id, &label)
-                        })
-                        .await
-                        {
-                            checkpoint_taken = true;
-                            if let Some(ref ptx) = parent_tx {
-                                let _ = ptx.send(StreamEvent::CheckpointCreated {
-                                    session_id: info.session_id,
-                                    turn_id: info.turn_id,
-                                    tree_hash: info.tree_hash,
-                                    label: info.label,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-
-            total_tool_calls += 1;
-            let arg_hint = serde_json::from_str::<Value>(&tc.arguments)
-                .ok()
-                .and_then(|v| {
-                    v.get("path")
-                        .or_else(|| v.get("pattern"))
-                        .or_else(|| v.get("command"))
-                        .or_else(|| v.get("query"))
-                        .or_else(|| v.get("url"))
-                        .or_else(|| v.get("name"))
-                        .and_then(|x| x.as_str())
-                        .map(|s| s.chars().take(72).collect::<String>())
-                })
+            let parsed_sub_args: Value =
+                serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+            let arg_hint = parsed_sub_args
+                .get("path")
+                .or_else(|| parsed_sub_args.get("pattern"))
+                .or_else(|| parsed_sub_args.get("command"))
+                .or_else(|| parsed_sub_args.get("query"))
+                .or_else(|| parsed_sub_args.get("url"))
+                .or_else(|| parsed_sub_args.get("name"))
+                .and_then(|x| x.as_str())
+                .map(|s| s.chars().take(72).collect::<String>())
                 .unwrap_or_default();
             let call_label = if arg_hint.is_empty() {
                 tc.name.clone()
             } else {
                 format!("{} {}", tc.name, arg_hint)
             };
-            SubagentManager::record_progress(
-                &entries,
-                parent_tx.as_ref(),
-                id,
-                "tool",
-                call_label.clone(),
-                String::new(),
-                None,
-                Some(current_step),
-                Some(total_tir_hops),
-                Some(total_tool_calls),
-                None,
-            );
-
-            let parsed_sub_args: Value =
-                serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
             let loop_blocked_msg = sub_loop_guard.check_before_exec(&tc.name, &parsed_sub_args);
-            let mut tool_out = if let Some(block_msg) = loop_blocked_msg {
-                block_msg
-            } else if !allowed {
-                format!(
-                    "DENIED: tool '{}' is not permitted in this subagent.",
-                    tc.name
+            let plugin_read_only = if tc.name.starts_with("mcp__") {
+                let reg = ctx.plugins.lock().await;
+                Some(
+                    reg.resolve_qualified(&tc.name)
+                        .map(|(p, t)| reg.is_tool_read_only(&p, &t))
+                        .unwrap_or(false),
                 )
             } else {
-                match tokio::time::timeout_at(
-                    deadline,
-                    execute_subagent_tool(
-                        &ctx,
-                        &tc,
-                        scope_name.as_deref(),
-                        &mut last_verify_passed,
-                    ),
-                )
-                .await
-                {
-                    Ok(out) => out,
-                    Err(_) => format!(
-                        "error: subagent tool '{}' timed out at step deadline",
-                        tc.name
-                    ),
-                }
+                None
             };
+            sub_descs.push(parallel_tools::describe_batch_call(
+                idx,
+                &ctx.config.cwd,
+                &tc.name,
+                &parsed_sub_args,
+                plugin_read_only,
+                loop_blocked_msg.is_some() || !allowed,
+            ));
+            prepped.push(SubCallPrep {
+                orig_id,
+                orig_name,
+                tc,
+                allowed,
+                call_label,
+                loop_blocked_msg,
+            });
+        }
+
+        let sub_waves = parallel_tools::plan_tool_batch_waves(&sub_descs);
+        let sub_sem = Arc::new(tokio::sync::Semaphore::new(
+            ctx.config.max_parallel_tool_calls.max(1),
+        ));
+        let mut sub_outputs: Vec<Option<String>> = vec![None; prepped.len()];
+
+        for wave in sub_waves {
+            match wave {
+                ToolBatchWave::Serial(idx) => {
+                    let item = &prepped[idx];
+                    if item.allowed
+                        && !checkpoint_taken
+                        && matches!(
+                            item.tc.name.as_str(),
+                            "write_file" | "edit_file" | "apply_verified_diff"
+                        )
+                    {
+                        if let Some(ref cp) = ctx.checkpoints {
+                            if enforce_scope_path_for_def(ctx.active_scope.as_ref(), cp.repo_dir())
+                                .is_ok()
+                            {
+                                let cp_clone = cp.clone();
+                                let psid = ctx.parent_session_id.clone();
+                                let turn_id = format!("sub-{id}-{}", Utc::now().timestamp());
+                                let label =
+                                    format!("before subagent {role} ({id}) {}", item.tc.name);
+                                if let Ok(Ok(Some(info))) = tokio::task::spawn_blocking(move || {
+                                    cp_clone.create_checkpoint(&psid, &turn_id, &label)
+                                })
+                                .await
+                                {
+                                    checkpoint_taken = true;
+                                    if let Some(ref ptx) = parent_tx {
+                                        let _ = ptx.send(StreamEvent::CheckpointCreated {
+                                            session_id: info.session_id,
+                                            turn_id: info.turn_id,
+                                            tree_hash: info.tree_hash,
+                                            label: info.label,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    total_tool_calls += 1;
+                    SubagentManager::record_progress(
+                        &entries,
+                        parent_tx.as_ref(),
+                        id,
+                        "tool",
+                        item.call_label.clone(),
+                        String::new(),
+                        None,
+                        Some(current_step),
+                        Some(total_tir_hops),
+                        Some(total_tool_calls),
+                        None,
+                    );
+                    let out = if let Some(ref block_msg) = item.loop_blocked_msg {
+                        block_msg.clone()
+                    } else if !item.allowed {
+                        format!(
+                            "DENIED: tool '{}' is not permitted in this subagent.",
+                            item.tc.name
+                        )
+                    } else {
+                        match tokio::time::timeout_at(
+                            deadline,
+                            execute_subagent_tool(
+                                &ctx,
+                                &item.tc,
+                                scope_name.as_deref(),
+                                &mut last_verify_passed,
+                            ),
+                        )
+                        .await
+                        {
+                            Ok(out) => out,
+                            Err(_) => format!(
+                                "error: subagent tool '{}' timed out at step deadline",
+                                item.tc.name
+                            ),
+                        }
+                    };
+                    sub_outputs[idx] = Some(out);
+                }
+                ToolBatchWave::Parallel(indices) => {
+                    for &idx in &indices {
+                        total_tool_calls += 1;
+                        SubagentManager::record_progress(
+                            &entries,
+                            parent_tx.as_ref(),
+                            id,
+                            "tool",
+                            prepped[idx].call_label.clone(),
+                            String::new(),
+                            None,
+                            Some(current_step),
+                            Some(total_tir_hops),
+                            Some(total_tool_calls),
+                            None,
+                        );
+                    }
+                    let wave_verify = last_verify_passed;
+                    let futs = indices.iter().map(|&idx| {
+                        let sem_c = Arc::clone(&sub_sem);
+                        let item = &prepped[idx];
+                        let ctx_ref = &ctx;
+                        let scope_ref = scope_name.as_deref();
+                        async move {
+                            let _permit = sem_c.acquire_owned().await;
+                            let out = if let Some(ref block_msg) = item.loop_blocked_msg {
+                                block_msg.clone()
+                            } else if !item.allowed {
+                                format!(
+                                    "DENIED: tool '{}' is not permitted in this subagent.",
+                                    item.tc.name
+                                )
+                            } else {
+                                let mut local_verify = wave_verify;
+                                match tokio::time::timeout_at(
+                                    deadline,
+                                    execute_subagent_tool(
+                                        ctx_ref,
+                                        &item.tc,
+                                        scope_ref,
+                                        &mut local_verify,
+                                    ),
+                                )
+                                .await
+                                {
+                                    Ok(out) => out,
+                                    Err(_) => format!(
+                                        "error: subagent tool '{}' timed out at step deadline",
+                                        item.tc.name
+                                    ),
+                                }
+                            };
+                            (idx, out)
+                        }
+                    });
+                    for (idx, out) in futures_util::future::join_all(futs).await {
+                        sub_outputs[idx] = Some(out);
+                    }
+                }
+            }
+        }
+
+        for (item, maybe_out) in prepped.into_iter().zip(sub_outputs) {
+            let mut tool_out =
+                maybe_out.unwrap_or_else(|| "error: subagent tool produced no output".to_string());
             let tool_ok = !tool_out.starts_with("DENIED:")
                 && !tool_out.starts_with("Blocked by")
                 && !tool_out.starts_with("[HARNESS LOOP GUARD:")
@@ -9420,7 +9832,7 @@ async fn run_subagent_worker(
                 && !tool_out.starts_with("command failed (");
             if !tool_out.starts_with("[HARNESS LOOP GUARD:") {
                 if let Some(err_warn) =
-                    sub_loop_guard.record_after_exec(&tc.name, tool_ok, &tool_out)
+                    sub_loop_guard.record_after_exec(&item.tc.name, tool_ok, &tool_out)
                 {
                     tool_out.push_str(&err_warn);
                 }
@@ -9429,7 +9841,7 @@ async fn run_subagent_worker(
             let compact = offload_large_tool_output(
                 &ctx.data_dir,
                 &ctx.parent_session_id,
-                &tc.name,
+                &item.tc.name,
                 &scrubbed,
             );
             SubagentManager::record_progress(
@@ -9437,7 +9849,7 @@ async fn run_subagent_worker(
                 parent_tx.as_ref(),
                 id,
                 "tool_done",
-                format!("{} {}", if tool_ok { "✓" } else { "✗" }, call_label),
+                format!("{} {}", if tool_ok { "✓" } else { "✗" }, item.call_label),
                 scrubbed.chars().take(500).collect(),
                 Some(tool_ok),
                 Some(current_step),
@@ -9449,10 +9861,11 @@ async fn run_subagent_worker(
                 role: "tool".to_string(),
                 content: compact,
                 reasoning_content: None,
-                tool_call_id: Some(orig_id),
-                name: Some(orig_name),
+                tool_call_id: Some(item.orig_id),
+                name: Some(item.orig_name),
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             });
         }
 
@@ -11551,6 +11964,7 @@ impl ModestyRuntime {
             name: None,
             tool_calls: None,
             images: None,
+            tir_hops: None,
         }];
         if let Some(sid) = session_id {
             if let Ok(mut history) = self.sessions.get_messages(sid).await {
@@ -11567,6 +11981,7 @@ impl ModestyRuntime {
             name: None,
             tool_calls: None,
             images: None,
+            tir_hops: None,
         });
         let shared_messages = Arc::new(base_messages);
         let raw_spec_tools = self.all_tool_specs_for_scope(active_scope.as_ref()).await;
@@ -11622,6 +12037,7 @@ impl ModestyRuntime {
                                     summary: summary.clone(),
                                     ok,
                                     latency_ms: 0.0,
+                                    ..Default::default()
                                 };
                                 if is_verification_tir_hop(&rec) {
                                     verified_hop_ok = ok;
@@ -14125,6 +14541,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             name: None,
             tool_calls: None,
             images: images_filtered.clone(),
+            tir_hops: None,
         };
         self.sessions.append_message(session_id, &user_msg).await?;
         self.run_rounds(
@@ -14171,6 +14588,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             name: None,
             tool_calls: None,
             images: images_filtered.clone(),
+            tir_hops: None,
         };
         self.sessions.append_message(session_id, &user_msg).await?;
         self.run_rounds(
@@ -14226,6 +14644,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             };
             let _ = self
                 .sessions
@@ -14321,6 +14740,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             name: None,
             tool_calls: None,
             images: None,
+            tir_hops: None,
         });
         messages.extend(history);
         if let Some(tail_ctx) = dynamic_tail_note {
@@ -14332,6 +14752,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             };
             if messages.len() > 1 && messages.last().map(|m| m.role.as_str()) == Some("user") {
                 let insert_at = messages.len() - 1;
@@ -14465,6 +14886,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                     name: None,
                     tool_calls: None,
                     images: None,
+                    tir_hops: None,
                 });
             }
             if let Some(nudge) = pending_tir_nudge.take() {
@@ -14476,6 +14898,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                     name: None,
                     tool_calls: None,
                     images: None,
+                    tir_hops: None,
                 });
             }
             if round + 3 == max_rounds {
@@ -14486,6 +14909,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                     tool_call_id: None,
                     name: None,
                     tool_calls: None, images: None,
+                    tir_hops: None,
                 });
             }
 
@@ -14580,6 +15004,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                                         name: None,
                                         tool_calls: None,
                                         images: None,
+                                        tir_hops: None,
                                     });
                                     saved += dropped_chars;
                                 }
@@ -14619,6 +15044,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                                 name: None,
                                 tool_calls: None,
                                 images: None,
+                                tir_hops: None,
                             });
                             continue;
                         }
@@ -14776,6 +15202,11 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                     name: None,
                     tool_calls: None,
                     images: None,
+                    tir_hops: if completion.tir_hops.is_empty() {
+                        None
+                    } else {
+                        Some(completion.tir_hops.clone())
+                    },
                 };
                 self.sessions.append_message(session_id, &assistant).await?;
                 messages.push(assistant);
@@ -14801,6 +15232,11 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                     ))
                 },
                 images: None,
+                tir_hops: if completion.tir_hops.is_empty() {
+                    None
+                } else {
+                    Some(completion.tir_hops.clone())
+                },
             };
             self.sessions.append_message(session_id, &assistant).await?;
             messages.push(assistant);
@@ -14894,11 +15330,52 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                 );
             }
 
-            let needs_serial =
-                batch_has_conflicting_mutations_with_cwd(&self.config.cwd, &guarded_calls);
-            let futs: Vec<_> = guarded_calls
-                .into_iter()
-                .map(|(raw_tc, wire_name, loop_block_msg)| {
+            // Plan ordered execution waves (MOD-76 Part B):
+            // - Independent read-only calls run concurrently up to `max_parallel_tool_calls`.
+            // - Writes, terminal/shell commands, destructive ops, and non-read-only MCP tools
+            //   serialize strictly in emitted call order (never concurrent with siblings).
+            // - Approval policy is evaluated per call before execution; if a serial call queues
+            //   a PendingApproval, later conflicting calls in the batch defer instead of racing.
+            let mut descriptors: Vec<BatchCallDescriptor> = Vec::with_capacity(guarded_calls.len());
+            for (idx, (raw_tc, _, block_msg)) in guarded_calls.iter().enumerate() {
+                let norm_tc = tool_adapt::normalize_tool_call(raw_tc);
+                let parsed_args: Value =
+                    serde_json::from_str(&norm_tc.arguments).unwrap_or_else(|_| json!({}));
+                let plugin_read_only = if norm_tc.name.starts_with("mcp__") {
+                    let reg = self.plugins.lock().await;
+                    Some(
+                        reg.resolve_qualified(&norm_tc.name)
+                            .map(|(p, t)| reg.is_tool_read_only(&p, &t))
+                            .unwrap_or(false),
+                    )
+                } else {
+                    None
+                };
+                descriptors.push(parallel_tools::describe_batch_call(
+                    idx,
+                    &self.config.cwd,
+                    &norm_tc.name,
+                    &parsed_args,
+                    plugin_read_only,
+                    block_msg.is_some(),
+                ));
+            }
+            let waves = parallel_tools::plan_tool_batch_waves(&descriptors);
+            let total_batch_calls = guarded_calls.len();
+            let pending_approval_paths: Arc<std::sync::Mutex<(Vec<Option<PathBuf>>, bool)>> =
+                Arc::new(std::sync::Mutex::new((Vec::new(), false)));
+            let batch_max_concurrency = self.config.max_parallel_tool_calls.max(1);
+            let batch_timeout_secs = self.config.tool_call_timeout_secs.max(1);
+
+            let exec_report = parallel_tools::execute_waves_cancellable(
+                &waves,
+                total_batch_calls,
+                batch_max_concurrency,
+                &mut cancel_rx,
+                |idx| {
+                    let (raw_tc, wire_name, loop_block_msg) = guarded_calls[idx].clone();
+                    let desc = descriptors[idx].clone();
+                    let pending_state = Arc::clone(&pending_approval_paths);
                     let scope_ref = active_scope.as_ref();
                     let scope_name_ref = scope_name.as_deref();
                     let tx_ref = &tx;
@@ -14924,42 +15401,20 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                                 verify_state_update: None,
                             };
                         }
-                        let args: Value =
-                            serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
-                        let target_path = args
-                            .get("path")
-                            .or_else(|| args.get("repo_dir"))
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string());
-
-                        // Module 5: PreToolUse lifecycle hooks
-                        let pre_hook = self
-                            .effects
-                            .run_hooks(
-                                HookEvent::PreToolUse,
-                                session_id,
-                                &tc.name,
-                                target_path.as_deref(),
-                                scope_name_ref,
-                                args.clone(),
-                            )
-                            .await;
-                        if pre_hook.blocked {
-                            let reason = if pre_hook.feedback.trim().is_empty() {
-                                "Blocked by PreToolUse hook.".to_string()
-                            } else {
-                                format!(
-                                    "Blocked by PreToolUse hook: {}",
-                                    self.scrub(pre_hook.feedback.trim())
-                                )
-                            };
+                        // Check if an earlier unapproved side-effecting call in this batch
+                        // conflicts with this call so we never race stale pre-approval state.
+                        let deferred_reason = {
+                            let st = pending_state.lock().unwrap_or_else(|e| e.into_inner());
+                            parallel_tools::conflicts_with_pending_approval(&desc, &st.0, st.1)
+                        };
+                        if let Some(reason) = deferred_reason {
                             return ToolExecResult::Executed {
                                 tc,
                                 wire_name,
                                 outcome: EffectOutcome {
                                     ok: false,
-                                    status: "blocked".to_string(),
-                                    output: reason,
+                                    status: "deferred".to_string(),
+                                    output: format!("[{reason}]"),
                                     audit_id: Uuid::new_v4().to_string(),
                                 },
                                 verified_diff: false,
@@ -14967,375 +15422,506 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                             };
                         }
 
-                        // Module 2: Native subagent delegation
-                        if tc.name == "subagent" {
-                            let outcome = self
-                                .execute_subagent_tool_call(
+                        let args: Value =
+                            serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+                        let target_path = args
+                            .get("path")
+                            .or_else(|| args.get("repo_dir"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                        let call_timeout = parallel_tools::effective_tool_timeout(
+                            &tc.name,
+                            &args,
+                            batch_timeout_secs,
+                        );
+                        let tc_for_timeout = tc.clone();
+                        let wire_for_timeout = wire_name.clone();
+
+                        let run_single = async move {
+                            // Module 5: PreToolUse lifecycle hooks
+                            let pre_hook = self
+                                .effects
+                                .run_hooks(
+                                    HookEvent::PreToolUse,
                                     session_id,
-                                    &args,
-                                    scope_ref.cloned(),
-                                    model_ref,
-                                    active_thinking,
-                                    force_auto,
-                                    tools_slice,
-                                    tx_ref,
+                                    &tc.name,
+                                    target_path.as_deref(),
+                                    scope_name_ref,
+                                    args.clone(),
                                 )
                                 .await;
-                            return ToolExecResult::Executed {
-                                tc,
-                                wire_name,
-                                outcome,
-                                verified_diff: false,
-                                verify_state_update: None,
-                            };
-                        }
-
-                        // Module 3: Persistent background process manager
-                        if tc.name == "bg_task" {
-                            let outcome = self
-                                .execute_bg_task_tool(session_id, &args, force_auto, scope_ref)
-                                .await;
-                            return ToolExecResult::Executed {
-                                tc,
-                                wire_name,
-                                outcome,
-                                verified_diff: false,
-                                verify_state_update: None,
-                            };
-                        }
-
-                        // Durable long-running jobs engine (Kiln-first, Basalt/remote-compatible)
-                        if tc.name == "job" {
-                            let outcome = self.execute_job_tool(session_id, &args, scope_ref).await;
-                            return ToolExecResult::Executed {
-                                tc,
-                                wire_name,
-                                outcome,
-                                verified_diff: false,
-                                verify_state_update: None,
-                            };
-                        }
-
-                        // Peer-to-peer agent messaging tools (Slice 3)
-                        if tc.name == "peer_list" || tc.name == "peer_message" {
-                            let outcome = self
-                                .execute_peer_tool(session_id, &tc, &args, scope_ref, force_auto)
-                                .await;
-                            return ToolExecResult::Executed {
-                                tc,
-                                wire_name,
-                                outcome,
-                                verified_diff: false,
-                                verify_state_update: None,
-                            };
-                        }
-
-                        // Built-in memory, skills, checklist, and ask_user tools
-                        if let Some(outcome) = self
-                            .try_execute_memory_tool(session_id, &tc, scope_ref, tx_ref)
-                            .await
-                        {
-                            return ToolExecResult::Executed {
-                                tc,
-                                wire_name,
-                                outcome,
-                                verified_diff: false,
-                                verify_state_update: None,
-                            };
-                        }
-
-                        let mut eff = self.tool_call_to_effect(&tc);
-                        annotate_plugin_tool_read_only(&self.plugins, &mut eff).await;
-                        // Only grant verified_badge from runtime-verified turn state, never LLM args.
-                        if let EffectRequest::ApplyVerifiedDiff {
-                            ref mut verified_badge,
-                            ..
-                        } = eff
-                        {
-                            *verified_badge = round_verify_passed;
-                        }
-                        if let Err(e) = enforce_scope_for_effect(scope_ref, &self.config.cwd, &eff)
-                        {
-                            let outcome =
-                                self.effects.record_denied(session_id, &eff, &e.to_string());
-                            return ToolExecResult::Denied {
-                                tc,
-                                wire_name,
-                                outcome,
-                            };
-                        }
-                        let decision = match self.effects.evaluate(&eff) {
-                            EffectDecision::Confirm if force_auto => EffectDecision::Auto,
-                            other => other,
-                        };
-                        match decision {
-                            EffectDecision::Auto => {
-                                // Module 6: Snapshot git working tree before first file mutation in this turn
-                                let is_file_mutation = matches!(
-                                    eff,
-                                    EffectRequest::WriteFile { .. }
-                                        | EffectRequest::EditFile { .. }
-                                        | EffectRequest::ApplyVerifiedDiff { .. }
-                                );
-                                if is_file_mutation
-                                    && !cp_flag.load(std::sync::atomic::Ordering::SeqCst)
-                                    && enforce_scope_path_for_def(
-                                        scope_ref,
-                                        self.checkpoints.repo_dir(),
+                            if pre_hook.blocked {
+                                let reason = if pre_hook.feedback.trim().is_empty() {
+                                    "Blocked by PreToolUse hook.".to_string()
+                                } else {
+                                    format!(
+                                        "Blocked by PreToolUse hook: {}",
+                                        self.scrub(pre_hook.feedback.trim())
                                     )
-                                    .is_ok()
-                                {
-                                    let _guard = cp_lock.lock().await;
-                                    if !cp_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                                        let mgr = self.checkpoints.clone();
-                                        let sid_cp = session_id.to_string();
-                                        let tid_cp = turn_id_ref.to_string();
-                                        let lbl_cp = turn_label_ref.to_string();
-                                        if let Ok(Ok(Some(cp))) =
-                                            tokio::task::spawn_blocking(move || {
-                                                mgr.create_checkpoint(&sid_cp, &tid_cp, &lbl_cp)
-                                            })
-                                            .await
-                                        {
-                                            let _ = tx_ref.send(StreamEvent::CheckpointCreated {
-                                                session_id: cp.session_id,
-                                                turn_id: cp.turn_id,
-                                                tree_hash: cp.tree_hash,
-                                                label: cp.label,
-                                            });
-                                        }
-                                        cp_flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                                    }
-                                }
+                                };
+                                return ToolExecResult::Executed {
+                                    tc,
+                                    wire_name,
+                                    outcome: EffectOutcome {
+                                        ok: false,
+                                        status: "blocked".to_string(),
+                                        output: reason,
+                                        audit_id: Uuid::new_v4().to_string(),
+                                    },
+                                    verified_diff: false,
+                                    verify_state_update: None,
+                                };
+                            }
 
-                                let mut outcome = self
-                                    .execute_effect_with_plugins(
-                                        session_id, &eff, "auto", scope_ref,
+                            // Module 2: Native subagent delegation
+                            if tc.name == "subagent" {
+                                let outcome = self
+                                    .execute_subagent_tool_call(
+                                        session_id,
+                                        &args,
+                                        scope_ref.cloned(),
+                                        model_ref,
+                                        active_thinking,
+                                        force_auto,
+                                        tools_slice,
+                                        tx_ref,
                                     )
                                     .await;
+                                return ToolExecResult::Executed {
+                                    tc,
+                                    wire_name,
+                                    outcome,
+                                    verified_diff: false,
+                                    verify_state_update: None,
+                                };
+                            }
 
-                                // Module 5: PostToolUse hooks after mutating tools
-                                if matches!(
-                                    tc.name.as_str(),
-                                    "write_file"
-                                        | "edit_file"
-                                        | "apply_verified_diff"
-                                        | "terminal"
-                                        | "exec"
-                                ) {
-                                    let post_hook = self
-                                        .effects
-                                        .run_hooks(
-                                            HookEvent::PostToolUse,
-                                            session_id,
-                                            &tc.name,
-                                            target_path.as_deref(),
-                                            scope_name_ref,
-                                            json!({
-                                                "args": args,
-                                                "ok": outcome.ok,
-                                                "status": outcome.status,
-                                            }),
+                            // Module 3: Persistent background process manager
+                            if tc.name == "bg_task" {
+                                let outcome = self
+                                    .execute_bg_task_tool(session_id, &args, force_auto, scope_ref)
+                                    .await;
+                                return ToolExecResult::Executed {
+                                    tc,
+                                    wire_name,
+                                    outcome,
+                                    verified_diff: false,
+                                    verify_state_update: None,
+                                };
+                            }
+
+                            // Durable long-running jobs engine (Kiln-first, Basalt/remote-compatible)
+                            if tc.name == "job" {
+                                let outcome =
+                                    self.execute_job_tool(session_id, &args, scope_ref).await;
+                                return ToolExecResult::Executed {
+                                    tc,
+                                    wire_name,
+                                    outcome,
+                                    verified_diff: false,
+                                    verify_state_update: None,
+                                };
+                            }
+
+                            // Peer-to-peer agent messaging tools (Slice 3)
+                            if tc.name == "peer_list" || tc.name == "peer_message" {
+                                let outcome = self
+                                    .execute_peer_tool(
+                                        session_id, &tc, &args, scope_ref, force_auto,
+                                    )
+                                    .await;
+                                return ToolExecResult::Executed {
+                                    tc,
+                                    wire_name,
+                                    outcome,
+                                    verified_diff: false,
+                                    verify_state_update: None,
+                                };
+                            }
+
+                            // Built-in memory, skills, checklist, and ask_user tools
+                            if let Some(outcome) = self
+                                .try_execute_memory_tool(session_id, &tc, scope_ref, tx_ref)
+                                .await
+                            {
+                                return ToolExecResult::Executed {
+                                    tc,
+                                    wire_name,
+                                    outcome,
+                                    verified_diff: false,
+                                    verify_state_update: None,
+                                };
+                            }
+
+                            let mut eff = self.tool_call_to_effect(&tc);
+                            annotate_plugin_tool_read_only(&self.plugins, &mut eff).await;
+                            // Only grant verified_badge from runtime-verified turn state, never LLM args.
+                            if let EffectRequest::ApplyVerifiedDiff {
+                                ref mut verified_badge,
+                                ..
+                            } = eff
+                            {
+                                *verified_badge = round_verify_passed;
+                            }
+                            if let Err(e) =
+                                enforce_scope_for_effect(scope_ref, &self.config.cwd, &eff)
+                            {
+                                let outcome =
+                                    self.effects.record_denied(session_id, &eff, &e.to_string());
+                                return ToolExecResult::Denied {
+                                    tc,
+                                    wire_name,
+                                    outcome,
+                                };
+                            }
+                            let decision = match self.effects.evaluate(&eff) {
+                                EffectDecision::Confirm if force_auto => EffectDecision::Auto,
+                                other => other,
+                            };
+                            match decision {
+                                EffectDecision::Auto => {
+                                    // Module 6: Snapshot git working tree before first file mutation in this turn
+                                    let is_file_mutation = matches!(
+                                        eff,
+                                        EffectRequest::WriteFile { .. }
+                                            | EffectRequest::EditFile { .. }
+                                            | EffectRequest::ApplyVerifiedDiff { .. }
+                                    );
+                                    if is_file_mutation
+                                        && !cp_flag.load(std::sync::atomic::Ordering::SeqCst)
+                                        && enforce_scope_path_for_def(
+                                            scope_ref,
+                                            self.checkpoints.repo_dir(),
+                                        )
+                                        .is_ok()
+                                    {
+                                        let _guard = cp_lock.lock().await;
+                                        if !cp_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                                            let mgr = self.checkpoints.clone();
+                                            let sid_cp = session_id.to_string();
+                                            let tid_cp = turn_id_ref.to_string();
+                                            let lbl_cp = turn_label_ref.to_string();
+                                            if let Ok(Ok(Some(cp))) =
+                                                tokio::task::spawn_blocking(move || {
+                                                    mgr.create_checkpoint(&sid_cp, &tid_cp, &lbl_cp)
+                                                })
+                                                .await
+                                            {
+                                                let _ =
+                                                    tx_ref.send(StreamEvent::CheckpointCreated {
+                                                        session_id: cp.session_id,
+                                                        turn_id: cp.turn_id,
+                                                        tree_hash: cp.tree_hash,
+                                                        label: cp.label,
+                                                    });
+                                            }
+                                            cp_flag
+                                                .store(true, std::sync::atomic::Ordering::SeqCst);
+                                        }
+                                    }
+
+                                    let mut outcome = self
+                                        .execute_effect_with_plugins(
+                                            session_id, &eff, "auto", scope_ref,
                                         )
                                         .await;
-                                    if !post_hook.feedback.trim().is_empty() {
-                                        let scrubbed_fb = self.scrub(post_hook.feedback.trim());
-                                        outcome
-                                            .output
-                                            .push_str("\n\n[PostToolUse hook feedback]\n");
-                                        outcome.output.push_str(&scrubbed_fb);
+
+                                    // Module 5: PostToolUse hooks after mutating tools
+                                    if matches!(
+                                        tc.name.as_str(),
+                                        "write_file"
+                                            | "edit_file"
+                                            | "apply_verified_diff"
+                                            | "terminal"
+                                            | "exec"
+                                    ) {
+                                        let post_hook = self
+                                            .effects
+                                            .run_hooks(
+                                                HookEvent::PostToolUse,
+                                                session_id,
+                                                &tc.name,
+                                                target_path.as_deref(),
+                                                scope_name_ref,
+                                                json!({
+                                                    "args": args,
+                                                    "ok": outcome.ok,
+                                                    "status": outcome.status,
+                                                }),
+                                            )
+                                            .await;
+                                        if !post_hook.feedback.trim().is_empty() {
+                                            let scrubbed_fb = self.scrub(post_hook.feedback.trim());
+                                            outcome
+                                                .output
+                                                .push_str("\n\n[PostToolUse hook feedback]\n");
+                                            outcome.output.push_str(&scrubbed_fb);
+                                        }
+                                    }
+
+                                    let verify_state_update = match &eff {
+                                        EffectRequest::WriteFile { .. }
+                                        | EffectRequest::EditFile { .. }
+                                        | EffectRequest::ApplyVerifiedDiff { .. } => Some(false),
+                                        EffectRequest::ExecCommand { command, .. }
+                                            if is_verification_command(command) =>
+                                        {
+                                            Some(outcome.ok)
+                                        }
+                                        _ => None,
+                                    };
+
+                                    let verified_diff = matches!(
+                                        eff,
+                                        EffectRequest::ApplyVerifiedDiff {
+                                            verified_badge: true,
+                                            ..
+                                        }
+                                    ) && outcome.ok;
+                                    ToolExecResult::Executed {
+                                        tc,
+                                        wire_name,
+                                        outcome,
+                                        verified_diff,
+                                        verify_state_update,
                                     }
                                 }
-
-                                let verify_state_update = match &eff {
-                                    EffectRequest::WriteFile { .. }
-                                    | EffectRequest::EditFile { .. }
-                                    | EffectRequest::ApplyVerifiedDiff { .. } => Some(false),
-                                    EffectRequest::ExecCommand { command, .. }
-                                        if is_verification_command(command) =>
-                                    {
-                                        Some(outcome.ok)
+                                EffectDecision::Confirm => {
+                                    let approval = self.effects.queue_approval_for_tool(
+                                        session_id,
+                                        eff,
+                                        Some(tc.id.clone()),
+                                        Some(wire_name),
+                                    );
+                                    ToolExecResult::Pending { approval }
+                                }
+                                EffectDecision::Deny => {
+                                    let outcome = self.effects.record_denied(
+                                        session_id,
+                                        &eff,
+                                        "denied by Modesty effect policy",
+                                    );
+                                    ToolExecResult::Denied {
+                                        tc,
+                                        wire_name,
+                                        outcome,
                                     }
-                                    _ => None,
+                                }
+                            }
+                        };
+
+                        if let Some(limit) = call_timeout {
+                            match tokio::time::timeout(limit, run_single).await {
+                                Ok(res) => res,
+                                Err(_) => ToolExecResult::Executed {
+                                    tc: tc_for_timeout,
+                                    wire_name: wire_for_timeout,
+                                    outcome: EffectOutcome {
+                                        ok: false,
+                                        status: "timeout".to_string(),
+                                        output: format!(
+                                            "Error: tool call timed out after {}s",
+                                            limit.as_secs()
+                                        ),
+                                        audit_id: Uuid::new_v4().to_string(),
+                                    },
+                                    verified_diff: false,
+                                    verify_state_update: None,
+                                },
+                            }
+                        } else {
+                            run_single.await
+                        }
+                    }
+                },
+                |serial_idx, res| {
+                    if matches!(res, ToolExecResult::Pending { .. }) {
+                        let d = &descriptors[serial_idx];
+                        let mut st = pending_approval_paths
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        match d.mutability {
+                            ToolMutability::FileWrite => st.0.push(d.target_path.clone()),
+                            ToolMutability::GlobalSideEffect => st.1 = true,
+                            ToolMutability::ReadOnly => {}
+                        }
+                    }
+                },
+            )
+            .await;
+
+            let mut paused_for_approval = false;
+            let mut round_had_mutation = false;
+            for (slot_idx, slot_outcome) in exec_report.outcomes.into_iter().enumerate() {
+                match slot_outcome {
+                    CallSlotOutcome::Completed(res) => {
+                        total_client_tools += 1;
+                        match res {
+                            ToolExecResult::Executed {
+                                tc,
+                                wire_name,
+                                mut outcome,
+                                verified_diff,
+                                verify_state_update,
+                            } => {
+                                if let Some(v) = verify_state_update {
+                                    if !v {
+                                        round_had_mutation = true;
+                                        last_verify_passed = false;
+                                    } else if !round_had_mutation {
+                                        last_verify_passed = true;
+                                    }
+                                }
+                                if verified_diff {
+                                    verified_diff_applied = true;
+                                }
+                                // Track repeated identical errors on executed tools (skip already loop-blocked/deferred entries).
+                                if !matches!(outcome.status.as_str(), "loop_blocked" | "deferred") {
+                                    if let Some(err_warn) = loop_guard.record_after_exec(
+                                        &tc.name,
+                                        outcome.ok,
+                                        &outcome.output,
+                                    ) {
+                                        outcome.output.push_str(&err_warn);
+                                        pending_tir_nudge = Some(format!(
+                                            "[Harness note: `{}` failed repeatedly with the same error and was disabled for this turn. Switch to a different tool or answer the user directly.]",
+                                            tc.name
+                                        ));
+                                    }
+                                }
+                                // Module 8: Smart output offloading (> 6 KB or > 120 lines)
+                                outcome.output = offload_large_tool_output(
+                                    &data_dir,
+                                    session_id,
+                                    &tc.name,
+                                    &outcome.output,
+                                );
+                                let _ = tx.send(StreamEvent::ToolExecuted {
+                                    tool: tc.name.clone(),
+                                    outcome: outcome.clone(),
+                                });
+                                if tc.name == "file_attach" && outcome.ok {
+                                    if let Some((path, label)) = extract_file_attach_path(&tc) {
+                                        let expanded = ModestyConfig::expand_path(&path);
+                                        let canon =
+                                            std::fs::canonicalize(&expanded).unwrap_or(expanded);
+                                        let path = canon.to_string_lossy().to_string();
+                                        let p = std::path::Path::new(&path);
+                                        let name = p
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| path.clone());
+                                        let size =
+                                            std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                                        let _ = tx.send(StreamEvent::FileAttached {
+                                            path: path.clone(),
+                                            label,
+                                            name,
+                                            size,
+                                        });
+                                    }
+                                }
+                                let tool_msg = ChatMessage {
+                                    role: "tool".to_string(),
+                                    content: outcome.output,
+                                    reasoning_content: None,
+                                    tool_call_id: Some(tc.id),
+                                    name: Some(wire_name),
+                                    tool_calls: None,
+                                    images: None,
+                                    tir_hops: None,
                                 };
-
-                                let verified_diff = matches!(
-                                    eff,
-                                    EffectRequest::ApplyVerifiedDiff {
-                                        verified_badge: true,
-                                        ..
-                                    }
-                                ) && outcome.ok;
-                                ToolExecResult::Executed {
-                                    tc,
-                                    wire_name,
-                                    outcome,
-                                    verified_diff,
-                                    verify_state_update,
-                                }
+                                self.sessions.append_message(session_id, &tool_msg).await?;
+                                messages.push(tool_msg);
                             }
-                            EffectDecision::Confirm => {
-                                let approval = self.effects.queue_approval_for_tool(
-                                    session_id,
-                                    eff,
-                                    Some(tc.id.clone()),
-                                    Some(wire_name),
-                                );
-                                ToolExecResult::Pending { approval }
+                            ToolExecResult::Denied {
+                                tc,
+                                wire_name,
+                                outcome,
+                            } => {
+                                let _ =
+                                    loop_guard.record_after_exec(&tc.name, false, &outcome.output);
+                                let _ = tx.send(StreamEvent::ToolExecuted {
+                                    tool: tc.name.clone(),
+                                    outcome: outcome.clone(),
+                                });
+                                let tool_msg = ChatMessage {
+                                    role: "tool".to_string(),
+                                    content: format!("DENIED: {}", outcome.output),
+                                    reasoning_content: None,
+                                    tool_call_id: Some(tc.id),
+                                    name: Some(wire_name),
+                                    tool_calls: None,
+                                    images: None,
+                                    tir_hops: None,
+                                };
+                                self.sessions.append_message(session_id, &tool_msg).await?;
+                                messages.push(tool_msg);
                             }
-                            EffectDecision::Deny => {
-                                let outcome = self.effects.record_denied(
-                                    session_id,
-                                    &eff,
-                                    "denied by Modesty effect policy",
-                                );
-                                ToolExecResult::Denied {
-                                    tc,
-                                    wire_name,
-                                    outcome,
-                                }
+                            ToolExecResult::Pending { approval } => {
+                                let _ = tx.send(StreamEvent::ToolCallPending { approval });
+                                paused_for_approval = true;
                             }
                         }
                     }
-                })
-                .collect();
-
-            let results = tokio::select! {
-                biased;
-                _ = wait_turn_cancelled(&mut cancel_rx) => {
-                    cancelled = true;
-                    // Close out the just-appended assistant tool_calls so SQLite history
-                    // stays balanced and the superseding turn sees no dangling calls.
-                    for (tc_id, tc_name) in &pending_tool_calls {
+                    CallSlotOutcome::Cancelled => {
+                        let (tc_id, tc_name) = &pending_tool_calls[slot_idx];
+                        let msg =
+                            "[cancelled: turn stopped while tool call was in flight]".to_string();
+                        let _ = tx.send(StreamEvent::ToolExecuted {
+                            tool: tc_name.clone(),
+                            outcome: EffectOutcome {
+                                ok: false,
+                                status: "cancelled".to_string(),
+                                output: msg.clone(),
+                                audit_id: Uuid::new_v4().to_string(),
+                            },
+                        });
                         let closed_msg = ChatMessage {
                             role: "tool".to_string(),
-                            content: "[interrupted: superseded by a newer user message]".to_string(),
+                            content: msg,
                             reasoning_content: None,
                             tool_call_id: Some(tc_id.clone()),
                             name: Some(tc_name.clone()),
                             tool_calls: None,
                             images: None,
+                            tir_hops: None,
                         };
                         let _ = self.sessions.append_message(session_id, &closed_msg).await;
+                        messages.push(closed_msg);
                     }
-                    break;
-                }
-                res = async {
-                    if needs_serial {
-                        let mut out = Vec::with_capacity(futs.len());
-                        for fut in futs {
-                            out.push(fut.await);
-                        }
-                        out
-                    } else {
-                        futures_util::future::join_all(futs).await
-                    }
-                } => res,
-            };
-            total_client_tools += results.len() as u32;
-            let mut paused_for_approval = false;
-            let mut round_had_mutation = false;
-            for res in results {
-                match res {
-                    ToolExecResult::Executed {
-                        tc,
-                        wire_name,
-                        mut outcome,
-                        verified_diff,
-                        verify_state_update,
-                    } => {
-                        if let Some(v) = verify_state_update {
-                            if !v {
-                                round_had_mutation = true;
-                                last_verify_passed = false;
-                            } else if !round_had_mutation {
-                                last_verify_passed = true;
-                            }
-                        }
-                        if verified_diff {
-                            verified_diff_applied = true;
-                        }
-                        // Track repeated identical errors on executed tools (skip already loop-blocked entries).
-                        if outcome.status != "loop_blocked" {
-                            if let Some(err_warn) =
-                                loop_guard.record_after_exec(&tc.name, outcome.ok, &outcome.output)
-                            {
-                                outcome.output.push_str(&err_warn);
-                                pending_tir_nudge = Some(format!(
-                                    "[Harness note: `{}` failed repeatedly with the same error and was disabled for this turn. Switch to a different tool or answer the user directly.]",
-                                    tc.name
-                                ));
-                            }
-                        }
-                        // Module 8: Smart output offloading (> 6 KB or > 120 lines)
-                        outcome.output = offload_large_tool_output(
-                            &data_dir,
-                            session_id,
-                            &tc.name,
-                            &outcome.output,
-                        );
+                    CallSlotOutcome::NotRun => {
+                        let (tc_id, tc_name) = &pending_tool_calls[slot_idx];
+                        let msg =
+                            "[not executed: turn cancelled before tool call started]".to_string();
                         let _ = tx.send(StreamEvent::ToolExecuted {
-                            tool: tc.name.clone(),
-                            outcome: outcome.clone(),
+                            tool: tc_name.clone(),
+                            outcome: EffectOutcome {
+                                ok: false,
+                                status: "not_run".to_string(),
+                                output: msg.clone(),
+                                audit_id: Uuid::new_v4().to_string(),
+                            },
                         });
-                        if tc.name == "file_attach" && outcome.ok {
-                            if let Some((path, label)) = extract_file_attach_path(&tc) {
-                                let expanded = ModestyConfig::expand_path(&path);
-                                let canon = std::fs::canonicalize(&expanded).unwrap_or(expanded);
-                                let path = canon.to_string_lossy().to_string();
-                                let p = std::path::Path::new(&path);
-                                let name = p
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| path.clone());
-                                let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-                                let _ = tx.send(StreamEvent::FileAttached {
-                                    path: path.clone(),
-                                    label,
-                                    name,
-                                    size,
-                                });
-                            }
-                        }
-                        let tool_msg = ChatMessage {
+                        let closed_msg = ChatMessage {
                             role: "tool".to_string(),
-                            content: outcome.output,
+                            content: msg,
                             reasoning_content: None,
-                            tool_call_id: Some(tc.id),
-                            name: Some(wire_name),
+                            tool_call_id: Some(tc_id.clone()),
+                            name: Some(tc_name.clone()),
                             tool_calls: None,
                             images: None,
+                            tir_hops: None,
                         };
-                        self.sessions.append_message(session_id, &tool_msg).await?;
-                        messages.push(tool_msg);
-                    }
-                    ToolExecResult::Denied {
-                        tc,
-                        wire_name,
-                        outcome,
-                    } => {
-                        let _ = loop_guard.record_after_exec(&tc.name, false, &outcome.output);
-                        let _ = tx.send(StreamEvent::ToolExecuted {
-                            tool: tc.name.clone(),
-                            outcome: outcome.clone(),
-                        });
-                        let tool_msg = ChatMessage {
-                            role: "tool".to_string(),
-                            content: format!("DENIED: {}", outcome.output),
-                            reasoning_content: None,
-                            tool_call_id: Some(tc.id),
-                            name: Some(wire_name),
-                            tool_calls: None,
-                            images: None,
-                        };
-                        self.sessions.append_message(session_id, &tool_msg).await?;
-                        messages.push(tool_msg);
-                    }
-                    ToolExecResult::Pending { approval } => {
-                        let _ = tx.send(StreamEvent::ToolCallPending { approval });
-                        paused_for_approval = true;
+                        let _ = self.sessions.append_message(session_id, &closed_msg).await;
+                        messages.push(closed_msg);
                     }
                 }
+            }
+
+            if exec_report.cancelled {
+                cancelled = true;
+                break;
             }
 
             if paused_for_approval {
@@ -15375,6 +15961,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             });
             let mut wrap_opts = basalt_opts.clone();
             wrap_opts.max_tokens_override = Some(
@@ -15417,6 +16004,11 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                     name: None,
                     tool_calls: None,
                     images: None,
+                    tir_hops: if wrap.tir_hops.is_empty() {
+                        None
+                    } else {
+                        Some(wrap.tir_hops)
+                    },
                 };
                 let _ = self.sessions.append_message(session_id, &assistant).await;
             }
@@ -15535,6 +16127,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                         name: None,
                         tool_calls: None,
                         images: None,
+                        tir_hops: None,
                     },
                     ChatMessage {
                         role: "user".to_string(),
@@ -15546,6 +16139,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                         name: None,
                         tool_calls: None,
                         images: None,
+                        tir_hops: None,
                     },
                 ];
                 let title_opts = BasaltRequestOptions {
@@ -16297,6 +16891,7 @@ fn batch_has_conflicting_mutations(calls: &[(ToolCall, String, Option<String>)])
     batch_has_conflicting_mutations_with_cwd(".", calls)
 }
 
+#[cfg(test)]
 fn batch_has_conflicting_mutations_with_cwd(
     default_cwd: &str,
     calls: &[(ToolCall, String, Option<String>)],
@@ -16497,6 +17092,7 @@ impl jobs::Effector for RuntimeMilestoneEffector {
             name: None,
             tool_calls: None,
             images: None,
+            tir_hops: None,
         };
         let mut messages = vec![mk_msg("system", sys_prompt), mk_msg("user", prompt.clone())];
         let mut total_loop_passes: u64 = 0;
@@ -18093,6 +18689,7 @@ impl ModestyRuntime {
             name: Some(tool.clone()),
             tool_calls: None,
             images: None,
+            tir_hops: None,
         };
         let _ = self
             .sessions
@@ -18211,6 +18808,7 @@ mod tests {
                     name: None,
                     tool_calls: None,
                     images: None,
+                    tir_hops: None,
                 },
             )
             .await
@@ -18276,6 +18874,7 @@ mod tests {
                     name: None,
                     tool_calls: None,
                     images: None,
+                    tir_hops: None,
                 },
             )
             .await
@@ -18316,6 +18915,7 @@ mod tests {
                     name: None,
                     tool_calls: None,
                     images: None,
+                    tir_hops: None,
                 },
             )
             .await
@@ -18350,6 +18950,7 @@ mod tests {
             name: None,
             tool_calls: None,
             images: None,
+            tir_hops: None,
         };
         let mk_asst = |r: Option<&str>| ChatMessage {
             role: "assistant".into(),
@@ -18359,6 +18960,7 @@ mod tests {
             name: None,
             tool_calls: None,
             images: None,
+            tir_hops: None,
         };
         let mk_tool = |id: &str, body: String| ChatMessage {
             role: "tool".into(),
@@ -18368,6 +18970,7 @@ mod tests {
             name: Some("terminal".into()),
             tool_calls: None,
             images: None,
+            tir_hops: None,
         };
 
         // 4 user turns: turn 1 is older than the 3-turn retention window so its >6KB tool
@@ -18420,6 +19023,7 @@ mod tests {
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             },
             // Assistant emitted 2 tool calls, only 1 got a tool response before interruption
             ChatMessage {
@@ -18433,6 +19037,7 @@ mod tests {
                     {"id": "call_2", "type": "function", "function": {"name": "ask_user", "arguments": "{}"}}
                 ])),
                 images: None,
+                tir_hops: None,
             },
             ChatMessage {
                 role: "tool".into(),
@@ -18442,6 +19047,7 @@ mod tests {
                 name: Some("terminal".into()),
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             },
             ChatMessage {
                 role: "user".into(),
@@ -18451,6 +19057,7 @@ mod tests {
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             },
             ChatMessage {
                 role: "assistant".into(),
@@ -18460,6 +19067,7 @@ mod tests {
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             },
             // Late orphan tool result from the earlier timed-out ask_user
             ChatMessage {
@@ -18470,6 +19078,7 @@ mod tests {
                 name: Some("ask_user".into()),
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             },
         ];
 
@@ -18989,12 +19598,14 @@ encrypt_melange_timeline = false
             summary: "pytest".to_string(),
             latency_ms: 25.0,
             ok: true,
+            ..Default::default()
         }];
         let bad_hops = vec![TirHopRecord {
             tool: "sandbox_test".to_string(),
             summary: "pytest".to_string(),
             latency_ms: 25.0,
             ok: false,
+            ..Default::default()
         }];
         let (s_pass, vp1, _) = score_speculate_lane(
             "VERIFIED PASS\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n",
@@ -19651,6 +20262,7 @@ no_rsi_export = true
                     name: None,
                     tool_calls: None,
                     images: None,
+                    tir_hops: None,
                 },
             )
             .await;
@@ -19669,6 +20281,7 @@ no_rsi_export = true
                     name: None,
                     tool_calls: None,
                     images: None,
+                    tir_hops: None,
                 },
             )
             .await
@@ -19684,6 +20297,7 @@ no_rsi_export = true
                     name: None,
                     tool_calls: None,
                     images: None,
+                    tir_hops: None,
                 },
             )
             .await
@@ -19727,6 +20341,7 @@ no_rsi_export = true
             summary: "read x.py".to_string(),
             latency_ms: 5.0,
             ok: true,
+            ..Default::default()
         }];
         let (s_ro, vp_ro, _) =
             score_speculate_lane(prose_claim, reasoning_claim, &read_only_hops, true, 0.0);
@@ -19739,6 +20354,7 @@ no_rsi_export = true
             summary: "pytest".to_string(),
             latency_ms: 20.0,
             ok: false,
+            ..Default::default()
         }];
         let (s_fail, vp_fail, _) =
             score_speculate_lane(prose_claim, reasoning_claim, &failed_verify, true, 0.0);
@@ -19751,6 +20367,7 @@ no_rsi_export = true
             summary: "pytest".to_string(),
             latency_ms: 20.0,
             ok: true,
+            ..Default::default()
         }];
         let (s_real, vp_real, _) = score_speculate_lane("fixed x.py", "", &real_pass, true, 0.35);
         assert!(vp_real);
@@ -19768,6 +20385,7 @@ no_rsi_export = true
                 name: None,
                 tool_calls: None,
                 images: Some(vec!["data:image/png;base64,AAAABBBB".into()]),
+                tir_hops: None,
             },
             ChatMessage {
                 role: "assistant".into(),
@@ -19777,6 +20395,7 @@ no_rsi_export = true
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             },
             ChatMessage {
                 role: "user".into(),
@@ -19786,6 +20405,7 @@ no_rsi_export = true
                 name: None,
                 tool_calls: None,
                 images: Some(vec!["data:image/png;base64,CCCCDDDD".into()]),
+                tir_hops: None,
             },
             ChatMessage {
                 role: "assistant".into(),
@@ -19795,6 +20415,7 @@ no_rsi_export = true
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             },
             ChatMessage {
                 role: "user".into(),
@@ -19804,6 +20425,7 @@ no_rsi_export = true
                 name: None,
                 tool_calls: None,
                 images: Some(vec!["data:image/png;base64,ACTIVE_IMG".into()]),
+                tir_hops: None,
             },
         ];
 
@@ -21199,12 +21821,14 @@ no_rsi_export = true
                             summary: "stat lib.rs".into(),
                             ok: true,
                             latency_ms: 1.5,
+                            ..Default::default()
                         },
                         TirHopRecord {
                             tool: "fork_think".into(),
                             summary: "3 lanes".into(),
                             ok: true,
                             latency_ms: 1200.0,
+                            ..Default::default()
                         },
                     ],
                     kv_rollbacks: 0,
@@ -21273,6 +21897,7 @@ no_rsi_export = true
                     name: None,
                     tool_calls: None,
                     images: None,
+                    tir_hops: None,
                 },
             )
             .await
@@ -21755,6 +22380,7 @@ mod harness_iteration_tests {
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             },
             ChatMessage {
                 role: "tool".into(),
@@ -21764,6 +22390,7 @@ mod harness_iteration_tests {
                 name: Some("terminal".into()),
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             },
             ChatMessage {
                 role: "user".into(),
@@ -21773,6 +22400,7 @@ mod harness_iteration_tests {
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             },
             ChatMessage {
                 role: "user".into(),
@@ -21782,6 +22410,7 @@ mod harness_iteration_tests {
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             },
             ChatMessage {
                 role: "user".into(),
@@ -21791,6 +22420,7 @@ mod harness_iteration_tests {
                 name: None,
                 tool_calls: None,
                 images: None,
+                tir_hops: None,
             },
         ];
         let (folds, saved_toks) = fold_completed_turns_history_with_stats(&mut history, &[]);
@@ -21976,5 +22606,217 @@ mod harness_iteration_tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn tir_event_parser_batch_headers_attributes_and_malformed_safety() {
+        let mut p = TirEventParser::new();
+        let stream = concat!(
+            "[tir:batch:b7 count=3 parallel=2 serialized=1 wall=2.5ms]\n",
+            "[tir:fs_inspect batch=b7 idx=0 call=b7-0 mode=parallel] ls src => 3 files (0.9ms)\n",
+            "[python_calc batch=b7 idx=1 call=b7-1 mode=parallel] 2+2 => 4 (1.1ms)\n",
+            "[tir:sandbox_patch batch=b7 idx=2 call=b7-2 mode=serialized] patch a.rs => ok (0.6ms)\n",
+            // Malformed header & tag must be ignored cleanly, never crash:
+            "[tir:batch:]\n",
+            "[tir:read_file badattr] a => b (1.0ms)\n",
+            "[tir:read_file batch=b7 mode=bogus] a => b (1.0ms)\n",
+            // Legacy single hop remains 100% backwards-compatible:
+            "[tir:fs_inspect] read legacy.rs => ok (0.5ms)\n",
+        );
+        let mut evs = p.feed_reasoning(stream);
+        evs.extend(p.flush());
+        assert_eq!(evs.len(), 4);
+
+        match &evs[0] {
+            StreamEvent::TirHop {
+                tool,
+                batch_id,
+                batch_index,
+                call_id,
+                execution_mode,
+                batch_wall_ms,
+                ok,
+                ..
+            } => {
+                assert_eq!(tool, "fs_inspect");
+                assert_eq!(batch_id.as_deref(), Some("b7"));
+                assert_eq!(*batch_index, Some(0));
+                assert_eq!(call_id.as_deref(), Some("b7-0"));
+                assert_eq!(execution_mode.as_deref(), Some("parallel"));
+                assert_eq!(*batch_wall_ms, Some(2.5));
+                assert!(*ok);
+            }
+            other => panic!("expected TirHop, got {other:?}"),
+        }
+        match &evs[1] {
+            StreamEvent::TirHop {
+                tool,
+                batch_id,
+                call_id,
+                execution_mode,
+                ..
+            } => {
+                assert_eq!(tool, "python_calc");
+                assert_eq!(batch_id.as_deref(), Some("b7"));
+                assert_eq!(call_id.as_deref(), Some("b7-1"));
+                assert_eq!(execution_mode.as_deref(), Some("parallel"));
+            }
+            other => panic!("expected TirHop, got {other:?}"),
+        }
+        match &evs[2] {
+            StreamEvent::TirHop {
+                tool,
+                execution_mode,
+                ..
+            } => {
+                assert_eq!(tool, "sandbox_patch");
+                assert_eq!(execution_mode.as_deref(), Some("serialized"));
+            }
+            other => panic!("expected TirHop, got {other:?}"),
+        }
+        match &evs[3] {
+            StreamEvent::TirHop {
+                tool,
+                batch_id,
+                call_id,
+                execution_mode,
+                batch_wall_ms,
+                ..
+            } => {
+                assert_eq!(tool, "fs_inspect");
+                assert!(batch_id.is_none());
+                assert!(call_id.is_none());
+                assert!(execution_mode.is_none());
+                assert!(batch_wall_ms.is_none());
+            }
+            other => panic!("expected legacy TirHop, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn accumulate_tool_call_delta_interleaved_and_preserves_thought_signature() {
+        let mut acc: BTreeMap<usize, ToolCall> = BTreeMap::new();
+        let deltas: Vec<SseToolCallDelta<'static>> = vec![
+            SseToolCallDelta {
+                index: Some(0),
+                id: Some(Cow::Borrowed("call_0")),
+                function: Some(SseFunctionDelta {
+                    name: Some(Cow::Borrowed("read_file")),
+                    arguments: Some(Value::String("{\"path\":".into())),
+                }),
+                extra_content: Some(json!({"google": {"thought_signature": "sig-0"}})),
+                thought_signature: None,
+            },
+            SseToolCallDelta {
+                index: Some(1),
+                id: Some(Cow::Borrowed("call_1")),
+                function: Some(SseFunctionDelta {
+                    name: Some(Cow::Borrowed("read_file")),
+                    arguments: Some(Value::String("{\"path\":".into())),
+                }),
+                extra_content: None,
+                thought_signature: None,
+            },
+            // Follow-up empty extra_content on index 0 must NOT wipe sig-0.
+            SseToolCallDelta {
+                index: Some(0),
+                id: None,
+                function: Some(SseFunctionDelta {
+                    name: None,
+                    arguments: Some(Value::String("\"a.rs\"}".into())),
+                }),
+                extra_content: Some(json!({})),
+                thought_signature: None,
+            },
+            SseToolCallDelta {
+                index: Some(1),
+                id: None,
+                function: Some(SseFunctionDelta {
+                    name: None,
+                    arguments: Some(Value::String("\"b.rs\"}".into())),
+                }),
+                extra_content: None,
+                thought_signature: None,
+            },
+        ];
+
+        for (i, d) in deltas.into_iter().enumerate() {
+            accumulate_tool_call_delta(&mut acc, i, d);
+        }
+        assert_eq!(acc.len(), 2);
+        assert_eq!(acc[&0].id, "call_0");
+        assert_eq!(acc[&0].arguments, "{\"path\":\"a.rs\"}");
+        assert_eq!(
+            acc[&0]
+                .extra_content
+                .as_ref()
+                .and_then(|v| v.pointer("/google/thought_signature"))
+                .and_then(|v| v.as_str()),
+            Some("sig-0")
+        );
+        assert_eq!(acc[&1].id, "call_1");
+        assert_eq!(acc[&1].arguments, "{\"path\":\"b.rs\"}");
+        assert!(acc[&1].extra_content.is_none());
+    }
+
+    #[test]
+    fn sanitize_tool_call_history_canonicalizes_out_of_order_tool_results() {
+        let mut hist = vec![
+            ChatMessage {
+                role: "assistant".into(),
+                content: String::new(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: Some(json!([
+                    {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}},
+                    {"id": "c2", "type": "function", "function": {"name": "write_file", "arguments": "{}"}},
+                    {"id": "c3", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+                ])),
+                images: None,
+                tir_hops: None,
+            },
+            // Stored out of call order (e.g., c3 finished before c2 was approved)
+            ChatMessage {
+                role: "tool".into(),
+                content: "res-1".into(),
+                reasoning_content: None,
+                tool_call_id: Some("c1".into()),
+                name: Some("read_file".into()),
+                tool_calls: None,
+                images: None,
+                tir_hops: None,
+            },
+            ChatMessage {
+                role: "tool".into(),
+                content: "res-3".into(),
+                reasoning_content: None,
+                tool_call_id: Some("c3".into()),
+                name: Some("read_file".into()),
+                tool_calls: None,
+                images: None,
+                tir_hops: None,
+            },
+            ChatMessage {
+                role: "tool".into(),
+                content: "res-2".into(),
+                reasoning_content: None,
+                tool_call_id: Some("c2".into()),
+                name: Some("write_file".into()),
+                tool_calls: None,
+                images: None,
+                tir_hops: None,
+            },
+        ];
+
+        let repairs = sanitize_tool_call_history(&mut hist);
+        assert_eq!(repairs, 1);
+        let ids: Vec<&str> = hist[1..]
+            .iter()
+            .map(|m| m.tool_call_id.as_deref().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["c1", "c2", "c3"]);
+        assert_eq!(hist[2].content, "res-2");
+        assert_eq!(hist[3].content, "res-3");
     }
 }

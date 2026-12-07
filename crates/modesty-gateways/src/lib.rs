@@ -1890,6 +1890,7 @@ async fn api_oneshot(
         name: None,
         tool_calls: None,
         images: None,
+        tir_hops: None,
     };
 
     let mut messages = vec![mk("system", system.to_string())];
@@ -2757,6 +2758,7 @@ async fn api_chat(
                     name: None,
                     tool_calls: None,
                     images: None,
+                    tir_hops: None,
                 };
                 let _ = rt_clone.sessions.append_message(&sid, &err_msg).await;
                 let _ = tx.send(StreamEvent::Error { message: scrubbed });
@@ -9245,6 +9247,7 @@ mod tests {
             name: None,
             tool_calls: None,
             images: None,
+            tir_hops: None,
         };
         let html_msg = ChatMessage {
             role: "assistant".to_string(),
@@ -9254,6 +9257,7 @@ mod tests {
             name: None,
             tool_calls: None,
             images: None,
+            tir_hops: None,
         };
         let file_msg = ChatMessage {
             role: "assistant".to_string(),
@@ -9268,6 +9272,7 @@ mod tests {
                 }
             }])),
             images: None,
+            tir_hops: None,
         };
         let short_msg = ChatMessage {
             role: "assistant".to_string(),
@@ -9277,6 +9282,7 @@ mod tests {
             name: None,
             tool_calls: None,
             images: None,
+            tir_hops: None,
         };
         let all = collect_artifacts(&[(session, vec![code_msg, html_msg, file_msg, short_msg])]);
         // 2-line python fence is below the >= 4 line rule and must not appear.

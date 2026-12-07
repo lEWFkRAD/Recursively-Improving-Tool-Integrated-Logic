@@ -274,6 +274,7 @@ fn plain_msg(role: &str, content: String) -> ChatMessage {
         name: None,
         tool_calls: None,
         images: None,
+        tir_hops: None,
     }
 }
 

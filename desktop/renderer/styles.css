@@ -1339,6 +1339,50 @@ body[data-sys-state="alert"] .condition-pill {
 .tir-chip.warn { border-color: var(--accent-border); color: var(--amber); }
 .tir-chip-ms { color: var(--accent); }
 .tir-chip-sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 280px; color: var(--text-dim); }
+.tir-batch-group {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 100%;
+}
+.tir-batch-summary {
+  cursor: pointer;
+  list-style: none;
+}
+.tir-batch-summary::-webkit-details-marker { display: none; }
+.tir-batch-summary::after {
+  content: '▸';
+  margin-left: 4px;
+  opacity: 0.7;
+}
+.tir-batch-group[open] > .tir-batch-summary::after { content: '▾'; }
+.tir-batch-calls {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--tool-bg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.tir-batch-call {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+}
+.tir-batch-call.err { color: var(--red); }
+.tir-batch-mode {
+  padding: 0 5px;
+  border-radius: 99px;
+  font-size: 10px;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+}
+.tir-batch-mode.parallel { border-color: var(--accent-border); color: var(--accent); }
+.tir-batch-call-id { font-size: 10px; color: var(--text-dim); opacity: 0.8; }
 
 /* Message Footer & Hover-Reveal Actions */
 .msg-footer {

@@ -983,6 +983,54 @@ impl Message {
         }
     }
 
+    fn push_tir_batch_hop(
+        &mut self,
+        batch_id: &str,
+        tool: &str,
+        latency_ms: f64,
+        ok: bool,
+        execution_mode: Option<&str>,
+        batch_wall_ms: Option<f64>,
+    ) -> String {
+        let prefix = format!("⚡ batch[{batch_id}] (");
+        let mark = if ok { "✓" } else { "⚠" };
+        let clean_tool = sanitize_single_line(tool);
+        let mode_suffix = match execution_mode {
+            Some("parallel") => "/par",
+            Some("serialized") => "/ser",
+            _ => "",
+        };
+        let entry = format!("{mark}{clean_tool}{mode_suffix} {latency_ms:.1}ms");
+        if let Some(existing) = self.tir.iter_mut().rev().find(|l| l.starts_with(&prefix)) {
+            if let Some(body) = existing.strip_prefix(&prefix) {
+                let inner = body.trim_end_matches(')');
+                let (count, items_part) = if let Some((head, rest)) = inner.split_once(": ") {
+                    let prev_n = head
+                        .split_whitespace()
+                        .next()
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .unwrap_or(1);
+                    let prev_items = rest.split(" | wall ").next().unwrap_or(rest);
+                    (prev_n + 1, format!("{prev_items}, {entry}"))
+                } else {
+                    (2, format!("{inner}, {entry}"))
+                };
+                let wall_suffix = batch_wall_ms
+                    .map(|w| format!(" | wall {w:.1}ms"))
+                    .unwrap_or_default();
+                let updated = format!("{prefix}{count} calls: {items_part}{wall_suffix})");
+                *existing = updated.clone();
+                return updated;
+            }
+        }
+        let wall_suffix = batch_wall_ms
+            .map(|w| format!(" | wall {w:.1}ms"))
+            .unwrap_or_default();
+        let line = format!("{prefix}1 call: {entry}{wall_suffix})");
+        self.push_tir(line.clone());
+        line
+    }
+
     fn push_effect(&mut self, entry: EffectEntry) {
         self.effects.push(entry);
         if self.effects.len() > MAX_EFFECTS_PER_MSG {
@@ -1724,20 +1772,52 @@ impl AppState {
                 tool,
                 latency_ms,
                 ok,
+                batch_id,
+                execution_mode,
+                batch_wall_ms,
                 ..
             } => {
                 self.turn_active = true;
-                let mark = if *ok { "⚡" } else { "⚠" };
-                let clean_tool = sanitize_single_line(tool);
-                let line = format!("{mark} {clean_tool} ({latency_ms:.1}ms)");
-                self.live_status = Some(line.clone());
+                let line = if let Some(bid) = batch_id.as_deref().filter(|s| !s.is_empty()) {
+                    let clean_bid = sanitize_single_line(bid);
+                    let m = self.ensure_assistant();
+                    let grouped = m.push_tir_batch_hop(
+                        &clean_bid,
+                        tool,
+                        *latency_ms,
+                        *ok,
+                        execution_mode.as_deref(),
+                        *batch_wall_ms,
+                    );
+                    let prefix = format!("⚡ batch[{clean_bid}] (");
+                    if let Some(slot) = self
+                        .tir_hops
+                        .iter_mut()
+                        .rev()
+                        .find(|l| l.starts_with(&prefix))
+                    {
+                        *slot = grouped.clone();
+                    } else {
+                        self.tir_hops.push(grouped.clone());
+                        if self.tir_hops.len() > 24 {
+                            self.tir_hops.remove(0);
+                        }
+                    }
+                    grouped
+                } else {
+                    let mark = if *ok { "⚡" } else { "⚠" };
+                    let clean_tool = sanitize_single_line(tool);
+                    let line = format!("{mark} {clean_tool} ({latency_ms:.1}ms)");
+                    let m = self.ensure_assistant();
+                    m.push_tir(line.clone());
+                    self.tir_hops.push(line.clone());
+                    if self.tir_hops.len() > 24 {
+                        self.tir_hops.remove(0);
+                    }
+                    line
+                };
+                self.live_status = Some(line);
                 self.live_status_expires = None;
-                let m = self.ensure_assistant();
-                m.push_tir(line.clone());
-                self.tir_hops.push(line);
-                if self.tir_hops.len() > 24 {
-                    self.tir_hops.remove(0);
-                }
             }
             StreamEvent::KvRollback {
                 tokens_reclaimed, ..
@@ -2389,7 +2469,7 @@ async fn load_session_into_state(
                     let clean = sanitize_terminal_text(&m.content);
                     let revealed_chars = clean.chars().count();
                     let thinking = m.reasoning_content.map(|r| sanitize_terminal_text(&r));
-                    state.messages.push(Message {
+                    let mut msg = Message {
                         role: Some(Role::Assistant),
                         text: clean,
                         char_count: revealed_chars,
@@ -2397,7 +2477,30 @@ async fn load_session_into_state(
                         revealed_chars,
                         revealed_pos: revealed_chars as f32,
                         ..Default::default()
-                    });
+                    };
+                    if let Some(hops) = m.tir_hops {
+                        for hop in hops {
+                            if let Some(bid) = hop.batch_id.as_deref().filter(|s| !s.is_empty()) {
+                                let clean_bid = sanitize_single_line(bid);
+                                msg.push_tir_batch_hop(
+                                    &clean_bid,
+                                    &hop.tool,
+                                    hop.latency_ms,
+                                    hop.ok,
+                                    hop.execution_mode.as_deref(),
+                                    hop.batch_wall_ms,
+                                );
+                            } else {
+                                let mark = if hop.ok { "⚡" } else { "⚠" };
+                                let clean_tool = sanitize_single_line(&hop.tool);
+                                msg.push_tir(format!(
+                                    "{mark} {clean_tool} ({:.1}ms)",
+                                    hop.latency_ms
+                                ));
+                            }
+                        }
+                    }
+                    state.messages.push(msg);
                 }
                 _ => {}
             }
@@ -9511,6 +9614,11 @@ mod tests {
             output_preview: "ok".into(),
             latency_ms: 0.7,
             ok: true,
+            batch_id: None,
+            batch_index: None,
+            call_id: None,
+            execution_mode: None,
+            batch_wall_ms: None,
         });
         assert_eq!(s.tir_hops.len(), 1);
         assert!(s.tir_hops[0].contains("fs_inspect"));
@@ -9797,6 +9905,11 @@ mod tests {
             output_preview: "ok".into(),
             latency_ms: 0.4,
             ok: true,
+            batch_id: None,
+            batch_index: None,
+            call_id: None,
+            execution_mode: None,
+            batch_wall_ms: None,
         });
         state.apply_event(&StreamEvent::ContentDelta {
             text: "## Overview\nUse `kernel_merge` for **fast** hops.\n```rust\nlet x = 1;\n```"
@@ -11063,5 +11176,46 @@ mod tests {
         assert!(state.max_scroll > u16::MAX as usize);
         state.scroll = state.max_scroll;
         term.draw(|f| render(f, &mut state)).unwrap();
+    }
+
+    #[test]
+    fn tui_groups_parallel_tir_batch_into_single_activity_entry() {
+        let mut state = AppState::default();
+        for (idx, (tool, ms, ok)) in [
+            ("fs_inspect", 1.1, true),
+            ("read_file", 0.4, true),
+            ("read_file", 0.3, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            state.apply_event(&StreamEvent::TirHop {
+                tool: tool.into(),
+                summary: format!("call {idx}"),
+                output_preview: "ok".into(),
+                latency_ms: ms,
+                ok,
+                batch_id: Some("b1".into()),
+                batch_index: Some(idx),
+                call_id: Some(format!("b1-{idx}")),
+                execution_mode: Some("parallel".into()),
+                batch_wall_ms: Some(1.2),
+            });
+        }
+        // Must collapse into ONE grouped batch entry, not 3 sequential entries.
+        assert_eq!(state.tir_hops.len(), 1);
+        let line = &state.tir_hops[0];
+        assert!(line.contains("batch[b1]"), "got: {line}");
+        assert!(line.contains("3 calls"), "got: {line}");
+        assert!(line.contains("fs_inspect/par"), "got: {line}");
+        assert!(line.contains("wall 1.2ms"), "got: {line}");
+
+        let assistant = state
+            .messages
+            .iter()
+            .find(|m| m.role == Some(Role::Assistant))
+            .expect("assistant message");
+        assert_eq!(assistant.tir.len(), 1);
+        assert_eq!(assistant.tir[0], *line);
     }
 }

@@ -2249,6 +2249,12 @@ async function selectSession(id, label) {
       lastUserPrompt = body;
     }
     if (m.role === 'assistant') {
+      if (Array.isArray(m.tir_hops) && m.tir_hops.length > 0) {
+        const act = ensureTirBar(row);
+        for (const hop of m.tir_hops) {
+          renderTirHopChip(act, hop);
+        }
+      }
       if (reasoning) {
         const panel = createReasoningPanel(false);
         panel.setComplete(reasoning, 0, null);
@@ -2706,7 +2712,7 @@ function ensureTirBar(row) {
   if (!wrap) {
     wrap = document.createElement('div');
     wrap.className = 'tir-activity';
-    wrap._stats = { hops: 0, hopMs: 0, tools: 0, rollbacks: 0, folds: 0 };
+    wrap._stats = { hops: 0, hopMs: 0, tools: 0, rollbacks: 0, folds: 0, batches: new Map() };
 
     const headRow = document.createElement('div');
     headRow.className = 'tir-activity-head';
@@ -2741,7 +2747,16 @@ function ensureTirBar(row) {
     wrap._refreshSummary = () => {
       const s = wrap._stats;
       const parts = [];
-      if (s.hops > 0) parts.push(`⚡ ${s.hops} step${s.hops === 1 ? '' : 's'} · ${s.hopMs.toFixed(0)}ms`);
+      const batchCount = s.batches ? s.batches.size : 0;
+      if (s.hops > 0) {
+        if (batchCount > 0) {
+          parts.push(
+            `⚡ ${s.hops} step${s.hops === 1 ? '' : 's'} (${batchCount} batch${batchCount === 1 ? '' : 'es'}) · ${s.hopMs.toFixed(0)}ms`
+          );
+        } else {
+          parts.push(`⚡ ${s.hops} step${s.hops === 1 ? '' : 's'} · ${s.hopMs.toFixed(0)}ms`);
+        }
+      }
       if (s.tools > 0) parts.push(`${s.tools} change${s.tools === 1 ? '' : 's'}`);
       if (s.rollbacks > 0) parts.push(`${s.rollbacks} rollback${s.rollbacks === 1 ? '' : 's'}`);
       if (s.folds > 0) parts.push(`${s.folds} compacted`);
@@ -2750,6 +2765,98 @@ function ensureTirBar(row) {
     };
   }
   return wrap;
+}
+
+function renderTirHopChip(act, ev) {
+  const ms = Number(ev.latency_ms || 0);
+  const ok = ev.ok !== false;
+  const tool = ev.tool || 'tir';
+  const summary = ev.summary || '';
+  const tray = act.querySelector('.tir-chips-tray');
+  if (!tray) return;
+
+  act._stats.hops += 1;
+  act._stats.hopMs += ms;
+
+  const batchId = ev.batch_id ? String(ev.batch_id).trim() : '';
+  if (batchId) {
+    let group = act._stats.batches.get(batchId);
+    if (!group) {
+      const details = document.createElement('details');
+      details.className = 'tir-batch-group';
+      details.dataset.batchId = batchId;
+
+      const sum = document.createElement('summary');
+      sum.className = 'tir-chip tir-batch-summary ok';
+
+      const list = document.createElement('div');
+      list.className = 'tir-batch-calls';
+
+      details.appendChild(sum);
+      details.appendChild(list);
+      tray.appendChild(details);
+
+      group = {
+        id: batchId,
+        count: 0,
+        parallel: 0,
+        serialized: 0,
+        errCount: 0,
+        sumMs: 0,
+        maxMs: 0,
+        wallMs: null,
+        details,
+        sum,
+        list,
+      };
+      act._stats.batches.set(batchId, group);
+    }
+
+    group.count += 1;
+    group.sumMs += ms;
+    if (ms > group.maxMs) group.maxMs = ms;
+    if (!ok) group.errCount += 1;
+    if (ev.execution_mode === 'parallel') group.parallel += 1;
+    else if (ev.execution_mode === 'serialized') group.serialized += 1;
+    if (ev.batch_wall_ms != null && Number.isFinite(Number(ev.batch_wall_ms))) {
+      group.wallMs = Number(ev.batch_wall_ms);
+    }
+
+    const callItem = document.createElement('div');
+    callItem.className = 'tir-batch-call ' + (ok ? 'ok' : 'err');
+    const modeTag = ev.execution_mode
+      ? `<span class="tir-batch-mode ${escHtml(ev.execution_mode)}">${escHtml(ev.execution_mode)}</span>`
+      : '';
+    const callTag = ev.call_id
+      ? `<span class="tir-batch-call-id">${escHtml(ev.call_id)}</span>`
+      : '';
+    callItem.innerHTML =
+      `<span class="tir-batch-call-tool">${ok ? '✓' : '✗'} ${escHtml(tool)}</span>` +
+      modeTag +
+      callTag +
+      `<span class="tir-chip-ms">${ms.toFixed(1)}ms</span>` +
+      (summary ? `<span class="tir-chip-sum">${escHtml(summary)}</span>` : '');
+    callItem.title = `${tool}${ev.call_id ? ` [${ev.call_id}]` : ''}: ${summary}`;
+    group.list.appendChild(callItem);
+
+    const displayMs = group.wallMs != null ? group.wallMs : group.maxMs;
+    const modeSummary = [];
+    if (group.parallel > 0) modeSummary.push(`${group.parallel} parallel`);
+    if (group.serialized > 0) modeSummary.push(`${group.serialized} serial`);
+    if (group.errCount > 0) modeSummary.push(`${group.errCount} err`);
+    const metaStr = modeSummary.length ? ` · ${modeSummary.join(', ')}` : '';
+    group.sum.className = 'tir-chip tir-batch-summary ' + (group.errCount > 0 ? 'err' : 'ok');
+    group.sum.innerHTML =
+      `<span>⚡ Batch (${group.count} call${group.count === 1 ? '' : 's'}${escHtml(metaStr)})</span>` +
+      `<span class="tir-chip-ms">${displayMs.toFixed(1)}ms</span>`;
+  } else {
+    const chip = document.createElement('span');
+    chip.className = 'tir-chip ' + (ok ? 'ok' : 'err');
+    chip.title = `${tool}: ${summary}`;
+    chip.innerHTML = `<span>⚡ ${escHtml(tool)}</span><span class="tir-chip-ms">${ms.toFixed(1)}ms</span>${summary ? `<span class="tir-chip-sum">${escHtml(summary)}</span>` : ''}`;
+    tray.appendChild(chip);
+  }
+  act._refreshSummary();
 }
 
 function ensureFileAttachBar(row) {
@@ -3030,20 +3137,15 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       });
       if (liveTirEnabled) {
         const act = ensureTirBar(row);
-        act._stats.hops += 1;
-        act._stats.hopMs += ms;
-        const chip = document.createElement('span');
-        chip.className = 'tir-chip ' + (ev.ok === false ? 'err' : 'ok');
-        chip.title = `${ev.tool}: ${ev.summary || ''}`;
-        chip.innerHTML = `<span>⚡ ${escHtml(ev.tool || 'tir')}</span><span class="tir-chip-ms">${ms.toFixed(1)}ms</span>${ev.summary ? `<span class="tir-chip-sum">${escHtml(ev.summary)}</span>` : ''}`;
-        act.querySelector('.tir-chips-tray').appendChild(chip);
-        act._refreshSummary();
+        renderTirHopChip(act, ev);
         window.StudioModules?.WorkbenchOptics?.recordHop?.(row, {
           kind: 'tir_hop',
           tool: ev.tool || 'tir',
           ms,
           ok: ev.ok !== false,
           summary: ev.summary || '',
+          batch_id: ev.batch_id || null,
+          execution_mode: ev.execution_mode || null,
         });
       }
     } else if (kind === 'kv_rollback') {
