@@ -296,3 +296,7 @@ Modesty enforces **hard, fail-closed safety invariants** (detailed in [SECURITY.
 Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) before opening a pull request.
 
 Licensed under the [MIT License](LICENSE).
+
+## Credits
+
+Modesty is built by Jeffrey A. Watts of Onyx Intelligence Systems LLC, with Nicho and Glizzy. It runs on Barbatos, the Onyx inference engine. TurboFit, the model fit and authentication tooling Modesty uses, was built by Christopher Hardwick. Jeffrey A. Watts is a contributor to TurboFit.
