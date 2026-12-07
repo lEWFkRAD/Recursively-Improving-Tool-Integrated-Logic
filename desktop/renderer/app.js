@@ -1635,6 +1635,7 @@ function resetChatView() {
   const chat = $('#chat');
   chat.innerHTML = '';
   lastUserPrompt = '';
+  renderedSessionSig = '';
   if (banner) chat.appendChild(banner);
   if (empty) {
     empty.classList.remove('hidden');
@@ -1909,26 +1910,67 @@ function sessionDayBucket(isoTs) {
 }
 
 let lastSessionsSig = '';
+let renderedSessionSig = '';
+
+function syncRenderedSessionSig() {
+  const s = cachedSessions.find((x) => x.id === currentSession);
+  renderedSessionSig = s ? `${s.message_count}:${s.updated_at}` : '';
+}
+
+// MOD-39: refresh the open conversation when another device changed it.
+// Never touches the composer (#msg lives outside #chat) and never runs
+// while a local stream is busy, so nothing in progress gets clobbered.
+async function syncOpenSessionFromPoll() {
+  if (!currentSession || busy) return;
+  const q = ($('#session-search')?.value || '').trim();
+  const s = cachedSessions.find((x) => x.id === currentSession);
+  if (!s) {
+    // A filtered list can legitimately omit the open session; only treat
+    // a miss as a remote delete when no search query is active.
+    if (q) return;
+    // Deleted on another device: close the open chat, same as the local delete path.
+    sessionEpoch++;
+    if (busy && activeAbort) activeAbort.abort();
+    currentSession = null;
+    currentSessionTitle = '';
+    resetChatView();
+    $('#header-title').textContent = 'Chat';
+    studioEmit('session:changed', null);
+    return;
+  }
+  const sig = `${s.message_count}:${s.updated_at}`;
+  if (sig === renderedSessionSig) return;
+  if (!$('#view-chat')?.classList.contains('active')) return;
+  const sc = $('#chat-scroll');
+  const wasPinned = chatPinnedToBottom;
+  const prevTop = sc ? sc.scrollTop : 0;
+  await selectSession(currentSession);
+  if (sc && !wasPinned) {
+    chatPinnedToBottom = false;
+    sc.scrollTop = prevTop;
+    updateScrollLatestPill();
+  }
+}
 async function refreshSessions(force = false) {
   try {
     const q = ($('#session-search')?.value || '').trim();
     const url = q ? `/api/sessions?q=${encodeURIComponent(q)}` : '/api/sessions';
     const r = await apiFetch(url);
-    if (!r.ok) return;
+    if (!r.ok) return false;
     const list = await r.json().catch(() => null);
-    if (!Array.isArray(list)) return;
+    if (!Array.isArray(list)) return false;
     cachedSessions = list;
     const el = $('#sessions');
-    if (!el) return;
+    if (!el) return true;
     if (!force && el.querySelector('.session-rename-input')) {
       window.StudioModules?.SplitChat?.refreshSessions?.();
-      return;
+      return true;
     }
     const todayKey = new Date().toDateString();
     const sig = `${todayKey}|${q}|${currentSession || ''}|` + cachedSessions.map((s) => `${s.id}:${s.title || ''}:${s.message_count || 0}:${sessionDayBucket(s.updated_at)}`).join(';');
     if (!force && sig === lastSessionsSig && el.children.length > 0) {
       window.StudioModules?.SplitChat?.refreshSessions?.();
-      return;
+      return true;
     }
     lastSessionsSig = sig;
     const prevScrollTop = el.scrollTop;
@@ -2068,7 +2110,10 @@ async function refreshSessions(force = false) {
     el.appendChild(frag);
     el.scrollTop = prevScrollTop;
     window.StudioModules?.SplitChat?.refreshSessions?.();
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function extractMessageTextAndImages(m) {
@@ -2197,6 +2242,8 @@ async function selectSession(id, label) {
     scrollChat(true);
     requestAnimationFrame(() => scrollChat(true));
   }
+  const curSess = cachedSessions.find((x) => x.id === id);
+  renderedSessionSig = curSess ? `${curSess.message_count}:${curSess.updated_at}` : '';
   studioEmit('session:changed', id);
 
   // Restore Undo Turn checkpoint buttons across session reloads
@@ -3229,6 +3276,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       await Promise.all([refreshSessions(), loadRsi(), pollStatus(true)]);
       // Pick up async model-generated thread title right after turn completion
       setTimeout(() => { refreshSessions(); }, 1500);
+      syncRenderedSessionSig();
     }
   };
 
@@ -3489,6 +3537,10 @@ async function send() {
       activeAbort = null;
       setStreamingUi(false);
     }
+    // Realign the freshness baseline with the gateway even when a turn
+    // errored or was aborted, so the next poll does not re-render over it.
+    await refreshSessions();
+    syncRenderedSessionSig();
     input.focus();
   }
 }
@@ -4629,8 +4681,10 @@ async function init() {
   // Truncated exponential backoff with jitter when offline/failing; pause while hidden.
   let statusFailCount = 0;
   let modelsFailCount = 0;
+  let sessionsFailCount = 0;
   let statusPollTimer = null;
   let modelsPollTimer = null;
+  let sessionsPollTimer = null;
 
   const backoffDelay = (baseMs, maxMs, fails) => {
     if (fails <= 0) return baseMs;
@@ -4660,22 +4714,42 @@ async function init() {
     }, backoffDelay(15000, 120000, modelsFailCount));
   };
 
+  const scheduleSessionsPoll = () => {
+    clearTimeout(sessionsPollTimer);
+    if (document.hidden) return;
+    sessionsPollTimer = setTimeout(async () => {
+      if (document.hidden) return;
+      const ok = await refreshSessions();
+      if (ok) {
+        sessionsFailCount = 0;
+        await syncOpenSessionFromPoll();
+      } else {
+        sessionsFailCount += 1;
+      }
+      scheduleSessionsPoll();
+    }, backoffDelay(12000, 120000, sessionsFailCount));
+  };
+
   scheduleStatusPoll();
   scheduleModelsPoll();
+  scheduleSessionsPoll();
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       clearTimeout(statusPollTimer);
       clearTimeout(modelsPollTimer);
+      clearTimeout(sessionsPollTimer);
       return;
     }
     statusFailCount = 0;
     modelsFailCount = 0;
+    sessionsFailCount = 0;
     pollStatus(true).then((ok) => {
       statusFailCount = ok ? 0 : 1;
       scheduleStatusPoll();
     });
     scheduleModelsPoll();
+    scheduleSessionsPoll();
   });
 }
 
