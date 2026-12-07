@@ -3919,6 +3919,98 @@ pub struct HookDef {
     pub timeout_secs: u64,
     #[serde(default = "default_hook_enabled")]
     pub enabled: bool,
+    /// Shell that runs `command`. Unset = the platform shell (`sh` on Unix,
+    /// PowerShell on Windows). Hooks written in sh syntax should set
+    /// `shell = "sh"`: on Windows that runs Git for Windows' `sh.exe`, since
+    /// PowerShell cannot parse sh (`echo x >&2; exit 2` exits 1, not 2).
+    #[serde(default)]
+    pub shell: Option<HookShell>,
+    /// PreToolUse only. By default only exit code 2 blocks. With
+    /// `fail_closed = true` the tool call is also blocked when the hook cannot
+    /// start, times out, or exits with any other non-zero code.
+    #[serde(default)]
+    pub fail_closed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HookShell {
+    Sh,
+    Powershell,
+    Cmd,
+}
+
+/// Build the process for a hook command under its configured shell.
+fn build_hook_command(command: &str, shell: Option<HookShell>) -> Result<tokio::process::Command> {
+    match shell {
+        None => Ok(build_shell_command(command)),
+        #[cfg(unix)]
+        Some(HookShell::Sh) => Ok(build_shell_command(command)),
+        #[cfg(windows)]
+        Some(HookShell::Sh) => {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let sh = find_git_sh().ok_or_else(|| {
+                anyhow!("hook shell \"sh\" needs Git for Windows; sh.exe was not found")
+            })?;
+            let mut cmd = tokio::process::Command::new(sh);
+            cmd.arg("-c").arg(command).creation_flags(CREATE_NO_WINDOW);
+            Ok(cmd)
+        }
+        #[cfg(windows)]
+        Some(HookShell::Powershell) => Ok(build_shell_command(command)),
+        #[cfg(unix)]
+        Some(HookShell::Powershell) => {
+            let mut cmd = tokio::process::Command::new("pwsh");
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command", command])
+                .process_group(0);
+            Ok(cmd)
+        }
+        #[cfg(windows)]
+        Some(HookShell::Cmd) => {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let mut cmd = tokio::process::Command::new("cmd.exe");
+            cmd.args(["/D", "/S", "/C", command])
+                .creation_flags(CREATE_NO_WINDOW);
+            Ok(cmd)
+        }
+        #[cfg(unix)]
+        Some(HookShell::Cmd) => Err(anyhow!("hook shell \"cmd\" is only available on Windows")),
+    }
+}
+
+/// Locate Git for Windows' `sh.exe`: next to the `git.exe` on PATH
+/// (`<root>\cmd\git.exe` -> `<root>\bin\sh.exe`), then the standard install
+/// folders. A bare `sh.exe` on PATH is deliberately not trusted.
+#[cfg(windows)]
+fn find_git_sh() -> Option<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            if dir.join("git.exe").is_file() {
+                if let Some(root) = dir.parent() {
+                    roots.push(root.to_path_buf());
+                }
+            }
+        }
+    }
+    for (var, sub) in [
+        ("ProgramFiles", "Git"),
+        ("ProgramW6432", "Git"),
+        ("LOCALAPPDATA", "Programs\\Git"),
+    ] {
+        if let Some(base) = std::env::var_os(var) {
+            roots.push(PathBuf::from(base).join(sub));
+        }
+    }
+    roots
+        .into_iter()
+        .flat_map(|r| {
+            [
+                r.join("bin").join("sh.exe"),
+                r.join("usr").join("bin").join("sh.exe"),
+            ]
+        })
+        .find(|p| p.is_file())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -3940,6 +4032,27 @@ struct HookAuditEntry {
     decision: String,
     ok: bool,
     output: String,
+}
+
+/// Block a tool call because a `fail_closed` PreToolUse hook did not run cleanly.
+fn block_fail_closed(
+    result: &mut HookResult,
+    feedback: &mut Vec<String>,
+    audits: &mut Vec<HookAuditEntry>,
+    hook_label: &str,
+    tool_name: &str,
+    why: &str,
+) {
+    let reason = format!("blocked by fail_closed PreToolUse hook '{hook_label}': {why}");
+    result.blocked = true;
+    feedback.push(reason.clone());
+    audits.push(HookAuditEntry {
+        kind: "hook_pretooluse".to_string(),
+        summary: format!("PreToolUse [{hook_label}] blocked {tool_name} (fail_closed)"),
+        decision: "hook_block".to_string(),
+        ok: false,
+        output: reason,
+    });
 }
 
 pub struct HookEngine {
@@ -4099,14 +4212,18 @@ fn load_verified_repo_hooks(
     }
 }
 
-fn load_hooks_from_file(path: &Path) -> Vec<HookDef> {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
+/// A missing file means no hooks. A file that exists but cannot be read or
+/// parsed is an error, so callers can fail closed instead of silently running
+/// without the hooks it defines.
+fn load_hooks_from_file(path: &Path) -> std::result::Result<Vec<HookDef>, String> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
     };
-    match toml::from_str::<HooksFile>(&raw) {
-        Ok(file) => file.hooks.into_iter().filter(|h| h.enabled).collect(),
-        Err(_) => Vec::new(),
-    }
+    toml::from_str::<HooksFile>(&raw)
+        .map(|file| file.hooks.into_iter().filter(|h| h.enabled).collect())
+        .map_err(|e| format!("{} is invalid: {e}", path.display()))
 }
 
 fn cap_bytes_utf8(s: &str, max_bytes: usize) -> String {
@@ -4130,9 +4247,18 @@ impl HookEngine {
     }
 
     pub fn load_hooks(&self, allowed_workspaces: &[String]) -> Vec<HookDef> {
+        self.load_hooks_checked(allowed_workspaces).0
+    }
+
+    /// Hooks plus the load error for the global `hooks.toml`, if it is broken.
+    fn load_hooks_checked(&self, allowed_workspaces: &[String]) -> (Vec<HookDef>, Option<String>) {
         let mut all = Vec::new();
+        let mut load_error = None;
         if let Some(ref dd) = self.data_dir {
-            all.extend(load_hooks_from_file(&dd.join("hooks.toml")));
+            match load_hooks_from_file(&dd.join("hooks.toml")) {
+                Ok(hooks) => all.extend(hooks),
+                Err(e) => load_error = Some(e),
+            }
         }
         let repo_opt = self
             .repo_dir
@@ -4149,7 +4275,7 @@ impl HookEngine {
                 ));
             }
         }
-        all
+        (all, load_error)
     }
 
     async fn execute(
@@ -4163,7 +4289,27 @@ impl HookEngine {
     ) -> (HookResult, Vec<HookAuditEntry>) {
         const MAX_FEEDBACK_BYTES: usize = 2048;
 
-        let hooks = self.load_hooks(allowed_workspaces);
+        let mut result = HookResult::default();
+        let mut audits: Vec<HookAuditEntry> = Vec::new();
+        let mut feedback_parts: Vec<String> = Vec::new();
+
+        let (hooks, load_error) = self.load_hooks_checked(allowed_workspaces);
+        if let Some(err) = load_error {
+            let pre = event == HookEvent::PreToolUse;
+            audits.push(HookAuditEntry {
+                kind: format!("hook_{}", event.as_str().to_ascii_lowercase()),
+                summary: format!("{} on {}: hooks.toml invalid", event.as_str(), tool_name),
+                decision: if pre { "hook_block" } else { "hook_error" }.to_string(),
+                ok: false,
+                output: err.clone(),
+            });
+            if pre {
+                // A broken hooks.toml may be hiding a blocking hook: fail closed.
+                result.blocked = true;
+                result.feedback = format!("{err}; PreToolUse hooks fail closed until it is fixed");
+                return (result, audits);
+            }
+        }
         let matching: Vec<HookDef> = hooks
             .into_iter()
             .filter(|h| {
@@ -4172,10 +4318,6 @@ impl HookEngine {
                     && hook_path_matches(h.path_glob.as_deref(), target_path)
             })
             .collect();
-
-        let mut result = HookResult::default();
-        let mut audits: Vec<HookAuditEntry> = Vec::new();
-        let mut feedback_parts: Vec<String> = Vec::new();
         let stdin_bytes = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
 
         for hook in matching {
@@ -4191,17 +4333,20 @@ impl HookEngine {
                 hook.timeout_secs.min(30)
             };
 
-            let mut cmd = build_shell_command(&hook.command);
-            cmd.env("MODESTY_HOOK_EVENT", event.as_str())
-                .env("MODESTY_HOOK_TOOL", tool_name)
-                .env("MODESTY_HOOK_PATH", target_path.unwrap_or(""))
-                .env("MODESTY_HOOK_SCOPE", scope.unwrap_or(""))
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
+            let fail_closed = event == HookEvent::PreToolUse && hook.fail_closed;
+            let spawned = build_hook_command(&hook.command, hook.shell).and_then(|mut cmd| {
+                cmd.env("MODESTY_HOOK_EVENT", event.as_str())
+                    .env("MODESTY_HOOK_TOOL", tool_name)
+                    .env("MODESTY_HOOK_PATH", target_path.unwrap_or(""))
+                    .env("MODESTY_HOOK_SCOPE", scope.unwrap_or(""))
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true);
+                Ok(cmd.spawn()?)
+            });
 
-            let run_outcome = match cmd.spawn() {
+            let run_outcome = match spawned {
                 Ok(mut child) => {
                     use tokio::io::AsyncReadExt;
                     const MAX_HOOK_CAPTURE_BYTES: usize = 64 * 1024;
@@ -4275,8 +4420,20 @@ impl HookEngine {
                         summary: format!("{} [{}] on {}", event.as_str(), hook_label, tool_name),
                         decision: "hook_spawn_error".to_string(),
                         ok: false,
-                        output: e.to_string(),
+                        output: format!("{e:#}"),
                     });
+                    if fail_closed {
+                        let why = format!("could not start: {e:#}");
+                        block_fail_closed(
+                            &mut result,
+                            &mut feedback_parts,
+                            &mut audits,
+                            &hook_label,
+                            tool_name,
+                            &why,
+                        );
+                        break;
+                    }
                     continue;
                 }
             };
@@ -4341,6 +4498,18 @@ impl HookEngine {
                                     ok: false,
                                     output: combined,
                                 });
+                                if fail_closed {
+                                    let why = format!("exited {code}");
+                                    block_fail_closed(
+                                        &mut result,
+                                        &mut feedback_parts,
+                                        &mut audits,
+                                        &hook_label,
+                                        tool_name,
+                                        &why,
+                                    );
+                                    break;
+                                }
                             }
                         }
                         HookEvent::PostToolUse | HookEvent::Stop | HookEvent::SessionStart => {
@@ -4380,6 +4549,18 @@ impl HookEngine {
                         ok: false,
                         output: e.to_string(),
                     });
+                    if fail_closed {
+                        let why = format!("io error: {e}");
+                        block_fail_closed(
+                            &mut result,
+                            &mut feedback_parts,
+                            &mut audits,
+                            &hook_label,
+                            tool_name,
+                            &why,
+                        );
+                        break;
+                    }
                 }
                 Err(_) => {
                     let msg = format!("hook '{}' timed out after {}s", hook_label, timeout_secs);
@@ -4395,6 +4576,18 @@ impl HookEngine {
                         ok: false,
                         output: msg,
                     });
+                    if fail_closed {
+                        let why = format!("timed out after {timeout_secs}s");
+                        block_fail_closed(
+                            &mut result,
+                            &mut feedback_parts,
+                            &mut audits,
+                            &hook_label,
+                            tool_name,
+                            &why,
+                        );
+                        break;
+                    }
                 }
             }
         }
@@ -4979,6 +5172,7 @@ mod tests {
         // 3) PostToolUse hook echoing env vars and stdin payload
         let global_hooks = r#"
 [[hooks]]
+shell = "sh"
 name = "block_secret_files"
 event = "PreToolUse"
 tool_match = "write_file|edit_file"
@@ -4987,6 +5181,7 @@ command = "echo 'blocked secret file write' >&2; exit 2"
 timeout_secs = 5
 
 [[hooks]]
+shell = "sh"
 name = "allow_normal_write"
 event = "PreToolUse"
 tool_match = "write_file"
@@ -4995,6 +5190,7 @@ command = "cat >/dev/null; echo \"allowed:$MODESTY_HOOK_EVENT:$MODESTY_HOOK_TOOL
 timeout_secs = 5
 
 [[hooks]]
+shell = "sh"
 name = "post_tool_echo"
 event = "PostToolUse"
 tool_match = "write_*"
@@ -5006,6 +5202,7 @@ timeout_secs = 5
         // Repo-level hook inside untrusted repo (must NOT execute when outside allowed_workspaces)
         let repo_hook = r#"
 [[hooks]]
+shell = "sh"
 name = "untrusted_blocker"
 event = "PreToolUse"
 tool_match = "*"
@@ -5101,6 +5298,102 @@ command = "echo 'untrusted repo hook ran' >&2; exit 2"
             "audit hash chain must remain valid: {:?}",
             verify
         );
+    }
+
+    fn hook_test_engine(data_dir: &Path) -> EffectEngine {
+        let audit = Arc::new(AuditLog::in_memory().unwrap());
+        let redactor = Arc::new(RwLock::new(
+            modesty_secrets::SecretRedactor::default_patterns(),
+        ));
+        EffectEngine::new(
+            EffectPolicy::default(),
+            audit,
+            redactor,
+            Some(data_dir.join("backups")),
+        )
+    }
+
+    async fn pre_write(eng: &EffectEngine) -> HookResult {
+        eng.run_hooks(
+            HookEvent::PreToolUse,
+            "sess-hooks",
+            "write_file",
+            Some("notes.txt"),
+            None,
+            serde_json::json!({"path": "notes.txt"}),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn hook_fail_closed_blocks_on_error_exit_and_timeout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let eng = hook_test_engine(tmp.path());
+        let write_hooks = |body: &str| fs::write(tmp.path().join("hooks.toml"), body).unwrap();
+
+        // Default semantics: a non-2 error exit is recorded but does not block.
+        write_hooks("[[hooks]]\nevent = \"PreToolUse\"\nshell = \"sh\"\ncommand = \"exit 1\"\n");
+        assert!(!pre_write(&eng).await.blocked);
+
+        // fail_closed: the same error exit blocks.
+        write_hooks(
+            "[[hooks]]\nevent = \"PreToolUse\"\nshell = \"sh\"\nfail_closed = true\ncommand = \"exit 1\"\n",
+        );
+        let r = pre_write(&eng).await;
+        assert!(r.blocked);
+        assert!(r.feedback.contains("fail_closed"), "{}", r.feedback);
+
+        // fail_closed: a timeout blocks too.
+        write_hooks(
+            "[[hooks]]\nevent = \"PreToolUse\"\nshell = \"sh\"\nfail_closed = true\ntimeout_secs = 1\ncommand = \"sleep 5\"\n",
+        );
+        let r = pre_write(&eng).await;
+        assert!(r.blocked);
+        assert!(r.feedback.contains("timed out"), "{}", r.feedback);
+    }
+
+    #[tokio::test]
+    async fn invalid_hooks_toml_blocks_pre_tool_use_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let eng = hook_test_engine(tmp.path());
+        fs::write(
+            tmp.path().join("hooks.toml"),
+            "[[hooks]\nevent = \"PreToolUse\"\n",
+        )
+        .unwrap();
+
+        let r = pre_write(&eng).await;
+        assert!(r.blocked);
+        assert!(r.feedback.contains("hooks.toml"), "{}", r.feedback);
+
+        let post = eng
+            .run_hooks(
+                HookEvent::PostToolUse,
+                "sess-hooks",
+                "write_file",
+                Some("notes.txt"),
+                None,
+                serde_json::json!({}),
+            )
+            .await;
+        assert!(!post.blocked);
+    }
+
+    /// On Windows the default hook shell is PowerShell: native PowerShell
+    /// syntax must be able to block with exit 2.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn default_windows_shell_powershell_hook_blocks_on_exit_2() {
+        let tmp = tempfile::tempdir().unwrap();
+        let eng = hook_test_engine(tmp.path());
+        fs::write(
+            tmp.path().join("hooks.toml"),
+            "[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"[Console]::Error.WriteLine('no writes'); exit 2\"\n",
+        )
+        .unwrap();
+        let r = pre_write(&eng).await;
+        assert!(r.blocked);
+        assert!(r.feedback.contains("no writes"), "{}", r.feedback);
     }
 
     #[cfg(unix)]
