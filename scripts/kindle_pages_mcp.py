@@ -2,7 +2,6 @@
 """Zero-dependency MCP stdio bridge connecting Modesty to Jeff's Kindle Scribe Pages app (:8792)."""
 from __future__ import annotations
 
-import fcntl
 import html as html_lib
 import ipaddress
 import json
@@ -11,6 +10,7 @@ import re
 import socket
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -20,6 +20,54 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+try:  # POSIX advisory locks; Windows falls back to msvcrt byte-range locks.
+    import fcntl
+except ImportError:  # pragma: no cover - exercised on Windows only
+    fcntl = None  # type: ignore[assignment]
+    import msvcrt
+
+# Windows LK_LOCK retries ~10x over ~10s before raising OSError; POSIX flock
+# blocks indefinitely. Poll so a contended journal never surfaces as a tool
+# error, and fail loudly with a clear message once the wait is truly hopeless.
+_LOCK_RETRY_SECS = 60.0
+_LOCK_POLL_SECS = 0.05
+
+
+def _lock_fd(fd: int, exclusive: bool) -> None:
+    """Lock the journal lockfile. On Windows every lock is exclusive."""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        return
+    deadline = time.monotonic() + _LOCK_RETRY_SECS
+    while True:
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    "journal lock busy for over "
+                    f"{_LOCK_RETRY_SECS:.0f}s; another Modesty instance may be stuck"
+                ) from None
+            time.sleep(_LOCK_POLL_SECS)
+
+
+def _unlock_fd(fd: int) -> None:
+    """Release the journal lockfile. Never raises, so it is safe in finally."""
+    if fcntl is not None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        return
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+
 
 HOME = Path.home()
 PORT = int(os.environ.get("DIARY_PORT") or "8792")
@@ -321,10 +369,10 @@ def _load_journal_entries() -> list[dict[str, Any]]:
     lock_path = root / ".journal.lock"
     lfd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(lfd, fcntl.LOCK_SH)
+        _lock_fd(lfd, exclusive=False)
         raw_lines = jsonl.read_text(encoding="utf-8", errors="replace").splitlines()
     finally:
-        fcntl.flock(lfd, fcntl.LOCK_UN)
+        _unlock_fd(lfd)
         os.close(lfd)
     entries: list[dict[str, Any]] = []
     for raw_line in raw_lines:
@@ -422,7 +470,7 @@ def _journal_log(args: dict[str, Any]) -> dict[str, Any]:
 
     lfd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(lfd, fcntl.LOCK_EX)
+        _lock_fd(lfd, exclusive=True)
         _append_private_text(jsonl_path, json.dumps(record, ensure_ascii=False) + "\n")
         # Open Markdown with 0600 and check size under exclusive lock to prevent duplicate day headers
         mfd = os.open(str(md_path), os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
@@ -440,7 +488,7 @@ def _journal_log(args: dict[str, Any]) -> dict[str, Any]:
                 os.close(mfd)
         _ensure_private_file(md_path)
     finally:
-        fcntl.flock(lfd, fcntl.LOCK_UN)
+        _unlock_fd(lfd)
         os.close(lfd)
 
     return {

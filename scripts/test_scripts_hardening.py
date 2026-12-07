@@ -183,7 +183,9 @@ class ScriptsHardeningTests(unittest.TestCase):
                 self.assertTrue((jdir / "entries.jsonl").exists())
                 self.assertTrue((jdir / "2026-12-05.md").exists())
                 # Owner-only permissions enforced on private journal files
-                self.assertEqual(os.stat(jdir / "entries.jsonl").st_mode & 0o777, 0o600)
+                # (POSIX only: Windows has no mode bits, stat reports 0o666).
+                if os.name != "nt":
+                    self.assertEqual(os.stat(jdir / "entries.jsonl").st_mode & 0o777, 0o600)
 
                 kindle_pages_mcp._call_tool(
                     "kindle_journal_log",
@@ -240,6 +242,143 @@ class ScriptsHardeningTests(unittest.TestCase):
                     os.environ.pop("MODESTY_JOURNAL_DIR", None)
                 else:
                     os.environ["MODESTY_JOURNAL_DIR"] = prev
+
+
+class JournalLockTests(unittest.TestCase):
+    """Regression coverage for the cross-platform journal lock helpers."""
+
+    def _restore(self, mod_attrs: dict[str, object]) -> None:
+        for name, value in mod_attrs.items():
+            if value is _MISSING:
+                try:
+                    delattr(kindle_pages_mcp, name)
+                except AttributeError:
+                    pass
+            else:
+                setattr(kindle_pages_mcp, name, value)
+
+    def test_windows_unlock_never_raises(self) -> None:
+        # _unlock_fd must be safe inside finally blocks even when the OS
+        # refuses to unlock (e.g. the region was never locked). Previously a
+        # raise here skipped os.close(lfd) and masked the original error.
+        saved = {
+            "fcntl": kindle_pages_mcp.fcntl,
+            "msvcrt": getattr(kindle_pages_mcp, "msvcrt", _MISSING),
+        }
+        try:
+            kindle_pages_mcp.fcntl = None
+
+            class _RefusingMsvcrt:
+                LK_LOCK = 0
+                LK_UNLCK = 1
+
+                def locking(self, fd, mode, nbytes):
+                    raise OSError("unlock on unlocked region")
+
+            kindle_pages_mcp.msvcrt = _RefusingMsvcrt()
+            import os
+
+            fd, path = tempfile.mkstemp()
+            try:
+                kindle_pages_mcp._unlock_fd(fd)  # must not raise
+            finally:
+                os.close(fd)
+                os.unlink(path)
+        finally:
+            self._restore(saved)
+
+    def test_windows_lock_retries_then_succeeds(self) -> None:
+        # msvcrt.LK_LOCK gives up after ~10s; the helper must poll past a
+        # transient contention window so a slow writer never surfaces as a
+        # tool-call error.
+        saved = {
+            "fcntl": kindle_pages_mcp.fcntl,
+            "msvcrt": getattr(kindle_pages_mcp, "msvcrt", _MISSING),
+        }
+        try:
+            kindle_pages_mcp.fcntl = None
+
+            class _FlakyMsvcrt:
+                LK_LOCK = 0
+                LK_UNLCK = 1
+
+                def __init__(self) -> None:
+                    self.calls = 0
+
+                def locking(self, fd, mode, nbytes):
+                    self.calls += 1
+                    if self.calls <= 2:
+                        raise OSError("busy")
+
+            fake = _FlakyMsvcrt()
+            kindle_pages_mcp.msvcrt = fake
+            import os
+
+            fd, path = tempfile.mkstemp()
+            try:
+                kindle_pages_mcp._lock_fd(fd, exclusive=True)
+                self.assertEqual(fake.calls, 3)
+            finally:
+                os.close(fd)
+                os.unlink(path)
+        finally:
+            self._restore(saved)
+
+    def test_windows_lock_times_out_with_clear_error(self) -> None:
+        # When contention is truly hopeless the helper fails loudly with a
+        # descriptive TimeoutError rather than an opaque OSError.
+        saved = {
+            "fcntl": kindle_pages_mcp.fcntl,
+            "msvcrt": getattr(kindle_pages_mcp, "msvcrt", _MISSING),
+            "_LOCK_RETRY_SECS": kindle_pages_mcp._LOCK_RETRY_SECS,
+            "_LOCK_POLL_SECS": kindle_pages_mcp._LOCK_POLL_SECS,
+        }
+        try:
+            kindle_pages_mcp.fcntl = None
+            kindle_pages_mcp._LOCK_RETRY_SECS = 0.2
+            kindle_pages_mcp._LOCK_POLL_SECS = 0.02
+
+            class _BusyMsvcrt:
+                LK_LOCK = 0
+                LK_UNLCK = 1
+
+                def locking(self, fd, mode, nbytes):
+                    raise OSError("always busy")
+
+            kindle_pages_mcp.msvcrt = _BusyMsvcrt()
+            import os
+
+            fd, path = tempfile.mkstemp()
+            try:
+                with self.assertRaises(TimeoutError):
+                    kindle_pages_mcp._lock_fd(fd, exclusive=True)
+            finally:
+                os.close(fd)
+                os.unlink(path)
+        finally:
+            self._restore(saved)
+
+    def test_posix_shared_readers_run_concurrently(self) -> None:
+        # The POSIX path keeps true shared locks so concurrent readers are
+        # not serialized (the Windows msvcrt fallback is exclusive-only).
+        if kindle_pages_mcp.fcntl is None:
+            self.skipTest("POSIX flock unavailable")
+        import os
+
+        fd_a, path = tempfile.mkstemp()
+        fd_b = os.open(path, os.O_RDWR)
+        try:
+            kindle_pages_mcp._lock_fd(fd_a, exclusive=False)
+            kindle_pages_mcp._lock_fd(fd_b, exclusive=False)  # must not block
+            kindle_pages_mcp._unlock_fd(fd_a)
+            kindle_pages_mcp._unlock_fd(fd_b)
+        finally:
+            os.close(fd_a)
+            os.close(fd_b)
+            os.unlink(path)
+
+
+_MISSING = object()
 
 
 if __name__ == "__main__":

@@ -99,8 +99,12 @@ jobs:
           if-no-files-found: error
 
   desktop:
-    name: Desktop GUI Syntax Check
-    runs-on: ubuntu-latest
+    name: Desktop GUI Syntax Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
 
@@ -112,15 +116,38 @@ jobs:
       - name: Check Electron main, preload, and renderer syntax
         run: npm --prefix desktop run check
 
+  scripts:
+    name: Python Script Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install script dependencies
+        run: pip install beautifulsoup4 html2text
+
+      - name: Run hardened script regression tests
+        working-directory: scripts
+        run: python -m unittest test_scripts_hardening -v
+
   ci-gate:
     name: CI Gate (all jobs must pass)
     runs-on: ubuntu-latest
-    needs: [rust, rust-windows, desktop]
+    needs: [rust, rust-windows, desktop, scripts]
     if: always()
     steps:
       - name: Fail if any required job did not succeed
         run: |
-          echo "rust=${{ needs.rust.result }} windows=${{ needs.rust-windows.result }} desktop=${{ needs.desktop.result }}"
+          echo "rust=${{ needs.rust.result }} windows=${{ needs.rust-windows.result }} desktop=${{ needs.desktop.result }} scripts=${{ needs.scripts.result }}"
           test "${{ needs.rust.result }}" = "success" && \
           test "${{ needs.rust-windows.result }}" = "success" && \
-          test "${{ needs.desktop.result }}" = "success"
+          test "${{ needs.desktop.result }}" = "success" && \
+          test "${{ needs.scripts.result }}" = "success"

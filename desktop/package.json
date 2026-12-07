@@ -6,7 +6,7 @@
   "scripts": {
     "start": "electron .",
     "widget": "electron --enable-transparent-visuals --class=modesty-widget widget-main.js",
-    "check": "node --check main.js && node --check logger.js && node --check preload.js && node --check widget-main.js && node --check linux-display.js && node --check widget-preload.js && node --check widget/widget.js && node --check renderer/app.js && for f in renderer/modules/*.js; do node --check \"$f\" || exit 1; done",
+    "check": "node check.mjs",
     "test": "node --test tests/*.test.mjs",
     "build:glassen": "esbuild glassen-entry.js --bundle --format=iife --platform=browser --target=chrome120 --loader:.wasm=binary --outfile=renderer/glassen-bundle.js && cp node_modules/glassen/dist/style.css renderer/glassen.css"
   },
