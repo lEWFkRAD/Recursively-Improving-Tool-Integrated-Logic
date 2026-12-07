@@ -1702,6 +1702,11 @@ pub struct BasaltStatus {
     pub vram_total_mib: f64,
     pub temp_c: f64,
     pub reachable: bool,
+    /// True when the backend served `/status` (GPU/ctx numbers are real).
+    /// False for a reachable backend with no status route, e.g. a remote
+    /// OpenAI-compatible front end: the numbers above are then unknown, not zero.
+    #[serde(default)]
+    pub telemetry: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -4117,6 +4122,7 @@ impl BasaltClient {
         {
             Ok(resp) if resp.status().is_success() => {
                 status.reachable = true;
+                status.telemetry = true;
                 if let Ok(v) = resp.json::<Value>().await {
                     status.loaded = v.get("loaded").and_then(|x| x.as_bool()).unwrap_or(false);
                     status.model = v
@@ -4144,6 +4150,25 @@ impl BasaltClient {
                         .or_else(|| v.get("temp_c"))
                         .and_then(|x| x.as_f64())
                         .unwrap_or(0.0);
+                }
+            }
+            Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
+                // No `/status` route (remote front end). Fall back to the models
+                // route so a healthy backend is not reported as offline. Kept
+                // short: this runs on every status poll after the `/status`
+                // request, so a hung `/models` must not double the stall.
+                let models_ok = matches!(
+                    self.http
+                        .get(&self.models_url)
+                        .timeout(Duration::from_secs(3))
+                        .send()
+                        .await,
+                    Ok(r) if r.status().is_success()
+                );
+                status.reachable = models_ok;
+                status.loaded = models_ok;
+                if models_ok {
+                    status.model = self.config.model.clone();
                 }
             }
             _ => {

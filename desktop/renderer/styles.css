@@ -615,6 +615,12 @@ html, body {
   box-shadow: 0 0 8px var(--green);
 }
 
+.gpu-conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .theme-dots {
   display: flex;
   align-items: center;
@@ -6334,7 +6340,7 @@ body[data-theme="instrument"] .kv-fill.hot {
     transparent 8px
   );
 }
-body[data-theme="instrument"] #conn-dot.online {
+body[data-theme="instrument"] :is(#conn-dot, #gpu-conn-dot).online {
   background: #189662;
   box-shadow: 0 0 0 2.5px rgba(24, 150, 98, 0.24);
 }
@@ -9769,7 +9775,7 @@ body[data-theme="nocturne"]:not([data-active-view="chat"]) .workspace {
 }
 
 /* Glowing cyan-mint phosphor online LED */
-:is(body[data-theme="rack"], body[data-theme="nocturne"]) #conn-dot.online {
+:is(body[data-theme="rack"], body[data-theme="nocturne"]) :is(#conn-dot, #gpu-conn-dot).online {
   background: var(--led-cyan);
   box-shadow:
     0 0 5px var(--led-cyan),

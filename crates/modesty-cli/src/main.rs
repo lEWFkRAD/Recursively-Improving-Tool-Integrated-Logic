@@ -1176,10 +1176,15 @@ async fn cmd_status(cli: &Cli) -> Result<()> {
             "  basalt:       {} (loaded={}, ctx={})",
             st.model, st.loaded, st.ctx
         );
-        println!(
-            "  gpu_vram:     {:.1} / {:.1} MiB ({:.0}°C)",
-            st.vram_used_mib, st.vram_total_mib, st.temp_c
-        );
+        if st.telemetry {
+            println!(
+                "  gpu_vram:     {:.1} / {:.1} MiB ({:.0}°C)",
+                st.vram_used_mib, st.vram_total_mib, st.temp_c
+            );
+        } else {
+            // Remote front end without /status: unknown, not zero.
+            println!("  gpu_vram:     n/a (backend serves no /status)");
+        }
     } else {
         println!("  basalt:       unreachable");
     }

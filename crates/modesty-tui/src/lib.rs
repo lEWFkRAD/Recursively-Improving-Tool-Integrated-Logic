@@ -6388,9 +6388,20 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
     let pal = state.palette();
     let anim = state.anim_secs();
     let gpu_txt = match &state.basalt {
-        Some(b) if b.reachable && b.vram_used_mib.is_finite() && b.temp_c.is_finite() => {
+        Some(b)
+            if b.reachable
+                && b.telemetry
+                && b.vram_used_mib.is_finite()
+                && b.vram_total_mib > 0.0
+                && b.temp_c.is_finite() =>
+        {
             format!("{:.1}GiB · {:.0}°C", b.vram_used_mib / 1024.0, b.temp_c)
         }
+        // Telemetry served but no GPU memory reported (CPU-only engine).
+        Some(b) if b.reachable && b.telemetry => "no GPU".to_string(),
+        // Reachable but the backend serves no /status (remote front end): the
+        // numbers are unknown, not zero.
+        Some(b) if b.reachable => "remote".to_string(),
         _ => "offline".to_string(),
     };
     let sid = state
@@ -7260,6 +7271,7 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
     let (vram_pct, vram_label) = match &state.basalt {
         Some(b)
             if b.reachable
+                && b.telemetry
                 && b.vram_used_mib.is_finite()
                 && b.vram_total_mib.is_finite()
                 && b.vram_total_mib > 0.0 =>
@@ -7279,6 +7291,8 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
                 ),
             )
         }
+        Some(b) if b.reachable && b.telemetry => (0, "no GPU".to_string()),
+        Some(b) if b.reachable => (0, "remote".to_string()),
         _ => (0, "offline".to_string()),
     };
 
@@ -9752,6 +9766,65 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn gpu_status_labels_distinguish_offline_remote_and_telemetry() {
+        use ratatui::backend::TestBackend;
+
+        let render_with = |basalt: Option<modesty_core::BasaltStatus>| {
+            let mut state = AppState {
+                sidebar_visible: true,
+                basalt,
+                ..Default::default()
+            };
+            let mut term = Terminal::new(TestBackend::new(140, 30)).unwrap();
+            term.draw(|f| render(f, &mut state)).unwrap();
+            buffer_text(&term)
+        };
+
+        // Backend unreachable: both places say offline.
+        let down = render_with(Some(modesty_core::BasaltStatus::default()));
+        assert!(down.contains("offline"), "got:\n{down}");
+        assert!(!down.contains("remote"), "got:\n{down}");
+
+        // Reachable but no /status route: unknown, not zero.
+        let remote = render_with(Some(modesty_core::BasaltStatus {
+            reachable: true,
+            loaded: true,
+            telemetry: false,
+            ..Default::default()
+        }));
+        assert!(remote.contains("remote"), "got:\n{remote}");
+        assert!(!remote.contains("0.0GiB"), "got:\n{remote}");
+        assert!(!remote.contains("offline"), "got:\n{remote}");
+
+        // Real telemetry: numbers shown.
+        let live = render_with(Some(modesty_core::BasaltStatus {
+            reachable: true,
+            loaded: true,
+            telemetry: true,
+            vram_used_mib: 12.4 * 1024.0,
+            vram_total_mib: 24.0 * 1024.0,
+            temp_c: 62.0,
+            ..Default::default()
+        }));
+        assert!(live.contains("12.4GiB · 62°C"), "got:\n{live}");
+        assert!(live.contains("12.4/24GiB"), "got:\n{live}");
+        assert!(!live.contains("remote"), "got:\n{live}");
+
+        // Telemetry served but zero VRAM (CPU-only engine): top bar and rail
+        // agree, and neither shows fake zeros nor claims the backend is remote.
+        let cpu = render_with(Some(modesty_core::BasaltStatus {
+            reachable: true,
+            loaded: true,
+            telemetry: true,
+            ..Default::default()
+        }));
+        assert!(cpu.matches("no GPU").count() >= 2, "got:\n{cpu}");
+        assert!(!cpu.contains("0.0GiB"), "got:\n{cpu}");
+        assert!(!cpu.contains("remote"), "got:\n{cpu}");
+        assert!(!cpu.contains("offline"), "got:\n{cpu}");
     }
 
     #[test]

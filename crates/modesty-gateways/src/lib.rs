@@ -599,6 +599,7 @@ async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
         "git_rev": git_rev,
         "basalt": {
             "reachable": basalt.reachable,
+            "telemetry": basalt.telemetry,
             "loaded": basalt.loaded,
             "model": basalt.model,
             "ctx": basalt.ctx,

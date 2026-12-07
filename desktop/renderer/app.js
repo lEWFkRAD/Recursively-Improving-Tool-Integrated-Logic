@@ -1685,6 +1685,7 @@ async function pollStatus(force = false) {
     else if (b.model) activeModel = b.model;
     if (d.thinking_level) activeThinkingLevel = d.thinking_level;
     $('#conn-dot')?.classList.toggle('online', Boolean(b.reachable));
+    $('#gpu-conn-dot')?.classList.toggle('online', Boolean(b.reachable));
     renderModelAndThinking();
     $('#temp-label').textContent = b.temp_c ? `${Math.round(b.temp_c)}°C` : '—°C';
     $('#ctx-label').textContent = b.ctx ? `${Math.round(b.ctx / 1024)}K` : '—';
@@ -1696,7 +1697,7 @@ async function pollStatus(force = false) {
     const pct = total > 0 ? Math.min(100, (used / total) * 100) : 0;
     $('#vram-label').textContent = total > 0
       ? `${(used / 1024).toFixed(1)} / ${(total / 1024).toFixed(1)} GiB`
-      : (b.reachable ? 'Online' : 'Offline');
+      : (b.reachable ? (b.telemetry === false ? 'Remote · no telemetry' : 'Online') : 'Offline');
     $('#vram-fill').style.width = `${pct.toFixed(1)}%`;
 
     pendingCount = d.pending_approvals || 0;
@@ -1717,6 +1718,7 @@ async function pollStatus(force = false) {
     return true;
   } catch {
     $('#conn-dot')?.classList.remove('online');
+    $('#gpu-conn-dot')?.classList.remove('online');
     $('#vram-label').textContent = 'Offline';
     return false;
   } finally {
