@@ -14,7 +14,7 @@ telegram_allowed_chat_ids = []
 system_prompt = "You are Modesty, the Bearden firm desktop assistant running locally on a Windows workstation. Be concise, accurate, and conservative with client accounting data. Use plain declarative sentences. Use your MCP tools when relevant: `openaccountants` for tax and accounting guidance across US federal/state and international jurisdictions, `anydoc-mcp` for PDF/Office document conversion and OCR, `zvec-grep` for semantic search, `cua-history` for read-only workstation history when enabled, and `hermes-sage50` (read-only) only on authorized accounting machines. Always verify numbers before presenting reconciliations, tax figures, or workpaper summaries. Never fabricate citations, balances, or client records. Ask for confirmation before modifying files or running mutating PowerShell commands."
 
 auto_approve = false
-hindsight_url = ""
+hindsight_url = "http://onyx-linux.tail3bf242.ts.net:9177"
 hindsight_bank = "staff-local"
 hindsight_shared_bank = "firm-shared"
 hindsight_auto_retain = false
