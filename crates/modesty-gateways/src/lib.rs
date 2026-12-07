@@ -499,6 +499,7 @@ fn gateway_start() -> std::time::Instant {
 
 /// Read this process's RSS and swap from /proc/self/status (MiB).
 /// Returns (rss_mib, swap_mib); (0.0, 0.0) when /proc is unavailable.
+#[cfg(not(windows))]
 fn read_process_memory_mib() -> (f64, f64) {
     let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
         return (0.0, 0.0);
@@ -525,6 +526,7 @@ fn read_process_memory_mib() -> (f64, f64) {
 
 /// System-wide swap and memory from /proc/meminfo (MiB).
 /// Returns (swap_total_mib, swap_free_mib, mem_total_mib, mem_available_mib).
+#[cfg(not(windows))]
 fn read_system_memory_mib() -> (f64, f64, f64, f64) {
     let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
         return (0.0, 0.0, 0.0, 0.0);
@@ -546,6 +548,172 @@ fn read_system_memory_mib() -> (f64, f64, f64, f64) {
         }
     }
     (swap_total, swap_free, mem_total, mem_avail)
+}
+
+/// Minimal kernel32 bindings for the Windows memory stats below; avoids a
+/// windows-sys dependency for three calls.
+#[cfg(windows)]
+mod win_mem {
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct ProcessMemoryCounters {
+        pub cb: u32,
+        pub page_fault_count: u32,
+        pub peak_working_set_size: usize,
+        pub working_set_size: usize,
+        pub quota_peak_paged_pool_usage: usize,
+        pub quota_paged_pool_usage: usize,
+        pub quota_peak_non_paged_pool_usage: usize,
+        pub quota_non_paged_pool_usage: usize,
+        pub pagefile_usage: usize,
+        pub peak_pagefile_usage: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct MemoryStatusEx {
+        pub length: u32,
+        pub memory_load: u32,
+        pub total_phys: u64,
+        pub avail_phys: u64,
+        pub total_page_file: u64,
+        pub avail_page_file: u64,
+        pub total_virtual: u64,
+        pub avail_virtual: u64,
+        pub avail_extended_virtual: u64,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub fn GetCurrentProcess() -> isize;
+        // psapi's GetProcessMemoryInfo, exported from kernel32 since Windows 7.
+        pub fn K32GetProcessMemoryInfo(
+            process: isize,
+            counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+        pub fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+    }
+
+    /// SYSTEM_PAGEFILE_INFORMATION header (sizes in pages); the page file
+    /// name (a UNICODE_STRING) follows and is not needed here.
+    #[repr(C)]
+    pub struct PageFileInfo {
+        pub next_entry_offset: u32,
+        pub total_size: u32,
+        pub total_in_use: u32,
+        pub peak_usage: u32,
+    }
+
+    pub const SYSTEM_PAGEFILE_INFORMATION: u32 = 18;
+    /// Page size on every Windows target Rust supports (x86, x64, ARM64).
+    pub const PAGE_SIZE: u64 = 4096;
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        pub fn NtQuerySystemInformation(
+            class: u32,
+            buffer: *mut std::ffi::c_void,
+            length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    /// (total_bytes, in_use_bytes) summed across all page files, or None
+    /// if the query fails. No page file yields Some((0, 0)).
+    pub fn page_file_usage() -> Option<(u64, u64)> {
+        // u64 backing keeps the entries 8-byte aligned.
+        let mut buf = vec![0u64; 512];
+        let mut needed = 0u32;
+        for _ in 0..4 {
+            let len = (buf.len() * 8) as u32;
+            // SAFETY: buf is a writable, aligned buffer of `len` bytes.
+            let status = unsafe {
+                NtQuerySystemInformation(
+                    SYSTEM_PAGEFILE_INFORMATION,
+                    buf.as_mut_ptr().cast(),
+                    len,
+                    &mut needed,
+                )
+            };
+            if status == 0 {
+                let bytes = (needed as usize).min(len as usize);
+                let base = buf.as_ptr().cast::<u8>();
+                let (mut total, mut in_use, mut offset) = (0u64, 0u64, 0usize);
+                while offset + std::mem::size_of::<PageFileInfo>() <= bytes {
+                    // SAFETY: the header lies inside the bytes the kernel
+                    // filled; entries are 8-byte aligned by the kernel.
+                    let entry = unsafe { &*base.add(offset).cast::<PageFileInfo>() };
+                    total += u64::from(entry.total_size) * PAGE_SIZE;
+                    in_use += u64::from(entry.total_in_use) * PAGE_SIZE;
+                    if entry.next_entry_offset == 0 {
+                        break;
+                    }
+                    offset += entry.next_entry_offset as usize;
+                }
+                return Some((total, in_use));
+            }
+            // STATUS_INFO_LENGTH_MISMATCH: grow and retry.
+            const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+            if status != STATUS_INFO_LENGTH_MISMATCH {
+                return None;
+            }
+            buf.resize(buf.len().max(needed as usize / 8 + 1) * 2, 0);
+        }
+        None
+    }
+}
+
+#[cfg(windows)]
+const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
+
+/// Windows: RSS is the working set. Windows has no per-process
+/// "swapped out" figure like Linux's VmSwap, so swap is reported as 0.0.
+/// Returns (0.0, 0.0) if the call fails.
+#[cfg(windows)]
+fn read_process_memory_mib() -> (f64, f64) {
+    let mut pmc = win_mem::ProcessMemoryCounters {
+        cb: std::mem::size_of::<win_mem::ProcessMemoryCounters>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no
+    // closing; pmc is a correctly sized, writable PROCESS_MEMORY_COUNTERS.
+    let ok =
+        unsafe { win_mem::K32GetProcessMemoryInfo(win_mem::GetCurrentProcess(), &mut pmc, pmc.cb) };
+    if ok == 0 {
+        return (0.0, 0.0);
+    }
+    (pmc.working_set_size as f64 / BYTES_PER_MIB, 0.0)
+}
+
+/// Windows: physical memory from GlobalMemoryStatusEx; "swap" is the page
+/// file(s), size and usage from NtQuerySystemInformation. If that query
+/// fails, swap falls back to commit limit minus RAM (total) and commit
+/// headroom minus available RAM (free), which understates free space.
+#[cfg(windows)]
+fn read_system_memory_mib() -> (f64, f64, f64, f64) {
+    let mut ms = win_mem::MemoryStatusEx {
+        length: std::mem::size_of::<win_mem::MemoryStatusEx>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: ms is a MEMORYSTATUSEX with dwLength set, as the API requires.
+    if unsafe { win_mem::GlobalMemoryStatusEx(&mut ms) } == 0 {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let (swap_total, swap_free) = match win_mem::page_file_usage() {
+        Some((total, in_use)) => (total, total.saturating_sub(in_use)),
+        None => {
+            let total = ms.total_page_file.saturating_sub(ms.total_phys);
+            let free = ms.avail_page_file.saturating_sub(ms.avail_phys).min(total);
+            (total, free)
+        }
+    };
+    (
+        swap_total as f64 / BYTES_PER_MIB,
+        swap_free as f64 / BYTES_PER_MIB,
+        ms.total_phys as f64 / BYTES_PER_MIB,
+        ms.avail_phys as f64 / BYTES_PER_MIB,
+    )
 }
 
 async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
@@ -8906,6 +9074,29 @@ async fn handle_telegram_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// /api/health memory figures must be real on both Linux (/proc) and
+    /// Windows (kernel32), not the all-zero fallback.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn memory_stats_are_populated_and_consistent() {
+        let (rss, process_swap) = read_process_memory_mib();
+        assert!(rss > 0.0, "process RSS should be non-zero, got {rss}");
+        assert!(process_swap >= 0.0);
+
+        let (swap_total, swap_free, mem_total, mem_avail) = read_system_memory_mib();
+        assert!(mem_total > 0.0, "total RAM should be non-zero");
+        assert!(mem_avail > 0.0 && mem_avail <= mem_total);
+        assert!(swap_total >= 0.0 && swap_free >= 0.0 && swap_free <= swap_total);
+        assert!(rss < mem_total, "RSS {rss} MiB exceeds RAM {mem_total} MiB");
+
+        // The page file query, not the commit-based fallback, should work.
+        #[cfg(windows)]
+        {
+            let (total, in_use) = win_mem::page_file_usage().expect("page file query");
+            assert!(in_use <= total);
+        }
+    }
 
     #[test]
     fn telegram_file_url_uses_file_prefix() {
