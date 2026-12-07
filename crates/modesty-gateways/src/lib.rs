@@ -4211,6 +4211,50 @@ pub async fn run_discord_gateway(
         None => String::new(),
     };
 
+    // Resolve the bot's own role IDs in each guild represented by `channel_ids`
+    // so tagging the bot's managed role (e.g. `@Modesty` role) counts as tagging the bot.
+    let mut bot_role_ids: Vec<String> = Vec::new();
+    if !bot_user_id.is_empty() {
+        let mut seen_guilds: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for ch in &channel_ids {
+            let Ok(ch_resp) = client
+                .get(format!("https://discord.com/api/v10/channels/{ch}"))
+                .header("Authorization", &auth)
+                .send()
+                .await
+            else {
+                continue;
+            };
+            let Ok(ch_json) = ch_resp.json::<Value>().await else {
+                continue;
+            };
+            let Some(guild_id) = ch_json["guild_id"].as_str() else {
+                continue;
+            };
+            if !seen_guilds.insert(guild_id.to_string()) {
+                continue;
+            }
+            if let Ok(mem_resp) = client
+                .get(format!(
+                    "https://discord.com/api/v10/guilds/{guild_id}/members/{bot_user_id}"
+                ))
+                .header("Authorization", &auth)
+                .send()
+                .await
+            {
+                if let Ok(mem) = mem_resp.json::<Value>().await {
+                    if let Some(roles) = mem["roles"].as_array() {
+                        for r in roles.iter().filter_map(|v| v.as_str()) {
+                            if !bot_role_ids.iter().any(|existing| existing == r) {
+                                bot_role_ids.push(r.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut last_msg_ids: HashMap<String, String> = HashMap::new();
     let mut channel_sessions: HashMap<String, String> = HashMap::new();
 
@@ -4262,12 +4306,33 @@ pub async fn run_discord_gateway(
                     continue;
                 }
                 let content = m["content"].as_str().unwrap_or("").trim().to_string();
-                if content.is_empty() {
+                let is_command = content.starts_with("!approve ")
+                    || content.starts_with("!deny ")
+                    || matches!(content.as_str(), "!new" | "!good" | "!bad" | "!rsi");
+
+                // Only reply in guild channels when explicitly tagged (user mention,
+                // bot role mention, or direct reply to one of our messages), plus
+                // explicit `!` gateway commands.
+                if !is_command && !discord_message_tags_bot(&m, &bot_user_id, &bot_role_ids) {
                     continue;
                 }
 
+                let cleaned = strip_discord_bot_mentions(&content, &bot_user_id, &bot_role_ids);
+                let author_name = m["author"]["global_name"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| m["author"]["username"].as_str())
+                    .unwrap_or("user");
+                let prompt = if is_command {
+                    content.clone()
+                } else if cleaned.is_empty() {
+                    format!("[Discord from {author_name}]: (tagged you with no extra text)")
+                } else {
+                    format!("[Discord from {author_name}]: {cleaned}")
+                };
+
                 let reply =
-                    handle_discord_message(&runtime, ch, &content, &mut channel_sessions).await;
+                    handle_discord_message(&runtime, ch, &prompt, &mut channel_sessions).await;
                 let clipped: String = reply.chars().take(1950).collect();
                 let _ = client
                     .post(format!(
@@ -4280,6 +4345,63 @@ pub async fn run_discord_gateway(
             }
         }
     }
+}
+
+fn discord_message_tags_bot(msg: &Value, bot_user_id: &str, bot_role_ids: &[String]) -> bool {
+    if !bot_user_id.is_empty() {
+        let user_mentioned = msg["mentions"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .any(|u| u["id"].as_str() == Some(bot_user_id))
+            })
+            .unwrap_or(false);
+        if user_mentioned {
+            return true;
+        }
+        let content = msg["content"].as_str().unwrap_or("");
+        if content.contains(&format!("<@{bot_user_id}>"))
+            || content.contains(&format!("<@!{bot_user_id}>"))
+        {
+            return true;
+        }
+        if msg["referenced_message"]["author"]["id"].as_str() == Some(bot_user_id) {
+            return true;
+        }
+    }
+    if !bot_role_ids.is_empty() {
+        let role_mentioned = msg["mention_roles"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .any(|rid| bot_role_ids.iter().any(|b| b == rid))
+            })
+            .unwrap_or(false);
+        if role_mentioned {
+            return true;
+        }
+        let content = msg["content"].as_str().unwrap_or("");
+        if bot_role_ids
+            .iter()
+            .any(|rid| content.contains(&format!("<@&{rid}>")))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_discord_bot_mentions(text: &str, bot_user_id: &str, bot_role_ids: &[String]) -> String {
+    let mut out = text.to_string();
+    if !bot_user_id.is_empty() {
+        out = out.replace(&format!("<@{bot_user_id}>"), "");
+        out = out.replace(&format!("<@!{bot_user_id}>"), "");
+    }
+    for rid in bot_role_ids {
+        out = out.replace(&format!("<@&{rid}>"), "");
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 async fn handle_discord_message(
@@ -10704,5 +10826,44 @@ mod tests {
         let err_p = resolve_openai_scope_and_persona(&bad_p, "s1", &rt).unwrap_err();
         assert_eq!(err_p.0, StatusCode::BAD_REQUEST);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn discord_mention_filter_and_strip() {
+        let bot_id = "1579348775099695184";
+        let roles = vec!["1579350784007479389".to_string()];
+
+        let plain = json!({"content": "normal team chat", "mentions": [], "mention_roles": []});
+        assert!(!discord_message_tags_bot(&plain, bot_id, &roles));
+
+        let user_ping = json!({
+            "content": "<@1579348775099695184> systems test",
+            "mentions": [{"id": bot_id}],
+            "mention_roles": []
+        });
+        assert!(discord_message_tags_bot(&user_ping, bot_id, &roles));
+        assert_eq!(
+            strip_discord_bot_mentions(user_ping["content"].as_str().unwrap(), bot_id, &roles),
+            "systems test"
+        );
+
+        let role_ping = json!({
+            "content": "Hey <@&1579350784007479389>",
+            "mentions": [],
+            "mention_roles": ["1579350784007479389"]
+        });
+        assert!(discord_message_tags_bot(&role_ping, bot_id, &roles));
+        assert_eq!(
+            strip_discord_bot_mentions(role_ping["content"].as_str().unwrap(), bot_id, &roles),
+            "Hey"
+        );
+
+        let reply_to_bot = json!({
+            "content": "thanks",
+            "mentions": [],
+            "mention_roles": [],
+            "referenced_message": {"author": {"id": bot_id}}
+        });
+        assert!(discord_message_tags_bot(&reply_to_bot, bot_id, &roles));
     }
 }
