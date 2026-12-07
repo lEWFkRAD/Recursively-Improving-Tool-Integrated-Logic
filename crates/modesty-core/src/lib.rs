@@ -3140,6 +3140,97 @@ pub fn fold_completed_turns_history_with_todos(
     fold_completed_turns_history_with_stats(history, todos).0 > 0
 }
 
+const MAX_CONSECUTIVE_EMPTY_RETRIES: u32 = 2;
+const MAX_TOTAL_EMPTY_RETRIES_PER_TURN: u32 = 6;
+
+#[derive(Debug, Clone, PartialEq)]
+struct EmptyRetryDirective {
+    strip_prior_reasoning: bool,
+    thinking_override: Option<ThinkingLevel>,
+    temperature_override: Option<f32>,
+    disable_tir: bool,
+    nudge: String,
+}
+
+fn round_temp_2dp(v: f32) -> f32 {
+    (v * 100.0).round() / 100.0
+}
+
+/// Build an escalating per-attempt retry plan after an empty (or reasoning-only) completion so
+/// consecutive retries never replay the identical prompt, prior reasoning, effort, and sampling.
+fn build_empty_retry_directive(
+    pass: u32,
+    had_reasoning: bool,
+    after_tool_result: bool,
+    base_thinking: ThinkingLevel,
+    base_temp: Option<f32>,
+    is_qwen: bool,
+    is_tir: bool,
+) -> EmptyRetryDirective {
+    let cur_temp = base_temp.unwrap_or(if is_qwen { 0.7 } else { 0.6 });
+    if pass <= 1 {
+        let thinking_override = if had_reasoning {
+            match base_thinking {
+                ThinkingLevel::Max => Some(ThinkingLevel::Medium),
+                ThinkingLevel::High | ThinkingLevel::Medium => Some(ThinkingLevel::Low),
+                ThinkingLevel::Low | ThinkingLevel::Off => None,
+            }
+        } else {
+            None
+        };
+        let next_temp = if base_temp == Some(0.0) {
+            0.2
+        } else if cur_temp >= 0.9 {
+            (cur_temp - 0.15).max(0.2)
+        } else {
+            (cur_temp + 0.1).min(1.0)
+        };
+        let nudge = if had_reasoning && after_tool_result {
+            "[Harness note: your previous step ended after thinking without producing a visible reply or an outer tool call following the tool result above. Accept the tool output as-is, adjust your plan briefly, and either call a different outer tool now or write a concise reply directly.]".to_string()
+        } else if had_reasoning {
+            "[Harness note: your previous step ended after thinking without producing a visible reply or an outer tool call (e.g. a reasoning cycle or cutoff). Do not repeat stalled inline reads; either call a standard outer tool (such as terminal, read_file, or write_file) now, or output your final answer directly.]".to_string()
+        } else {
+            "[Harness note: your previous step returned an empty response with no tool call. Proceed directly: call a tool if you still need data, or output your final answer now.]".to_string()
+        };
+        EmptyRetryDirective {
+            strip_prior_reasoning: had_reasoning,
+            thinking_override,
+            temperature_override: Some(round_temp_2dp(next_temp)),
+            disable_tir: false,
+            nudge,
+        }
+    } else {
+        let thinking_override = if had_reasoning {
+            Some(ThinkingLevel::Off)
+        } else {
+            match base_thinking {
+                ThinkingLevel::Max | ThinkingLevel::High | ThinkingLevel::Medium => {
+                    Some(ThinkingLevel::Low)
+                }
+                ThinkingLevel::Low | ThinkingLevel::Off => None,
+            }
+        };
+        let next_temp = if cur_temp >= 0.5 {
+            (cur_temp - 0.25).clamp(0.2, 0.9)
+        } else {
+            (cur_temp + 0.35).clamp(0.2, 0.9)
+        };
+        let nudge = if after_tool_result {
+            "Continue from the last tool result above and respond directly now with either your next tool call or a brief visible update on what failed and what to do next.".to_string()
+        } else {
+            "Continue and respond directly now with your visible reply or next tool call."
+                .to_string()
+        };
+        EmptyRetryDirective {
+            strip_prior_reasoning: true,
+            thinking_override,
+            temperature_override: Some(round_temp_2dp(next_temp)),
+            disable_tir: is_tir,
+            nudge,
+        }
+    }
+}
+
 /// Same as `fold_completed_turns_history_with_todos`, returning `(folded_messages, est_tokens_saved)`
 /// so outer harness KV folding is accurately reflected in RSI telemetry.
 pub fn fold_completed_turns_history_with_stats(
@@ -14223,7 +14314,9 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
         let mut cancelled = false;
         let mut tir_continuations = 0u32;
         let mut empty_continuations = 0u32;
+        let mut total_empty_retries = 0u32;
         let mut pending_tir_nudge: Option<String> = None;
+        let mut pending_empty_retry: Option<EmptyRetryDirective> = None;
         let mut loop_guard = ToolLoopGuard::default();
 
         let estimate_msg_tokens = |msgs: &[ChatMessage]| -> usize {
@@ -14295,6 +14388,18 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                 }
             }
             let base_len = messages.len();
+            let active_empty_retry = pending_empty_retry.take();
+            if let Some(ref retry) = active_empty_retry {
+                messages.push(ChatMessage {
+                    role: "user".to_string(),
+                    content: retry.nudge.clone(),
+                    reasoning_content: None,
+                    tool_call_id: None,
+                    name: None,
+                    tool_calls: None,
+                    images: None,
+                });
+            }
             if let Some(nudge) = pending_tir_nudge.take() {
                 messages.push(ChatMessage {
                     role: "user".to_string(),
@@ -14319,10 +14424,36 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
 
             let filtered_tools_buf = loop_guard.filter_tools(&tools);
             let round_tools: &[Value] = filtered_tools_buf.as_deref().unwrap_or(&tools);
+            let round_thinking = active_empty_retry
+                .as_ref()
+                .and_then(|d| d.thinking_override)
+                .unwrap_or(active_thinking);
+            let mut round_opts = basalt_opts.clone();
+            if let Some(ref retry) = active_empty_retry {
+                if let Some(t) = retry.temperature_override {
+                    round_opts.temperature = Some(t);
+                }
+                if retry.disable_tir {
+                    round_opts.disable_tir = true;
+                }
+            }
+            let strip_prior_reasoning = active_empty_retry
+                .as_ref()
+                .is_some_and(|d| d.strip_prior_reasoning);
 
             let mut image_fallback_attempted = false;
             let mut overflow_compaction_attempted = false;
             let completion = loop {
+                let stripped_buf: Option<Vec<ChatMessage>> = if strip_prior_reasoning {
+                    let mut cloned = messages.clone();
+                    for msg in cloned.iter_mut() {
+                        msg.reasoning_content = None;
+                    }
+                    Some(cloned)
+                } else {
+                    None
+                };
+                let round_messages: &[ChatMessage] = stripped_buf.as_deref().unwrap_or(&messages);
                 let res = tokio::select! {
                     biased;
                     _ = wait_turn_cancelled(&mut cancel_rx) => {
@@ -14333,10 +14464,10 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                         .basalt
                         .stream_chat_with_options(
                             &active_model,
-                            active_thinking,
-                            &messages,
+                            round_thinking,
+                            round_messages,
                             round_tools,
-                            &basalt_opts,
+                            &round_opts,
                             tx.clone(),
                         ) => r,
                 };
@@ -14469,23 +14600,101 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                     || completion.reasoning.contains("maximum TIR calls reached"));
 
             if empty_reply && !hit_tir_cap {
-                if empty_continuations < 2 && round + 1 < max_rounds {
+                let had_reasoning = !completion.reasoning.trim().is_empty();
+                let after_tool_result = messages.last().is_some_and(|m| m.role == "tool");
+                let fr = completion.finish_reason.as_deref().unwrap_or("none");
+                if empty_continuations < MAX_CONSECUTIVE_EMPTY_RETRIES
+                    && total_empty_retries < MAX_TOTAL_EMPTY_RETRIES_PER_TURN
+                    && round + 1 < max_rounds
+                {
                     empty_continuations += 1;
+                    total_empty_retries += 1;
+                    let is_qwen = active_model.to_ascii_lowercase().contains("qwen");
+                    let directive = build_empty_retry_directive(
+                        empty_continuations,
+                        had_reasoning,
+                        after_tool_result,
+                        active_thinking,
+                        basalt_opts.temperature,
+                        is_qwen,
+                        model_profile.is_tir,
+                    );
+                    let next_thinking = directive.thinking_override.unwrap_or(active_thinking);
+                    let summary = format!(
+                        "empty_completion retry {}/{} (total {}/{}, round {}, model {}, reasoning_chars={}, finish_reason={}, post_tool={}, strip_prior_reasoning={}, thinking={}->{}, temp={}, disable_tir={})",
+                        empty_continuations,
+                        MAX_CONSECUTIVE_EMPTY_RETRIES,
+                        total_empty_retries,
+                        MAX_TOTAL_EMPTY_RETRIES_PER_TURN,
+                        round,
+                        active_model,
+                        completion.reasoning.len(),
+                        fr,
+                        after_tool_result,
+                        directive.strip_prior_reasoning,
+                        active_thinking.as_str(),
+                        next_thinking.as_str(),
+                        directive
+                            .temperature_override
+                            .map(|t| format!("{t:.2}"))
+                            .unwrap_or_else(|| "default".to_string()),
+                        directive.disable_tir,
+                    );
+                    tracing::warn!(session_id = %session_id, "{summary}");
+                    let _ = self.effects.record_custom_audit(
+                        session_id,
+                        "empty_completion_retry",
+                        &summary,
+                        "retry",
+                        true,
+                        &format!(
+                            "had_reasoning={had_reasoning} reasoning_tokens={} completion_tokens={}",
+                            completion.reasoning_tokens, completion.completion_tokens
+                        ),
+                    );
                     let _ = tx.send(StreamEvent::ReasoningDelta {
                         text: format!(
-                            "\n[Harness: model stopped after thinking without a reply or tool call — retrying automatically (pass {}/2)]\n",
-                            empty_continuations
+                            "\n[Harness: model stopped after thinking without a reply or tool call — retrying automatically (pass {}/{}) — effort={}, prior reasoning {}]\n",
+                            empty_continuations,
+                            MAX_CONSECUTIVE_EMPTY_RETRIES,
+                            next_thinking.as_str(),
+                            if directive.strip_prior_reasoning {
+                                "cleared"
+                            } else {
+                                "kept"
+                            },
                         ),
                     });
-                    let had_reasoning = !completion.reasoning.trim().is_empty();
-                    pending_tir_nudge = Some(if had_reasoning {
-                        "[Harness note: your previous step ended after thinking without producing a visible reply or an outer tool call (e.g. a reasoning cycle or cutoff). Do not repeat stalled inline reads; either call a standard outer tool (such as terminal, read_file, or write_file) now, or output your final answer directly.]".to_string()
-                    } else {
-                        "[Harness note: your previous step returned an empty response with no tool call. Proceed directly: call a tool if you still need data, or output your final answer now.]".to_string()
-                    });
+                    pending_empty_retry = Some(directive);
                     continue;
                 }
-                let fallback = "[Modesty: the model stopped without producing a reply or tool call after automatic retries. Send a follow-up to continue.]".to_string();
+                let stop_summary = format!(
+                    "empty_completion stop after {} consecutive retries ({} total, round {}, model {}, reasoning_chars={}, finish_reason={}, post_tool={})",
+                    empty_continuations,
+                    total_empty_retries,
+                    round,
+                    active_model,
+                    completion.reasoning.len(),
+                    fr,
+                    after_tool_result,
+                );
+                tracing::warn!(session_id = %session_id, "{stop_summary}");
+                let _ = self.effects.record_custom_audit(
+                    session_id,
+                    "empty_completion_stop",
+                    &stop_summary,
+                    "stop",
+                    false,
+                    &format!(
+                        "had_reasoning={had_reasoning} reasoning_tokens={} completion_tokens={}",
+                        completion.reasoning_tokens, completion.completion_tokens
+                    ),
+                );
+                let fallback = if had_reasoning {
+                    "[Modesty: the model stopped without producing a reply or tool call after automatic retries (reasoning-only output). Send a follow-up (e.g. \"Go on\") to continue.]".to_string()
+                } else {
+                    "[Modesty: the model stopped without producing a reply or tool call after automatic retries. Send a follow-up to continue.]".to_string()
+                };
                 final_content = fallback.clone();
                 let _ = tx.send(StreamEvent::ContentDelta {
                     text: fallback.clone(),
@@ -14507,6 +14716,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                 messages.push(assistant);
                 break;
             }
+            empty_continuations = 0;
 
             let assistant = ChatMessage {
                 role: "assistant".to_string(),
@@ -20423,10 +20633,12 @@ no_rsi_export = true
         let addr = listener.local_addr().unwrap();
 
         let server = tokio::spawn(async move {
-            // 1 initial empty + 2 automatic empty retries = 3 requests total.
+            // 1 initial empty + 2 automatic empty retries = 3 requests total, all distinct.
+            let mut bodies = Vec::new();
             for _ in 0..3 {
                 let (mut s, _) = listener.accept().await.unwrap();
-                let (_h, _b) = read_mock_http_request(&mut s).await;
+                let (_h, b) = read_mock_http_request(&mut s).await;
+                bodies.push(b);
                 let sse = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"stuck thinking\"}}]}\n\ndata: [DONE]\n\n";
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -20435,6 +20647,14 @@ no_rsi_export = true
                 );
                 s.write_all(resp.as_bytes()).await.unwrap();
             }
+            assert_ne!(
+                bodies[0], bodies[1],
+                "retry pass 1 must differ from initial"
+            );
+            assert_ne!(
+                bodies[1], bodies[2],
+                "retry pass 2 must not replay pass 1 identically"
+            );
         });
 
         let cfg = ModestyConfig {
@@ -20456,6 +20676,294 @@ no_rsi_export = true
             "expected visible fallback notice, got: {:?}",
             trace.response_preview
         );
+        let audit_rows = rt.effects.audit_recent(20).unwrap();
+        let retry_rows = audit_rows
+            .iter()
+            .filter(|r| r.kind == "empty_completion_retry" && r.session_id == sid)
+            .count();
+        let stop_rows = audit_rows
+            .iter()
+            .filter(|r| r.kind == "empty_completion_stop" && r.session_id == sid && !r.ok)
+            .count();
+        assert_eq!(retry_rows, 2, "expected 2 retry audit rows");
+        assert_eq!(stop_rows, 1, "expected 1 stop audit row");
+        assert!(rt.effects.audit_verify().unwrap().ok);
+    }
+
+    #[test]
+    fn empty_retry_directive_never_repeats_pass1_and_pass2() {
+        let temps = [
+            None,
+            Some(0.0),
+            Some(0.2),
+            Some(0.4),
+            Some(0.7),
+            Some(0.9),
+            Some(0.95),
+            Some(1.0),
+        ];
+        for &thinking in ThinkingLevel::ALL {
+            for &temp in &temps {
+                for had_reasoning in [false, true] {
+                    for after_tool in [false, true] {
+                        let d1 = build_empty_retry_directive(
+                            1,
+                            had_reasoning,
+                            after_tool,
+                            thinking,
+                            temp,
+                            true,
+                            true,
+                        );
+                        let d2 = build_empty_retry_directive(
+                            2,
+                            had_reasoning,
+                            after_tool,
+                            thinking,
+                            temp,
+                            true,
+                            true,
+                        );
+                        assert_ne!(
+                            d1.nudge, d2.nudge,
+                            "nudges must differ for {thinking:?} {temp:?} {had_reasoning} {after_tool}"
+                        );
+                        assert_ne!(
+                            d1.temperature_override, d2.temperature_override,
+                            "temperatures must differ for {thinking:?} {temp:?}"
+                        );
+                        if let Some(base) = temp {
+                            assert_ne!(
+                                d1.temperature_override,
+                                Some(round_temp_2dp(base)),
+                                "pass 1 temp must differ from base {base}"
+                            );
+                        }
+                        assert!(d2.strip_prior_reasoning);
+                        assert!(d2.disable_tir);
+                        if had_reasoning {
+                            assert!(d1.strip_prior_reasoning);
+                            assert_eq!(d2.thinking_override, Some(ThinkingLevel::Off));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn reasoning_only_after_tool_error_escalates_strips_prior_reasoning_and_audits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // Round 0: model plans with long reasoning and calls read_file on a missing path.
+            let (mut s0, _) = listener.accept().await.unwrap();
+            let (_h0, _b0) = read_mock_http_request(&mut s0).await;
+            let sse0 = concat!(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"LONG PLAN REASONING FROM EARLIER STEP\",\"tool_calls\":[{\"index\":0,\"id\":\"call_missing_1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"nonexistent-mod37-probe.txt\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp0 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse0.len(),
+                sse0
+            );
+            s0.write_all(resp0.as_bytes()).await.unwrap();
+            drop(s0);
+
+            // Round 1 (post-tool-error): model outputs reasoning_content only, empty content, no tool call.
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let (_h1, b1) = read_mock_http_request(&mut s1).await;
+            let req1: Value = serde_json::from_str(&b1).unwrap();
+            assert_eq!(req1["reasoning_effort"], "high");
+            assert!(
+                (req1["temperature"].as_f64().unwrap() - 0.7).abs() < 0.01,
+                "expected qwen4 default temp 0.7, got {:?}",
+                req1["temperature"]
+            );
+            assert!(
+                req1["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["role"] == "tool"),
+                "expected tool error result in round 1"
+            );
+            let sse1 = concat!(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"The file does not exist; contradicting my plan...\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse1.len(),
+                sse1
+            );
+            s1.write_all(resp1.as_bytes()).await.unwrap();
+            drop(s1);
+
+            // Round 2 (Pass 1/2): strips prior reasoning_content, steps effort high->low, temp 0.7->0.8,
+            // uses tool-result-aware nudge, keeps tool_calls and tool error intact. Still return reasoning-only.
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let (h2, b2) = read_mock_http_request(&mut s2).await;
+            let req2: Value = serde_json::from_str(&b2).unwrap();
+            assert_eq!(req2["reasoning_effort"], "low");
+            assert!((req2["temperature"].as_f64().unwrap() - 0.8).abs() < 0.01);
+            assert!(!h2.to_ascii_lowercase().contains("x-basalt-tir: off"));
+            let msgs2 = req2["messages"].as_array().unwrap();
+            assert!(
+                msgs2.iter().all(|m| m.get("reasoning_content").is_none()),
+                "prior reasoning_content must be stripped on retry pass 1: {msgs2:?}"
+            );
+            assert!(msgs2.iter().any(|m| m["role"] == "tool"));
+            let nudge1 = msgs2.last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            assert!(nudge1.contains("following the tool result above"));
+            let sse2 = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"still deliberating\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+            let resp2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse2.len(),
+                sse2
+            );
+            s2.write_all(resp2.as_bytes()).await.unwrap();
+            drop(s2);
+
+            // Round 3 (Pass 2/2): strictly distinct nudge, effort none + reasoning_budget 0,
+            // temp 0.45, X-Basalt-Tir: off, prior reasoning stripped. Model recovers with visible text.
+            let (mut s3, _) = listener.accept().await.unwrap();
+            let (h3, b3) = read_mock_http_request(&mut s3).await;
+            assert_ne!(b2, b3, "pass 2 must not be identical to pass 1");
+            assert!(
+                h3.to_ascii_lowercase().contains("x-basalt-tir: off"),
+                "pass 2 should disable inline TIR for stalled TIR models, got headers: {h3}"
+            );
+            let req3: Value = serde_json::from_str(&b3).unwrap();
+            assert_eq!(req3["reasoning_effort"], "none");
+            assert_eq!(req3["reasoning_budget"], 0);
+            assert!((req3["temperature"].as_f64().unwrap() - 0.45).abs() < 0.01);
+            let msgs3 = req3["messages"].as_array().unwrap();
+            assert!(msgs3.iter().all(|m| m.get("reasoning_content").is_none()));
+            let nudge2 = msgs3.last().unwrap()["content"].as_str().unwrap();
+            assert_ne!(nudge1, nudge2);
+            assert!(nudge2.contains("Continue from the last tool result above"));
+            let sse3 = "data: {\"choices\":[{\"delta\":{\"content\":\"File was missing; skipped and ready for next step.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+            let resp3 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse3.len(),
+                sse3
+            );
+            s3.write_all(resp3.as_bytes()).await.unwrap();
+        });
+
+        let cfg = ModestyConfig {
+            cwd: tmp.path().to_string_lossy().to_string(),
+            data_dir: data_dir.to_string_lossy().to_string(),
+            base_url: format!("http://{addr}/v1"),
+            model: "qwen4-35b-a3b".to_string(),
+            ..Default::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let trace = rt
+            .run_turn(&sid, "Merge the open branch", tx)
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert_eq!(
+            trace.response_preview,
+            "File was missing; skipped and ready for next step."
+        );
+
+        // Persisted history must keep the original Round 0 reasoning_content intact.
+        let history = rt.sessions.get_messages(&sid).await.unwrap();
+        assert!(
+            history.iter().any(|m| {
+                m.role == "assistant"
+                    && m.reasoning_content.as_deref()
+                        == Some("LONG PLAN REASONING FROM EARLIER STEP")
+            }),
+            "ephemeral retry stripping must not delete persisted reasoning_content"
+        );
+
+        // Audit log records both retry passes and zero stop notices with a valid hash chain.
+        let audit_rows = rt.effects.audit_recent(20).unwrap();
+        let retry_rows = audit_rows
+            .iter()
+            .filter(|r| r.kind == "empty_completion_retry" && r.session_id == sid && r.ok)
+            .count();
+        let stop_rows = audit_rows
+            .iter()
+            .filter(|r| r.kind == "empty_completion_stop" && r.session_id == sid)
+            .count();
+        assert_eq!(retry_rows, 2);
+        assert_eq!(stop_rows, 0);
+        assert!(rt.effects.audit_verify().unwrap().ok);
+    }
+
+    #[tokio::test]
+    async fn reasoning_only_retry_counter_resets_after_productive_round() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // 3 separate single-blip recoveries across 3 productive rounds (previously the 3rd
+            // would have failed immediately because empty_continuations never reset).
+            for step in 0..3 {
+                let (mut s_empty, _) = listener.accept().await.unwrap();
+                let (_h, _b) = read_mock_http_request(&mut s_empty).await;
+                let sse_empty = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"brief stall\"}}]}\n\ndata: [DONE]\n\n";
+                let resp_empty = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse_empty.len(),
+                    sse_empty
+                );
+                s_empty.write_all(resp_empty.as_bytes()).await.unwrap();
+                drop(s_empty);
+
+                let (mut s_ok, _) = listener.accept().await.unwrap();
+                let (_h, _b) = read_mock_http_request(&mut s_ok).await;
+                let sse_ok = if step < 2 {
+                    format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call_reset_{step}\",\"type\":\"function\",\"function\":{{\"name\":\"read_file\",\"arguments\":\"{{\\\"path\\\":\\\"missing-{step}.txt\\\"}}\"}}}}]}}}}]}}\n\ndata: [DONE]\n\n"
+                    )
+                } else {
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"All 3 stalls recovered.\"}}]}\n\ndata: [DONE]\n\n".to_string()
+                };
+                let resp_ok = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse_ok.len(),
+                    sse_ok
+                );
+                s_ok.write_all(resp_ok.as_bytes()).await.unwrap();
+            }
+        });
+
+        let cfg = ModestyConfig {
+            cwd: tmp.path().to_string_lossy().to_string(),
+            data_dir: data_dir.to_string_lossy().to_string(),
+            base_url: format!("http://{addr}/v1"),
+            model: "qwen4-35b-a3b".to_string(),
+            ..Default::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let trace = rt.run_turn(&sid, "Run multi-step task", tx).await.unwrap();
+        server.await.unwrap();
+
+        assert_eq!(trace.response_preview, "All 3 stalls recovered.");
     }
 
     #[tokio::test]
