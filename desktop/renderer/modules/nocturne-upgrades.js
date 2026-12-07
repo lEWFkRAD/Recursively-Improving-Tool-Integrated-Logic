@@ -1255,7 +1255,10 @@
       }
     } else {
       await refreshModelState(true);
-      setInterval(() => { if (!document.hidden) refreshModelState(false); }, 20000);
+      const modelRefreshTimer = setInterval(() => {
+        if (!document.hidden) refreshModelState(false);
+      }, 20000);
+      window.addEventListener('beforeunload', () => clearInterval(modelRefreshTimer), { once: true });
     }
   }
 

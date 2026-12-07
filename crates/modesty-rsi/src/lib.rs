@@ -313,7 +313,10 @@ impl RsiStore {
              PRAGMA synchronous = NORMAL;
              PRAGMA temp_store = MEMORY;
              PRAGMA busy_timeout = 5000;
-             PRAGMA cache_size = -4000;",
+             PRAGMA cache_size = -4000;
+             PRAGMA wal_autocheckpoint = 1000;
+             PRAGMA journal_size_limit = 8388608;
+             PRAGMA wal_checkpoint(PASSIVE);",
         )
         .context("configuring rsi pragmas")?;
         conn.execute_batch(

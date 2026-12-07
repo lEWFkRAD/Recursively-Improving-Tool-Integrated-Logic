@@ -919,6 +919,55 @@ pub async fn maybe_refresh_oauth_token(
     Ok(true)
 }
 
+/// Proactively refresh OAuth access tokens for all enabled connectors that are expired or
+/// approaching expiry. Updates both `vault.enc` and the in-memory `PluginRegistry` manifest;
+/// when `reconnect_on_refresh` is true, reconnects the live MCP client so its HTTP
+/// `Authorization` header picks up the new token immediately.
+pub async fn refresh_expiring_oauth_plugins(
+    rt: &Arc<ModestyRuntime>,
+    reconnect_on_refresh: bool,
+) -> Vec<(String, Result<bool, String>)> {
+    let oauth_manifests: Vec<PluginManifest> = {
+        let reg = rt.plugins.lock().await;
+        reg.list_manifests()
+            .into_iter()
+            .filter(|m| m.enabled && m.oauth.is_some())
+            .collect()
+    };
+
+    let mut outcomes = Vec::with_capacity(oauth_manifests.len());
+    for mut manifest in oauth_manifests {
+        let name = manifest.name.clone();
+        match maybe_refresh_oauth_token(rt, &mut manifest, false).await {
+            Ok(true) => {
+                tracing::info!("Refreshed OAuth access token for plugin '{}'", name);
+                {
+                    let mut reg = rt.plugins.lock().await;
+                    reg.register_manifest(manifest.clone());
+                }
+                if reconnect_on_refresh {
+                    if let Err(err) = rt.upsert_and_connect_plugin(manifest).await {
+                        tracing::warn!(
+                            "Reconnecting OAuth plugin '{}' after token refresh failed: {}",
+                            name,
+                            err
+                        );
+                    }
+                }
+                outcomes.push((name, Ok(true)));
+            }
+            Ok(false) => {
+                outcomes.push((name, Ok(false)));
+            }
+            Err(err) => {
+                tracing::warn!("OAuth token refresh failed for plugin '{}': {}", name, err);
+                outcomes.push((name, Err(err)));
+            }
+        }
+    }
+    outcomes
+}
+
 pub async fn api_connectors_oauth_refresh(
     State(rt): State<Arc<ModestyRuntime>>,
     Path(raw_name): Path<String>,

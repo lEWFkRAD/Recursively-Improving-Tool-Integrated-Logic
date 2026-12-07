@@ -7,6 +7,10 @@ const path = require('path');
 const fs = require('fs');
 const { fileURLToPath } = require('url');
 const { pickOzonePlatform } = require('./linux-display');
+const { createLogger } = require('./logger');
+
+const log = createLogger('modesty-desktop', { fileName: 'desktop.log' });
+log.attachProcessHooks(app);
 
 const BIND_ADDR = process.env.MODESTY_BIND || '127.0.0.1:8790';
 // Gateway endpoint: MODESTY_URL / MODESTY_TOKEN env win; otherwise
@@ -359,13 +363,14 @@ if (!gotSingleInstanceLock) {
     });
 
     const initialScale = normalizeUiScale(loadDesktopPrefs().uiScale);
+    log.attachWebContentsHooks(mainWindow.webContents, 'main');
     mainWindow.webContents.on('did-finish-load', () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.setZoomFactor(normalizeUiScale(loadDesktopPrefs().uiScale));
       }
     });
     mainWindow.loadFile(INDEX_HTML_PATH).catch((err) => {
-      console.error(`[modesty-desktop] failed to load renderer: ${err.message}`);
+      log.error('failed to load renderer', err);
     });
     try {
       mainWindow.webContents.setZoomFactor(initialScale);
@@ -614,6 +619,15 @@ if (!gotSingleInstanceLock) {
     return !errMsg;
   });
 
+  ipcMain.handle('modesty:log-error', (event, payload) => {
+    assertTrustedSender(event);
+    const src = String(payload?.source || 'renderer').slice(0, 80);
+    const msg = String(payload?.message || 'unknown renderer error').slice(0, 1000);
+    const detail = payload?.detail ? String(payload.detail).slice(0, 2000) : '';
+    log.error(`ipc:${src}: ${msg}`, detail || undefined);
+    return true;
+  });
+
   app.on('second-instance', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -639,6 +653,7 @@ if (!gotSingleInstanceLock) {
         return trusted && ALLOWED_PERMISSIONS.has(permission);
       });
 
+      log.info('app ready', { apiBase: API_BASE, ozonePlatform: ozonePlatform || 'default' });
       await ensureBackend();
       if (ACTIVE_GLASS_WINDOW && process.platform === 'linux') {
         await new Promise((r) => setTimeout(r, 150));
@@ -653,12 +668,13 @@ if (!gotSingleInstanceLock) {
       });
     })
     .catch((err) => {
-      console.error(`[modesty-desktop] fatal startup error: ${err?.stack || err}`);
+      log.error('fatal startup error', err);
       app.quit();
     });
 
   app.on('before-quit', () => {
     isQuitting = true;
+    log.info('before-quit');
     killBackendProc({ keepAliveTimer: true });
   });
 

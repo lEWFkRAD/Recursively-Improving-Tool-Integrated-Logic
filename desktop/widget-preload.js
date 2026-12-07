@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('modestyWidget', {
   snap: (corner) => ipcRenderer.invoke('widget:snap', corner),
   openFullApp: () => ipcRenderer.invoke('widget:open-full-app'),
   quit: () => ipcRenderer.invoke('widget:quit'),
+  logError: (source, message, detail) => ipcRenderer.invoke('widget:log-error', { source, message, detail }),
   onPrefs: (cb) => {
     if (typeof cb !== 'function') return () => {};
     const handler = (_ev, next) => cb(next);

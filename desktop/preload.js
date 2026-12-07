@@ -8,4 +8,5 @@ contextBridge.exposeInMainWorld('modestyDesktop', {
   setGlassenUi: (enabled) => ipcRenderer.invoke('modesty:set-glassen-ui', Boolean(enabled)),
   setUiScale: (scale) => ipcRenderer.invoke('modesty:set-ui-scale', Number(scale)),
   relaunch: () => ipcRenderer.invoke('modesty:relaunch'),
+  logError: (source, message, detail) => ipcRenderer.invoke('modesty:log-error', { source, message, detail }),
 });

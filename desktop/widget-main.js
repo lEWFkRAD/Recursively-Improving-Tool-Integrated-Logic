@@ -18,6 +18,10 @@ const path = require('path');
 const fs = require('fs');
 const { fileURLToPath } = require('url');
 const { pickOzonePlatform } = require('./linux-display');
+const { createLogger } = require('./logger');
+
+const log = createLogger('modesty-widget', { fileName: 'widget.log' });
+log.attachProcessHooks(app);
 
 const BIND_ADDR = process.env.MODESTY_BIND || '127.0.0.1:8790';
 const DESKTOP_PREFS_PATH = path.join(os.homedir(), '.modesty', 'desktop-prefs.json');
@@ -345,8 +349,9 @@ if (!gotLock) {
     });
 
     applyWindowBehavior();
+    log.attachWebContentsHooks(widgetWindow.webContents, 'widget');
     widgetWindow.loadFile(WIDGET_HTML_PATH).catch((err) => {
-      console.error('[modesty-widget] failed to load widget HTML:', err.message);
+      log.error('failed to load widget HTML', err);
     });
 
     widgetWindow.webContents.on('will-navigate', (event, url) => {
@@ -589,6 +594,15 @@ if (!gotLock) {
     return true;
   });
 
+  ipcMain.handle('widget:log-error', (event, payload) => {
+    assertTrustedWidgetSender(event);
+    const src = String(payload?.source || 'widget').slice(0, 80);
+    const msg = String(payload?.message || 'unknown widget error').slice(0, 1000);
+    const detail = payload?.detail ? String(payload.detail).slice(0, 2000) : '';
+    log.error(`ipc:${src}: ${msg}`, detail || undefined);
+    return true;
+  });
+
   app.on('second-instance', () => {
     toggleWidgetVisibility(true);
   });
@@ -606,6 +620,7 @@ if (!gotLock) {
         return isAllowedWidgetNav(wcUrl) && isAllowedWidgetNav(reqUrl) && ALLOWED_WIDGET_PERMISSIONS.has(permission);
       });
 
+      log.info('widget ready', { apiBase: API_BASE });
       await pingBackend(API_BASE);
       if (process.platform === 'linux') {
         // Small settle delay for X11 transparent visual compositing
@@ -629,11 +644,12 @@ if (!gotLock) {
       }
     })
     .catch((err) => {
-      console.error('[modesty-widget] fatal startup error:', err?.stack || err);
+      log.error('fatal startup error', err);
       app.quit();
     });
 
   app.on('will-quit', () => {
+    log.info('will-quit');
     clearSaveBoundsTimer();
     globalShortcut.unregisterAll();
   });

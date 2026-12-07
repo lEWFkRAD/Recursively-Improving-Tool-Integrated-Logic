@@ -508,6 +508,19 @@ pub struct McpHttpClient {
     next_id: u64,
 }
 
+enum HttpRpcError {
+    SessionExpired(anyhow::Error),
+    Other(anyhow::Error),
+}
+
+impl HttpRpcError {
+    fn into_anyhow(self) -> anyhow::Error {
+        match self {
+            HttpRpcError::SessionExpired(e) | HttpRpcError::Other(e) => e,
+        }
+    }
+}
+
 impl McpHttpClient {
     pub fn new(plugin: String, url: String, headers: BTreeMap<String, String>) -> Self {
         let client = reqwest::Client::builder()
@@ -542,7 +555,11 @@ impl McpHttpClient {
         Ok(())
     }
 
-    async fn rpc(&mut self, method: &str, params: Value) -> Result<Value> {
+    async fn rpc_once(
+        &mut self,
+        method: &str,
+        params: &Value,
+    ) -> std::result::Result<Value, HttpRpcError> {
         self.next_id += 1;
         let id = self.next_id;
         let body = json!({
@@ -552,6 +569,7 @@ impl McpHttpClient {
             "params": params,
         });
 
+        let had_session = self.session_id.is_some();
         let mut req = self.client.post(&self.url).json(&body);
         for (k, v) in &self.headers {
             req = req.header(k, v);
@@ -564,7 +582,8 @@ impl McpHttpClient {
         let mut resp = req
             .send()
             .await
-            .with_context(|| format!("HTTP request to plugin '{}' failed", self.plugin))?;
+            .with_context(|| format!("HTTP request to plugin '{}' failed", self.plugin))
+            .map_err(HttpRpcError::Other)?;
 
         let status = resp.status();
         if let Some(sid) = resp
@@ -584,12 +603,12 @@ impl McpHttpClient {
 
         if let Some(cl) = resp.content_length() {
             if cl > MAX_MCP_MESSAGE_BYTES as u64 {
-                return Err(anyhow!(
+                return Err(HttpRpcError::Other(anyhow!(
                     "HTTP response from plugin '{}' exceeded {} byte limit (Content-Length={})",
                     self.plugin,
                     MAX_MCP_MESSAGE_BYTES,
                     cl
-                ));
+                )));
             }
         }
 
@@ -602,12 +621,16 @@ impl McpHttpClient {
                     break;
                 }
             }
-            return Err(anyhow!(
+            let err = anyhow!(
                 "HTTP {} from plugin '{}': {}",
                 status,
                 self.plugin,
                 String::from_utf8_lossy(&err_body).trim()
-            ));
+            );
+            if status == reqwest::StatusCode::NOT_FOUND && had_session && method != "initialize" {
+                return Err(HttpRpcError::SessionExpired(err));
+            }
+            return Err(HttpRpcError::Other(err));
         }
 
         let msg: Value = if content_type.contains("text/event-stream") {
@@ -635,15 +658,16 @@ impl McpHttpClient {
             while let Some(chunk) = resp
                 .chunk()
                 .await
-                .with_context(|| format!("reading SSE chunk from plugin '{}'", self.plugin))?
+                .with_context(|| format!("reading SSE chunk from plugin '{}'", self.plugin))
+                .map_err(HttpRpcError::Other)?
             {
                 total_bytes = total_bytes.saturating_add(chunk.len());
                 if total_bytes > MAX_MCP_MESSAGE_BYTES {
-                    return Err(anyhow!(
+                    return Err(HttpRpcError::Other(anyhow!(
                         "SSE response from plugin '{}' exceeded {} byte limit",
                         self.plugin,
                         MAX_MCP_MESSAGE_BYTES
-                    ));
+                    )));
                 }
                 line_buf.extend_from_slice(&chunk);
                 while let Some(nl) = line_buf.iter().position(|&b| b == b'\n') {
@@ -673,37 +697,82 @@ impl McpHttpClient {
                 }
                 matched = try_flush_event(&mut data_lines);
             }
-            matched.ok_or_else(|| {
-                anyhow!(
-                    "no matching JSON-RPC SSE response (id={id}) from '{}'",
-                    self.plugin
-                )
-            })?
+            matched
+                .ok_or_else(|| {
+                    anyhow!(
+                        "no matching JSON-RPC SSE response (id={id}) from '{}'",
+                        self.plugin
+                    )
+                })
+                .map_err(HttpRpcError::Other)?
         } else {
             let mut raw_body: Vec<u8> = Vec::new();
             while let Some(chunk) = resp
                 .chunk()
                 .await
-                .with_context(|| format!("reading HTTP response from plugin '{}'", self.plugin))?
+                .with_context(|| format!("reading HTTP response from plugin '{}'", self.plugin))
+                .map_err(HttpRpcError::Other)?
             {
                 if raw_body.len().saturating_add(chunk.len()) > MAX_MCP_MESSAGE_BYTES {
-                    return Err(anyhow!(
+                    return Err(HttpRpcError::Other(anyhow!(
                         "HTTP response from plugin '{}' exceeded {} byte limit",
                         self.plugin,
                         MAX_MCP_MESSAGE_BYTES
-                    ));
+                    )));
                 }
                 raw_body.extend_from_slice(&chunk);
             }
             let text = String::from_utf8_lossy(&raw_body);
             serde_json::from_str(&text)
-                .with_context(|| format!("invalid JSON response from '{}'", self.plugin))?
+                .with_context(|| format!("invalid JSON response from '{}'", self.plugin))
+                .map_err(HttpRpcError::Other)?
         };
 
         if let Some(err) = msg.get("error").filter(|e| !e.is_null()) {
-            return Err(anyhow!("RPC error from '{}': {}", self.plugin, err));
+            return Err(HttpRpcError::Other(anyhow!(
+                "RPC error from '{}': {}",
+                self.plugin,
+                err
+            )));
         }
         Ok(msg.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    async fn rpc(&mut self, method: &str, params: Value) -> Result<Value> {
+        match self.rpc_once(method, &params).await {
+            Ok(v) => Ok(v),
+            Err(HttpRpcError::SessionExpired(first_err)) => {
+                // Per Streamable HTTP MCP spec, HTTP 404 with an existing Mcp-Session-Id
+                // indicates the remote server expired/restarted the session. Clear the stale
+                // session ID, re-run initialize once, and retry the original RPC.
+                tracing::warn!(
+                    "HTTP MCP plugin '{}' session expired ({}); re-initializing and retrying '{}'",
+                    self.plugin,
+                    first_err,
+                    method
+                );
+                self.session_id = None;
+                let init_params = json!({
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": { "name": "modesty", "version": "0.1.0" },
+                });
+                self.rpc_once("initialize", &init_params)
+                    .await
+                    .map_err(HttpRpcError::into_anyhow)
+                    .with_context(|| {
+                        format!(
+                            "re-initializing expired MCP HTTP session for plugin '{}'",
+                            self.plugin
+                        )
+                    })?;
+                let _ = self.notify("notifications/initialized").await;
+                self.rpc_once(method, &params)
+                    .await
+                    .map_err(HttpRpcError::into_anyhow)
+            }
+            Err(HttpRpcError::Other(err)) => Err(err),
+        }
     }
 
     pub async fn initialize(&mut self) -> Result<Value> {
@@ -1958,5 +2027,92 @@ for line in sys.stdin:
         assert!(!reg.is_connected("rwmock"));
         assert!(reg.list_manifests().is_empty());
         assert!(reg.list_tools().is_empty());
+    }
+
+    #[tokio::test]
+    async fn http_mcp_recovers_from_404_expired_session() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let mut init_count = 0usize;
+            for _ in 0..6 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+                let sid = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.eq_ignore_ascii_case("mcp-session-id") {
+                            Some(v.trim().to_string())
+                        } else {
+                            None
+                        }
+                    });
+                let req: Value = serde_json::from_str(body.trim()).unwrap_or(Value::Null);
+                let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let id = req.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+
+                let (status, extra_hdr, resp_body) = if method == "initialize" {
+                    init_count += 1;
+                    let new_sid = format!("sid-{init_count}");
+                    (
+                        "200 OK",
+                        format!("Mcp-Session-Id: {new_sid}\r\n"),
+                        json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2024-11-05"}})
+                            .to_string(),
+                    )
+                } else if method == "notifications/initialized" {
+                    ("202 Accepted", String::new(), String::new())
+                } else if method == "tools/call" && sid.as_deref() == Some("sid-1") {
+                    (
+                        "404 Not Found",
+                        String::new(),
+                        json!({"jsonrpc":"2.0","error":{"code":-32000,"message":"Unknown or expired MCP session."},"id":null})
+                            .to_string(),
+                    )
+                } else if method == "tools/call" && sid.as_deref() == Some("sid-2") {
+                    (
+                        "200 OK",
+                        String::new(),
+                        json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"recovered-ok"}]}})
+                            .to_string(),
+                    )
+                } else {
+                    ("500 Internal Server Error", String::new(), "unexpected".into())
+                };
+
+                let http = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = sock.write_all(http.as_bytes()).await;
+            }
+        });
+
+        let mut client = McpHttpClient::new(
+            "zvec-mock".into(),
+            format!("http://{addr}/mcp"),
+            BTreeMap::new(),
+        );
+        client.initialize().await.unwrap();
+        assert_eq!(client.session_id.as_deref(), Some("sid-1"));
+
+        let out = client.call_tool("search", json!({"q": "test"})).await.unwrap();
+        assert_eq!(out, "recovered-ok");
+        assert_eq!(client.session_id.as_deref(), Some("sid-2"));
+
+        server.abort();
     }
 }

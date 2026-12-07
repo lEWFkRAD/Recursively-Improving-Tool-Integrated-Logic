@@ -29,6 +29,29 @@
   let feedPinnedToBottom = true;
   const unsubscribers = [];
 
+  function reportWidgetError(source, errOrMsg, detail) {
+    const msg = errOrMsg instanceof Error ? errOrMsg.message : String(errOrMsg || 'unknown error');
+    const stack = errOrMsg instanceof Error ? (errOrMsg.stack || '') : String(detail || '');
+    try {
+      console.error(`[modesty-widget:${source}] ${msg}`, stack || '');
+    } catch {}
+    try {
+      window.modestyWidget?.logError?.(source, msg, stack);
+    } catch {}
+  }
+
+  window.addEventListener('error', (event) => {
+    reportWidgetError(
+      'window.error',
+      event.error || event.message || 'Uncaught widget error',
+      event.filename ? `${event.filename}:${event.lineno}:${event.colno}` : ''
+    );
+  });
+
+  window.addEventListener('unhandledrejection', (event) => {
+    reportWidgetError('unhandledrejection', event.reason || 'Unhandled promise rejection');
+  });
+
   function formatShortcutLabel(accel, platform) {
     const isMac = platform === 'darwin';
     return String(accel || 'CommandOrControl+Shift+M')

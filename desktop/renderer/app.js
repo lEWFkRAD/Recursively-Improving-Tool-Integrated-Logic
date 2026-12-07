@@ -18,6 +18,29 @@ let sessionEpoch = 0;
 const MAX_HTML_PREVIEW_BYTES = 5 * 1024 * 1024;
 const MAX_SSE_BUFFER_CHARS = 8 * 1024 * 1024;
 
+function reportRendererError(source, errOrMsg, detail) {
+  const msg = errOrMsg instanceof Error ? errOrMsg.message : String(errOrMsg || 'unknown error');
+  const stack = errOrMsg instanceof Error ? (errOrMsg.stack || '') : String(detail || '');
+  try {
+    console.error(`[modesty-renderer:${source}] ${msg}`, stack || '');
+  } catch {}
+  try {
+    window.modestyDesktop?.logError?.(source, msg, stack);
+  } catch {}
+}
+
+window.addEventListener('error', (event) => {
+  reportRendererError(
+    'window.error',
+    event.error || event.message || 'Uncaught renderer error',
+    event.filename ? `${event.filename}:${event.lineno}:${event.colno}` : ''
+  );
+});
+
+window.addEventListener('unhandledrejection', (event) => {
+  reportRendererError('unhandledrejection', event.reason || 'Unhandled promise rejection');
+});
+
 function copyToClipboard(text, onOk) {
   if (!navigator.clipboard?.writeText) {
     showToast('Clipboard unavailable in this context.', 'warn');
@@ -95,7 +118,11 @@ function studioEmit(event, payload) {
   const set = studioListeners.get(event);
   if (!set) return;
   for (const fn of set) {
-    try { fn(payload); } catch {}
+    try {
+      fn(payload);
+    } catch (err) {
+      reportRendererError(`studioEmit:${event}`, err);
+    }
   }
 }
 

@@ -70,6 +70,7 @@ DEFAULT_WEBHOOK_URL = "http://127.0.0.1:8790/api/webhook/sentinel"
 DEBOUNCE_SECONDS = 3.0
 REPO_COOLDOWN_SECONDS = 60.0
 DEDUP_WINDOW_SECONDS = 15 * 60
+DEDUP_MAX_WINDOW_SECONDS = 24 * 60 * 60
 HEALTH_INTERVAL_SECONDS = 5 * 60
 
 IGNORED_DIR_NAMES = frozenset({
@@ -302,10 +303,16 @@ def is_basalt_active(basalt_url: str, token_file: Path = DEFAULT_TOKEN_FILE) -> 
 
 
 class DedupStore:
-    """SQLite-backed 15-minute issue_hash deduplication table (supports ':memory:' for self-test)."""
+    """SQLite-backed issue_hash deduplication table with exponential backoff (supports ':memory:' for self-test)."""
 
-    def __init__(self, db_path: Path | str, window_seconds: int = DEDUP_WINDOW_SECONDS) -> None:
+    def __init__(
+        self,
+        db_path: Path | str,
+        window_seconds: int = DEDUP_WINDOW_SECONDS,
+        max_window_seconds: int = DEDUP_MAX_WINDOW_SECONDS,
+    ) -> None:
         self.window_seconds = window_seconds
+        self.max_window_seconds = max(window_seconds, max_window_seconds)
         if isinstance(db_path, Path):
             db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(db_path), timeout=5.0)
@@ -314,37 +321,60 @@ class DedupStore:
             CREATE TABLE IF NOT EXISTS seen_issues (
                 issue_hash TEXT PRIMARY KEY,
                 last_sent_ts REAL NOT NULL,
-                hit_count INTEGER NOT NULL DEFAULT 1
+                hit_count INTEGER NOT NULL DEFAULT 1,
+                emit_count INTEGER NOT NULL DEFAULT 1
             )
             """
         )
+        # Safe online migration for existing sentinel_state.db files created before emit_count.
+        cols = {row[1] for row in self.conn.execute("PRAGMA table_info(seen_issues)").fetchall()}
+        if "emit_count" not in cols:
+            self.conn.execute(
+                "ALTER TABLE seen_issues ADD COLUMN emit_count INTEGER NOT NULL DEFAULT 1"
+            )
         self.conn.commit()
+
+    def effective_window(self, emit_count: int) -> int:
+        """Exponential backoff window (15m -> 1h -> 4h -> 16h -> 24h cap) for persistent issues."""
+        exp = max(0, int(emit_count) - 1)
+        scaled = self.window_seconds * (4 ** min(exp, 6))
+        return min(self.max_window_seconds, scaled)
 
     def is_suppressed(self, issue_hash: str, now: float | None = None) -> bool:
         t = time.time() if now is None else now
         row = self.conn.execute(
-            "SELECT last_sent_ts FROM seen_issues WHERE issue_hash = ?",
+            "SELECT last_sent_ts, emit_count FROM seen_issues WHERE issue_hash = ?",
             (issue_hash,),
         ).fetchone()
-        if row is not None and (t - float(row[0])) < self.window_seconds:
-            self.conn.execute(
-                "UPDATE seen_issues SET hit_count = hit_count + 1 WHERE issue_hash = ?",
-                (issue_hash,),
-            )
-            self.conn.commit()
-            return True
+        if row is not None:
+            last_sent_ts = float(row[0])
+            emit_count = int(row[1] or 1)
+            if (t - last_sent_ts) < self.effective_window(emit_count):
+                self.conn.execute(
+                    "UPDATE seen_issues SET hit_count = hit_count + 1 WHERE issue_hash = ?",
+                    (issue_hash,),
+                )
+                self.conn.commit()
+                return True
         return False
 
     def record_sent(self, issue_hash: str, now: float | None = None) -> None:
         t = time.time() if now is None else now
         self.conn.execute(
             """
-            INSERT INTO seen_issues (issue_hash, last_sent_ts, hit_count)
-            VALUES (?, ?, 1)
-            ON CONFLICT(issue_hash) DO UPDATE SET last_sent_ts = excluded.last_sent_ts, hit_count = hit_count + 1
+            INSERT INTO seen_issues (issue_hash, last_sent_ts, hit_count, emit_count)
+            VALUES (?, ?, 1, 1)
+            ON CONFLICT(issue_hash) DO UPDATE SET
+                last_sent_ts = excluded.last_sent_ts,
+                hit_count = hit_count + 1,
+                emit_count = emit_count + 1
             """,
             (issue_hash, t),
         )
+        self.conn.commit()
+
+    def clear(self, issue_hash: str) -> None:
+        self.conn.execute("DELETE FROM seen_issues WHERE issue_hash = ?", (issue_hash,))
         self.conn.commit()
 
     def should_emit(self, issue_hash: str, now: float | None = None) -> bool:
@@ -1223,10 +1253,24 @@ def run_self_test() -> int:
             assert "Printer toner" not in lp["summary"] and "Printer toner" not in lp["proof"]
             assert "100.00" not in lp["proof"] and "-90.00" not in lp["proof"]
 
+            # Verify exponential backoff on persistent issues (15m -> 60m -> 240m ...)
+            bo = DedupStore(":memory:", window_seconds=900, max_window_seconds=86400)
+            try:
+                assert bo.should_emit("persist-h", now=1000.0) is True
+                assert bo.should_emit("persist-h", now=1500.0) is False  # < 15m
+                assert bo.should_emit("persist-h", now=1901.0) is True   # > 15m -> 2nd emit (window now 60m)
+                assert bo.should_emit("persist-h", now=3000.0) is False  # +18m < 60m
+                assert bo.should_emit("persist-h", now=5502.0) is True   # > 60m -> 3rd emit
+                bo.clear("persist-h")
+                assert bo.should_emit("persist-h", now=5503.0) is True
+            finally:
+                bo.close()
+
             results["checks"]["dedup_15m_and_payload"] = {
                 "pass": True,
                 "code_issue_hash": first["issue_hash"],
                 "second_suppressed": second["suppressed_duplicate"],
+                "backoff_verified": True,
                 "ledger_no_rsi_export": ledger_emit["no_rsi_export"],
                 "flat_schema_keys": sorted(lp.keys()),
             }

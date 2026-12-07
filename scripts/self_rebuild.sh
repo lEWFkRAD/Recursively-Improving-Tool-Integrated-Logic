@@ -24,6 +24,7 @@ cd "$REPO_DIR"
 echo "[self_rebuild] 1/4 Checking Desktop GUI, Widget, and Browser Driver syntax..."
 for js_file in \
   "$REPO_DIR/desktop/main.js" \
+  "$REPO_DIR/desktop/logger.js" \
   "$REPO_DIR/desktop/preload.js" \
   "$REPO_DIR/desktop/renderer/app.js" \
   "$REPO_DIR/desktop/widget-main.js" \

@@ -523,6 +523,10 @@ async fn build_runtime(
                 if plugins_in_background {
                     let rt_bg = runtime.clone();
                     tokio::spawn(async move {
+                        // Refresh expired/expiring OAuth connectors before connecting so
+                        // restarts do not fail with HTTP 401 on stale access tokens.
+                        let _ =
+                            modesty_gateways::refresh_expiring_oauth_plugins(&rt_bg, false).await;
                         // Snapshot manifests + secrets under short locks, then drop BOTH locks
                         // before running 30-45s MCP handshakes so turns and vault writes never stall.
                         let (ready, early) = {
@@ -566,6 +570,8 @@ async fn build_runtime(
                         }
                     });
                 } else {
+                    let _ =
+                        modesty_gateways::refresh_expiring_oauth_plugins(&runtime, false).await;
                     let mut reg = runtime.plugins.lock().await;
                     let vault_guard = runtime.vault.read().await;
                     let results = reg.start_all(&vault_guard).await;

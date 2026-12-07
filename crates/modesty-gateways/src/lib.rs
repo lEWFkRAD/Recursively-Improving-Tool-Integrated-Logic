@@ -36,6 +36,7 @@ mod doc_reader;
 mod excel;
 mod oauth;
 mod push;
+pub use oauth::refresh_expiring_oauth_plugins;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
@@ -7782,6 +7783,18 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
 /// Serve the web UI + API on `bind_addr`.
 pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<()> {
     autostart_configured_gateways(runtime.clone()).await;
+    // Periodically refresh expiring OAuth connector tokens so multi-day uptimes never hit
+    // stale 401 access tokens.
+    let oauth_rt = runtime.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(600));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ticker.tick().await; // skip immediate tick (startup already refreshes)
+        loop {
+            ticker.tick().await;
+            let _ = oauth::refresh_expiring_oauth_plugins(&oauth_rt, true).await;
+        }
+    });
     let app = build_router(runtime);
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
