@@ -11829,3 +11829,10 @@ body[data-theme="glassos-light"] {
   gap: 10px;
   flex-wrap: wrap;
 }
+
+/* Brand logos are chrome, not content: no ghost-drag, no attach prompt. */
+.brand-icon,
+.empty-wordmark {
+  -webkit-user-drag: none;
+  user-select: none;
+}

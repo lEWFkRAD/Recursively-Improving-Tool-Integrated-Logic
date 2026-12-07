@@ -4069,8 +4069,13 @@ async function init() {
     window.StudioModules?.ModalManager?.hasOpenModal?.()
     || document.querySelector('.nocturne-modal-backdrop:not(.hidden)')
   );
+  // A drag that starts inside the page (e.g. an <img>, which Chromium reports as
+  // carrying 'Files') is not an external file drop and must not offer to attach.
+  let internalDrag = false;
+  window.addEventListener('dragstart', () => { internalDrag = true; }, true);
+  window.addEventListener('dragend', () => { internalDrag = false; }, true);
   window.addEventListener('dragenter', (e) => {
-    if (hasActiveModalForDrop()) return;
+    if (hasActiveModalForDrop() || internalDrag) return;
     if (Array.from(e.dataTransfer?.types || []).includes('Files')) {
       dropDepth++;
       ensureDropVeil().classList.remove('hidden');
@@ -4095,6 +4100,7 @@ async function init() {
     e.preventDefault();
     dropDepth = 0;
     if (dropVeilEl) dropVeilEl.classList.add('hidden');
+    if (internalDrag) return;
     if (e.dataTransfer?.files?.length) ingestDroppedOrPickedFiles(e.dataTransfer.files);
   });
   $('#auto-exec-btn').onclick = () => setAutoApprove(!autoApproveEnabled);
