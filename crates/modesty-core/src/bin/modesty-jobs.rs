@@ -42,11 +42,15 @@ fn parse_args() -> Result<Args> {
             }
             "--workdir" => {
                 i += 1;
-                workdir = Some(PathBuf::from(argv.get(i).context("--workdir needs a value")?));
+                workdir = Some(PathBuf::from(
+                    argv.get(i).context("--workdir needs a value")?,
+                ));
             }
             "--data-dir" => {
                 i += 1;
-                data_dir = Some(PathBuf::from(argv.get(i).context("--data-dir needs a value")?));
+                data_dir = Some(PathBuf::from(
+                    argv.get(i).context("--data-dir needs a value")?,
+                ));
             }
             other => rest.push(other.to_string()),
         }
@@ -61,9 +65,7 @@ fn parse_args() -> Result<Args> {
 }
 
 fn flag(rest: &[String], name: &str) -> Option<String> {
-    rest.windows(2)
-        .find(|w| w[0] == name)
-        .map(|w| w[1].clone())
+    rest.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
 }
 
 fn has_flag(rest: &[String], name: &str) -> bool {
@@ -87,8 +89,8 @@ fn positional(rest: &[String], skip_flags: &[&str]) -> Vec<String> {
 }
 
 fn current_pin(rest: &[String]) -> VersionPin {
-    let engine_build = flag(rest, "--engine")
-        .unwrap_or_else(|| format!("{}+jobs", env!("CARGO_PKG_VERSION")));
+    let engine_build =
+        flag(rest, "--engine").unwrap_or_else(|| format!("{}+jobs", env!("CARGO_PKG_VERSION")));
     let status_url = flag(rest, "--status-url")
         .or_else(|| std::env::var("MODESTY_JOBS_STATUS_URL").ok())
         .filter(|s| !s.trim().is_empty());
@@ -169,7 +171,10 @@ fn main() -> ExitCode {
 fn real_main() -> Result<()> {
     let args = parse_args()?;
     let rest = &args.rest;
-    let cmd = rest.first().map(|s| s.as_str()).context("missing command")?;
+    let cmd = rest
+        .first()
+        .map(|s| s.as_str())
+        .context("missing command")?;
     let store = std::sync::Arc::new(JobStore::open(&args.db)?);
     let data_dir = args
         .data_dir
@@ -318,7 +323,9 @@ fn real_main() -> Result<()> {
                     if has_flag(rest, "--accept-new-version") {
                         cmd.arg("--accept-new-version");
                     }
-                    let child = cmd.spawn().with_context(|| format!("failed to dispatch worker for {job_id}"))?;
+                    let child = cmd
+                        .spawn()
+                        .with_context(|| format!("failed to dispatch worker for {job_id}"))?;
                     dispatched.push(json!({ "job_id": job_id, "pid": child.id() }));
                 }
                 print_json(&json!({
@@ -343,10 +350,7 @@ fn real_main() -> Result<()> {
         }
         "scheduler-health" => {
             let pos = positional(rest, &[]);
-            let interval: i64 = pos
-                .get(1)
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(300_000);
+            let interval: i64 = pos.get(1).and_then(|v| v.parse().ok()).unwrap_or(300_000);
             let health = scheduler_health(&store, interval)?;
             print_json(&serde_json::to_value(&health)?);
         }

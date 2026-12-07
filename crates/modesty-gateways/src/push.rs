@@ -66,12 +66,10 @@ fn tokens_path(data_dir: &Path) -> PathBuf {
 
 /// Resolve the APNs host: production by default, or sandbox when `MODESTY_APNS_SANDBOX` is truthy.
 pub fn apns_host() -> &'static str {
-    let is_sandbox = std::env::var("MODESTY_APNS_SANDBOX")
-        .ok()
-        .is_some_and(|v| {
-            let t = v.trim();
-            t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes")
-        });
+    let is_sandbox = std::env::var("MODESTY_APNS_SANDBOX").ok().is_some_and(|v| {
+        let t = v.trim();
+        t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes")
+    });
     if is_sandbox {
         APNS_SANDBOX_HOST
     } else {

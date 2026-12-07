@@ -76,7 +76,8 @@ async fn verified_diff_auto_and_approval_flow() {
     let target = dir.path().join("hello.txt");
     fs::write(&target, "alpha\nbeta\ngamma\n").unwrap();
 
-    let diff = "--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,3 @@\n alpha\n-beta\n+BETA_PATCHED\n gamma\n";
+    let diff =
+        "--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,3 @@\n alpha\n-beta\n+BETA_PATCHED\n gamma\n";
 
     let mut cfg = ModestyConfig {
         data_dir: dir.path().join("state").to_string_lossy().to_string(),
@@ -98,7 +99,10 @@ async fn verified_diff_auto_and_approval_flow() {
     };
 
     assert_eq!(rt.effects.evaluate(&verified_req), EffectDecision::Auto);
-    assert_eq!(rt.effects.evaluate(&unverified_req), EffectDecision::Confirm);
+    assert_eq!(
+        rt.effects.evaluate(&unverified_req),
+        EffectDecision::Confirm
+    );
 
     let sid = rt.create_session().await;
     let pending = rt.effects.queue_approval(&sid, unverified_req);
@@ -128,9 +132,19 @@ async fn tir_parser_and_session_fts() {
          [python_calc] 6 * 7 => 42 (34.2ms)\n\
          [tir:kv-rollback] reclaimed 230 failed tokens after python_calc error\n",
     );
-    assert!(evs.iter().any(|e| matches!(e, StreamEvent::TirHop { tool, .. } if tool == "fs_inspect")));
-    assert!(evs.iter().any(|e| matches!(e, StreamEvent::TirHop { tool, .. } if tool == "python_calc")));
-    assert!(evs.iter().any(|e| matches!(e, StreamEvent::KvRollback { tokens_reclaimed: 230, .. })));
+    assert!(evs
+        .iter()
+        .any(|e| matches!(e, StreamEvent::TirHop { tool, .. } if tool == "fs_inspect")));
+    assert!(evs
+        .iter()
+        .any(|e| matches!(e, StreamEvent::TirHop { tool, .. } if tool == "python_calc")));
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        StreamEvent::KvRollback {
+            tokens_reclaimed: 230,
+            ..
+        }
+    )));
 
     let dir = tempdir().unwrap();
     let cfg = ModestyConfig {
@@ -149,7 +163,8 @@ async fn tir_parser_and_session_fts() {
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
-                tool_calls: None, images: None,
+                tool_calls: None,
+                images: None,
             },
         )
         .await

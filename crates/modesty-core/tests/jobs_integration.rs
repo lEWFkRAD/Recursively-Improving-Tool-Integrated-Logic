@@ -59,8 +59,10 @@ impl Harness {
     }
     fn cmd(&self) -> Command {
         let mut c = Command::new(bin());
-        c.arg("--db").arg(self.db())
-            .arg("--workdir").arg(self.work())
+        c.arg("--db")
+            .arg(self.db())
+            .arg("--workdir")
+            .arg(self.work())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         c
@@ -101,10 +103,7 @@ impl Harness {
     fn create(&self, plan: Value) -> String {
         let plan_path = self.dir.path().join("plan.json");
         std::fs::write(&plan_path, serde_json::to_string(&plan).unwrap()).unwrap();
-        let out = self.run_ok(
-            &["create", "--plan", plan_path.to_str().unwrap()],
-            &[],
-        );
+        let out = self.run_ok(&["create", "--plan", plan_path.to_str().unwrap()], &[]);
         out["job_id"].as_str().unwrap().to_string()
     }
     fn status(&self, job: &str) -> Value {
@@ -148,16 +147,23 @@ fn chaos_kill9_mid_step_then_resume_completes() {
     let job = h.create(plan);
     let mut child = h.spawn_run(&job, "worker-1", &[]);
     // Wait until step 1's effect is in the world and step 2 is in flight.
-    wait_until(Duration::from_secs(10), "rec1 effect + slow step started", || {
-        h.read_work("records.txt").contains("row-1")
-            && h.status(&job)["steps"][1]["status"] == json!("started")
-    });
+    wait_until(
+        Duration::from_secs(10),
+        "rec1 effect + slow step started",
+        || {
+            h.read_work("records.txt").contains("row-1")
+                && h.status(&job)["steps"][1]["status"] == json!("started")
+        },
+    );
     child.kill().unwrap(); // SIGKILL
     let status = wait_child(&mut child);
     assert!(!status.success());
     // Let the dead owner's lease expire, then a new owner takes over.
     std::thread::sleep(Duration::from_millis(1200));
-    let outcome = h.run_ok(&["run", &job, "--owner", "worker-2", "--lease-ttl-ms", "700"], &[]);
+    let outcome = h.run_ok(
+        &["run", &job, "--owner", "worker-2", "--lease-ttl-ms", "700"],
+        &[],
+    );
     assert_eq!(outcome["outcome"], json!("completed"), "{outcome}");
     let text = h.read_work("records.txt");
     let lines: Vec<&str> = text.lines().collect();
@@ -181,14 +187,21 @@ fn chaos_crash_after_effect_done_marker_no_duplicate() {
     });
     let job = h.create(plan);
     // Die in the exact window: effect done, completion not yet journaled.
-    let mut child = h.spawn_run(&job, "worker-1", &[("MODESTY_JOBS_CRASH_AFTER_EFFECT", "raw")]);
+    let mut child = h.spawn_run(
+        &job,
+        "worker-1",
+        &[("MODESTY_JOBS_CRASH_AFTER_EFFECT", "raw")],
+    );
     let status = wait_child(&mut child);
     assert!(!status.success(), "fault hook must abort the process");
     assert_eq!(h.read_work("raw.txt").lines().count(), 1);
     // The journal must NOT claim completion yet.
     assert_eq!(h.status(&job)["steps"][0]["status"], json!("effect_intent"));
     std::thread::sleep(Duration::from_millis(1200));
-    let outcome = h.run_ok(&["run", &job, "--owner", "worker-2", "--lease-ttl-ms", "700"], &[]);
+    let outcome = h.run_ok(
+        &["run", &job, "--owner", "worker-2", "--lease-ttl-ms", "700"],
+        &[],
+    );
     assert_eq!(outcome["outcome"], json!("completed"), "{outcome}");
     assert_eq!(
         h.read_work("raw.txt").lines().count(),
@@ -212,12 +225,19 @@ fn chaos_crash_after_effect_keyed_sink_no_duplicate() {
         ],
     });
     let job = h.create(plan);
-    let mut child = h.spawn_run(&job, "worker-1", &[("MODESTY_JOBS_CRASH_AFTER_EFFECT", "rec")]);
+    let mut child = h.spawn_run(
+        &job,
+        "worker-1",
+        &[("MODESTY_JOBS_CRASH_AFTER_EFFECT", "rec")],
+    );
     let status = wait_child(&mut child);
     assert!(!status.success());
     assert_eq!(h.read_work("records.txt").lines().count(), 1);
     std::thread::sleep(Duration::from_millis(1200));
-    let outcome = h.run_ok(&["run", &job, "--owner", "worker-2", "--lease-ttl-ms", "700"], &[]);
+    let outcome = h.run_ok(
+        &["run", &job, "--owner", "worker-2", "--lease-ttl-ms", "700"],
+        &[],
+    );
     assert_eq!(outcome["outcome"], json!("completed"), "{outcome}");
     assert_eq!(h.read_work("records.txt").lines().count(), 1);
     assert_eq!(h.status(&job)["steps"][0]["recovered"], json!(true));
@@ -237,12 +257,23 @@ fn chaos_crash_after_intent_effect_absent_then_executes() {
         ],
     });
     let job = h.create(plan);
-    let mut child = h.spawn_run(&job, "worker-1", &[("MODESTY_JOBS_CRASH_AFTER_INTENT", "raw")]);
+    let mut child = h.spawn_run(
+        &job,
+        "worker-1",
+        &[("MODESTY_JOBS_CRASH_AFTER_INTENT", "raw")],
+    );
     let status = wait_child(&mut child);
     assert!(!status.success());
-    assert_eq!(h.read_work("raw.txt").lines().count(), 0, "effect must not have run");
+    assert_eq!(
+        h.read_work("raw.txt").lines().count(),
+        0,
+        "effect must not have run"
+    );
     std::thread::sleep(Duration::from_millis(1200));
-    let outcome = h.run_ok(&["run", &job, "--owner", "worker-2", "--lease-ttl-ms", "700"], &[]);
+    let outcome = h.run_ok(
+        &["run", &job, "--owner", "worker-2", "--lease-ttl-ms", "700"],
+        &[],
+    );
     assert_eq!(outcome["outcome"], json!("completed"), "{outcome}");
     assert_eq!(h.read_work("raw.txt").lines().count(), 1);
 }
@@ -269,7 +300,13 @@ fn version_change_resume_blocks_then_repins_via_binary() {
     assert_eq!(h.status(&job)["steps_done"], json!(0));
     // Explicit acceptance re-pins and completes.
     let outcome = h.run_ok(
-        &["resume", &job, "--weights", "inkling2-mini-rsi-v8", "--accept-new-version"],
+        &[
+            "resume",
+            &job,
+            "--weights",
+            "inkling2-mini-rsi-v8",
+            "--accept-new-version",
+        ],
         &[],
     );
     assert_eq!(outcome["outcome"], json!("completed"), "{outcome}");
@@ -281,36 +318,91 @@ fn soak_mixed_30_steps_with_crashes_gates_and_verification() {
     let h = Harness::new();
     let mut steps: Vec<Value> = Vec::new();
     let rec = |id: &str, record: &str| {
-        step(id, "side_effecting", "keyed", json!({"kind": "append_record", "path": "records.txt", "record": record}))
+        step(
+            id,
+            "side_effecting",
+            "keyed",
+            json!({"kind": "append_record", "path": "records.txt", "record": record}),
+        )
     };
     let raw = |id: &str, record: &str| {
-        step(id, "side_effecting", "done_marker", json!({"kind": "append_raw", "path": "raw.txt", "record": record}))
+        step(
+            id,
+            "side_effecting",
+            "done_marker",
+            json!({"kind": "append_raw", "path": "raw.txt", "record": record}),
+        )
     };
     steps.push(rec("r1", "row-1"));
     steps.push(raw("raw1", "raw-1"));
-    steps.push(step("w1", "side_effecting", "done_marker", json!({"kind": "write_file", "path": "f1.txt", "content": "content-1"})));
-    steps.push(step("n1", "plain", "unsafe", json!({"kind": "sleep_ms", "ms": 1500})));
+    steps.push(step(
+        "w1",
+        "side_effecting",
+        "done_marker",
+        json!({"kind": "write_file", "path": "f1.txt", "content": "content-1"}),
+    ));
+    steps.push(step(
+        "n1",
+        "plain",
+        "unsafe",
+        json!({"kind": "sleep_ms", "ms": 1500}),
+    ));
     steps.push(rec("r2", "row-2"));
     steps.push(raw("raw2", "raw-2"));
-    steps.push(step("w2", "side_effecting", "done_marker", json!({"kind": "write_file", "path": "f2.txt", "content": "content-2"})));
-    steps.push(step("sh1", "plain", "unsafe", json!({"kind": "shell", "command": "true"})));
+    steps.push(step(
+        "w2",
+        "side_effecting",
+        "done_marker",
+        json!({"kind": "write_file", "path": "f2.txt", "content": "content-2"}),
+    ));
+    steps.push(step(
+        "sh1",
+        "plain",
+        "unsafe",
+        json!({"kind": "shell", "command": "true"}),
+    ));
     steps.push(rec("r3", "row-3"));
     steps.push(raw("raw3", "raw-3"));
     steps.push(step("n2", "plain", "unsafe", json!({"kind": "noop"})));
     steps.push(rec("r4", "row-4"));
-    steps.push(step("gate", "confirm_first", "keyed", json!({"kind": "append_record", "path": "records.txt", "record": "gate-row"})));
+    steps.push(step(
+        "gate",
+        "confirm_first",
+        "keyed",
+        json!({"kind": "append_record", "path": "records.txt", "record": "gate-row"}),
+    ));
     steps.push(rec("r5", "row-5"));
     steps.push(raw("raw4", "raw-4"));
-    steps.push(step("w3", "side_effecting", "done_marker", json!({"kind": "write_file", "path": "f3.txt", "content": "content-3"})));
-    steps.push(step("n3", "plain", "unsafe", json!({"kind": "sleep_ms", "ms": 10})));
+    steps.push(step(
+        "w3",
+        "side_effecting",
+        "done_marker",
+        json!({"kind": "write_file", "path": "f3.txt", "content": "content-3"}),
+    ));
+    steps.push(step(
+        "n3",
+        "plain",
+        "unsafe",
+        json!({"kind": "sleep_ms", "ms": 10}),
+    ));
     steps.push(rec("r6", "row-6"));
     steps.push(raw("raw5", "raw-5"));
-    steps.push(step("sh2", "plain", "unsafe", json!({"kind": "shell", "command": "true"})));
+    steps.push(step(
+        "sh2",
+        "plain",
+        "unsafe",
+        json!({"kind": "shell", "command": "true"}),
+    ));
     steps.push(rec("r7", "row-7"));
     steps.push(step("n4", "plain", "unsafe", json!({"kind": "noop"})));
     steps.push(rec("r8", "row-8"));
     steps.push(raw("raw6", "raw-6"));
-    steps.push(step("w4", "side_effecting", "done_marker", json!({"kind": "write_file", "path": "f4.txt", "content": "content-4"})));
+    steps.push(step(
+        "w4",
+        "side_effecting",
+        "done_marker",
+        json!({"kind": "write_file", "path": "f4.txt", "content": "content-4"}),
+    ));
     steps.push(rec("r9", "row-9"));
     steps.push(step("n5", "plain", "unsafe", json!({"kind": "noop"})));
     steps.push(rec("r10", "row-10"));
@@ -334,7 +426,11 @@ fn soak_mixed_30_steps_with_crashes_gates_and_verification() {
     let job = h.create(plan);
 
     // Phase 0: deterministic crash in the effect/journal gap on raw1.
-    let mut child = h.spawn_run(&job, "worker-0", &[("MODESTY_JOBS_CRASH_AFTER_EFFECT", "raw1")]);
+    let mut child = h.spawn_run(
+        &job,
+        "worker-0",
+        &[("MODESTY_JOBS_CRASH_AFTER_EFFECT", "raw1")],
+    );
     let status = wait_child(&mut child);
     assert!(!status.success());
     assert_eq!(h.read_work("raw.txt").lines().count(), 1);
@@ -367,16 +463,26 @@ fn soak_mixed_30_steps_with_crashes_gates_and_verification() {
                 h.run_ok(&["approve", &job, "gate"], &[]);
             }
             "awaiting_handoff" => {
-                h.run_ok(&["handoff-return", &job, "delegate", "soak subtask done"], &[]);
+                h.run_ok(
+                    &["handoff-return", &job, "delegate", "soak subtask done"],
+                    &[],
+                );
             }
             "awaiting_verification" => {
                 // The verify command prints two JSON blocks; call it raw.
                 let mut c = h.cmd();
                 c.args(["verify", &job]);
                 let out = c.output().unwrap();
-                assert!(out.status.success(), "verify failed: {}", String::from_utf8_lossy(&out.stderr));
+                assert!(
+                    out.status.success(),
+                    "verify failed: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
                 let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-                assert!(stdout.contains("\"passes\": true"), "verification must pass: {stdout}");
+                assert!(
+                    stdout.contains("\"passes\": true"),
+                    "verification must pass: {stdout}"
+                );
             }
             "failed" | "killed" | "needs_attention" | "budget_parked" | "blocked" => {
                 panic!("soak job hit terminal failure state: {}", st["status"]);
@@ -394,10 +500,17 @@ fn soak_mixed_30_steps_with_crashes_gates_and_verification() {
     let records = h.read_work("records.txt");
     let rec_lines: Vec<&str> = records.lines().collect();
     assert_eq!(rec_lines.len(), 11, "10 rows + gate row: {records:?}");
-    let mut keys: Vec<&str> = rec_lines.iter().map(|l| l.split('\t').next().unwrap()).collect();
+    let mut keys: Vec<&str> = rec_lines
+        .iter()
+        .map(|l| l.split('\t').next().unwrap())
+        .collect();
     keys.sort();
     keys.dedup();
-    assert_eq!(keys.len(), 11, "idempotency keys must be unique: {records:?}");
+    assert_eq!(
+        keys.len(),
+        11,
+        "idempotency keys must be unique: {records:?}"
+    );
     assert_eq!(h.read_work("raw.txt").lines().count(), 6);
     for i in 1..=4 {
         assert_eq!(h.read_work(&format!("f{i}.txt")), format!("content-{i}"));

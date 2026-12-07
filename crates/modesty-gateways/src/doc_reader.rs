@@ -121,12 +121,20 @@ fn discover_local_doc_reader(rt: &ModestyRuntime) -> Option<LocalDocReaderConfig
     }
     if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
         if !local_app.trim().is_empty() {
-            candidates.push(PathBuf::from(local_app.trim()).join("hermes").join("document-reader"));
+            candidates.push(
+                PathBuf::from(local_app.trim())
+                    .join("hermes")
+                    .join("document-reader"),
+            );
         }
     }
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
         if !home.trim().is_empty() {
-            candidates.push(PathBuf::from(home.trim()).join(".hermes").join("document-reader"));
+            candidates.push(
+                PathBuf::from(home.trim())
+                    .join(".hermes")
+                    .join("document-reader"),
+            );
         }
     }
 
@@ -382,7 +390,11 @@ pub async fn api_doc_reader_upload(
                 Json(json!({"error": e.to_string()})),
             )
         })?;
-        let tool_name = if req.use_ocr && matches!(ext.as_str(), "pdf" | "png" | "jpg" | "jpeg" | "tiff" | "tif" | "bmp") {
+        let tool_name = if req.use_ocr
+            && matches!(
+                ext.as_str(),
+                "pdf" | "png" | "jpg" | "jpeg" | "tiff" | "tif" | "bmp"
+            ) {
             "convert_with_ocr"
         } else {
             "convert_document"
@@ -429,7 +441,10 @@ pub async fn api_doc_reader_asset(
     Path((job_id, filename)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if !is_safe_segment(&job_id) || !is_safe_segment(&filename) {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({"error": "invalid asset path"}))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "invalid asset path"})),
+        ));
     }
     let Some(cfg) = discover_local_doc_reader(&rt) else {
         return Err((
@@ -445,17 +460,24 @@ pub async fn api_doc_reader_asset(
         .header("X-Service-Token", &cfg.token)
         .send()
         .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({"error": e.to_string()}))))?;
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error": e.to_string()})),
+            )
+        })?;
     if !resp.status().is_success() {
         return Err((
             StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
             Json(json!({"error": "asset unavailable"})),
         ));
     }
-    let v = resp
-        .json::<Value>()
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({"error": e.to_string()}))))?;
+    let v = resp.json::<Value>().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": e.to_string()})),
+        )
+    })?;
     Ok(Json(v))
 }
 
@@ -464,7 +486,10 @@ pub async fn api_doc_reader_cancel(
     Path(job_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if !is_safe_segment(&job_id) {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({"error": "invalid job_id"}))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "invalid job_id"})),
+        ));
     }
     let Some(cfg) = discover_local_doc_reader(&rt) else {
         return Err((
@@ -480,7 +505,12 @@ pub async fn api_doc_reader_cancel(
         .header("X-Service-Token", &cfg.token)
         .send()
         .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({"error": e.to_string()}))))?;
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error": e.to_string()})),
+            )
+        })?;
     let ok = resp.status().is_success();
     Ok(Json(json!({"ok": ok})))
 }

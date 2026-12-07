@@ -21,8 +21,8 @@ use tokio::sync::{broadcast, mpsc::UnboundedSender, oneshot, watch, Mutex, RwLoc
 use uuid::Uuid;
 
 use modesty_effects::{
-    sha256_hex, AuditLog, EffectDecision, EffectEngine, EffectOutcome, EffectPolicy,
-    EffectRequest, HookEvent, PendingApproval, SearchApiKeys,
+    sha256_hex, AuditLog, EffectDecision, EffectEngine, EffectOutcome, EffectPolicy, EffectRequest,
+    HookEvent, PendingApproval, SearchApiKeys,
 };
 use modesty_plugins::PluginRegistry;
 use modesty_rsi::{RsiStore, TirHopRecord, TurnTrace};
@@ -41,8 +41,7 @@ pub use tool_adapt::{ModelFamily, ModelProfile, ProviderKind};
 
 const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8010/v1";
 const DEFAULT_MODEL: &str = "qwen4-35b-a3b";
-const DEFAULT_KERNEL_TOKEN_FILE: &str =
-    "~/model-tests/basalt-inkling-20261121/.tir_kernel_token";
+const DEFAULT_KERNEL_TOKEN_FILE: &str = "~/model-tests/basalt-inkling-20261121/.tir_kernel_token";
 const DEFAULT_TIR_MODE: &str = "kernel_merge";
 const DEFAULT_DATA_DIR: &str = "~/.modesty";
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8787";
@@ -370,7 +369,10 @@ impl ModestyConfig {
     fn merge_dedup_ci(base: &[String], extra: &[String]) -> Vec<String> {
         let mut out = base.to_vec();
         for item in extra {
-            if !out.iter().any(|existing| existing.eq_ignore_ascii_case(item)) {
+            if !out
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(item))
+            {
                 out.push(item.clone());
             }
         }
@@ -449,9 +451,7 @@ impl ModestyConfig {
             Some(p) => p.to_path_buf(),
             None => Self::expand_path(DEFAULT_DATA_DIR).join("config.toml"),
         };
-        let firm_path = user_path
-            .parent()
-            .map(|dir| dir.join("config.firm.toml"));
+        let firm_path = user_path.parent().map(|dir| dir.join("config.firm.toml"));
 
         let parsed_firm = firm_path
             .as_ref()
@@ -536,7 +536,8 @@ impl ScopesFile {
             ScopeDefinition {
                 name: "code".to_string(),
                 label: "Code".to_string(),
-                description: "Local engineering repositories; standard TIR & RSI learning enabled.".to_string(),
+                description: "Local engineering repositories; standard TIR & RSI learning enabled."
+                    .to_string(),
                 allowed_roots: vec![
                     "~/modesty".to_string(),
                     "~/basalt-tir-rsi".to_string(),
@@ -544,10 +545,7 @@ impl ScopesFile {
                     "~/model-tests/basalt-inkling-20261121".to_string(),
                     "~/recursive-self-improving-loopers".to_string(),
                 ],
-                denied_subpaths: vec![
-                    "bearden-ledger".to_string(),
-                    "bearden-portal".to_string(),
-                ],
+                denied_subpaths: vec!["bearden-ledger".to_string(), "bearden-portal".to_string()],
                 hindsight_bank: "hermes-code".to_string(),
                 no_rsi_export: false,
                 encrypt_melange_timeline: false,
@@ -653,16 +651,19 @@ impl ScopesFile {
                         def.name = norm.clone();
                     }
                     if def.label.trim().is_empty() {
-                        def.label = existing
-                            .as_ref()
-                            .map(|e| e.label.clone())
-                            .unwrap_or_else(|| {
-                                let mut chars = norm.chars();
-                                match chars.next() {
-                                    Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
-                                    None => norm.clone(),
-                                }
-                            });
+                        def.label =
+                            existing
+                                .as_ref()
+                                .map(|e| e.label.clone())
+                                .unwrap_or_else(|| {
+                                    let mut chars = norm.chars();
+                                    match chars.next() {
+                                        Some(c) => {
+                                            format!("{}{}", c.to_uppercase(), chars.as_str())
+                                        }
+                                        None => norm.clone(),
+                                    }
+                                });
                     }
                     if def.description.trim().is_empty() {
                         if let Some(e) = &existing {
@@ -834,7 +835,9 @@ fn path_contains_component_subsequence(path: &Path, sub: &Path) -> bool {
     if sub_segs.is_empty() || sub_segs.len() > path_segs.len() {
         return false;
     }
-    path_segs.windows(sub_segs.len()).any(|w| w == sub_segs.as_slice())
+    path_segs
+        .windows(sub_segs.len())
+        .any(|w| w == sub_segs.as_slice())
 }
 
 fn resolve_tool_path(cwd: &str, raw: &str) -> PathBuf {
@@ -1455,8 +1458,8 @@ pub struct MorningDeskSnapshot {
 }
 
 pub fn load_morning_desk(data_dir: &Path) -> MorningDeskSnapshot {
-    let dream_journal = std::fs::read_to_string(data_dir.join("dream-journal.md"))
-        .unwrap_or_default();
+    let dream_journal =
+        std::fs::read_to_string(data_dir.join("dream-journal.md")).unwrap_or_default();
     let mut dream_entries = Vec::new();
     let mut current = String::new();
     for line in dream_journal.lines() {
@@ -1649,15 +1652,22 @@ pub fn toggle_frontier_queue_item(
         if trimmed.is_empty() {
             continue;
         }
-        let mut val: Value = serde_json::from_str(trimmed)
-            .with_context(|| format!("invalid JSON on line {} of rsi_frontier_queue.jsonl", idx + 1))?;
+        let mut val: Value = serde_json::from_str(trimmed).with_context(|| {
+            format!(
+                "invalid JSON on line {} of rsi_frontier_queue.jsonl",
+                idx + 1
+            )
+        })?;
         let row_id = val
             .get("id")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
             .unwrap_or_else(|| format!("row-{idx}"));
         if updated_item.is_none() && (row_id == target_id || format!("{idx}") == target_id) {
-            let cur = val.get("included").and_then(|v| v.as_bool()).unwrap_or(true);
+            let cur = val
+                .get("included")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
             let next = included_override.unwrap_or(!cur);
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("included".to_string(), json!(next));
@@ -1747,8 +1757,12 @@ pub struct AskUserResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum StreamEvent {
-    ReasoningDelta { text: String },
-    ContentDelta { text: String },
+    ReasoningDelta {
+        text: String,
+    },
+    ContentDelta {
+        text: String,
+    },
     TirHop {
         tool: String,
         summary: String,
@@ -1756,8 +1770,14 @@ pub enum StreamEvent {
         latency_ms: f64,
         ok: bool,
     },
-    KvRollback { tokens_reclaimed: u64, tool: String },
-    KvFold { hops_compressed: u32, tokens_saved: u64 },
+    KvRollback {
+        tokens_reclaimed: u64,
+        tool: String,
+    },
+    KvFold {
+        hops_compressed: u32,
+        tokens_saved: u64,
+    },
     ToolCallProgress {
         tool: String,
         bytes: usize,
@@ -1766,10 +1786,22 @@ pub enum StreamEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preview_html: Option<String>,
     },
-    ToolCallPending { approval: PendingApproval },
-    ToolExecuted { tool: String, outcome: EffectOutcome },
-    FileAttached { path: String, label: Option<String>, name: String, size: u64 },
-    TodoUpdated { items: Vec<TodoItem> },
+    ToolCallPending {
+        approval: PendingApproval,
+    },
+    ToolExecuted {
+        tool: String,
+        outcome: EffectOutcome,
+    },
+    FileAttached {
+        path: String,
+        label: Option<String>,
+        name: String,
+        size: u64,
+    },
+    TodoUpdated {
+        items: Vec<TodoItem>,
+    },
     AskUser {
         id: String,
         question: String,
@@ -1809,8 +1841,12 @@ pub enum StreamEvent {
         tree_hash: String,
         label: String,
     },
-    Done { trace: TurnTrace },
-    Error { message: String },
+    Done {
+        trace: TurnTrace,
+    },
+    Error {
+        message: String,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -1850,10 +1886,7 @@ fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
 fn parse_u64_after_keyword<'a>(s: &'a str, kw: &str) -> Option<(u64, &'a str)> {
     let pos = s.find(kw)?;
     let rest = s[pos + kw.len()..].trim_start();
-    let end = rest
-        .bytes()
-        .take_while(|b| b.is_ascii_digit())
-        .count();
+    let end = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
     if end == 0 {
         return None;
     }
@@ -2226,7 +2259,10 @@ impl SessionStore {
     pub async fn append_message(&self, session_id: &str, msg: &ChatMessage) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let tool_calls_str = msg.tool_calls.as_ref().map(|v| v.to_string());
-        let images_str = msg.images.as_ref().map(|imgs| serde_json::to_string(imgs).unwrap_or_default());
+        let images_str = msg
+            .images
+            .as_ref()
+            .map(|imgs| serde_json::to_string(imgs).unwrap_or_default());
         let mut conn = self.conn.lock().await;
         let tx = conn.transaction()?;
         {
@@ -2472,12 +2508,16 @@ impl SessionStore {
             return Ok(0);
         }
         let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare_cached("SELECT COUNT(*) FROM messages WHERE session_id = ?1")?;
+        let mut stmt =
+            conn.prepare_cached("SELECT COUNT(*) FROM messages WHERE session_id = ?1")?;
         let n: i64 = stmt.query_row(params![trimmed], |r| r.get(0))?;
         Ok(n.max(0) as usize)
     }
 
-    pub async fn upsert_sentinel_case(&self, input: NewSentinelCase) -> Result<(SentinelCase, bool)> {
+    pub async fn upsert_sentinel_case(
+        &self,
+        input: NewSentinelCase,
+    ) -> Result<(SentinelCase, bool)> {
         let now = Utc::now();
         let now_str = now.to_rfc3339();
         let source = if input.source.trim().is_empty() {
@@ -2595,7 +2635,10 @@ impl SessionStore {
         Ok((case, true))
     }
 
-    pub async fn list_sentinel_cases(&self, status_filter: Option<&str>) -> Result<Vec<SentinelCase>> {
+    pub async fn list_sentinel_cases(
+        &self,
+        status_filter: Option<&str>,
+    ) -> Result<Vec<SentinelCase>> {
         let conn = self.conn.lock().await;
         let mut out = Vec::new();
         if let Some(status) = status_filter.map(str::trim).filter(|s| !s.is_empty()) {
@@ -2760,7 +2803,10 @@ impl SessionStore {
 
     pub async fn clear_session_todos(&self, session_id: &str) -> Result<()> {
         let conn = self.conn.lock().await;
-        conn.execute("DELETE FROM session_todos WHERE session_id = ?1", params![session_id])?;
+        conn.execute(
+            "DELETE FROM session_todos WHERE session_id = ?1",
+            params![session_id],
+        )?;
         Ok(())
     }
 
@@ -2850,9 +2896,8 @@ impl SessionStore {
                 }
             }
         } else {
-            let mut stmt = conn.prepare(
-                "SELECT info_json FROM subagent_runs ORDER BY updated_at DESC LIMIT ?1",
-            )?;
+            let mut stmt = conn
+                .prepare("SELECT info_json FROM subagent_runs ORDER BY updated_at DESC LIMIT ?1")?;
             let rows = stmt.query_map(params![lim], |r| r.get::<_, String>(0))?;
             for raw in rows.flatten() {
                 if let Ok(info) = serde_json::from_str::<SubagentInfo>(&raw) {
@@ -3100,8 +3145,8 @@ pub fn fold_completed_turns_history_with_stats(
             msg.content = format!(
                 "[folded prior tool output ({tool_name}): {orig_len} bytes, {line_count} lines]\n{head}\n...\n{tail}"
             );
-            bytes_saved = bytes_saved
-                .saturating_add(orig_len.saturating_sub(msg.content.len()) as u64);
+            bytes_saved =
+                bytes_saved.saturating_add(orig_len.saturating_sub(msg.content.len()) as u64);
             folded_count += 1;
         }
     }
@@ -3336,8 +3381,12 @@ impl ToolLoopGuard {
             // Reset repeat counters for verification/read commands after successful file edits
             // so iterative edit->test cycles (5+ cargo test runs) are never falsely blocked,
             // while keeping edit-call signatures so A->B->A edit oscillations are still caught.
-            if matches!(tool_name, "edit_file" | "write_file" | "apply_verified_diff") {
-                self.total_call_counts.retain(|sig, _| Self::is_mutating_sig(sig));
+            if matches!(
+                tool_name,
+                "edit_file" | "write_file" | "apply_verified_diff"
+            ) {
+                self.total_call_counts
+                    .retain(|sig, _| Self::is_mutating_sig(sig));
                 self.recent_sigs.retain(|sig| Self::is_mutating_sig(sig));
                 self.consecutive_same_call = 0;
                 self.last_call_sig = None;
@@ -3873,7 +3922,10 @@ impl BasaltClient {
             if let Ok(resp) = self
                 .external_http
                 .get(format!("{nous_base}/models"))
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {nous_token}"))
+                .header(
+                    reqwest::header::AUTHORIZATION,
+                    format!("Bearer {nous_token}"),
+                )
                 .timeout(Duration::from_secs(3))
                 .send()
                 .await
@@ -3881,8 +3933,10 @@ impl BasaltClient {
                 if resp.status().is_success() {
                     if let Ok(v) = resp.json::<Value>().await {
                         if let Some(arr) = v.get("data").and_then(|x| x.as_array()) {
-                            let mut by_id: std::collections::HashMap<String, (Option<u64>, String)> =
-                                std::collections::HashMap::new();
+                            let mut by_id: std::collections::HashMap<
+                                String,
+                                (Option<u64>, String),
+                            > = std::collections::HashMap::new();
                             let mut fallback_live: Vec<(String, Option<u64>, String)> = Vec::new();
                             for item in arr {
                                 let Some(raw_id) = item.get("id").and_then(|x| x.as_str()) else {
@@ -3946,9 +4000,17 @@ impl BasaltClient {
             }
             if added_live == 0 {
                 for (id, ctx, note) in [
-                    ("nous/anthropic/claude-sonnet-4.6", 200_000u64, "Nous Portal · Claude Sonnet"),
+                    (
+                        "nous/anthropic/claude-sonnet-4.6",
+                        200_000u64,
+                        "Nous Portal · Claude Sonnet",
+                    ),
                     ("nous/openai/gpt-5.4", 200_000u64, "Nous Portal · GPT-5.4"),
-                    ("nous/google/gemini-4-neon", 1_000_000u64, "Nous Portal · Gemini"),
+                    (
+                        "nous/google/gemini-4-neon",
+                        1_000_000u64,
+                        "Nous Portal · Gemini",
+                    ),
                     ("nous/z-ai/glm-5.4", 1_000_000u64, "Nous Portal · GLM 5.4"),
                 ] {
                     if !models.iter().any(|m| m.id == id) {
@@ -3967,11 +4029,31 @@ impl BasaltClient {
 
         if keys.openrouter.is_some() {
             for (id, ctx, note) in [
-                ("openrouter/anthropic/claude-sonnet-4", 200_000u64, "OpenRouter · Coding & craft"),
-                ("openrouter/anthropic/claude-opus-4", 200_000u64, "OpenRouter · Deepest reasoning"),
-                ("openrouter/openai/gpt-4.1", 1_000_000u64, "OpenRouter · Broad general"),
-                ("openrouter/deepseek/deepseek-r1", 128_000u64, "OpenRouter · Open reasoning"),
-                ("openrouter/meta-llama/llama-4-maverick", 1_000_000u64, "OpenRouter · Fast multimodal"),
+                (
+                    "openrouter/anthropic/claude-sonnet-4",
+                    200_000u64,
+                    "OpenRouter · Coding & craft",
+                ),
+                (
+                    "openrouter/anthropic/claude-opus-4",
+                    200_000u64,
+                    "OpenRouter · Deepest reasoning",
+                ),
+                (
+                    "openrouter/openai/gpt-4.1",
+                    1_000_000u64,
+                    "OpenRouter · Broad general",
+                ),
+                (
+                    "openrouter/deepseek/deepseek-r1",
+                    128_000u64,
+                    "OpenRouter · Open reasoning",
+                ),
+                (
+                    "openrouter/meta-llama/llama-4-maverick",
+                    1_000_000u64,
+                    "OpenRouter · Fast multimodal",
+                ),
             ] {
                 if !models.iter().any(|m| m.id == id) {
                     models.push(ModelInfo {
@@ -3988,8 +4070,16 @@ impl BasaltClient {
 
         if keys.gemini.is_some() {
             for (id, ctx, note) in [
-                ("gemini/gemini-2.5-pro", 1_000_000u64, "Google Gemini · Deep multimodal"),
-                ("gemini/gemini-2.5-flash", 1_000_000u64, "Google Gemini · Ultra-fast"),
+                (
+                    "gemini/gemini-2.5-pro",
+                    1_000_000u64,
+                    "Google Gemini · Deep multimodal",
+                ),
+                (
+                    "gemini/gemini-2.5-flash",
+                    1_000_000u64,
+                    "Google Gemini · Ultra-fast",
+                ),
             ] {
                 if !models.iter().any(|m| m.id == id) {
                     models.push(ModelInfo {
@@ -4069,7 +4159,11 @@ impl BasaltClient {
 
     /// Fetch the full searchable model catalog (Local GPU + all non-batch/non-embed
     /// live Nous Portal models + OpenRouter / Gemini routes), optionally filtered by `query`.
-    pub async fn fetch_catalog_models(&self, fallback_model: &str, query: Option<&str>) -> Vec<ModelInfo> {
+    pub async fn fetch_catalog_models(
+        &self,
+        fallback_model: &str,
+        query: Option<&str>,
+    ) -> Vec<ModelInfo> {
         let mut models = self.fetch_models(fallback_model).await;
         let keys = self
             .router_keys
@@ -4086,7 +4180,10 @@ impl BasaltClient {
             if let Ok(resp) = self
                 .external_http
                 .get(format!("{nous_base}/models"))
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {nous_token}"))
+                .header(
+                    reqwest::header::AUTHORIZATION,
+                    format!("Bearer {nous_token}"),
+                )
                 .timeout(Duration::from_secs(4))
                 .send()
                 .await
@@ -4114,10 +4211,8 @@ impl BasaltClient {
                                     .get("context_length")
                                     .and_then(|x| x.as_u64())
                                     .or_else(|| item.get("max_model_len").and_then(|x| x.as_u64()));
-                                let display = item
-                                    .get("name")
-                                    .and_then(|x| x.as_str())
-                                    .unwrap_or(raw_id);
+                                let display =
+                                    item.get("name").and_then(|x| x.as_str()).unwrap_or(raw_id);
                                 models.push(ModelInfo {
                                     id: full_id,
                                     owned_by: "nous".to_string(),
@@ -4196,10 +4291,8 @@ impl BasaltClient {
     ) -> Result<TurnCompletion> {
         let t_start = Instant::now();
         let trimmed_model = model.trim();
-        let profile = tool_adapt::ModelProfile::from_model_and_tir_mode(
-            trimmed_model,
-            &self.config.tir_mode,
-        );
+        let profile =
+            tool_adapt::ModelProfile::from_model_and_tir_mode(trimmed_model, &self.config.tir_mode);
         let keys = self
             .router_keys
             .read()
@@ -4214,7 +4307,9 @@ impl BasaltClient {
                     .unwrap_or(&trimmed_model[11.min(trimmed_model.len())..]);
                 let Some(api_key) = keys.openrouter.as_deref() else {
                     let msg = "OpenRouter API key not configured. Add secret 'openrouter' under scope 'routers' in Vault (or set OPENROUTER_API_KEY).".to_string();
-                    let _ = tx.send(StreamEvent::Error { message: msg.clone() });
+                    let _ = tx.send(StreamEvent::Error {
+                        message: msg.clone(),
+                    });
                     return Err(anyhow::anyhow!(msg));
                 };
                 let adapted_messages = tool_adapt::adapt_messages_for_profile(messages, &profile);
@@ -4259,7 +4354,9 @@ impl BasaltClient {
                     .unwrap_or(&trimmed_model[5.min(trimmed_model.len())..]);
                 let Some((nous_base, nous_token)) = keys.nous_endpoint_and_token() else {
                     let msg = "Nous Portal / API not configured. Start hermes-nous-proxy (NOUS_PROXY_URL) or add secret 'nous' under scope 'routers' in Vault.".to_string();
-                    let _ = tx.send(StreamEvent::Error { message: msg.clone() });
+                    let _ = tx.send(StreamEvent::Error {
+                        message: msg.clone(),
+                    });
                     return Err(anyhow::anyhow!(msg));
                 };
                 let adapted_messages = tool_adapt::adapt_messages_for_profile(messages, &profile);
@@ -4288,7 +4385,10 @@ impl BasaltClient {
                 let r = self
                     .external_http
                     .post(format!("{nous_base}/chat/completions"))
-                    .header(reqwest::header::AUTHORIZATION, format!("Bearer {nous_token}"))
+                    .header(
+                        reqwest::header::AUTHORIZATION,
+                        format!("Bearer {nous_token}"),
+                    )
                     .json(&body)
                     .send()
                     .await
@@ -4299,7 +4399,9 @@ impl BasaltClient {
                 let remote_model = &trimmed_model[7.min(trimmed_model.len())..];
                 let Some(api_key) = keys.gemini.as_deref() else {
                     let msg = "Google Gemini API key not configured. Add secret 'gemini' under scope 'routers' in Vault (or set GEMINI_API_KEY).".to_string();
-                    let _ = tx.send(StreamEvent::Error { message: msg.clone() });
+                    let _ = tx.send(StreamEvent::Error {
+                        message: msg.clone(),
+                    });
                     return Err(anyhow::anyhow!(msg));
                 };
                 let adapted_messages = tool_adapt::adapt_messages_for_profile(messages, &profile);
@@ -4337,7 +4439,9 @@ impl BasaltClient {
                 }
                 let r = self
                     .external_http
-                    .post("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+                    .post(
+                        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                    )
                     .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
                     .json(&body)
                     .send()
@@ -4384,7 +4488,12 @@ impl BasaltClient {
                     .post(&self.chat_url)
                     .header("X-Basalt-TIR", "off")
                     .json(&body);
-                if let Some(scope) = opts.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(scope) = opts
+                    .scope
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     req = req.header("X-Basalt-Scope", scope);
                 }
                 if let Some(sid) = opts
@@ -4417,7 +4526,8 @@ impl BasaltClient {
                     top_p: is_qwen_model.then_some(0.95),
                     top_k: is_qwen_model.then_some(20),
                     min_p: is_qwen_model.then_some(0.0),
-                    presence_penalty: (is_qwen_model && eff_temp.unwrap_or(0.0) > 0.0).then_some(1.0),
+                    presence_penalty: (is_qwen_model && eff_temp.unwrap_or(0.0) > 0.0)
+                        .then_some(1.0),
                     reasoning_effort: Some(thinking_level.reasoning_effort()),
                     reasoning_budget: thinking_level.reasoning_budget_flag(),
                     reasoning_budget_tokens: thinking_level
@@ -4427,7 +4537,12 @@ impl BasaltClient {
                 if opts.disable_tir {
                     req = req.header("X-Basalt-Tir", "off");
                 }
-                if let Some(scope) = opts.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(scope) = opts
+                    .scope
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     req = req.header("X-Basalt-Scope", scope);
                 }
                 if let Some(sid) = opts
@@ -4484,7 +4599,9 @@ impl BasaltClient {
             } else {
                 format!("{provider_label} returned {status}: {snippet}")
             };
-            let _ = tx.send(StreamEvent::Error { message: msg.clone() });
+            let _ = tx.send(StreamEvent::Error {
+                message: msg.clone(),
+            });
             return Err(anyhow::anyhow!(msg));
         }
 
@@ -4505,7 +4622,8 @@ impl BasaltClient {
         let mut kiln_overlay_id: Option<u32> = None;
         let mut kiln_loop_mode: Option<String> = None;
         let mut finish_reason: Option<String> = None;
-        let mut tc_acc: std::collections::BTreeMap<usize, ToolCall> = std::collections::BTreeMap::new();
+        let mut tc_acc: std::collections::BTreeMap<usize, ToolCall> =
+            std::collections::BTreeMap::new();
         // Text-channel tool extraction & stream-time `<tool_call>` gating are only enabled on
         // local engines so cloud structured-tool models never lose prose containing `<tool_call>`.
         let allow_text_tool_calls = matches!(
@@ -4513,8 +4631,10 @@ impl BasaltClient {
             tool_adapt::ProviderKind::BasaltTir | tool_adapt::ProviderKind::LocalOpenAi
         );
         let mut content_gate = tool_adapt::ContentGate::new();
-        let mut tc_last_progress: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
-        let mut tc_last_preview: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+        let mut tc_last_progress: std::collections::BTreeMap<usize, usize> =
+            std::collections::BTreeMap::new();
+        let mut tc_last_preview: std::collections::BTreeMap<usize, usize> =
+            std::collections::BTreeMap::new();
         let mut t_first_tok: Option<Instant> = None;
         // Buffer raw bytes across TCP chunks before decoding UTF-8 lines so split multi-byte
         // UTF-8 sequences (em-dashes, emoji, CJK) are never corrupted with U+FFFD.
@@ -4566,165 +4686,173 @@ impl BasaltClient {
                         kiln_loop_mode = Some(lm);
                     }
                 }
-                if let Some(choice) = parsed
-                    .choices
-                    .and_then(|mut c| if c.is_empty() { None } else { Some(c.swap_remove(0)) })
-                {
+                if let Some(choice) = parsed.choices.and_then(|mut c| {
+                    if c.is_empty() {
+                        None
+                    } else {
+                        Some(c.swap_remove(0))
+                    }
+                }) {
                     if let Some(fr) = choice.finish_reason {
                         if !fr.is_empty() {
                             finish_reason = Some(fr.into_owned());
                         }
                     }
                     if let Some(d) = choice.delta {
-                    if let Some(r) = d
-                        .reasoning_content
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| d.reasoning.filter(|s| !s.is_empty()))
-                    {
-                        if !r.is_empty() {
-                            if t_first_tok.is_none() {
-                                t_first_tok = Some(Instant::now());
-                            }
-                            reasoning.push_str(&r);
-                            for ev in parser.feed_reasoning(&r) {
-                                self.dispatch_parsed(
-                                    ev,
-                                    &tx,
-                                    &mut tir_hops,
-                                    &mut kv_rollbacks,
-                                    &mut kv_tokens_reclaimed,
-                                    &mut kv_folds,
-                                    &mut kv_tokens_saved,
-                                );
-                            }
-                            let _ = tx.send(StreamEvent::ReasoningDelta {
-                                text: r.into_owned(),
-                            });
-                        }
-                    }
-                    if let Some(c) = d.content {
-                        if !c.is_empty() {
-                            if t_first_tok.is_none() {
-                                t_first_tok = Some(Instant::now());
-                            }
-                            content.push_str(&c);
-                            if allow_text_tool_calls {
-                                let fwd = content_gate.next_forward(&content);
-                                if !fwd.is_empty() {
-                                    let _ = tx.send(StreamEvent::ContentDelta {
-                                        text: fwd.to_string(),
-                                    });
+                        if let Some(r) = d
+                            .reasoning_content
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| d.reasoning.filter(|s| !s.is_empty()))
+                        {
+                            if !r.is_empty() {
+                                if t_first_tok.is_none() {
+                                    t_first_tok = Some(Instant::now());
                                 }
-                            } else {
-                                let _ = tx.send(StreamEvent::ContentDelta {
-                                    text: c.into_owned(),
+                                reasoning.push_str(&r);
+                                for ev in parser.feed_reasoning(&r) {
+                                    self.dispatch_parsed(
+                                        ev,
+                                        &tx,
+                                        &mut tir_hops,
+                                        &mut kv_rollbacks,
+                                        &mut kv_tokens_reclaimed,
+                                        &mut kv_folds,
+                                        &mut kv_tokens_saved,
+                                    );
+                                }
+                                let _ = tx.send(StreamEvent::ReasoningDelta {
+                                    text: r.into_owned(),
                                 });
                             }
                         }
-                    }
-                    if let Some(arr) = d.tool_calls {
-                        for (fallback_idx, item) in arr.into_iter().enumerate() {
-                            let idx = if let Some(explicit) = item.index {
-                                explicit
-                            } else if let Some(cid) = item.id.as_deref().filter(|s| !s.is_empty()) {
-                                if let Some((&existing, _)) =
-                                    tc_acc.iter().find(|(_, tc)| tc.id == cid)
-                                {
-                                    existing
+                        if let Some(c) = d.content {
+                            if !c.is_empty() {
+                                if t_first_tok.is_none() {
+                                    t_first_tok = Some(Instant::now());
+                                }
+                                content.push_str(&c);
+                                if allow_text_tool_calls {
+                                    let fwd = content_gate.next_forward(&content);
+                                    if !fwd.is_empty() {
+                                        let _ = tx.send(StreamEvent::ContentDelta {
+                                            text: fwd.to_string(),
+                                        });
+                                    }
                                 } else {
+                                    let _ = tx.send(StreamEvent::ContentDelta {
+                                        text: c.into_owned(),
+                                    });
+                                }
+                            }
+                        }
+                        if let Some(arr) = d.tool_calls {
+                            for (fallback_idx, item) in arr.into_iter().enumerate() {
+                                let idx = if let Some(explicit) = item.index {
+                                    explicit
+                                } else if let Some(cid) =
+                                    item.id.as_deref().filter(|s| !s.is_empty())
+                                {
+                                    if let Some((&existing, _)) =
+                                        tc_acc.iter().find(|(_, tc)| tc.id == cid)
+                                    {
+                                        existing
+                                    } else {
+                                        tc_acc
+                                            .keys()
+                                            .next_back()
+                                            .map(|k| k + 1)
+                                            .unwrap_or(fallback_idx)
+                                    }
+                                } else if item
+                                    .function
+                                    .as_ref()
+                                    .and_then(|f| f.name.as_deref())
+                                    .is_some_and(|n| !n.is_empty())
+                                    && tc_acc
+                                        .values()
+                                        .next_back()
+                                        .is_some_and(|tc| !tc.name.is_empty())
+                                {
                                     tc_acc
                                         .keys()
                                         .next_back()
                                         .map(|k| k + 1)
                                         .unwrap_or(fallback_idx)
-                                }
-                            } else if item
-                                .function
-                                .as_ref()
-                                .and_then(|f| f.name.as_deref())
-                                .is_some_and(|n| !n.is_empty())
-                                && tc_acc
-                                    .values()
-                                    .next_back()
-                                    .is_some_and(|tc| !tc.name.is_empty())
-                            {
-                                tc_acc
-                                    .keys()
-                                    .next_back()
-                                    .map(|k| k + 1)
-                                    .unwrap_or(fallback_idx)
-                            } else {
-                                tc_acc.keys().next_back().copied().unwrap_or(fallback_idx)
-                            };
-                            let entry = tc_acc.entry(idx).or_insert_with(|| ToolCall {
-                                id: String::new(),
-                                name: String::new(),
-                                arguments: String::new(),
-                                extra_content: None,
-                            });
-                            if let Some(id) = item.id {
-                                if !id.is_empty() {
-                                    entry.id = id.into_owned();
-                                }
-                            }
-                            if let Some(extra) = item.extra_content {
-                                entry.extra_content = Some(extra);
-                            } else if let Some(sig) = item.thought_signature {
-                                entry.extra_content =
-                                    Some(json!({ "google": { "thought_signature": sig } }));
-                            }
-                            if let Some(func) = item.function {
-                                if let Some(name) = func.name {
-                                    let was_empty = entry.name.is_empty();
-                                    entry.name.push_str(&name);
-                                    if was_empty && !entry.name.is_empty() {
-                                        tc_last_progress.insert(idx, 0);
-                                        tc_last_preview.insert(idx, 0);
-                                        let _ = tx.send(StreamEvent::ToolCallProgress {
-                                            tool: entry.name.clone(),
-                                            bytes: 0,
-                                            preview_path: None,
-                                            preview_html: None,
-                                        });
+                                } else {
+                                    tc_acc.keys().next_back().copied().unwrap_or(fallback_idx)
+                                };
+                                let entry = tc_acc.entry(idx).or_insert_with(|| ToolCall {
+                                    id: String::new(),
+                                    name: String::new(),
+                                    arguments: String::new(),
+                                    extra_content: None,
+                                });
+                                if let Some(id) = item.id {
+                                    if !id.is_empty() {
+                                        entry.id = id.into_owned();
                                     }
                                 }
-                                if let Some(args_val) = func.arguments {
-                                    match args_val {
-                                        Value::String(s) => entry.arguments.push_str(&s),
-                                        Value::Null => {}
-                                        other => entry.arguments.push_str(&other.to_string()),
+                                if let Some(extra) = item.extra_content {
+                                    entry.extra_content = Some(extra);
+                                } else if let Some(sig) = item.thought_signature {
+                                    entry.extra_content =
+                                        Some(json!({ "google": { "thought_signature": sig } }));
+                                }
+                                if let Some(func) = item.function {
+                                    if let Some(name) = func.name {
+                                        let was_empty = entry.name.is_empty();
+                                        entry.name.push_str(&name);
+                                        if was_empty && !entry.name.is_empty() {
+                                            tc_last_progress.insert(idx, 0);
+                                            tc_last_preview.insert(idx, 0);
+                                            let _ = tx.send(StreamEvent::ToolCallProgress {
+                                                tool: entry.name.clone(),
+                                                bytes: 0,
+                                                preview_path: None,
+                                                preview_html: None,
+                                            });
+                                        }
                                     }
-                                    let last = *tc_last_progress.get(&idx).unwrap_or(&0);
-                                    if !entry.name.is_empty()
-                                        && entry.arguments.len().saturating_sub(last) >= 256
-                                    {
-                                        tc_last_progress.insert(idx, entry.arguments.len());
-                                        let last_pv = *tc_last_preview.get(&idx).unwrap_or(&0);
-                                        let (preview_path, preview_html) = if last_pv == 0
-                                            || entry.arguments.len().saturating_sub(last_pv) >= 512
+                                    if let Some(args_val) = func.arguments {
+                                        match args_val {
+                                            Value::String(s) => entry.arguments.push_str(&s),
+                                            Value::Null => {}
+                                            other => entry.arguments.push_str(&other.to_string()),
+                                        }
+                                        let last = *tc_last_progress.get(&idx).unwrap_or(&0);
+                                        if !entry.name.is_empty()
+                                            && entry.arguments.len().saturating_sub(last) >= 256
                                         {
-                                            if let Some((pp, html)) =
-                                                extract_live_html_draft(&entry.name, &entry.arguments)
+                                            tc_last_progress.insert(idx, entry.arguments.len());
+                                            let last_pv = *tc_last_preview.get(&idx).unwrap_or(&0);
+                                            let (preview_path, preview_html) = if last_pv == 0
+                                                || entry.arguments.len().saturating_sub(last_pv)
+                                                    >= 512
                                             {
-                                                tc_last_preview.insert(idx, entry.arguments.len());
-                                                (pp, Some(html))
+                                                if let Some((pp, html)) = extract_live_html_draft(
+                                                    &entry.name,
+                                                    &entry.arguments,
+                                                ) {
+                                                    tc_last_preview
+                                                        .insert(idx, entry.arguments.len());
+                                                    (pp, Some(html))
+                                                } else {
+                                                    (None, None)
+                                                }
                                             } else {
                                                 (None, None)
-                                            }
-                                        } else {
-                                            (None, None)
-                                        };
-                                        let _ = tx.send(StreamEvent::ToolCallProgress {
-                                            tool: entry.name.clone(),
-                                            bytes: entry.arguments.len(),
-                                            preview_path,
-                                            preview_html,
-                                        });
+                                            };
+                                            let _ = tx.send(StreamEvent::ToolCallProgress {
+                                                tool: entry.name.clone(),
+                                                bytes: entry.arguments.len(),
+                                                preview_path,
+                                                preview_html,
+                                            });
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
                     }
                 }
             }
@@ -4734,7 +4862,9 @@ impl BasaltClient {
                     content.truncate(trim_to);
                     finish_reason = Some("loop_guard".to_string());
                     let _ = tx.send(StreamEvent::ReasoningDelta {
-                        text: "\n[Harness: detected repetitive output loop — aborted stream early]\n".to_string(),
+                        text:
+                            "\n[Harness: detected repetitive output loop — aborted stream early]\n"
+                                .to_string(),
                     });
                     return true;
                 }
@@ -4755,7 +4885,8 @@ impl BasaltClient {
 
         let mut stream_loop_aborted = false;
         loop {
-            let next_chunk = match tokio::time::timeout(SSE_CHUNK_IDLE_TIMEOUT, stream.next()).await {
+            let next_chunk = match tokio::time::timeout(SSE_CHUNK_IDLE_TIMEOUT, stream.next()).await
+            {
                 Ok(Some(res)) => res?,
                 Ok(None) => break,
                 Err(_) => {
@@ -4793,7 +4924,15 @@ impl BasaltClient {
         }
 
         for ev in parser.flush() {
-            self.dispatch_parsed(ev, &tx, &mut tir_hops, &mut kv_rollbacks, &mut kv_tokens_reclaimed, &mut kv_folds, &mut kv_tokens_saved);
+            self.dispatch_parsed(
+                ev,
+                &tx,
+                &mut tir_hops,
+                &mut kv_rollbacks,
+                &mut kv_tokens_reclaimed,
+                &mut kv_folds,
+                &mut kv_tokens_saved,
+            );
         }
 
         let tool_calls: Vec<ToolCall> = tc_acc
@@ -4814,12 +4953,8 @@ impl BasaltClient {
                     let calls: Vec<ToolCall> = calls
                         .into_iter()
                         .map(|mut tc| {
-                            tc.id = format!(
-                                "call_{}",
-                                &Uuid::new_v4().simple().to_string()[..12]
-                            );
-                            tc.arguments =
-                                tool_adapt::normalize_arguments_string(&tc.arguments);
+                            tc.id = format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]);
+                            tc.arguments = tool_adapt::normalize_arguments_string(&tc.arguments);
                             tc
                         })
                         .collect();
@@ -4909,8 +5044,7 @@ impl BasaltClient {
                 });
             }
             StreamEvent::KvRollback {
-                tokens_reclaimed,
-                ..
+                tokens_reclaimed, ..
             } => {
                 *kv_rollbacks += 1;
                 *kv_tokens_reclaimed += tokens_reclaimed;
@@ -5032,7 +5166,10 @@ impl HindsightClient {
         budget: &str,
         max_tokens: u32,
     ) -> Result<Vec<String>> {
-        let url = format!("{}/v1/default/banks/{}/memories/recall", self.base_url, bank);
+        let url = format!(
+            "{}/v1/default/banks/{}/memories/recall",
+            self.base_url, bank
+        );
         let resp = self
             .http
             .post(&url)
@@ -5053,11 +5190,18 @@ impl HindsightClient {
         let mut lines = Vec::new();
         if let Some(arr) = v.get("results").and_then(|x| x.as_array()) {
             for (i, item) in arr.iter().take(12).enumerate() {
-                let text = item.get("text").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let text = item
+                    .get("text")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .trim();
                 if text.is_empty() {
                     continue;
                 }
-                let kind = item.get("type").and_then(|x| x.as_str()).unwrap_or("memory");
+                let kind = item
+                    .get("type")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("memory");
                 lines.push(format!("{}. [{}] {}", i + 1, kind, text));
             }
         }
@@ -5245,10 +5389,19 @@ pub fn extract_router_keys_from_vault(vault: &SecretVault) -> RouterApiKeys {
     };
 
     RouterApiKeys {
-        openrouter: pick(&["openrouter", "openrouter_api_key"], &["OPENROUTER_API_KEY"]),
+        openrouter: pick(
+            &["openrouter", "openrouter_api_key"],
+            &["OPENROUTER_API_KEY"],
+        ),
         nous: pick(&["nous", "nous_api_key"], &["NOUS_API_KEY"]),
-        nous_proxy_url: pick(&["nous_proxy_url"], &["NOUS_PROXY_URL", "MODESTY_NOUS_PROXY_URL"]),
-        gemini: pick(&["gemini", "google", "gemini_api_key"], &["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
+        nous_proxy_url: pick(
+            &["nous_proxy_url"],
+            &["NOUS_PROXY_URL", "MODESTY_NOUS_PROXY_URL"],
+        ),
+        gemini: pick(
+            &["gemini", "google", "gemini_api_key"],
+            &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        ),
     }
 }
 
@@ -5752,7 +5905,8 @@ impl CheckpointManager {
         let turn = Self::sanitize_ref_component(turn_id);
         let ref_name = format!("refs/modesty/checkpoints/{sess}/{turn}");
 
-        let tmp_index = std::env::temp_dir().join(format!("modesty-git-idx-{}.tmp", Uuid::new_v4()));
+        let tmp_index =
+            std::env::temp_dir().join(format!("modesty-git-idx-{}.tmp", Uuid::new_v4()));
         let _guard = TempPathGuard(tmp_index.clone());
 
         // Seed temp index from HEAD if repo already has a commit
@@ -5844,11 +5998,7 @@ impl CheckpointManager {
         let out = std::process::Command::new("git")
             .arg("-C")
             .arg(&root)
-            .args([
-                "for-each-ref",
-                "--format=%(refname) %(objectname)",
-                &prefix,
-            ])
+            .args(["for-each-ref", "--format=%(refname) %(objectname)", &prefix])
             .output()
             .context("git for-each-ref failed")?;
         if !out.status.success() {
@@ -6899,7 +7049,11 @@ impl Drop for SubagentSlotGuard {
                     h.finished_seq = Some(seq_n);
                     SubagentManager::push_event_locked(
                         h,
-                        if status == "failed" { "error" } else { "killed" },
+                        if status == "failed" {
+                            "error"
+                        } else {
+                            "killed"
+                        },
                         format!("Terminated ({status})"),
                         h.info.summary.chars().take(200).collect(),
                         Some(false),
@@ -7253,8 +7407,11 @@ impl SubagentManager {
         work: F,
     ) -> Result<(SubagentInfo, watch::Receiver<Option<SubagentInfo>>)>
     where
-        F: FnOnce(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = (String, usize, String)> + Send>>
-            + Send
+        F: FnOnce(
+                String,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = (String, usize, String)> + Send>,
+            > + Send
             + 'static,
     {
         self.spawn_future_scoped(
@@ -7422,7 +7579,9 @@ impl SubagentManager {
             let store = Arc::clone(store);
             let info_persist = initial_info.clone();
             tokio::spawn(async move {
-                let _ = store.save_subagent_run(&info_persist, &init_events, &[]).await;
+                let _ = store
+                    .save_subagent_run(&info_persist, &init_events, &[])
+                    .await;
             });
         }
 
@@ -7510,7 +7669,11 @@ impl SubagentManager {
         extra_steps: Option<usize>,
         resume_ctx: Option<SubagentWorkerCtx>,
         parent_tx: Option<UnboundedSender<StreamEvent>>,
-    ) -> Result<(bool, SubagentInfo, Option<watch::Receiver<Option<SubagentInfo>>>)> {
+    ) -> Result<(
+        bool,
+        SubagentInfo,
+        Option<watch::Receiver<Option<SubagentInfo>>>,
+    )> {
         let msg_clean = message.trim();
         if msg_clean.is_empty() {
             anyhow::bail!("steering message must not be empty");
@@ -7645,7 +7808,10 @@ impl SubagentManager {
                     // while we were loading persisted state from SQLite.
                     if let Some(existing) = g.get(id) {
                         if subagent_is_active_status(&existing.info.status) {
-                            anyhow::bail!("subagent {id} is already active ({})", existing.info.status);
+                            anyhow::bail!(
+                                "subagent {id} is already active ({})",
+                                existing.info.status
+                            );
                         }
                     }
                     let running = g
@@ -7711,11 +7877,22 @@ impl SubagentManager {
                         trace: ev,
                         info: h.info.clone(),
                     });
-                    (h.info.clone(), h.live_tx.clone(), prior_steps, prior_tir_hops, prior_tool_calls)
+                    (
+                        h.info.clone(),
+                        h.live_tx.clone(),
+                        prior_steps,
+                        prior_tir_hops,
+                        prior_tool_calls,
+                    )
                 };
 
-                let (updated_info, live_tx_for_event, prior_steps, prior_tir_hops, prior_tool_calls) =
-                    resume_tuple;
+                let (
+                    updated_info,
+                    live_tx_for_event,
+                    prior_steps,
+                    prior_tir_hops,
+                    prior_tool_calls,
+                ) = resume_tuple;
 
                 let _ = live_tx_for_event.send(SubagentLiveEvent::Status {
                     info: updated_info.clone(),
@@ -7975,7 +8152,9 @@ impl SubagentManager {
                 let _ = live_tx.send(SubagentLiveEvent::Status { info: info.clone() });
                 Ok(info)
             }
-            other => anyhow::bail!("unknown subagent control action '{other}' (expected pause, resume, stop, kill)"),
+            other => anyhow::bail!(
+                "unknown subagent control action '{other}' (expected pause, resume, stop, kill)"
+            ),
         }
     }
 
@@ -8101,7 +8280,10 @@ impl SubagentManager {
     pub async fn subscribe(
         &self,
         id: &str,
-    ) -> Result<(SubagentDetail, Option<broadcast::Receiver<SubagentLiveEvent>>)> {
+    ) -> Result<(
+        SubagentDetail,
+        Option<broadcast::Receiver<SubagentLiveEvent>>,
+    )> {
         {
             let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(h) = g.get(id) {
@@ -8400,7 +8582,10 @@ async fn run_subagent_worker(
                 }
             );
             if !sc.allowed_roots.is_empty() {
-                note.push_str(&format!("\n- Allowed roots: {}", sc.allowed_roots.join(", ")));
+                note.push_str(&format!(
+                    "\n- Allowed roots: {}",
+                    sc.allowed_roots.join(", ")
+                ));
             }
             if !sc.denied_subpaths.is_empty() {
                 note.push_str(&format!(
@@ -8499,8 +8684,7 @@ async fn run_subagent_worker(
             match ctrl {
                 SubagentControl::Run => break,
                 SubagentControl::Pause => {
-                    let wait_res =
-                        tokio::time::timeout_at(deadline, control_rx.changed()).await;
+                    let wait_res = tokio::time::timeout_at(deadline, control_rx.changed()).await;
                     if wait_res.is_err() || matches!(wait_res, Ok(Err(_))) {
                         let partial = if final_content.trim().is_empty() {
                             "Subagent timed out while paused.".to_string()
@@ -8789,13 +8973,7 @@ async fn run_subagent_worker(
         });
 
         let preview_summary = scrub_with_rwlock(&ctx.redactor, &final_content);
-        SubagentManager::sync_messages(
-            &entries,
-            &sessions,
-            id,
-            &messages,
-            Some(&preview_summary),
-        );
+        SubagentManager::sync_messages(&entries, &sessions, id, &messages, Some(&preview_summary));
 
         if comp.tool_calls.is_empty() {
             // If steering arrived right as we finished, keep going for another step!
@@ -8904,12 +9082,20 @@ async fn run_subagent_worker(
             } else {
                 match tokio::time::timeout_at(
                     deadline,
-                    execute_subagent_tool(&ctx, &tc, scope_name.as_deref(), &mut last_verify_passed),
+                    execute_subagent_tool(
+                        &ctx,
+                        &tc,
+                        scope_name.as_deref(),
+                        &mut last_verify_passed,
+                    ),
                 )
                 .await
                 {
                     Ok(out) => out,
-                    Err(_) => format!("error: subagent tool '{}' timed out at step deadline", tc.name),
+                    Err(_) => format!(
+                        "error: subagent tool '{}' timed out at step deadline",
+                        tc.name
+                    ),
                 }
             };
             let tool_ok = !tool_out.starts_with("DENIED:")
@@ -8961,7 +9147,8 @@ async fn run_subagent_worker(
         if sub_loop_guard.should_force_wrap_up() {
             if final_content.trim().is_empty() {
                 final_content =
-                    "Subagent stopped by loop guard after repeated identical tool calls.".to_string();
+                    "Subagent stopped by loop guard after repeated identical tool calls."
+                        .to_string();
             }
             break;
         }
@@ -9018,7 +9205,8 @@ async fn execute_subagent_tool(
         "hindsight_recall" => subagent_hindsight(ctx, &args, HindsightMode::Recall).await,
         "hindsight_reflect" => subagent_hindsight(ctx, &args, HindsightMode::Reflect).await,
         _ => {
-            subagent_effect_dispatch(ctx, tc, &args, target_path, scope_name, last_verify_passed).await
+            subagent_effect_dispatch(ctx, tc, &args, target_path, scope_name, last_verify_passed)
+                .await
         }
     }
 }
@@ -9054,11 +9242,21 @@ async fn subagent_read_file(ctx: &SubagentWorkerCtx, args: &Value) -> String {
     let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
     let full_path = resolve_tool_path(&ctx.config.cwd, raw_path);
     let data_dir = ModestyConfig::expand_path(&ctx.config.data_dir);
-    if let Err(e) = enforce_scope_read_path_for_def(ctx.active_scope.as_ref(), &data_dir, &full_path) {
+    if let Err(e) =
+        enforce_scope_read_path_for_def(ctx.active_scope.as_ref(), &data_dir, &full_path)
+    {
         return format!("DENIED: {e}");
     }
-    let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
-    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(200).clamp(1, 500) as usize;
+    let offset = args
+        .get("offset")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1)
+        .max(1) as usize;
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(200)
+        .clamp(1, 500) as usize;
     match tokio::task::spawn_blocking(move || read_file_lines_bounded(&full_path, offset, limit))
         .await
         .unwrap_or_else(|e| Err(std::io::Error::other(e)))
@@ -9145,7 +9343,10 @@ fn simple_glob_match(pattern: &str, text: &str) -> bool {
 }
 
 fn should_skip_search_dir(name: &str) -> bool {
-    matches!(name, ".git" | "target" | "node_modules" | ".cache" | "__pycache__")
+    matches!(
+        name,
+        ".git" | "target" | "node_modules" | ".cache" | "__pycache__"
+    )
 }
 
 fn walk_files_matching(root: &Path, glob: &str, max_depth: usize, max_hits: usize) -> Vec<String> {
@@ -9184,7 +9385,10 @@ fn walk_files_matching(root: &Path, glob: &str, max_depth: usize, max_hits: usiz
     }
     let mut out = Vec::new();
     if root.is_file() {
-        let name = root.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+        let name = root
+            .file_name()
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
         if simple_glob_match(glob, &name) {
             out.push(root.to_string_lossy().to_string());
         }
@@ -9273,7 +9477,16 @@ fn walk_content_matching(
             let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
             if is_dir {
                 if !should_skip_search_dir(&name_str) {
-                    recurse(&path, pattern, needle_lower, glob, ignore_case, depth + 1, max_hits, out);
+                    recurse(
+                        &path,
+                        pattern,
+                        needle_lower,
+                        glob,
+                        ignore_case,
+                        depth + 1,
+                        max_hits,
+                        out,
+                    );
                 }
                 continue;
             }
@@ -9287,10 +9500,26 @@ fn walk_content_matching(
     }
     let mut out = Vec::new();
     if root.is_file() {
-        scan_file(root, pattern, &needle_lower, ignore_case, max_hits, &mut out);
+        scan_file(
+            root,
+            pattern,
+            &needle_lower,
+            ignore_case,
+            max_hits,
+            &mut out,
+        );
         return out;
     }
-    recurse(root, pattern, &needle_lower, glob, ignore_case, 0, max_hits, &mut out);
+    recurse(
+        root,
+        pattern,
+        &needle_lower,
+        glob,
+        ignore_case,
+        0,
+        max_hits,
+        &mut out,
+    );
     out
 }
 
@@ -9302,8 +9531,13 @@ async fn run_search_files_cross_platform(
     ignore_case: bool,
 ) -> std::io::Result<String> {
     if target == "files" || (pattern.is_empty() && glob_arg.is_some()) {
-        let g = glob_arg
-            .unwrap_or_else(|| if pattern.is_empty() { "*".to_string() } else { pattern.clone() });
+        let g = glob_arg.unwrap_or_else(|| {
+            if pattern.is_empty() {
+                "*".to_string()
+            } else {
+                pattern.clone()
+            }
+        });
         let hits = tokio::task::spawn_blocking(move || walk_files_matching(&full_path, &g, 5, 120))
             .await
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
@@ -9360,12 +9594,23 @@ async fn subagent_search_files(ctx: &SubagentWorkerCtx, args: &Value) -> String 
     let base_raw = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
     let full_path = resolve_tool_path(&ctx.config.cwd, base_raw);
     let data_dir = ModestyConfig::expand_path(&ctx.config.data_dir);
-    if let Err(e) = enforce_scope_read_path_for_def(ctx.active_scope.as_ref(), &data_dir, &full_path) {
+    if let Err(e) =
+        enforce_scope_read_path_for_def(ctx.active_scope.as_ref(), &data_dir, &full_path)
+    {
         return format!("DENIED: {e}");
     }
-    let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("content");
-    let glob_arg = args.get("glob").and_then(|v| v.as_str()).map(ToString::to_string);
-    let ignore_case = args.get("ignore_case").and_then(|v| v.as_bool()).unwrap_or(false);
+    let target = args
+        .get("target")
+        .and_then(|v| v.as_str())
+        .unwrap_or("content");
+    let glob_arg = args
+        .get("glob")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
+    let ignore_case = args
+        .get("ignore_case")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     match run_search_files_cross_platform(
         full_path,
         pattern.to_string(),
@@ -9386,11 +9631,7 @@ fn subagent_load_skill(ctx: &SubagentWorkerCtx, args: &Value) -> String {
     format_loaded_skill(&reg, name).1
 }
 
-async fn subagent_mcp_plugin(
-    ctx: &SubagentWorkerCtx,
-    tc: &ToolCall,
-    args: &Value,
-) -> String {
+async fn subagent_mcp_plugin(ctx: &SubagentWorkerCtx, tc: &ToolCall, args: &Value) -> String {
     let action = args
         .get("action")
         .and_then(|v| v.as_str())
@@ -9458,10 +9699,9 @@ async fn subagent_mcp_plugin(
                     };
                     match resolved {
                         Ok((res_plugin, res_tool, client)) => {
-                            if let Err(e) = enforce_scope_plugin_for_def(
-                                ctx.active_scope.as_ref(),
-                                &res_plugin,
-                            ) {
+                            if let Err(e) =
+                                enforce_scope_plugin_for_def(ctx.active_scope.as_ref(), &res_plugin)
+                            {
                                 let _ = ctx.effects.record_custom_audit(
                                     &ctx.parent_session_id,
                                     "plugin_tool",
@@ -9479,10 +9719,8 @@ async fn subagent_mcp_plugin(
                                 &ctx.parent_session_id,
                                 None,
                             );
-                            let args_preview = scrub_with_rwlock(
-                                &ctx.redactor,
-                                &effective_args.to_string(),
-                            );
+                            let args_preview =
+                                scrub_with_rwlock(&ctx.redactor, &effective_args.to_string());
                             let summary = format!(
                                 "plugin {res_plugin}.{res_tool} args={}",
                                 &args_preview[..args_preview
@@ -9508,8 +9746,7 @@ async fn subagent_mcp_plugin(
                                     scrubbed
                                 }
                                 Err(e) => {
-                                    let scrubbed =
-                                        scrub_with_rwlock(&ctx.redactor, &e.to_string());
+                                    let scrubbed = scrub_with_rwlock(&ctx.redactor, &e.to_string());
                                     let _ = ctx.effects.record_custom_audit(
                                         &ctx.parent_session_id,
                                         "plugin_tool",
@@ -9538,11 +9775,7 @@ async fn subagent_mcp_plugin(
     }
 }
 
-async fn subagent_hindsight(
-    ctx: &SubagentWorkerCtx,
-    args: &Value,
-    mode: HindsightMode,
-) -> String {
+async fn subagent_hindsight(ctx: &SubagentWorkerCtx, args: &Value, mode: HindsightMode) -> String {
     let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
     let budget = args.get("budget").and_then(|v| v.as_str()).unwrap_or("mid");
     let hs = match ctx.active_scope.as_ref() {
@@ -9581,8 +9814,7 @@ async fn subagent_effect_dispatch(
     {
         *verified_badge = *last_verify_passed;
     }
-    if let Err(e) = enforce_scope_for_effect(ctx.active_scope.as_ref(), &ctx.config.cwd, &eff)
-    {
+    if let Err(e) = enforce_scope_for_effect(ctx.active_scope.as_ref(), &ctx.config.cwd, &eff) {
         let out = ctx
             .effects
             .record_denied(&ctx.parent_session_id, &eff, &e.to_string());
@@ -9787,7 +10019,10 @@ fn format_loaded_skill(reg: &SkillRegistry, name: &str) -> (bool, String) {
     } else {
         let available: Vec<&str> = reg.list().into_iter().map(|s| s.name.as_str()).collect();
         if available.is_empty() {
-            (false, format!("Skill '{name}' not found (no skills installed)."))
+            (
+                false,
+                format!("Skill '{name}' not found (no skills installed)."),
+            )
         } else {
             (
                 false,
@@ -9851,9 +10086,7 @@ fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectReque
             }
         }
         "write_file" => EffectRequest::WriteFile {
-            path: resolve_non_empty(
-                args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
-            ),
+            path: resolve_non_empty(args.get("path").and_then(|v| v.as_str()).unwrap_or("")),
             content: args
                 .get("content")
                 .and_then(|v| v.as_str())
@@ -9861,9 +10094,7 @@ fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectReque
                 .to_string(),
         },
         "edit_file" => EffectRequest::EditFile {
-            path: resolve_non_empty(
-                args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
-            ),
+            path: resolve_non_empty(args.get("path").and_then(|v| v.as_str()).unwrap_or("")),
             old_str: args
                 .get("old_str")
                 .and_then(|v| v.as_str())
@@ -9883,10 +10114,16 @@ fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectReque
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             let resolved_cwd = match raw_cwd {
-                Some(c) => Some(resolve_tool_path(default_cwd, c).to_string_lossy().into_owned()),
-                None if !default_cwd.trim().is_empty() => {
-                    Some(resolve_tool_path(default_cwd, ".").to_string_lossy().into_owned())
-                }
+                Some(c) => Some(
+                    resolve_tool_path(default_cwd, c)
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+                None if !default_cwd.trim().is_empty() => Some(
+                    resolve_tool_path(default_cwd, ".")
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
                 None => None,
             };
             EffectRequest::ExecCommand {
@@ -9900,9 +10137,7 @@ fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectReque
             }
         }
         "file_attach" => EffectRequest::FileAttach {
-            path: resolve_non_empty(
-                args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
-            ),
+            path: resolve_non_empty(args.get("path").and_then(|v| v.as_str()).unwrap_or("")),
             label: args
                 .get("label")
                 .and_then(|v| v.as_str())
@@ -9950,10 +10185,7 @@ fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectReque
                 .strip_prefix(&prefix)
                 .unwrap_or(raw_tool)
                 .to_string();
-            let tool_args = args
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            let tool_args = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
             EffectRequest::PluginTool {
                 plugin: raw_plugin,
                 tool,
@@ -10178,12 +10410,8 @@ impl ModestyRuntime {
         );
         let redactor = Arc::new(std::sync::RwLock::new(vault.redactor()));
         let backup_root = Some(data_dir.join("backups"));
-        let effects = EffectEngine::new(
-            config.policy.clone(),
-            audit,
-            redactor.clone(),
-            backup_root,
-        );
+        let effects =
+            EffectEngine::new(config.policy.clone(), audit, redactor.clone(), backup_root);
         if config.auto_approve {
             effects.set_auto_approve(true);
         }
@@ -10289,7 +10517,10 @@ impl ModestyRuntime {
     pub async fn subscribe_subagent(
         &self,
         id: &str,
-    ) -> Result<(SubagentDetail, Option<broadcast::Receiver<SubagentLiveEvent>>)> {
+    ) -> Result<(
+        SubagentDetail,
+        Option<broadcast::Receiver<SubagentLiveEvent>>,
+    )> {
         self.subagents.subscribe(id).await
     }
 
@@ -10378,7 +10609,12 @@ impl ModestyRuntime {
             req.persona.trim().to_string()
         };
         let read_only = subagent_is_read_only(req.read_only, &role, &persona);
-        let full_prompt = match req.context.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let full_prompt = match req
+            .context
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(ctx_text) => format!("{prompt_trimmed}\n\n## Context from Parent\n{ctx_text}"),
             None => prompt_trimmed.to_string(),
         };
@@ -10500,7 +10736,9 @@ impl ModestyRuntime {
     ) -> Result<CheckpointRestoreResult> {
         self.enforce_scope_path(None, self.checkpoints.repo_dir())?;
         let res = self.checkpoints.restore_checkpoint(session_id, turn_id)?;
-        let short_end = res.tree_hash.floor_char_boundary(res.tree_hash.len().min(10));
+        let short_end = res
+            .tree_hash
+            .floor_char_boundary(res.tree_hash.len().min(10));
         self.effects.record_custom_audit(
             session_id,
             "checkpoint_restore",
@@ -10520,12 +10758,7 @@ impl ModestyRuntime {
         self.sessions.get_session_todos(session_id).await
     }
 
-    pub async fn resolve_ask_user(
-        &self,
-        id: &str,
-        answer: String,
-        selected: Vec<String>,
-    ) -> bool {
+    pub async fn resolve_ask_user(&self, id: &str, answer: String, selected: Vec<String>) -> bool {
         let entry = self
             .pending_asks
             .lock()
@@ -10794,13 +11027,19 @@ impl ModestyRuntime {
         }
     }
 
-    pub async fn list_sentinel_cases(&self, status_filter: Option<&str>) -> Result<Vec<SentinelCase>> {
+    pub async fn list_sentinel_cases(
+        &self,
+        status_filter: Option<&str>,
+    ) -> Result<Vec<SentinelCase>> {
         self.sessions.list_sentinel_cases(status_filter).await
     }
 
     /// Ingest a sentinel anomaly case with 15-min hash deduplication.
     /// HARD INVARIANT: never mutates host files or auto-applies diffs on ingest.
-    pub async fn ingest_sentinel_case(&self, input: NewSentinelCase) -> Result<(SentinelCase, bool)> {
+    pub async fn ingest_sentinel_case(
+        &self,
+        input: NewSentinelCase,
+    ) -> Result<(SentinelCase, bool)> {
         let (case, created) = self.sessions.upsert_sentinel_case(input).await?;
         if created || case.status == "open" {
             let _ = self.sentinel_tx.send(case.clone());
@@ -10823,8 +11062,16 @@ impl ModestyRuntime {
             .ok_or_else(|| anyhow::anyhow!("sentinel case not found: {}", id))?;
         let note = if norm == "approved" {
             match (
-                existing.repo_path.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                existing.diff.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                existing
+                    .repo_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+                existing
+                    .diff
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
             ) {
                 (Some(repo_dir), Some(diff)) => {
                     let req = EffectRequest::ApplyVerifiedDiff {
@@ -10834,7 +11081,11 @@ impl ModestyRuntime {
                     };
                     let outcome = self
                         .effects
-                        .execute(&format!("sentinel-{}", existing.id), &req, "sentinel_approved")
+                        .execute(
+                            &format!("sentinel-{}", existing.id),
+                            &req,
+                            "sentinel_approved",
+                        )
                         .await;
                     if !outcome.ok {
                         anyhow::bail!("failed to apply sentinel diff: {}", outcome.output);
@@ -10845,7 +11096,10 @@ impl ModestyRuntime {
                     self.effects.record_custom_audit(
                         &format!("sentinel-{}", existing.id),
                         "sentinel_approve",
-                        &format!("Approved sentinel case '{}' (no diff attached)", existing.title),
+                        &format!(
+                            "Approved sentinel case '{}' (no diff attached)",
+                            existing.title
+                        ),
                         "sentinel_approved",
                         true,
                         "approved without disk mutation",
@@ -10896,14 +11150,8 @@ impl ModestyRuntime {
         k: usize,
         tx: UnboundedSender<SpeculateEvent>,
     ) -> Result<SpeculateLaneResult> {
-        self.speculate_k_branches_with_opts(
-            session_id,
-            prompt,
-            k,
-            SpeculateOptions::default(),
-            tx,
-        )
-        .await
+        self.speculate_k_branches_with_opts(session_id, prompt, k, SpeculateOptions::default(), tx)
+            .await
     }
 
     /// Fan out `k` concurrent speculative branches with optional `model`, `thinking_level`,
@@ -11021,7 +11269,9 @@ impl ModestyRuntime {
                     let mut last_sent_len = 0usize;
                     while let Some(ev) = ev_rx.recv().await {
                         match ev {
-                            StreamEvent::TirHop { ok, tool, summary, .. } => {
+                            StreamEvent::TirHop {
+                                ok, tool, summary, ..
+                            } => {
                                 hops += 1;
                                 if !ok {
                                     errs += 1;
@@ -11168,10 +11418,8 @@ impl ModestyRuntime {
         }
 
         let joined = futures_util::future::join_all(handles).await;
-        let mut lanes: Vec<SpeculateLaneResult> = joined
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .collect();
+        let mut lanes: Vec<SpeculateLaneResult> =
+            joined.into_iter().filter_map(|r| r.ok()).collect();
         lanes.sort_by_key(|l| l.lane);
 
         if lanes.is_empty() {
@@ -11225,10 +11473,13 @@ impl ModestyRuntime {
         if trimmed_diff.is_empty() {
             anyhow::bail!("speculative branch diff is empty");
         }
-        let extracted = extract_unified_diff(trimmed_diff).unwrap_or_else(|| trimmed_diff.to_string());
+        let extracted =
+            extract_unified_diff(trimmed_diff).unwrap_or_else(|| trimmed_diff.to_string());
         let target_files = extract_diff_target_paths(&extracted);
         if target_files.is_empty() {
-            anyhow::bail!("speculative branch diff does not contain valid unified diff file headers");
+            anyhow::bail!(
+                "speculative branch diff does not contain valid unified diff file headers"
+            );
         }
 
         let target_repo = repo_dir
@@ -11516,7 +11767,9 @@ impl ModestyRuntime {
     pub fn write_memory_file(&self, filename: &str, content: &str) -> Result<PathBuf> {
         let allowed = matches!(filename, "SOUL.md" | "MEMORY.md" | "USER.md");
         if !allowed {
-            anyhow::bail!("unsupported memory file: {filename} (allowed: SOUL.md, MEMORY.md, USER.md)");
+            anyhow::bail!(
+                "unsupported memory file: {filename} (allowed: SOUL.md, MEMORY.md, USER.md)"
+            );
         }
         if content.len() > 32 * 1024 {
             anyhow::bail!("memory file exceeds 32KB limit");
@@ -11574,11 +11827,17 @@ impl ModestyRuntime {
         let mut sections = vec![base];
         let soul = self.read_memory_file("SOUL.md");
         if !soul.trim().is_empty() {
-            sections.push(format!("## Soul & Voice (`~/.modesty/SOUL.md`)\n{}", soul.trim()));
+            sections.push(format!(
+                "## Soul & Voice (`~/.modesty/SOUL.md`)\n{}",
+                soul.trim()
+            ));
         }
         let user = self.read_memory_file("USER.md");
         if !user.trim().is_empty() {
-            sections.push(format!("## User Profile (`~/.modesty/USER.md`)\n{}", user.trim()));
+            sections.push(format!(
+                "## User Profile (`~/.modesty/USER.md`)\n{}",
+                user.trim()
+            ));
         }
         let memory = self.read_memory_file("MEMORY.md");
         if !memory.trim().is_empty() {
@@ -11631,10 +11890,16 @@ impl ModestyRuntime {
                 if sc.no_rsi_export { "LOCKED (no_rsi_export=true)" } else { "enabled" }
             );
             if !sc.allowed_roots.is_empty() {
-                scope_note.push_str(&format!("\n- Allowed roots: {}", sc.allowed_roots.join(", ")));
+                scope_note.push_str(&format!(
+                    "\n- Allowed roots: {}",
+                    sc.allowed_roots.join(", ")
+                ));
             }
             if !sc.denied_subpaths.is_empty() {
-                scope_note.push_str(&format!("\n- Denied subpaths: {}", sc.denied_subpaths.join(", ")));
+                scope_note.push_str(&format!(
+                    "\n- Denied subpaths: {}",
+                    sc.denied_subpaths.join(", ")
+                ));
             }
             sections.push(scope_note);
         }
@@ -12302,9 +12567,7 @@ impl ModestyRuntime {
                 | "live_page_patch"
                 | "live_page_publish_url"
         ) || (plugin.eq_ignore_ascii_case("kindle-pages")
-            && (tool.contains("publish")
-                || tool.contains("patch")
-                || tool.contains("worksheet")));
+            && (tool.contains("publish") || tool.contains("patch") || tool.contains("worksheet")));
         if !is_kindle_publish {
             return args.clone();
         }
@@ -12467,11 +12730,7 @@ impl ModestyRuntime {
         // Detach existing clients so we can shut them down outside the lock.
         let old_clients = {
             let mut reg = self.plugins.lock().await;
-            let names: Vec<String> = reg
-                .list_manifests()
-                .into_iter()
-                .map(|m| m.name)
-                .collect();
+            let names: Vec<String> = reg.list_manifests().into_iter().map(|m| m.name).collect();
             let mut detached = Vec::new();
             for n in names {
                 if let Some(c) = reg.remove_plugin(&n) {
@@ -12530,7 +12789,10 @@ impl ModestyRuntime {
         decision_label: &str,
         scope: Option<&ScopeDefinition>,
     ) -> EffectOutcome {
-        if let EffectRequest::PluginTool { plugin, tool, args, .. } = req {
+        if let EffectRequest::PluginTool {
+            plugin, tool, args, ..
+        } = req
+        {
             let qualified = format!("mcp__{plugin}__{tool}");
             // Resolve & detach per-plugin client handle under a brief lock, then DROP
             // `self.plugins.lock()` BEFORE performing stdio/HTTP MCP RPC I/O!
@@ -12706,7 +12968,10 @@ impl ModestyRuntime {
                     && entry.model_mode_key == mode_key
                 {
                     entry.last_used_seq = seq;
-                    Some((entry.system_prompt.clone(), entry.memory_md_snapshot.clone()))
+                    Some((
+                        entry.system_prompt.clone(),
+                        entry.memory_md_snapshot.clone(),
+                    ))
                 } else {
                     None
                 }
@@ -12727,7 +12992,10 @@ impl ModestyRuntime {
             {
                 Some(format!("## Memory Updates (mid-session)\n{appended}"))
             } else if !cur_mem.trim().is_empty() {
-                Some(format!("## Memory Updates (mid-session)\n{}", cur_mem.trim()))
+                Some(format!(
+                    "## Memory Updates (mid-session)\n{}",
+                    cur_mem.trim()
+                ))
             } else {
                 None
             };
@@ -12861,9 +13129,7 @@ impl ModestyRuntime {
         };
         let mut kv_extra = String::new();
         if total_rollbacks > 0 || total_folds > 0 {
-            kv_extra = format!(
-                " | KV rollbacks:{total_rollbacks}, folds:{total_folds}"
-            );
+            kv_extra = format!(" | KV rollbacks:{total_rollbacks}, folds:{total_folds}");
         }
         let mut out = format!(
             "## Session Tool Telemetry (verified from rsi.db, prior completed turns)\nTotals across {} prior turn(s): {} native TIR hop(s){} | {} outer harness tool call(s){}",
@@ -12883,8 +13149,7 @@ impl ModestyRuntime {
             let detail = if per_tool.is_empty() {
                 String::new()
             } else {
-                let parts: Vec<String> =
-                    per_tool.iter().map(|(k, v)| format!("{k}:{v}")).collect();
+                let parts: Vec<String> = per_tool.iter().map(|(k, v)| format!("{k}:{v}")).collect();
                 format!(" ({})", parts.join(", "))
             };
             out.push_str(&format!(
@@ -12898,7 +13163,6 @@ impl ModestyRuntime {
         out.push_str("\n(Prior turns' raw reasoning_content is folded for KV efficiency; use the `session_stats` tool for per-hop latencies, KV cache hit rates, or other sessions.)");
         Some(out)
     }
-
 
     // -----------------------------------------------------------------
     // Goals (/goal) and plans (/plan)
@@ -12946,7 +13210,9 @@ impl ModestyRuntime {
                 }
             })
             .collect();
-        self.data_dir_path().join("plans").join(format!("{safe}.json"))
+        self.data_dir_path()
+            .join("plans")
+            .join(format!("{safe}.json"))
     }
 
     pub fn load_plan(&self, session_id: &str) -> Option<PlanState> {
@@ -12989,7 +13255,10 @@ impl ModestyRuntime {
             None => "No goal set. Set one with /goal <text>.".to_string(),
             Some(g) => {
                 let day: String = g.created_at.chars().take(10).collect();
-                let mut out = format!("\u{1F3AF} **Goal** ({}) \u{2014} set {}\n\n{}", g.status, day, g.text);
+                let mut out = format!(
+                    "\u{1F3AF} **Goal** ({}) \u{2014} set {}\n\n{}",
+                    g.status, day, g.text
+                );
                 if !g.log.is_empty() {
                     out.push_str("\n\nProgress:");
                     let tail: Vec<&GoalLogEntry> = g.log.iter().rev().take(8).collect();
@@ -13196,23 +13465,44 @@ impl ModestyRuntime {
                 effort.as_str()
             );
             if !favs.is_empty() {
-                out.push_str("
+                out.push_str(
+                    "
 **★ Favorites:**
-");
+",
+                );
                 for f in &favs {
-                    let mark = if f.eq_ignore_ascii_case(&active) { " ●" } else { "" };
-                    out.push_str(&format!("- `{f}`{mark}
-"));
+                    let mark = if f.eq_ignore_ascii_case(&active) {
+                        " ●"
+                    } else {
+                        ""
+                    };
+                    out.push_str(&format!(
+                        "- `{f}`{mark}
+"
+                    ));
                 }
             }
-            out.push_str("
+            out.push_str(
+                "
 **Available Models:**
-");
+",
+            );
             for m in models.iter().take(24) {
-                let star = if favs.iter().any(|f| f.eq_ignore_ascii_case(&m.id)) { "★ " } else { "" };
-                let mark = if m.id.eq_ignore_ascii_case(&active) { " ●" } else { "" };
-                out.push_str(&format!("- {star}`{}`{mark}
-", m.id));
+                let star = if favs.iter().any(|f| f.eq_ignore_ascii_case(&m.id)) {
+                    "★ "
+                } else {
+                    ""
+                };
+                let mark = if m.id.eq_ignore_ascii_case(&active) {
+                    " ●"
+                } else {
+                    ""
+                };
+                out.push_str(&format!(
+                    "- {star}`{}`{mark}
+",
+                    m.id
+                ));
             }
             out.push_str("
 *Usage:* `/model <name> [off|low|medium|high|max]` · `/model fav <name>` · `/model unfav <name>` · `/model search <query>`");
@@ -13226,14 +13516,28 @@ impl ModestyRuntime {
         match sub.as_str() {
             "list" | "ls" => {
                 let models = self.list_models().await;
-                let mut out = format!("**Models ({}):**
-", models.len());
+                let mut out = format!(
+                    "**Models ({}):**
+",
+                    models.len()
+                );
                 for m in &models {
-                    let star = if favs.iter().any(|f| f.eq_ignore_ascii_case(&m.id)) { "★ " } else { "" };
-                    let mark = if m.id.eq_ignore_ascii_case(&active) { " ●" } else { "" };
+                    let star = if favs.iter().any(|f| f.eq_ignore_ascii_case(&m.id)) {
+                        "★ "
+                    } else {
+                        ""
+                    };
+                    let mark = if m.id.eq_ignore_ascii_case(&active) {
+                        " ●"
+                    } else {
+                        ""
+                    };
                     let note = m.note.as_deref().unwrap_or("");
-                    out.push_str(&format!("- {star}`{}`{mark} — {note}
-", m.id));
+                    out.push_str(&format!(
+                        "- {star}`{}`{mark} — {note}
+",
+                        m.id
+                    ));
                 }
                 return out;
             }
@@ -13245,18 +13549,31 @@ impl ModestyRuntime {
                 if hits.is_empty() {
                     return format!("No models matched `{sub_rest}`.");
                 }
-                let mut out = format!("**Matches for `{sub_rest}` ({} shown):**
-", hits.len().min(25));
+                let mut out = format!(
+                    "**Matches for `{sub_rest}` ({} shown):**
+",
+                    hits.len().min(25)
+                );
                 for m in hits.iter().take(25) {
-                    out.push_str(&format!("- `{}` — {}
-", m.id, m.note.as_deref().unwrap_or("")));
+                    out.push_str(&format!(
+                        "- `{}` — {}
+",
+                        m.id,
+                        m.note.as_deref().unwrap_or("")
+                    ));
                 }
-                out.push_str("
-Switch with `/model <id>` or star with `/model fav <id>`.");
+                out.push_str(
+                    "
+Switch with `/model <id>` or star with `/model fav <id>`.",
+                );
                 return out;
             }
             "fav" | "star" | "favorite" => {
-                let target_q = if sub_rest.is_empty() { active.as_str() } else { sub_rest };
+                let target_q = if sub_rest.is_empty() {
+                    active.as_str()
+                } else {
+                    sub_rest
+                };
                 let resolved = self.resolve_model_query(target_q).await;
                 match self.toggle_favorite_model(&resolved, Some(true)) {
                     Ok((_, list)) => {
@@ -13269,7 +13586,11 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 }
             }
             "unfav" | "unstar" | "rmfav" => {
-                let target_q = if sub_rest.is_empty() { active.as_str() } else { sub_rest };
+                let target_q = if sub_rest.is_empty() {
+                    active.as_str()
+                } else {
+                    sub_rest
+                };
                 let resolved = self.resolve_model_query(target_q).await;
                 match self.toggle_favorite_model(&resolved, Some(false)) {
                     Ok((_, list)) => {
@@ -13285,12 +13606,20 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 if favs.is_empty() {
                     return "No favorite models yet. Star one with `/model fav <name>` (or tap ★ in the Model Picker).".to_string();
                 }
-                let mut out = String::from("**★ Favorite Models:**
-");
+                let mut out = String::from(
+                    "**★ Favorite Models:**
+",
+                );
                 for f in &favs {
-                    let mark = if f.eq_ignore_ascii_case(&active) { " ●" } else { "" };
-                    out.push_str(&format!("- `{f}`{mark}
-"));
+                    let mark = if f.eq_ignore_ascii_case(&active) {
+                        " ●"
+                    } else {
+                        ""
+                    };
+                    out.push_str(&format!(
+                        "- `{f}`{mark}
+"
+                    ));
                 }
                 return out;
             }
@@ -13379,7 +13708,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
         user_text: &str,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
-        self.run_turn_with_images(session_id, user_text, None, tx).await
+        self.run_turn_with_images(session_id, user_text, None, tx)
+            .await
     }
 
     pub async fn run_turn_with_images(
@@ -13413,7 +13743,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
         user_text: &str,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
-        self.run_turn_auto_with_images(session_id, user_text, None, tx).await
+        self.run_turn_auto_with_images(session_id, user_text, None, tx)
+            .await
     }
 
     /// Run a turn with per-turn auto-approval enabled and optional image attachments
@@ -13477,8 +13808,13 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 tool_calls: None,
                 images: None,
             };
-            let _ = self.sessions.append_message(session_id, &assistant_msg).await;
-            let _ = tx.send(StreamEvent::ContentDelta { text: reply.clone() });
+            let _ = self
+                .sessions
+                .append_message(session_id, &assistant_msg)
+                .await;
+            let _ = tx.send(StreamEvent::ContentDelta {
+                text: reply.clone(),
+            });
             let trace = TurnTrace {
                 id: Uuid::new_v4().to_string(),
                 ts: Utc::now().to_rfc3339(),
@@ -13501,7 +13837,9 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 user_feedback: None,
                 anomaly_tags: Vec::new(),
             };
-            let _ = tx.send(StreamEvent::Done { trace: trace.clone() });
+            let _ = tx.send(StreamEvent::Done {
+                trace: trace.clone(),
+            });
             return Ok(trace);
         }
         let active_scope = self.resolve_scope(Some(session_id)).await;
@@ -13509,7 +13847,9 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
         let active_model = self.active_model().await;
         let active_thinking = self.active_thinking_level().await;
         let model_profile = self.basalt.model_profile(&active_model);
-        let base_tools = self.all_tool_specs_cow_for_scope(active_scope.as_ref()).await;
+        let base_tools = self
+            .all_tool_specs_cow_for_scope(active_scope.as_ref())
+            .await;
         let tools: Cow<'static, [Value]> = if model_profile.is_tir {
             base_tools
         } else {
@@ -13624,9 +13964,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 .map(|m| {
                     (m.content.len()
                         + m.reasoning_content.as_deref().map_or(0, str::len)
-                        + m.tool_calls
-                            .as_ref()
-                            .map_or(0, |v| v.to_string().len()))
+                        + m.tool_calls.as_ref().map_or(0, |v| v.to_string().len()))
                         / 4
                 })
                 .sum()
@@ -13679,7 +14017,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                     reasoning_content: None,
                     tool_call_id: None,
                     name: None,
-                    tool_calls: None, images: None,
+                    tool_calls: None,
+                    images: None,
                 });
             }
             if round + 3 == max_rounds {
@@ -13807,9 +14146,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 && empty_reply
                 && model_profile.is_tir
                 && (actual_tir_cap_hop
-                    || completion
-                        .reasoning
-                        .contains("maximum TIR calls reached"));
+                    || completion.reasoning.contains("maximum TIR calls reached"));
 
             if empty_reply && !hit_tir_cap {
                 if empty_continuations < 2 && round + 1 < max_rounds {
@@ -13864,7 +14201,9 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 tool_calls: if completion.tool_calls.is_empty() {
                     None
                 } else {
-                    Some(tool_adapt::tool_calls_to_openai_value(&completion.tool_calls))
+                    Some(tool_adapt::tool_calls_to_openai_value(
+                        &completion.tool_calls,
+                    ))
                 },
                 images: None,
             };
@@ -13952,7 +14291,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
             }
             if round_loop_tripped {
                 let _ = tx.send(StreamEvent::ReasoningDelta {
-                    text: "\n[Harness: loop guard blocked a repeated stuck tool call]\n".to_string(),
+                    text: "\n[Harness: loop guard blocked a repeated stuck tool call]\n"
+                        .to_string(),
                 });
                 pending_tir_nudge = Some(
                     "[Harness note: loop guard intercepted a repeated stuck tool call. Do NOT call that tool again; use a different tool (e.g. read_file, search_files, terminal) or give your final reply directly.]".to_string(),
@@ -13961,282 +14301,295 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
 
             let needs_serial =
                 batch_has_conflicting_mutations_with_cwd(&self.config.cwd, &guarded_calls);
-            let futs: Vec<_> = guarded_calls.into_iter().map(|(raw_tc, wire_name, loop_block_msg)| {
-                let scope_ref = active_scope.as_ref();
-                let scope_name_ref = scope_name.as_deref();
-                let tx_ref = &tx;
-                let tools_slice = tools.as_ref();
-                let model_ref = active_model.as_str();
-                let cp_flag = Arc::clone(&turn_checkpoint_created);
-                let cp_lock = Arc::clone(&checkpoint_lock);
-                let turn_id_ref = turn_id.as_str();
-                let turn_label_ref = turn_label.as_str();
-                async move {
-                    let tc = tool_adapt::normalize_tool_call(&raw_tc);
-                    if let Some(block_reason) = loop_block_msg {
-                        return ToolExecResult::Executed {
-                            tc,
-                            wire_name,
-                            outcome: EffectOutcome {
-                                ok: false,
-                                status: "loop_blocked".to_string(),
-                                output: block_reason,
-                                audit_id: Uuid::new_v4().to_string(),
-                            },
-                            verified_diff: false,
-                            verify_state_update: None,
-                        };
-                    }
-                    let args: Value =
-                        serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
-                    let target_path = args
-                        .get("path")
-                        .or_else(|| args.get("repo_dir"))
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string());
-
-                    // Module 5: PreToolUse lifecycle hooks
-                    let pre_hook = self
-                        .effects
-                        .run_hooks(
-                            HookEvent::PreToolUse,
-                            session_id,
-                            &tc.name,
-                            target_path.as_deref(),
-                            scope_name_ref,
-                            args.clone(),
-                        )
-                        .await;
-                    if pre_hook.blocked {
-                        let reason = if pre_hook.feedback.trim().is_empty() {
-                            "Blocked by PreToolUse hook.".to_string()
-                        } else {
-                            format!(
-                                "Blocked by PreToolUse hook: {}",
-                                self.scrub(pre_hook.feedback.trim())
-                            )
-                        };
-                        return ToolExecResult::Executed {
-                            tc,
-                            wire_name,
-                            outcome: EffectOutcome {
-                                ok: false,
-                                status: "blocked".to_string(),
-                                output: reason,
-                                audit_id: Uuid::new_v4().to_string(),
-                            },
-                            verified_diff: false,
-                            verify_state_update: None,
-                        };
-                    }
-
-                    // Module 2: Native subagent delegation
-                    if tc.name == "subagent" {
-                        let outcome = self
-                            .execute_subagent_tool_call(
-                                session_id,
-                                &args,
-                                scope_ref.cloned(),
-                                model_ref,
-                                active_thinking,
-                                force_auto,
-                                tools_slice,
-                                tx_ref,
-                            )
-                            .await;
-                        return ToolExecResult::Executed {
-                            tc,
-                            wire_name,
-                            outcome,
-                            verified_diff: false,
-                            verify_state_update: None,
-                        };
-                    }
-
-                    // Module 3: Persistent background process manager
-                    if tc.name == "bg_task" {
-                        let outcome = self
-                            .execute_bg_task_tool(session_id, &args, force_auto, scope_ref)
-                            .await;
-                        return ToolExecResult::Executed {
-                            tc,
-                            wire_name,
-                            outcome,
-                            verified_diff: false,
-                            verify_state_update: None,
-                        };
-                    }
-
-                    // Durable long-running jobs engine (Kiln-first, Basalt/remote-compatible)
-                    if tc.name == "job" {
-                        let outcome = self
-                            .execute_job_tool(session_id, &args, scope_ref)
-                            .await;
-                        return ToolExecResult::Executed {
-                            tc,
-                            wire_name,
-                            outcome,
-                            verified_diff: false,
-                            verify_state_update: None,
-                        };
-                    }
-
-                    // Built-in memory, skills, checklist, and ask_user tools
-                    if let Some(outcome) = self
-                        .try_execute_memory_tool(session_id, &tc, scope_ref, tx_ref)
-                        .await
-                    {
-                        return ToolExecResult::Executed {
-                            tc,
-                            wire_name,
-                            outcome,
-                            verified_diff: false,
-                            verify_state_update: None,
-                        };
-                    }
-
-                    let mut eff = self.tool_call_to_effect(&tc);
-                    annotate_plugin_tool_read_only(&self.plugins, &mut eff).await;
-                    // Only grant verified_badge from runtime-verified turn state, never LLM args.
-                    if let EffectRequest::ApplyVerifiedDiff {
-                        ref mut verified_badge,
-                        ..
-                    } = eff
-                    {
-                        *verified_badge = round_verify_passed;
-                    }
-                    if let Err(e) =
-                        enforce_scope_for_effect(scope_ref, &self.config.cwd, &eff)
-                    {
-                        let outcome = self.effects.record_denied(
-                            session_id,
-                            &eff,
-                            &e.to_string(),
-                        );
-                        return ToolExecResult::Denied { tc, wire_name, outcome };
-                    }
-                    let decision = match self.effects.evaluate(&eff) {
-                        EffectDecision::Confirm if force_auto => EffectDecision::Auto,
-                        other => other,
-                    };
-                    match decision {
-                        EffectDecision::Auto => {
-                            // Module 6: Snapshot git working tree before first file mutation in this turn
-                            let is_file_mutation = matches!(
-                                eff,
-                                EffectRequest::WriteFile { .. }
-                                    | EffectRequest::EditFile { .. }
-                                    | EffectRequest::ApplyVerifiedDiff { .. }
-                            );
-                            if is_file_mutation
-                                && !cp_flag.load(std::sync::atomic::Ordering::SeqCst)
-                                && enforce_scope_path_for_def(
-                                    scope_ref,
-                                    self.checkpoints.repo_dir(),
-                                )
-                                .is_ok()
-                            {
-                                let _guard = cp_lock.lock().await;
-                                if !cp_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                                    let mgr = self.checkpoints.clone();
-                                    let sid_cp = session_id.to_string();
-                                    let tid_cp = turn_id_ref.to_string();
-                                    let lbl_cp = turn_label_ref.to_string();
-                                    if let Ok(Ok(Some(cp))) = tokio::task::spawn_blocking(move || {
-                                        mgr.create_checkpoint(&sid_cp, &tid_cp, &lbl_cp)
-                                    })
-                                    .await
-                                    {
-                                        let _ = tx_ref.send(StreamEvent::CheckpointCreated {
-                                            session_id: cp.session_id,
-                                            turn_id: cp.turn_id,
-                                            tree_hash: cp.tree_hash,
-                                            label: cp.label,
-                                        });
-                                    }
-                                    cp_flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                                }
-                            }
-
-                            let mut outcome = self
-                                .execute_effect_with_plugins(session_id, &eff, "auto", scope_ref)
-                                .await;
-
-                            // Module 5: PostToolUse hooks after mutating tools
-                            if matches!(
-                                tc.name.as_str(),
-                                "write_file"
-                                    | "edit_file"
-                                    | "apply_verified_diff"
-                                    | "terminal"
-                                    | "exec"
-                            ) {
-                                let post_hook = self
-                                    .effects
-                                    .run_hooks(
-                                        HookEvent::PostToolUse,
-                                        session_id,
-                                        &tc.name,
-                                        target_path.as_deref(),
-                                        scope_name_ref,
-                                        json!({
-                                            "args": args,
-                                            "ok": outcome.ok,
-                                            "status": outcome.status,
-                                        }),
-                                    )
-                                    .await;
-                                if !post_hook.feedback.trim().is_empty() {
-                                    let scrubbed_fb = self.scrub(post_hook.feedback.trim());
-                                    outcome.output.push_str("\n\n[PostToolUse hook feedback]\n");
-                                    outcome.output.push_str(&scrubbed_fb);
-                                }
-                            }
-
-                            let verify_state_update = match &eff {
-                                EffectRequest::WriteFile { .. }
-                                | EffectRequest::EditFile { .. }
-                                | EffectRequest::ApplyVerifiedDiff { .. } => Some(false),
-                                EffectRequest::ExecCommand { command, .. }
-                                    if is_verification_command(command) =>
-                                {
-                                    Some(outcome.ok)
-                                }
-                                _ => None,
+            let futs: Vec<_> = guarded_calls
+                .into_iter()
+                .map(|(raw_tc, wire_name, loop_block_msg)| {
+                    let scope_ref = active_scope.as_ref();
+                    let scope_name_ref = scope_name.as_deref();
+                    let tx_ref = &tx;
+                    let tools_slice = tools.as_ref();
+                    let model_ref = active_model.as_str();
+                    let cp_flag = Arc::clone(&turn_checkpoint_created);
+                    let cp_lock = Arc::clone(&checkpoint_lock);
+                    let turn_id_ref = turn_id.as_str();
+                    let turn_label_ref = turn_label.as_str();
+                    async move {
+                        let tc = tool_adapt::normalize_tool_call(&raw_tc);
+                        if let Some(block_reason) = loop_block_msg {
+                            return ToolExecResult::Executed {
+                                tc,
+                                wire_name,
+                                outcome: EffectOutcome {
+                                    ok: false,
+                                    status: "loop_blocked".to_string(),
+                                    output: block_reason,
+                                    audit_id: Uuid::new_v4().to_string(),
+                                },
+                                verified_diff: false,
+                                verify_state_update: None,
                             };
+                        }
+                        let args: Value =
+                            serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+                        let target_path = args
+                            .get("path")
+                            .or_else(|| args.get("repo_dir"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
 
-                            let verified_diff = matches!(
-                                eff,
-                                EffectRequest::ApplyVerifiedDiff { verified_badge: true, .. }
-                            ) && outcome.ok;
-                            ToolExecResult::Executed {
+                        // Module 5: PreToolUse lifecycle hooks
+                        let pre_hook = self
+                            .effects
+                            .run_hooks(
+                                HookEvent::PreToolUse,
+                                session_id,
+                                &tc.name,
+                                target_path.as_deref(),
+                                scope_name_ref,
+                                args.clone(),
+                            )
+                            .await;
+                        if pre_hook.blocked {
+                            let reason = if pre_hook.feedback.trim().is_empty() {
+                                "Blocked by PreToolUse hook.".to_string()
+                            } else {
+                                format!(
+                                    "Blocked by PreToolUse hook: {}",
+                                    self.scrub(pre_hook.feedback.trim())
+                                )
+                            };
+                            return ToolExecResult::Executed {
+                                tc,
+                                wire_name,
+                                outcome: EffectOutcome {
+                                    ok: false,
+                                    status: "blocked".to_string(),
+                                    output: reason,
+                                    audit_id: Uuid::new_v4().to_string(),
+                                },
+                                verified_diff: false,
+                                verify_state_update: None,
+                            };
+                        }
+
+                        // Module 2: Native subagent delegation
+                        if tc.name == "subagent" {
+                            let outcome = self
+                                .execute_subagent_tool_call(
+                                    session_id,
+                                    &args,
+                                    scope_ref.cloned(),
+                                    model_ref,
+                                    active_thinking,
+                                    force_auto,
+                                    tools_slice,
+                                    tx_ref,
+                                )
+                                .await;
+                            return ToolExecResult::Executed {
                                 tc,
                                 wire_name,
                                 outcome,
-                                verified_diff,
-                                verify_state_update,
+                                verified_diff: false,
+                                verify_state_update: None,
+                            };
+                        }
+
+                        // Module 3: Persistent background process manager
+                        if tc.name == "bg_task" {
+                            let outcome = self
+                                .execute_bg_task_tool(session_id, &args, force_auto, scope_ref)
+                                .await;
+                            return ToolExecResult::Executed {
+                                tc,
+                                wire_name,
+                                outcome,
+                                verified_diff: false,
+                                verify_state_update: None,
+                            };
+                        }
+
+                        // Durable long-running jobs engine (Kiln-first, Basalt/remote-compatible)
+                        if tc.name == "job" {
+                            let outcome = self.execute_job_tool(session_id, &args, scope_ref).await;
+                            return ToolExecResult::Executed {
+                                tc,
+                                wire_name,
+                                outcome,
+                                verified_diff: false,
+                                verify_state_update: None,
+                            };
+                        }
+
+                        // Built-in memory, skills, checklist, and ask_user tools
+                        if let Some(outcome) = self
+                            .try_execute_memory_tool(session_id, &tc, scope_ref, tx_ref)
+                            .await
+                        {
+                            return ToolExecResult::Executed {
+                                tc,
+                                wire_name,
+                                outcome,
+                                verified_diff: false,
+                                verify_state_update: None,
+                            };
+                        }
+
+                        let mut eff = self.tool_call_to_effect(&tc);
+                        annotate_plugin_tool_read_only(&self.plugins, &mut eff).await;
+                        // Only grant verified_badge from runtime-verified turn state, never LLM args.
+                        if let EffectRequest::ApplyVerifiedDiff {
+                            ref mut verified_badge,
+                            ..
+                        } = eff
+                        {
+                            *verified_badge = round_verify_passed;
+                        }
+                        if let Err(e) = enforce_scope_for_effect(scope_ref, &self.config.cwd, &eff)
+                        {
+                            let outcome =
+                                self.effects.record_denied(session_id, &eff, &e.to_string());
+                            return ToolExecResult::Denied {
+                                tc,
+                                wire_name,
+                                outcome,
+                            };
+                        }
+                        let decision = match self.effects.evaluate(&eff) {
+                            EffectDecision::Confirm if force_auto => EffectDecision::Auto,
+                            other => other,
+                        };
+                        match decision {
+                            EffectDecision::Auto => {
+                                // Module 6: Snapshot git working tree before first file mutation in this turn
+                                let is_file_mutation = matches!(
+                                    eff,
+                                    EffectRequest::WriteFile { .. }
+                                        | EffectRequest::EditFile { .. }
+                                        | EffectRequest::ApplyVerifiedDiff { .. }
+                                );
+                                if is_file_mutation
+                                    && !cp_flag.load(std::sync::atomic::Ordering::SeqCst)
+                                    && enforce_scope_path_for_def(
+                                        scope_ref,
+                                        self.checkpoints.repo_dir(),
+                                    )
+                                    .is_ok()
+                                {
+                                    let _guard = cp_lock.lock().await;
+                                    if !cp_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                                        let mgr = self.checkpoints.clone();
+                                        let sid_cp = session_id.to_string();
+                                        let tid_cp = turn_id_ref.to_string();
+                                        let lbl_cp = turn_label_ref.to_string();
+                                        if let Ok(Ok(Some(cp))) =
+                                            tokio::task::spawn_blocking(move || {
+                                                mgr.create_checkpoint(&sid_cp, &tid_cp, &lbl_cp)
+                                            })
+                                            .await
+                                        {
+                                            let _ = tx_ref.send(StreamEvent::CheckpointCreated {
+                                                session_id: cp.session_id,
+                                                turn_id: cp.turn_id,
+                                                tree_hash: cp.tree_hash,
+                                                label: cp.label,
+                                            });
+                                        }
+                                        cp_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                                    }
+                                }
+
+                                let mut outcome = self
+                                    .execute_effect_with_plugins(
+                                        session_id, &eff, "auto", scope_ref,
+                                    )
+                                    .await;
+
+                                // Module 5: PostToolUse hooks after mutating tools
+                                if matches!(
+                                    tc.name.as_str(),
+                                    "write_file"
+                                        | "edit_file"
+                                        | "apply_verified_diff"
+                                        | "terminal"
+                                        | "exec"
+                                ) {
+                                    let post_hook = self
+                                        .effects
+                                        .run_hooks(
+                                            HookEvent::PostToolUse,
+                                            session_id,
+                                            &tc.name,
+                                            target_path.as_deref(),
+                                            scope_name_ref,
+                                            json!({
+                                                "args": args,
+                                                "ok": outcome.ok,
+                                                "status": outcome.status,
+                                            }),
+                                        )
+                                        .await;
+                                    if !post_hook.feedback.trim().is_empty() {
+                                        let scrubbed_fb = self.scrub(post_hook.feedback.trim());
+                                        outcome
+                                            .output
+                                            .push_str("\n\n[PostToolUse hook feedback]\n");
+                                        outcome.output.push_str(&scrubbed_fb);
+                                    }
+                                }
+
+                                let verify_state_update = match &eff {
+                                    EffectRequest::WriteFile { .. }
+                                    | EffectRequest::EditFile { .. }
+                                    | EffectRequest::ApplyVerifiedDiff { .. } => Some(false),
+                                    EffectRequest::ExecCommand { command, .. }
+                                        if is_verification_command(command) =>
+                                    {
+                                        Some(outcome.ok)
+                                    }
+                                    _ => None,
+                                };
+
+                                let verified_diff = matches!(
+                                    eff,
+                                    EffectRequest::ApplyVerifiedDiff {
+                                        verified_badge: true,
+                                        ..
+                                    }
+                                ) && outcome.ok;
+                                ToolExecResult::Executed {
+                                    tc,
+                                    wire_name,
+                                    outcome,
+                                    verified_diff,
+                                    verify_state_update,
+                                }
+                            }
+                            EffectDecision::Confirm => {
+                                let approval = self.effects.queue_approval_for_tool(
+                                    session_id,
+                                    eff,
+                                    Some(tc.id.clone()),
+                                    Some(wire_name),
+                                );
+                                ToolExecResult::Pending { approval }
+                            }
+                            EffectDecision::Deny => {
+                                let outcome = self.effects.record_denied(
+                                    session_id,
+                                    &eff,
+                                    "denied by Modesty effect policy",
+                                );
+                                ToolExecResult::Denied {
+                                    tc,
+                                    wire_name,
+                                    outcome,
+                                }
                             }
                         }
-                        EffectDecision::Confirm => {
-                            let approval = self.effects.queue_approval_for_tool(
-                                session_id,
-                                eff,
-                                Some(tc.id.clone()),
-                                Some(wire_name),
-                            );
-                            ToolExecResult::Pending { approval }
-                        }
-                        EffectDecision::Deny => {
-                            let outcome = self.effects.record_denied(
-                                session_id,
-                                &eff,
-                                "denied by Modesty effect policy",
-                            );
-                            ToolExecResult::Denied { tc, wire_name, outcome }
-                        }
                     }
-                }
-            }).collect();
+                })
+                .collect();
 
             let results = tokio::select! {
                 biased;
@@ -14295,11 +14648,9 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                         }
                         // Track repeated identical errors on executed tools (skip already loop-blocked entries).
                         if outcome.status != "loop_blocked" {
-                            if let Some(err_warn) = loop_guard.record_after_exec(
-                                &tc.name,
-                                outcome.ok,
-                                &outcome.output,
-                            ) {
+                            if let Some(err_warn) =
+                                loop_guard.record_after_exec(&tc.name, outcome.ok, &outcome.output)
+                            {
                                 outcome.output.push_str(&err_warn);
                                 pending_tir_nudge = Some(format!(
                                     "[Harness note: `{}` failed repeatedly with the same error and was disabled for this turn. Switch to a different tool or answer the user directly.]",
@@ -14324,7 +14675,10 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                                 let canon = std::fs::canonicalize(&expanded).unwrap_or(expanded);
                                 let path = canon.to_string_lossy().to_string();
                                 let p = std::path::Path::new(&path);
-                                let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
+                                let name = p
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| path.clone());
                                 let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
                                 let _ = tx.send(StreamEvent::FileAttached {
                                     path: path.clone(),
@@ -14340,12 +14694,17 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                             reasoning_content: None,
                             tool_call_id: Some(tc.id),
                             name: Some(wire_name),
-                            tool_calls: None, images: None,
+                            tool_calls: None,
+                            images: None,
                         };
                         self.sessions.append_message(session_id, &tool_msg).await?;
                         messages.push(tool_msg);
                     }
-                    ToolExecResult::Denied { tc, wire_name, outcome } => {
+                    ToolExecResult::Denied {
+                        tc,
+                        wire_name,
+                        outcome,
+                    } => {
                         let _ = loop_guard.record_after_exec(&tc.name, false, &outcome.output);
                         let _ = tx.send(StreamEvent::ToolExecuted {
                             tool: tc.name.clone(),
@@ -14357,7 +14716,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                             reasoning_content: None,
                             tool_call_id: Some(tc.id),
                             name: Some(wire_name),
-                            tool_calls: None, images: None,
+                            tool_calls: None,
+                            images: None,
                         };
                         self.sessions.append_message(session_id, &tool_msg).await?;
                         messages.push(tool_msg);
@@ -14404,7 +14764,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
-                tool_calls: None, images: None,
+                tool_calls: None,
+                images: None,
             });
             let mut wrap_opts = basalt_opts.clone();
             wrap_opts.max_tokens_override = Some(
@@ -14445,7 +14806,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                     },
                     tool_call_id: None,
                     name: None,
-                    tool_calls: None, images: None,
+                    tool_calls: None,
+                    images: None,
                 };
                 let _ = self.sessions.append_message(session_id, &assistant).await;
             }
@@ -14541,8 +14903,16 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
             } else {
                 trace.model.clone()
             };
-            let clipped_user: String = redactor_snap.scrub(prompt_label).chars().take(420).collect();
-            let clipped_asst: String = redactor_snap.scrub(&final_content).chars().take(420).collect();
+            let clipped_user: String = redactor_snap
+                .scrub(prompt_label)
+                .chars()
+                .take(420)
+                .collect();
+            let clipped_asst: String = redactor_snap
+                .scrub(&final_content)
+                .chars()
+                .take(420)
+                .collect();
             let basalt_cl = self.basalt.clone();
             let sessions_cl = Arc::clone(&self.sessions);
             let sid_cl = session_id.to_string();
@@ -14622,7 +14992,9 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                 }),
             )
             .await;
-        let _ = tx.send(StreamEvent::Done { trace: trace.clone() });
+        let _ = tx.send(StreamEvent::Done {
+            trace: trace.clone(),
+        });
         Ok(trace)
     }
 
@@ -14713,7 +15085,10 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                         let audit_id = self.effects.record_custom_audit(
                             session_id,
                             "bg_task_run",
-                            &format!("Spawned bg_task {} (pid={:?}): {}", info.id, info.pid, command),
+                            &format!(
+                                "Spawned bg_task {} (pid={:?}): {}",
+                                info.id, info.pid, command
+                            ),
                             "auto",
                             true,
                             &format!("log={}", info.log_path),
@@ -14746,7 +15121,13 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                         .map(|t| {
                             format!(
                                 "- {} [{}] ({:.1}s, pid={:?}, exit={:?}) {} — log: {}",
-                                t.id, t.status, t.elapsed_secs, t.pid, t.exit_code, t.label, t.log_path
+                                t.id,
+                                t.status,
+                                t.elapsed_secs,
+                                t.pid,
+                                t.exit_code,
+                                t.label,
+                                t.log_path
                             )
                         })
                         .collect::<Vec<_>>()
@@ -14772,7 +15153,12 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                         status: "ok".to_string(),
                         output: format!(
                             "[task {} status={} running={} exit={:?} elapsed={:.1}s]\n{}",
-                            out.id, out.status, out.running, out.exit_code, out.elapsed_s, out.output
+                            out.id,
+                            out.status,
+                            out.running,
+                            out.exit_code,
+                            out.elapsed_s,
+                            out.output
                         ),
                         audit_id: Uuid::new_v4().to_string(),
                     },
@@ -14808,7 +15194,10 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
                     Ok(info) => EffectOutcome {
                         ok: true,
                         status: "ok".to_string(),
-                        output: format!("Killed background task {} (status={}).", info.id, info.status),
+                        output: format!(
+                            "Killed background task {} (status={}).",
+                            info.id, info.status
+                        ),
                         audit_id: Uuid::new_v4().to_string(),
                     },
                     Err(e) => EffectOutcome {
@@ -14880,8 +15269,10 @@ Switch with `/model <id>` or star with `/model fav <id>`.");
         let scope_name = scope
             .map(|s| s.name.clone())
             .unwrap_or_else(|| "default".to_string());
-        let worker_actor = jobs::Actor::new(format!("session:{session_id}"), jobs::ActorRole::Worker);
-        let system_actor = jobs::Actor::new(format!("session:{session_id}"), jobs::ActorRole::System);
+        let worker_actor =
+            jobs::Actor::new(format!("session:{session_id}"), jobs::ActorRole::Worker);
+        let system_actor =
+            jobs::Actor::new(format!("session:{session_id}"), jobs::ActorRole::System);
         let ok_json = |v: Value| EffectOutcome {
             ok: true,
             status: "ok".to_string(),
@@ -15201,7 +15592,8 @@ fn batch_has_conflicting_mutations_with_cwd(
     let mut has_any_file_read = false;
     let mut global_mut_count = 0usize;
 
-    let paths_overlap = |a: &Path, b: &Path| -> bool { a == b || a.starts_with(b) || b.starts_with(a) };
+    let paths_overlap =
+        |a: &Path, b: &Path| -> bool { a == b || a.starts_with(b) || b.starts_with(a) };
 
     for (raw_tc, _, block_msg) in calls {
         if block_msg.is_some() {
@@ -15361,8 +15753,8 @@ impl jobs::Effector for RuntimeMilestoneEffector {
         let kiln_loop_mode = loop_mode
             .clone()
             .or_else(|| (!pin.loop_mode.is_empty()).then(|| pin.loop_mode.clone()));
-        let kiln_tir_policy =
-            (*readonly_tir || step.class == jobs::StepClass::Speculable).then(|| "readonly".to_string());
+        let kiln_tir_policy = (*readonly_tir || step.class == jobs::StepClass::Speculable)
+            .then(|| "readonly".to_string());
 
         let opts = BasaltRequestOptions {
             scope: Some(state.plan.scope.clone()),
@@ -15391,10 +15783,7 @@ impl jobs::Effector for RuntimeMilestoneEffector {
             tool_calls: None,
             images: None,
         };
-        let mut messages = vec![
-            mk_msg("system", sys_prompt),
-            mk_msg("user", prompt.clone()),
-        ];
+        let mut messages = vec![mk_msg("system", sys_prompt), mk_msg("user", prompt.clone())];
         let mut total_loop_passes: u64 = 0;
         let mut last_summary = String::new();
         let turns = (*max_turns).clamp(1, 24);
@@ -15474,7 +15863,11 @@ impl jobs::Effector for RuntimeMilestoneEffector {
             break;
         }
 
-        if let Some(cmd_str) = verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(cmd_str) = verify_cmd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let mut cmd = modesty_effects::build_sync_shell_command(cmd_str);
             cmd.current_dir(&ctx.workdir)
                 .stdout(std::process::Stdio::piped())
@@ -15491,7 +15884,8 @@ impl jobs::Effector for RuntimeMilestoneEffector {
                     modesty_effects::kill_process_tree(child_pid);
                     let _ = child.kill();
                     let _ = child.wait();
-                    ctx.active_pgid.store(0, std::sync::atomic::Ordering::SeqCst);
+                    ctx.active_pgid
+                        .store(0, std::sync::atomic::Ordering::SeqCst);
                     if let Some(ref sha) = pre_sha {
                         let _ = jobs::rollback_worktree_to(&ctx.workdir, sha);
                     }
@@ -15504,7 +15898,8 @@ impl jobs::Effector for RuntimeMilestoneEffector {
                     modesty_effects::kill_process_tree(child_pid);
                     let _ = child.kill();
                     let _ = child.wait();
-                    ctx.active_pgid.store(0, std::sync::atomic::Ordering::SeqCst);
+                    ctx.active_pgid
+                        .store(0, std::sync::atomic::Ordering::SeqCst);
                     if let Some(ref sha) = pre_sha {
                         let _ = jobs::rollback_worktree_to(&ctx.workdir, sha);
                     }
@@ -15512,7 +15907,8 @@ impl jobs::Effector for RuntimeMilestoneEffector {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             };
-            ctx.active_pgid.store(0, std::sync::atomic::Ordering::SeqCst);
+            ctx.active_pgid
+                .store(0, std::sync::atomic::Ordering::SeqCst);
             let out = child.wait_with_output()?;
             if !status.success() {
                 if let Some(ref sha) = pre_sha {
@@ -15546,7 +15942,6 @@ impl jobs::Effector for RuntimeMilestoneEffector {
 }
 
 impl ModestyRuntime {
-
     #[allow(clippy::too_many_arguments)]
     async fn execute_subagent_tool_call(
         &self,
@@ -16151,7 +16546,8 @@ impl ModestyRuntime {
                         audit_id,
                     });
                 }
-                let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
+                let max_depth =
+                    args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
                 let show_hidden = args
                     .get("show_hidden")
                     .and_then(|v| v.as_bool())
@@ -16179,7 +16575,9 @@ impl ModestyRuntime {
             "read_file" => {
                 let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
                 let full_path = resolve_tool_path(&self.config.cwd, raw_path);
-                if let Err(e) = enforce_scope_read_path_for_def(scope, &self.data_dir_path(), &full_path) {
+                if let Err(e) =
+                    enforce_scope_read_path_for_def(scope, &self.data_dir_path(), &full_path)
+                {
                     let msg = e.to_string();
                     let audit_id = self.effects.record_custom_audit(
                         session_id,
@@ -16196,11 +16594,21 @@ impl ModestyRuntime {
                         audit_id,
                     });
                 }
-                let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
-                let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(200).clamp(1, 500) as usize;
-                let read_res = tokio::task::spawn_blocking(move || read_file_lines_bounded(&full_path, offset, limit))
-                    .await
-                    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+                let offset = args
+                    .get("offset")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1)
+                    .max(1) as usize;
+                let limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(200)
+                    .clamp(1, 500) as usize;
+                let read_res = tokio::task::spawn_blocking(move || {
+                    read_file_lines_bounded(&full_path, offset, limit)
+                })
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e)));
                 match read_res {
                     Ok(out_buf) => Some(EffectOutcome {
                         ok: true,
@@ -16220,7 +16628,9 @@ impl ModestyRuntime {
                 let pattern = args.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
                 let base_raw = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
                 let full_path = resolve_tool_path(&self.config.cwd, base_raw);
-                if let Err(e) = enforce_scope_read_path_for_def(scope, &self.data_dir_path(), &full_path) {
+                if let Err(e) =
+                    enforce_scope_read_path_for_def(scope, &self.data_dir_path(), &full_path)
+                {
                     let msg = e.to_string();
                     let audit_id = self.effects.record_custom_audit(
                         session_id,
@@ -16237,9 +16647,18 @@ impl ModestyRuntime {
                         audit_id,
                     });
                 }
-                let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("content");
-                let glob_arg = args.get("glob").and_then(|v| v.as_str()).map(ToString::to_string);
-                let ignore_case = args.get("ignore_case").and_then(|v| v.as_bool()).unwrap_or(false);
+                let target = args
+                    .get("target")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("content");
+                let glob_arg = args
+                    .get("glob")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string);
+                let ignore_case = args
+                    .get("ignore_case")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 match run_search_files_cross_platform(
                     full_path,
                     pattern.to_string(),
@@ -16588,7 +17007,8 @@ impl ModestyRuntime {
                     _ => Some(EffectOutcome {
                         ok: false,
                         status: "error".to_string(),
-                        output: "mcp_plugin requires action: 'list', 'describe', or 'call'.".to_string(),
+                        output: "mcp_plugin requires action: 'list', 'describe', or 'call'."
+                            .to_string(),
                         audit_id: Uuid::new_v4().to_string(),
                     }),
                 }
@@ -16692,8 +17112,14 @@ impl ModestyRuntime {
                         audit_id: Uuid::new_v4().to_string(),
                     });
                 }
-                let file = args.get("file").and_then(|v| v.as_str()).unwrap_or("MEMORY.md");
-                let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("append");
+                let file = args
+                    .get("file")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("MEMORY.md");
+                let mode = args
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("append");
                 let raw_content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
                 let clean = self.scrub(raw_content);
                 let next_body = if mode == "replace" {
@@ -16743,7 +17169,10 @@ impl ModestyRuntime {
             "hindsight_retain" => {
                 let raw = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
                 let ctx = args.get("context").and_then(|v| v.as_str());
-                let to_shared = args.get("shared").and_then(|v| v.as_bool()).unwrap_or(false);
+                let to_shared = args
+                    .get("shared")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 if to_shared && scope.is_some_and(|s| s.no_rsi_export) {
                     let sname = scope.map(|s| s.name.as_str()).unwrap_or("private");
                     return Some(EffectOutcome {
@@ -16812,9 +17241,7 @@ impl ModestyRuntime {
         approve: bool,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<EffectOutcome> {
-        let (_sid, outcome) = self
-            .decide_approval_inner(approval_id, approve, tx)
-            .await?;
+        let (_sid, outcome) = self.decide_approval_inner(approval_id, approve, tx).await?;
         Ok(outcome)
     }
 
@@ -16850,16 +17277,11 @@ impl ModestyRuntime {
         let active_scope = self.resolve_scope(Some(&pending.session_id)).await;
         let mut created_checkpoint: Option<CheckpointInfo> = None;
         let mut outcome = if approve {
-            if let Err(e) = enforce_scope_for_effect(
-                active_scope.as_ref(),
-                &self.config.cwd,
-                &pending.request,
-            ) {
-                self.effects.record_denied(
-                    &pending.session_id,
-                    &pending.request,
-                    &e.to_string(),
-                )
+            if let Err(e) =
+                enforce_scope_for_effect(active_scope.as_ref(), &self.config.cwd, &pending.request)
+            {
+                self.effects
+                    .record_denied(&pending.session_id, &pending.request, &e.to_string())
             } else {
                 // Module 6: Snapshot git working tree before approved file mutations
                 if matches!(
@@ -16954,7 +17376,8 @@ impl ModestyRuntime {
             reasoning_content: None,
             tool_call_id: Some(pending.tool_call_id.unwrap_or_else(|| pending.id.clone())),
             name: Some(tool.clone()),
-            tool_calls: None, images: None,
+            tool_calls: None,
+            images: None,
         };
         let _ = self
             .sessions
@@ -16979,8 +17402,13 @@ impl ModestyRuntime {
 fn extract_file_attach_path(tc: &ToolCall) -> Option<(String, Option<String>)> {
     let args: serde_json::Value = serde_json::from_str(&tc.arguments).ok()?;
     let path = args.get("path").and_then(|v| v.as_str())?.to_string();
-    if path.is_empty() { return None; }
-    let label = args.get("label").and_then(|v| v.as_str()).map(|s| s.to_string());
+    if path.is_empty() {
+        return None;
+    }
+    let label = args
+        .get("label")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     Some((path, label))
 }
 
@@ -16997,7 +17425,12 @@ mod tests {
         let evs = p.feed_reasoning("[tir:fs_inspect] read file => ok (12.5ms)\n");
         assert_eq!(evs.len(), 1);
         match &evs[0] {
-            StreamEvent::TirHop { tool, latency_ms, ok, .. } => {
+            StreamEvent::TirHop {
+                tool,
+                latency_ms,
+                ok,
+                ..
+            } => {
                 assert_eq!(tool, "fs_inspect");
                 assert!((*latency_ms - 12.5).abs() < 0.01);
                 assert!(*ok);
@@ -17032,8 +17465,20 @@ mod tests {
         let evs = p.feed_reasoning(
             "[tir:kv-rollback] reclaimed 42 failed tokens after sandbox_test error\ncompressed 3 older TIR hops ... saved 128 tok\n",
         );
-        assert!(evs.iter().any(|e| matches!(e, StreamEvent::KvRollback { tokens_reclaimed: 42, .. })));
-        assert!(evs.iter().any(|e| matches!(e, StreamEvent::KvFold { hops_compressed: 3, tokens_saved: 128 })));
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            StreamEvent::KvRollback {
+                tokens_reclaimed: 42,
+                ..
+            }
+        )));
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            StreamEvent::KvFold {
+                hops_compressed: 3,
+                tokens_saved: 128
+            }
+        )));
     }
 
     #[tokio::test]
@@ -17049,7 +17494,8 @@ mod tests {
                     reasoning_content: None,
                     tool_call_id: None,
                     name: None,
-                    tool_calls: None, images: None,
+                    tool_calls: None,
+                    images: None,
                 },
             )
             .await
@@ -17074,7 +17520,8 @@ mod tests {
                     reasoning_content: Some("Step 1: inspect files via fs_inspect".into()),
                     tool_call_id: None,
                     name: None,
-                    tool_calls: None, images: None,
+                    tool_calls: None,
+                    images: None,
                 },
             )
             .await
@@ -17314,7 +17761,9 @@ mod tests {
         };
         let eff = tool_call_to_effect_with_cwd("/tmp", &tc);
         match eff {
-            EffectRequest::PluginTool { plugin, tool, args, .. } => {
+            EffectRequest::PluginTool {
+                plugin, tool, args, ..
+            } => {
                 assert_eq!(plugin, "browser");
                 assert_eq!(tool, "browser_open");
                 assert_eq!(args["url"], "https://example.com");
@@ -17373,8 +17822,16 @@ mod tests {
         assert_eq!(loaded.hindsight_shared_bank.as_deref(), Some("firm-shared"));
         assert_eq!(loaded.policy.write_file, EffectDecision::Confirm);
         assert_eq!(loaded.policy.exec_command, EffectDecision::Deny);
-        assert!(loaded.policy.deny_command_patterns.iter().any(|p| p == "format c:"));
-        assert!(loaded.policy.deny_command_patterns.iter().any(|p| p == "custom-bad"));
+        assert!(loaded
+            .policy
+            .deny_command_patterns
+            .iter()
+            .any(|p| p == "format c:"));
+        assert!(loaded
+            .policy
+            .deny_command_patterns
+            .iter()
+            .any(|p| p == "custom-bad"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -17383,17 +17840,29 @@ mod tests {
     fn builtin_tools_minimal() {
         let tools = ModestyRuntime::builtin_tool_specs();
         assert_eq!(tools.len(), 24);
-        assert!(tools.iter().any(|t| t["function"]["name"] == "session_stats"));
+        assert!(tools
+            .iter()
+            .any(|t| t["function"]["name"] == "session_stats"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "mcp_plugin"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "job"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "terminal"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "read_file"));
-        assert!(tools.iter().any(|t| t["function"]["name"] == "search_files"));
-        assert!(tools.iter().any(|t| t["function"]["name"] == "self_rebuild"));
+        assert!(tools
+            .iter()
+            .any(|t| t["function"]["name"] == "search_files"));
+        assert!(tools
+            .iter()
+            .any(|t| t["function"]["name"] == "self_rebuild"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "edit_file"));
-        assert!(tools.iter().any(|t| t["function"]["name"] == "memory_update"));
-        assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_recall"));
-        assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_retain"));
+        assert!(tools
+            .iter()
+            .any(|t| t["function"]["name"] == "memory_update"));
+        assert!(tools
+            .iter()
+            .any(|t| t["function"]["name"] == "hindsight_recall"));
+        assert!(tools
+            .iter()
+            .any(|t| t["function"]["name"] == "hindsight_retain"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "file_attach"));
         let ws = tools
             .iter()
@@ -17405,7 +17874,9 @@ mod tests {
         assert!(tools.iter().any(|t| t["function"]["name"] == "plan_set"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "plan_step"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "goal_update"));
-        assert!(tools.iter().any(|t| t["function"]["name"] == "hindsight_reflect"));
+        assert!(tools
+            .iter()
+            .any(|t| t["function"]["name"] == "hindsight_reflect"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "subagent"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "bg_task"));
         assert!(tools.iter().any(|t| t["function"]["name"] == "load_skill"));
@@ -17450,7 +17921,11 @@ mod tests {
             .await;
         assert!(nar.ok, "{}", nar.output);
         let fetched = rt
-            .execute_job_tool("sess-1", &json!({ "action": "narrative", "job_id": job_id }), None)
+            .execute_job_tool(
+                "sess-1",
+                &json!({ "action": "narrative", "job_id": job_id }),
+                None,
+            )
             .await;
         assert!(fetched.ok && fetched.output.contains("Kiln overlay pinning"));
 
@@ -17489,12 +17964,18 @@ mod tests {
     fn scopes_defaults_and_toml_override() {
         let tmp = tempfile::tempdir().unwrap();
         let defaults = ScopesFile::load_or_default(tmp.path());
-        assert_eq!(defaults.get("accounting").unwrap().hindsight_bank, "hermes-accounting");
+        assert_eq!(
+            defaults.get("accounting").unwrap().hindsight_bank,
+            "hermes-accounting"
+        );
         assert!(defaults.get("accounting").unwrap().no_rsi_export);
         assert!(defaults.get("accounting").unwrap().encrypt_melange_timeline);
         assert!(!defaults.get("code").unwrap().no_rsi_export);
         assert!(defaults.get("personal").unwrap().no_rsi_export);
-        assert_eq!(defaults.get("fleet").unwrap().hindsight_bank, "hermes-fleet");
+        assert_eq!(
+            defaults.get("fleet").unwrap().hindsight_bank,
+            "hermes-fleet"
+        );
         assert!(!should_record_rsi_for_scope(defaults.get("accounting")));
         assert!(!should_record_rsi_for_scope(defaults.get("personal")));
         assert!(should_record_rsi_for_scope(defaults.get("code")));
@@ -17540,7 +18021,11 @@ encrypt_melange_timeline = false
         assert_eq!(def.name, "accounting");
         assert!(def.no_rsi_export);
         assert_eq!(
-            rt.sessions.get_session_scope(&sid).await.unwrap().as_deref(),
+            rt.sessions
+                .get_session_scope(&sid)
+                .await
+                .unwrap()
+                .as_deref(),
             Some("accounting")
         );
         let listed = rt.sessions.list_sessions().await.unwrap();
@@ -17565,7 +18050,8 @@ encrypt_melange_timeline = false
         let vault = SecretVault::open_or_create_auto(&data_dir, None).unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
-        let diff = "--- a/hello.txt\n+++ b/hello.txt\n@@ -1,1 +1,1 @@\n-hello world\n+hello sovereign\n";
+        let diff =
+            "--- a/hello.txt\n+++ b/hello.txt\n@@ -1,1 +1,1 @@\n-hello world\n+hello sovereign\n";
         let (c1, created1) = rt
             .ingest_sentinel_case(NewSentinelCase {
                 issue_hash: Some("hash-123".to_string()),
@@ -17746,7 +18232,11 @@ encrypt_melange_timeline = false
         let sub = repo.join("crates").join("app");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(repo.join("MODESTY.md"), "# Repo Rules\nAlways run cargo test.\n").unwrap();
+        std::fs::write(
+            repo.join("MODESTY.md"),
+            "# Repo Rules\nAlways run cargo test.\n",
+        )
+        .unwrap();
 
         // Walk upward from nested dir to git root
         let (found_path, rules) = load_repo_rules(&sub).expect("should find MODESTY.md");
@@ -17769,7 +18259,11 @@ encrypt_melange_timeline = false
             "---\nname: alpha-lint\ndescription: 'Lint workspace'\n---\nStep 1: run lint.sh\n",
         )
         .unwrap();
-        std::fs::write(repo_s1.join("scripts").join("lint.sh"), "#!/bin/sh\necho ok\n").unwrap();
+        std::fs::write(
+            repo_s1.join("scripts").join("lint.sh"),
+            "#!/bin/sh\necho ok\n",
+        )
+        .unwrap();
 
         let reg = SkillRegistry::scan(&data_dir, &repo);
         assert_eq!(reg.list().len(), 2);
@@ -17999,7 +18493,10 @@ encrypt_melange_timeline = false
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
         // Vault search keys populated on init
-        assert_eq!(rt.effects.search_keys().brave.as_deref(), Some("brv-test-key-123"));
+        assert_eq!(
+            rt.effects.search_keys().brave.as_deref(),
+            Some("brv-test-key-123")
+        );
 
         let sid = rt.create_session().await;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
@@ -18133,7 +18630,11 @@ encrypt_melange_timeline = false
             .await
             .unwrap();
         assert_eq!(
-            rt.sessions.get_session_persona(&sid1).await.unwrap().as_deref(),
+            rt.sessions
+                .get_session_persona(&sid1)
+                .await
+                .unwrap()
+                .as_deref(),
             Some("journal")
         );
 
@@ -18150,7 +18651,10 @@ encrypt_melange_timeline = false
 
         // Sibling default session keeps the global live_system_prompt and is untouched
         let other_sid = rt.create_session().await;
-        assert_eq!(rt.resolve_scope(Some(&other_sid)).await.map(|s| s.name), None);
+        assert_eq!(
+            rt.resolve_scope(Some(&other_sid)).await.map(|s| s.name),
+            None
+        );
         let (default_prompt, _) = rt
             .session_system_prompt_and_memory_delta(&other_sid, None)
             .await;
@@ -18196,7 +18700,9 @@ no_rsi_export = true
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
         // Inside allowed root (existing + non-existent nested file) -> Ok
-        assert!(rt.enforce_scope_path(Some("strict"), &allowed.join("ok.rs")).is_ok());
+        assert!(rt
+            .enforce_scope_path(Some("strict"), &allowed.join("ok.rs"))
+            .is_ok());
         assert!(rt
             .enforce_scope_path(Some("strict"), &allowed.join("new_dir/new_file.rs"))
             .is_ok());
@@ -18350,8 +18856,7 @@ no_rsi_export = true
             latency_ms: 20.0,
             ok: true,
         }];
-        let (s_real, vp_real, _) =
-            score_speculate_lane("fixed x.py", "", &real_pass, true, 0.35);
+        let (s_real, vp_real, _) = score_speculate_lane("fixed x.py", "", &real_pass, true, 0.35);
         assert!(vp_real);
         assert!(s_real > s_prose_only + 80.0);
     }
@@ -18409,7 +18914,10 @@ no_rsi_export = true
         let _ = fold_completed_turns_history_with_todos(&mut history, &[]);
         // Prior turn with empty text gets marker & images stripped
         assert!(history[0].images.is_none());
-        assert_eq!(history[0].content, "[attached image omitted from prior turn]");
+        assert_eq!(
+            history[0].content,
+            "[attached image omitted from prior turn]"
+        );
         // Prior turn with non-empty text keeps text & strips images
         assert!(history[2].images.is_none());
         assert_eq!(history[2].content, "Compare with this caption");
@@ -18500,13 +19008,18 @@ no_rsi_export = true
         };
         match tool_call_to_effect_with_cwd("/tmp/repo", &tc) {
             EffectRequest::ApplyVerifiedDiff { verified_badge, .. } => {
-                assert!(!verified_badge, "LLM-supplied verified_badge must never be trusted");
+                assert!(
+                    !verified_badge,
+                    "LLM-supplied verified_badge must never be trusted"
+                );
             }
             other => panic!("expected ApplyVerifiedDiff, got {:?}", other),
         }
 
         assert!(is_verification_command("cargo test --offline"));
-        assert!(is_verification_command("cd /tmp/app && RUSTFLAGS=-Dwarnings cargo check"));
+        assert!(is_verification_command(
+            "cd /tmp/app && RUSTFLAGS=-Dwarnings cargo check"
+        ));
         assert!(is_verification_command("python3 -m unittest discover"));
         assert!(is_verification_command("node --check app.js"));
         assert!(!is_verification_command("echo \"cargo test\""));
@@ -18521,7 +19034,9 @@ no_rsi_export = true
             ..Default::default()
         };
         let mut vault = SecretVault::open_or_create_auto(tmp.path(), None).unwrap();
-        vault.set("demo", "token", "supersecret-token-9999").unwrap();
+        vault
+            .set("demo", "token", "supersecret-token-9999")
+            .unwrap();
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
 
         // Dropping wait_ask_user future cleans pending_asks immediately
@@ -18551,7 +19066,13 @@ no_rsi_export = true
         let rt_clone2 = Arc::clone(&rt);
         let waiter = tokio::spawn(async move {
             rt_clone2
-                .wait_ask_user("Paste value?".into(), vec![], false, Duration::from_secs(5), &tx2)
+                .wait_ask_user(
+                    "Paste value?".into(),
+                    vec![],
+                    false,
+                    Duration::from_secs(5),
+                    &tx2,
+                )
                 .await
         });
         let ask_id2 = match rx2.recv().await.unwrap() {
@@ -18559,12 +19080,8 @@ no_rsi_export = true
             other => panic!("expected AskUser, got {:?}", other),
         };
         assert!(
-            rt.resolve_ask_user(
-                &ask_id2,
-                "use supersecret-token-9999 please".into(),
-                vec![]
-            )
-            .await
+            rt.resolve_ask_user(&ask_id2, "use supersecret-token-9999 please".into(), vec![])
+                .await
         );
         let outcome = waiter.await.unwrap();
         assert!(outcome.ok);
@@ -18675,8 +19192,11 @@ no_rsi_export = true
         let (sys1, delta1) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
         assert!(delta1.is_none());
 
-        rt.write_memory_file("MEMORY.md", "Mid-session fact: Basalt KV cache hit is 96.2%.")
-            .unwrap();
+        rt.write_memory_file(
+            "MEMORY.md",
+            "Mid-session fact: Basalt KV cache hit is 96.2%.",
+        )
+        .unwrap();
         let now = Utc::now().to_rfc3339();
         rt.save_goal(&GoalState {
             text: "Ship Wave 2A".into(),
@@ -18702,7 +19222,10 @@ no_rsi_export = true
         .unwrap();
 
         let (sys2, delta2) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
-        assert_eq!(sys1, sys2, "Message 0 must stay byte-for-byte identical across session turns");
+        assert_eq!(
+            sys1, sys2,
+            "Message 0 must stay byte-for-byte identical across session turns"
+        );
         let tail = rt
             .build_dynamic_tail_context(&sid, delta2.as_deref())
             .expect("dynamic tail context should include goal, plan, and memory delta");
@@ -18808,29 +19331,52 @@ no_rsi_export = true
         let list_a = mgr.list_filtered(Some("sess-a")).await;
         assert_eq!(list_a.len(), 1);
         assert_eq!(list_a[0].id, s1.id);
-        assert!(mgr.kill_scoped(&s2.id, Some("sess-a"), Some(&tx)).await.is_err());
+        assert!(mgr
+            .kill_scoped(&s2.id, Some("sess-a"), Some(&tx))
+            .await
+            .is_err());
 
         // Pause and resume s1
-        let paused = mgr.control(&s1.id, Some("sess-a"), "pause", Some(&tx)).await.unwrap();
+        let paused = mgr
+            .control(&s1.id, Some("sess-a"), "pause", Some(&tx))
+            .await
+            .unwrap();
         assert_eq!(paused.status, "paused");
-        let resumed = mgr.control(&s1.id, Some("sess-a"), "resume", Some(&tx)).await.unwrap();
+        let resumed = mgr
+            .control(&s1.id, Some("sess-a"), "resume", Some(&tx))
+            .await
+            .unwrap();
         assert_eq!(resumed.status, "running");
 
         // Steer s1 -> should complete with steered message
         let (was_resumed, steered_info, _) = mgr
-            .steer_or_resume(&s1.id, Some("sess-a"), "human", "focus on tests", true, None, None, Some(tx.clone()))
+            .steer_or_resume(
+                &s1.id,
+                Some("sess-a"),
+                "human",
+                "focus on tests",
+                true,
+                None,
+                None,
+                Some(tx.clone()),
+            )
             .await
             .unwrap();
         assert!(!was_resumed);
         assert_eq!(steered_info.steering_count, 1);
 
-        let waited = mgr.wait_scoped(Some("sess-a"), Some(vec![s1.id.clone()]), 5).await;
+        let waited = mgr
+            .wait_scoped(Some("sess-a"), Some(vec![s1.id.clone()]), 5)
+            .await;
         assert_eq!(waited.len(), 1);
         assert_eq!(waited[0].status, "done");
         assert_eq!(waited[0].summary, "steered:focus on tests");
 
         // Kill s2 -> must emit exactly ONE SubagentDone for s2 (no duplicate from Drop!)
-        let killed = mgr.kill_scoped(&s2.id, Some("sess-b"), Some(&tx)).await.unwrap();
+        let killed = mgr
+            .kill_scoped(&s2.id, Some("sess-b"), Some(&tx))
+            .await
+            .unwrap();
         assert_eq!(killed.status, "killed");
         tokio::time::sleep(Duration::from_millis(50)).await;
         let mut s2_done_count = 0usize;
@@ -18852,8 +19398,20 @@ no_rsi_export = true
             .iter()
             .filter_map(|s| s.pointer("/function/name").and_then(|v| v.as_str()))
             .collect();
-        for forbidden in ["subagent", "ask_user", "self_rebuild", "bg_task", "job", "plan_set", "goal_update", "memory_update"] {
-            assert!(!rw_names.contains(&forbidden), "non-RO subagent should not expose {forbidden}");
+        for forbidden in [
+            "subagent",
+            "ask_user",
+            "self_rebuild",
+            "bg_task",
+            "job",
+            "plan_set",
+            "goal_update",
+            "memory_update",
+        ] {
+            assert!(
+                !rw_names.contains(&forbidden),
+                "non-RO subagent should not expose {forbidden}"
+            );
         }
         assert!(rw_names.contains(&"edit_file"));
         assert!(rw_names.contains(&"terminal"));
@@ -18886,7 +19444,10 @@ no_rsi_export = true
         let ctx = test_subagent_ctx();
         let args = json!({"pattern": "execute_subagent_tool", "path": env!("CARGO_MANIFEST_DIR")});
         let out = subagent_search_files(&ctx, &args).await;
-        assert!(out.contains("execute_subagent_tool"), "expected match, got: {out}");
+        assert!(
+            out.contains("execute_subagent_tool"),
+            "expected match, got: {out}"
+        );
     }
 
     #[test]
@@ -18894,7 +19455,10 @@ no_rsi_export = true
         let ctx = test_subagent_ctx();
         let args = json!({"name": "definitely-not-a-real-skill-xyz"});
         let out = subagent_load_skill(&ctx, &args);
-        assert!(out.contains("not found"), "expected not-found message, got: {out}");
+        assert!(
+            out.contains("not found"),
+            "expected not-found message, got: {out}"
+        );
     }
 
     #[tokio::test]
@@ -18917,8 +19481,13 @@ no_rsi_export = true
             extra_content: None,
         };
         let mut last_verify_passed = false;
-        let out = subagent_effect_dispatch(&ctx, &tc, &json!({}), None, None, &mut last_verify_passed).await;
-        assert!(out.contains("subagent-smoke"), "expected command output, got: {out}");
+        let out =
+            subagent_effect_dispatch(&ctx, &tc, &json!({}), None, None, &mut last_verify_passed)
+                .await;
+        assert!(
+            out.contains("subagent-smoke"),
+            "expected command output, got: {out}"
+        );
     }
 
     #[tokio::test]
@@ -18936,9 +19505,7 @@ no_rsi_export = true
         assert!(out.contains("|"), "expected numbered lines, got: {out}");
     }
 
-    async fn read_mock_http_request(
-        sock: &mut tokio::net::TcpStream,
-    ) -> (String, String) {
+    async fn read_mock_http_request(sock: &mut tokio::net::TcpStream) -> (String, String) {
         let mut buf = Vec::with_capacity(8192);
         let mut tmp = [0u8; 4096];
         let header_end = loop {
@@ -18996,8 +19563,13 @@ no_rsi_export = true
             assert!(!sys0.contains("running Inkling-2-Mini on Basalt TIR v4"));
             let tools0 = req0["tools"].as_array().unwrap();
             assert!(tools0.iter().any(|t| t["function"]["name"] == "list_dir"));
-            let job_spec = tools0.iter().find(|t| t["function"]["name"] == "job").unwrap();
-            assert!(job_spec["function"]["parameters"]["properties"]["steps"].get("items").is_some());
+            let job_spec = tools0
+                .iter()
+                .find(|t| t["function"]["name"] == "job")
+                .unwrap();
+            assert!(job_spec["function"]["parameters"]["properties"]["steps"]
+                .get("items")
+                .is_some());
 
             // Stream TWO tool calls with NO `index` field:
             // 1) TIR alias `fs_inspect(op="ls")` with Gemini `extra_content.google.thought_signature`
@@ -19034,7 +19606,10 @@ no_rsi_export = true
                 "sig-xyz"
             );
             let synth_id = tcs[1]["id"].as_str().unwrap();
-            assert!(synth_id.starts_with("call_"), "expected synthesized id, got {synth_id}");
+            assert!(
+                synth_id.starts_with("call_"),
+                "expected synthesized id, got {synth_id}"
+            );
             assert_eq!(tcs[1]["type"], "function");
             assert_eq!(tcs[1]["function"]["name"], "read_file");
 
@@ -19042,9 +19617,15 @@ no_rsi_export = true
             assert_eq!(tool_msgs.len(), 2);
             assert_eq!(tool_msgs[0]["tool_call_id"], "call_gem_1");
             assert_eq!(tool_msgs[0]["name"], "fs_inspect");
-            assert!(tool_msgs[0]["content"].as_str().unwrap().contains("hello.txt"));
+            assert!(tool_msgs[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("hello.txt"));
             assert_eq!(tool_msgs[1]["tool_call_id"], synth_id);
-            assert!(tool_msgs[1]["content"].as_str().unwrap().contains("line one"));
+            assert!(tool_msgs[1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("line one"));
 
             let sse1 = "data: {\"choices\":[{\"delta\":{\"content\":\"All adapted!\"}}]}\n\ndata: [DONE]\n\n";
             let resp1 = format!(
@@ -19274,7 +19855,8 @@ no_rsi_export = true
         assert_eq!(trace.response_preview, "Top-3 plan recovered!");
         // Ensure SQLite history has no ghost empty assistant message.
         let history = rt.sessions.get_messages(&sid).await.unwrap();
-        let asst_msgs: Vec<&ChatMessage> = history.iter().filter(|m| m.role == "assistant").collect();
+        let asst_msgs: Vec<&ChatMessage> =
+            history.iter().filter(|m| m.role == "assistant").collect();
         assert_eq!(asst_msgs.len(), 1);
         assert_eq!(asst_msgs[0].content, "Top-3 plan recovered!");
 
@@ -19326,7 +19908,9 @@ no_rsi_export = true
         server.await.unwrap();
 
         assert!(
-            trace.response_preview.contains("stopped without producing a reply"),
+            trace
+                .response_preview
+                .contains("stopped without producing a reply"),
             "expected visible fallback notice, got: {:?}",
             trace.response_preview
         );
@@ -19380,7 +19964,10 @@ no_rsi_export = true
         );
         let history = rt.sessions.get_messages(&sid).await.unwrap();
         let asst_count = history.iter().filter(|m| m.role == "assistant").count();
-        assert_eq!(asst_count, 1, "must not fire a spurious second assistant round");
+        assert_eq!(
+            asst_count, 1,
+            "must not fire a spurious second assistant round"
+        );
     }
 
     #[tokio::test]
@@ -19525,13 +20112,12 @@ pub fn clean_generated_session_title(raw: &str) -> Option<String> {
     if let Some(end_think) = text.rfind("</think>") {
         text = text[end_think + "</think>".len()..].trim();
     }
-    let first_line = text
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())?;
+    let first_line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
     let mut s = first_line.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '_' | '#'));
     s = s.trim();
-    for prefix in ["Title:", "title:", "Session:", "Thread:", "Subject:", "- ", "• "] {
+    for prefix in [
+        "Title:", "title:", "Session:", "Thread:", "Subject:", "- ", "• ",
+    ] {
         if let Some(rest) = s.strip_prefix(prefix) {
             s = rest.trim();
         }
@@ -19585,14 +20171,38 @@ fn decode_partial_json_string(raw: &str, start_after_quote: usize) -> (String, u
             }
             let esc = bytes[i + 1];
             match esc {
-                b'"' => { out.push('"'); i += 2; }
-                b'\\' => { out.push('\\'); i += 2; }
-                b'/' => { out.push('/'); i += 2; }
-                b'n' => { out.push('\n'); i += 2; }
-                b'r' => { out.push('\r'); i += 2; }
-                b't' => { out.push('\t'); i += 2; }
-                b'b' => { out.push('\u{0008}'); i += 2; }
-                b'f' => { out.push('\u{000C}'); i += 2; }
+                b'"' => {
+                    out.push('"');
+                    i += 2;
+                }
+                b'\\' => {
+                    out.push('\\');
+                    i += 2;
+                }
+                b'/' => {
+                    out.push('/');
+                    i += 2;
+                }
+                b'n' => {
+                    out.push('\n');
+                    i += 2;
+                }
+                b'r' => {
+                    out.push('\r');
+                    i += 2;
+                }
+                b't' => {
+                    out.push('\t');
+                    i += 2;
+                }
+                b'b' => {
+                    out.push('\u{0008}');
+                    i += 2;
+                }
+                b'f' => {
+                    out.push('\u{000C}');
+                    i += 2;
+                }
                 b'u' => {
                     if i + 6 > bytes.len() {
                         return (out, i, false);
@@ -19748,7 +20358,10 @@ pub fn extract_live_html_draft(tool: &str, raw_args: &str) -> Option<(Option<Str
     let mut path: Option<String> = None;
     let mut content: Option<String> = None;
     for (k, v, closed) in fields {
-        if path.is_none() && closed && matches!(k.as_str(), "path" | "file_path" | "filename" | "file") {
+        if path.is_none()
+            && closed
+            && matches!(k.as_str(), "path" | "file_path" | "filename" | "file")
+        {
             let t = v.trim();
             if !t.is_empty() {
                 path = Some(t.to_string());
@@ -19761,10 +20374,13 @@ pub fn extract_live_html_draft(tool: &str, raw_args: &str) -> Option<(Option<Str
     if html.len() < 48 || html.len() > MAX_PREVIEW_BYTES {
         return None;
     }
-    let path_is_html = path.as_deref().map(|p| {
-        let low = p.to_ascii_lowercase();
-        low.ends_with(".html") || low.ends_with(".htm") || low.ends_with(".svg")
-    }).unwrap_or(false);
+    let path_is_html = path
+        .as_deref()
+        .map(|p| {
+            let low = p.to_ascii_lowercase();
+            low.ends_with(".html") || low.ends_with(".htm") || low.ends_with(".svg")
+        })
+        .unwrap_or(false);
     let trimmed = html.trim_start();
     let head = trimmed[..trimmed.floor_char_boundary(trimmed.len().min(32))].to_ascii_lowercase();
     let content_is_html = head.starts_with("<!doctype html")
@@ -19786,8 +20402,12 @@ mod live_html_draft_tests {
     #[test]
     fn extracts_partial_streaming_write_file_html() {
         let partial = r#"{"path":"/home/jeffrey-watts/Documents/tamales.html","content":"<!DOCTYPE html>\n<html><head><style>body{background:#111;color:#fff;}</style></head><body><h1>How Tamales"#;
-        let (path, html) = extract_live_html_draft("write_file", partial).expect("should extract draft");
-        assert_eq!(path.as_deref(), Some("/home/jeffrey-watts/Documents/tamales.html"));
+        let (path, html) =
+            extract_live_html_draft("write_file", partial).expect("should extract draft");
+        assert_eq!(
+            path.as_deref(),
+            Some("/home/jeffrey-watts/Documents/tamales.html")
+        );
         assert!(html.starts_with("<!DOCTYPE html>\n<html>"));
         assert!(html.ends_with("<h1>How Tamales"));
     }
@@ -19801,7 +20421,8 @@ mod live_html_draft_tests {
     #[test]
     fn handles_content_before_path_and_incomplete_escape() {
         let partial = r#"{"content":"<!doctype html>\n<html><body><h1>Live Build \u0026 Preview</h1><p>Streaming\"#;
-        let (path, html) = extract_live_html_draft("write_file", partial).expect("should extract html");
+        let (path, html) =
+            extract_live_html_draft("write_file", partial).expect("should extract html");
         assert_eq!(path, None);
         assert!(html.contains("Live Build & Preview"));
         assert!(html.ends_with("<p>Streaming"));
@@ -19817,12 +20438,18 @@ mod harness_iteration_tests {
         let mut g = ToolLoopGuard::default();
         let a1 = json!({"tab_id": "default", "depth": 1});
         let a2 = json!({"depth": 1, "tab_id": "default"}); // different key order, same canonical args
-        assert!(g.check_before_exec("mcp__browser__browser_snapshot", &a1).is_none());
-        assert!(g.check_before_exec("mcp__browser__browser_snapshot", &a2).is_none());
+        assert!(g
+            .check_before_exec("mcp__browser__browser_snapshot", &a1)
+            .is_none());
+        assert!(g
+            .check_before_exec("mcp__browser__browser_snapshot", &a2)
+            .is_none());
         // 3rd identical call trips the breaker
         let block1 = g.check_before_exec("mcp__browser__browser_snapshot", &a1);
         assert!(block1.is_some());
-        assert!(g.filter_tools(&[json!({"function": {"name": "mcp__browser__browser_snapshot"}})]).is_none());
+        assert!(g
+            .filter_tools(&[json!({"function": {"name": "mcp__browser__browser_snapshot"}})])
+            .is_none());
         // 4th identical call suppresses the stuck tool from future schemas
         let block2 = g.check_before_exec("mcp__browser__browser_snapshot", &a1);
         assert!(block2.is_some());
@@ -19830,12 +20457,18 @@ mod harness_iteration_tests {
             json!({"function": {"name": "mcp__browser__browser_snapshot"}}),
             json!({"function": {"name": "read_file"}}),
         ];
-        let filtered = g.filter_tools(&tools).expect("stuck tool should be suppressed");
+        let filtered = g
+            .filter_tools(&tools)
+            .expect("stuck tool should be suppressed");
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0]["function"]["name"], "read_file");
         // Additional trips force wrap-up
-        assert!(g.check_before_exec("mcp__browser__browser_snapshot", &a1).is_some());
-        assert!(g.check_before_exec("mcp__browser__browser_snapshot", &a1).is_some());
+        assert!(g
+            .check_before_exec("mcp__browser__browser_snapshot", &a1)
+            .is_some());
+        assert!(g
+            .check_before_exec("mcp__browser__browser_snapshot", &a1)
+            .is_some());
         assert!(g.should_force_wrap_up());
     }
 
@@ -19843,11 +20476,17 @@ mod harness_iteration_tests {
     fn loop_guard_breaks_consecutive_identical_errors_with_varying_args() {
         let mut g = ToolLoopGuard::default();
         let err = "RPC error from 'browser': No active browser tab";
-        assert!(g.record_after_exec("mcp__browser__browser_snapshot", false, err).is_none());
-        assert!(g.record_after_exec("mcp__browser__browser_snapshot", false, err).is_none());
+        assert!(g
+            .record_after_exec("mcp__browser__browser_snapshot", false, err)
+            .is_none());
+        assert!(g
+            .record_after_exec("mcp__browser__browser_snapshot", false, err)
+            .is_none());
         let warn = g.record_after_exec("mcp__browser__browser_snapshot", false, err);
         assert!(warn.is_some());
-        assert!(g.suppressed_tools.contains("mcp__browser__browser_snapshot"));
+        assert!(g
+            .suppressed_tools
+            .contains("mcp__browser__browser_snapshot"));
     }
 
     #[test]
@@ -19900,7 +20539,10 @@ mod harness_iteration_tests {
             })
             .await
             .unwrap();
-        assert!(!created2, "open case should update in place, not insert duplicate");
+        assert!(
+            !created2,
+            "open case should update in place, not insert duplicate"
+        );
         assert_eq!(c1.id, c2.id);
         assert_eq!(c2.summary, "second failure");
         let open = store.list_sentinel_cases(Some("open")).await.unwrap();
@@ -19911,15 +20553,58 @@ mod harness_iteration_tests {
     fn outer_kv_fold_stats_counts_folds_and_saved_tokens() {
         let big_out = "line of output\n".repeat(600); // > 6144 bytes
         let mut history = vec![
-            ChatMessage { role: "user".into(), content: "turn 1".into(), reasoning_content: None, tool_call_id: None, name: None, tool_calls: None, images: None },
-            ChatMessage { role: "tool".into(), content: big_out, reasoning_content: None, tool_call_id: Some("1".into()), name: Some("terminal".into()), tool_calls: None, images: None },
-            ChatMessage { role: "user".into(), content: "turn 2".into(), reasoning_content: None, tool_call_id: None, name: None, tool_calls: None, images: None },
-            ChatMessage { role: "user".into(), content: "turn 3".into(), reasoning_content: None, tool_call_id: None, name: None, tool_calls: None, images: None },
-            ChatMessage { role: "user".into(), content: "turn 4".into(), reasoning_content: None, tool_call_id: None, name: None, tool_calls: None, images: None },
+            ChatMessage {
+                role: "user".into(),
+                content: "turn 1".into(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+            },
+            ChatMessage {
+                role: "tool".into(),
+                content: big_out,
+                reasoning_content: None,
+                tool_call_id: Some("1".into()),
+                name: Some("terminal".into()),
+                tool_calls: None,
+                images: None,
+            },
+            ChatMessage {
+                role: "user".into(),
+                content: "turn 2".into(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+            },
+            ChatMessage {
+                role: "user".into(),
+                content: "turn 3".into(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+            },
+            ChatMessage {
+                role: "user".into(),
+                content: "turn 4".into(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+            },
         ];
         let (folds, saved_toks) = fold_completed_turns_history_with_stats(&mut history, &[]);
         assert_eq!(folds, 1);
-        assert!(saved_toks > 1000, "expected >1000 estimated tokens saved, got {saved_toks}");
+        assert!(
+            saved_toks > 1000,
+            "expected >1000 estimated tokens saved, got {saved_toks}"
+        );
     }
 
     #[test]
@@ -19973,15 +20658,30 @@ mod harness_iteration_tests {
             )
         };
         assert!(batch_has_conflicting_mutations(&[
-            mk("edit_file", json!({"path": "/tmp/foo.py", "old_str": "a", "new_str": "b"})),
-            mk("edit_file", json!({"path": "/tmp/foo.py", "old_str": "c", "new_str": "d"})),
+            mk(
+                "edit_file",
+                json!({"path": "/tmp/foo.py", "old_str": "a", "new_str": "b"})
+            ),
+            mk(
+                "edit_file",
+                json!({"path": "/tmp/foo.py", "old_str": "c", "new_str": "d"})
+            ),
         ]));
         assert!(!batch_has_conflicting_mutations(&[
-            mk("edit_file", json!({"path": "/tmp/foo.py", "old_str": "a", "new_str": "b"})),
-            mk("edit_file", json!({"path": "/tmp/bar.py", "old_str": "c", "new_str": "d"})),
+            mk(
+                "edit_file",
+                json!({"path": "/tmp/foo.py", "old_str": "a", "new_str": "b"})
+            ),
+            mk(
+                "edit_file",
+                json!({"path": "/tmp/bar.py", "old_str": "c", "new_str": "d"})
+            ),
         ]));
         assert!(batch_has_conflicting_mutations(&[
-            mk("edit_file", json!({"path": "/tmp/foo.py", "old_str": "a", "new_str": "b"})),
+            mk(
+                "edit_file",
+                json!({"path": "/tmp/foo.py", "old_str": "a", "new_str": "b"})
+            ),
             mk("terminal", json!({"command": "pytest -q"})),
         ]));
         assert!(!batch_has_conflicting_mutations(&[
@@ -20005,7 +20705,9 @@ mod harness_iteration_tests {
         assert!(g.check_before_exec("terminal", &a).is_none());
         assert!(g.check_before_exec("terminal", &b).is_none());
         let blocked = g.check_before_exec("terminal", &c);
-        assert!(blocked.as_deref().is_some_and(|m| m.contains("3-step tool call cycle")));
+        assert!(blocked
+            .as_deref()
+            .is_some_and(|m| m.contains("3-step tool call cycle")));
 
         // Malformed calls increment trips and force wrap-up instead of spinning 80 rounds
         let mut g2 = ToolLoopGuard::default();
@@ -20058,7 +20760,13 @@ mod harness_iteration_tests {
             read_only: false,
         };
         annotate_plugin_tool_read_only(&mutex, &mut read_eff).await;
-        assert!(matches!(read_eff, EffectRequest::PluginTool { read_only: true, .. }));
+        assert!(matches!(
+            read_eff,
+            EffectRequest::PluginTool {
+                read_only: true,
+                ..
+            }
+        ));
 
         let mut write_eff = EffectRequest::PluginTool {
             plugin: "stripe".into(),
@@ -20067,8 +20775,12 @@ mod harness_iteration_tests {
             read_only: true, // must be overwritten to false from trusted metadata
         };
         annotate_plugin_tool_read_only(&mutex, &mut write_eff).await;
-        assert!(matches!(write_eff, EffectRequest::PluginTool { read_only: false, .. }));
+        assert!(matches!(
+            write_eff,
+            EffectRequest::PluginTool {
+                read_only: false,
+                ..
+            }
+        ));
     }
 }
-
-

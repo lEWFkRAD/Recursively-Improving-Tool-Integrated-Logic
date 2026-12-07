@@ -45,10 +45,10 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use modesty_core::{
-    BackgroundTaskInfo, BackgroundTaskOutput, BasaltStatus, ModestyConfig, ModestyRuntime,
-    ModelInfo, MorningDeskSnapshot, ScopeDefinition, SentinelCase, SessionSummary, SpeculateEvent,
-    SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo, SubagentSpawnRequest,
-    ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
+    BackgroundTaskInfo, BackgroundTaskOutput, BasaltStatus, ModelInfo, ModestyConfig,
+    ModestyRuntime, MorningDeskSnapshot, ScopeDefinition, SentinelCase, SessionSummary,
+    SpeculateEvent, SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo,
+    SubagentSpawnRequest, ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
 };
 use modesty_effects::{AuditVerifyReport, PendingApproval};
 use modesty_rsi::RsiStore;
@@ -330,57 +330,57 @@ impl TuiTheme {
             // (>=4.5:1 on bg, >=3.0:1 for borders).
             Self::Brand => Palette {
                 bg: BRAND_CHARCOAL_BG,
-                accent: BRAND_CORAL,          // Coral Orange C-04
-                secondary: BRAND_TEAL,        // LED Teal T-05
-                accent_fg: BRAND_CHARCOAL_BG, // dark ink on coral/teal/err fills
-                text: BRAND_OFF_WHITE,        // Off-White W-03
-                muted: BRAND_STEEL,           // Steel Gray S-02 (AA-lifted ~6.0:1)
+                accent: BRAND_CORAL,            // Coral Orange C-04
+                secondary: BRAND_TEAL,          // LED Teal T-05
+                accent_fg: BRAND_CHARCOAL_BG,   // dark ink on coral/teal/err fills
+                text: BRAND_OFF_WHITE,          // Off-White W-03
+                muted: BRAND_STEEL,             // Steel Gray S-02 (AA-lifted ~6.0:1)
                 dim: Color::Rgb(142, 140, 134), // AA-compliant secondary label (~4.9:1)
-                border: BRAND_CHARCOAL,       // Charcoal N-01 seam (>=3.0:1)
+                border: BRAND_CHARCOAL,         // Charcoal N-01 seam (>=3.0:1)
                 user_tag: BRAND_TEAL,
                 asst_tag: BRAND_CORAL,
                 code_fg: BRAND_TEAL,
-                code_bg: BRAND_CODE_BG,       // Elevated surface distinct from bg
+                code_bg: BRAND_CODE_BG, // Elevated surface distinct from bg
                 ok: BRAND_TEAL,
                 warn: Color::Rgb(240, 180, 84), // coral-amber derivative
                 err: Color::Rgb(245, 108, 92),  // AA-compliant coral-red (~5.5:1)
-                tir: BRAND_TEAL,              // TIR = the LED lane
+                tir: BRAND_TEAL,                // TIR = the LED lane
             },
             Self::Instrument => Palette {
                 bg: Color::Reset,
-                accent: Color::Rgb(240, 84, 40),      // TE Signal Orange (#F05428)
+                accent: Color::Rgb(240, 84, 40), // TE Signal Orange (#F05428)
                 secondary: Color::Rgb(236, 234, 227), // Bead-Blasted Stone (#ECEAE3)
-                accent_fg: Color::Rgb(20, 20, 18),    // Matte Charcoal Ink
-                text: Color::Rgb(242, 240, 234),      // Warm Stone White
-                muted: Color::Rgb(168, 165, 156),     // Machined Graphite
-                dim: Color::Rgb(136, 133, 125),       // Silkscreen Gray (AA >=4.5:1)
-                border: Color::Rgb(102, 100, 94),     // Anodized Seam (AA >=3.0:1)
-                user_tag: Color::Rgb(240, 84, 40),    // Signal Orange
-                asst_tag: Color::Rgb(236, 234, 227),  // Warm Stone
-                code_fg: Color::Rgb(242, 152, 92),    // Warm Amber-Orange
-                code_bg: Color::Rgb(28, 28, 26),      // Matte Charcoal Keycap
-                ok: Color::Rgb(52, 188, 128),         // Encoder Mint
-                warn: Color::Rgb(226, 168, 48),       // Encoder Ochre
-                err: Color::Rgb(245, 98, 86),         // Signal Red (AA >=4.5:1)
-                tir: Color::Rgb(92, 156, 250),        // Encoder Cobalt
+                accent_fg: Color::Rgb(20, 20, 18), // Matte Charcoal Ink
+                text: Color::Rgb(242, 240, 234), // Warm Stone White
+                muted: Color::Rgb(168, 165, 156), // Machined Graphite
+                dim: Color::Rgb(136, 133, 125),  // Silkscreen Gray (AA >=4.5:1)
+                border: Color::Rgb(102, 100, 94), // Anodized Seam (AA >=3.0:1)
+                user_tag: Color::Rgb(240, 84, 40), // Signal Orange
+                asst_tag: Color::Rgb(236, 234, 227), // Warm Stone
+                code_fg: Color::Rgb(242, 152, 92), // Warm Amber-Orange
+                code_bg: Color::Rgb(28, 28, 26), // Matte Charcoal Keycap
+                ok: Color::Rgb(52, 188, 128),    // Encoder Mint
+                warn: Color::Rgb(226, 168, 48),  // Encoder Ochre
+                err: Color::Rgb(245, 98, 86),    // Signal Red (AA >=4.5:1)
+                tir: Color::Rgb(92, 156, 250),   // Encoder Cobalt
             },
             Self::Synthwave => Palette {
                 bg: Color::Reset,
-                accent: Color::Rgb(56, 242, 255),     // electric neon cyan
-                secondary: Color::Rgb(255, 84, 176),  // hot laser magenta
+                accent: Color::Rgb(56, 242, 255), // electric neon cyan
+                secondary: Color::Rgb(255, 84, 176), // hot laser magenta
                 accent_fg: Color::Rgb(14, 10, 26),
-                text: Color::Rgb(238, 240, 252),      // starlight pearl
-                muted: Color::Rgb(168, 162, 210),     // twilight lilac
-                dim: Color::Rgb(142, 132, 188),       // deep violet mist (AA >=4.5:1)
-                border: Color::Rgb(102, 90, 148),     // midnight synth grid (AA >=3.0:1)
+                text: Color::Rgb(238, 240, 252),  // starlight pearl
+                muted: Color::Rgb(168, 162, 210), // twilight lilac
+                dim: Color::Rgb(142, 132, 188),   // deep violet mist (AA >=4.5:1)
+                border: Color::Rgb(102, 90, 148), // midnight synth grid (AA >=3.0:1)
                 user_tag: Color::Rgb(56, 242, 255),
                 asst_tag: Color::Rgb(255, 84, 176),
                 code_fg: Color::Rgb(126, 249, 255),
                 code_bg: Color::Rgb(22, 16, 44),
-                ok: Color::Rgb(66, 245, 185),         // hyper mint
-                warn: Color::Rgb(255, 198, 92),       // sunset gold
-                err: Color::Rgb(255, 104, 144),       // laser crimson (AA >=4.5:1)
-                tir: Color::Rgb(178, 120, 255),       // ultraviolet glow
+                ok: Color::Rgb(66, 245, 185),   // hyper mint
+                warn: Color::Rgb(255, 198, 92), // sunset gold
+                err: Color::Rgb(255, 104, 144), // laser crimson (AA >=4.5:1)
+                tir: Color::Rgb(178, 120, 255), // ultraviolet glow
             },
             Self::Fireside => Palette {
                 bg: Color::Reset,
@@ -389,15 +389,15 @@ impl TuiTheme {
                 accent_fg: Color::Rgb(25, 20, 17),
                 text: Color::Rgb(239, 230, 221),
                 muted: Color::Rgb(176, 165, 155),
-                dim: Color::Rgb(142, 132, 124),       // AA >=4.5:1
-                border: Color::Rgb(106, 95, 88),      // AA >=3.0:1
+                dim: Color::Rgb(142, 132, 124),  // AA >=4.5:1
+                border: Color::Rgb(106, 95, 88), // AA >=3.0:1
                 user_tag: Color::Rgb(124, 196, 150),
                 asst_tag: Color::Rgb(224, 155, 82),
                 code_fg: Color::Rgb(226, 184, 107),
                 code_bg: Color::Rgb(36, 31, 28),
                 ok: Color::Rgb(124, 196, 150),
                 warn: Color::Rgb(234, 179, 103),
-                err: Color::Rgb(244, 118, 112),       // AA >=4.5:1
+                err: Color::Rgb(244, 118, 112), // AA >=4.5:1
                 tir: Color::Rgb(138, 188, 230),
             },
             Self::Obsidian => Palette {
@@ -407,15 +407,15 @@ impl TuiTheme {
                 accent_fg: Color::Rgb(10, 11, 13),
                 text: Color::Rgb(242, 242, 245),
                 muted: Color::Rgb(161, 161, 170),
-                dim: Color::Rgb(136, 136, 146),       // AA >=4.5:1
-                border: Color::Rgb(98, 101, 112),     // AA >=3.0:1
+                dim: Color::Rgb(136, 136, 146),   // AA >=4.5:1
+                border: Color::Rgb(98, 101, 112), // AA >=3.0:1
                 user_tag: Color::Rgb(74, 222, 128),
                 asst_tag: Color::Rgb(244, 244, 245),
                 code_fg: Color::Rgb(147, 197, 253),
                 code_bg: Color::Rgb(28, 30, 36),
                 ok: Color::Rgb(74, 222, 128),
                 warn: Color::Rgb(251, 191, 36),
-                err: Color::Rgb(248, 113, 113),       // AA >=4.5:1
+                err: Color::Rgb(248, 113, 113), // AA >=4.5:1
                 tir: Color::Rgb(147, 197, 253),
             },
             Self::Matcha => Palette {
@@ -425,15 +425,15 @@ impl TuiTheme {
                 accent_fg: Color::Rgb(18, 23, 20),
                 text: Color::Rgb(230, 239, 233),
                 muted: Color::Rgb(164, 182, 171),
-                dim: Color::Rgb(132, 148, 139),       // AA >=4.5:1
-                border: Color::Rgb(92, 108, 99),      // AA >=3.0:1
+                dim: Color::Rgb(132, 148, 139),  // AA >=4.5:1
+                border: Color::Rgb(92, 108, 99), // AA >=3.0:1
                 user_tag: Color::Rgb(140, 194, 155),
                 asst_tag: Color::Rgb(223, 192, 116),
                 code_fg: Color::Rgb(180, 222, 191),
                 code_bg: Color::Rgb(28, 36, 32),
                 ok: Color::Rgb(140, 194, 155),
                 warn: Color::Rgb(223, 192, 116),
-                err: Color::Rgb(242, 122, 122),       // AA >=4.5:1
+                err: Color::Rgb(242, 122, 122), // AA >=4.5:1
                 tir: Color::Rgb(138, 201, 198),
             },
             Self::Twilight => Palette {
@@ -443,15 +443,15 @@ impl TuiTheme {
                 accent_fg: Color::Rgb(19, 18, 28),
                 text: Color::Rgb(236, 234, 246),
                 muted: Color::Rgb(171, 168, 192),
-                dim: Color::Rgb(140, 136, 164),       // AA >=4.5:1
-                border: Color::Rgb(100, 97, 126),     // AA >=3.0:1
+                dim: Color::Rgb(140, 136, 164),   // AA >=4.5:1
+                border: Color::Rgb(100, 97, 126), // AA >=3.0:1
                 user_tag: Color::Rgb(137, 212, 188),
                 asst_tag: Color::Rgb(166, 153, 237),
                 code_fg: Color::Rgb(196, 181, 253),
                 code_bg: Color::Rgb(32, 31, 46),
                 ok: Color::Rgb(137, 212, 188),
                 warn: Color::Rgb(230, 190, 120),
-                err: Color::Rgb(244, 120, 134),       // AA >=4.5:1
+                err: Color::Rgb(244, 120, 134), // AA >=4.5:1
                 tir: Color::Rgb(147, 197, 253),
             },
         }
@@ -479,7 +479,11 @@ fn srgb_to_linear(c: u8) -> f32 {
 }
 
 fn linear_to_srgb(l: f32) -> u8 {
-    let l = if l.is_finite() { l.clamp(0.0, 1.0) } else { 0.0 };
+    let l = if l.is_finite() {
+        l.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let s = if l <= 0.0031308 {
         l * 12.92
     } else {
@@ -503,7 +507,11 @@ fn lerp_rgb(a: Color, b: Color, t: f32) -> Color {
             Color::Rgb(linear_to_srgb(lr), linear_to_srgb(lg), linear_to_srgb(lb))
         }
         _ => {
-            if t < 0.5 { a } else { b }
+            if t < 0.5 {
+                a
+            } else {
+                b
+            }
         }
     }
 }
@@ -817,24 +825,54 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/model", "Open model picker or switch (/model <id>)"),
     ("/think", "Set thinking level (off|low|medium|high|max)"),
     ("/scope", "Switch security compartment scope (or Ctrl+G)"),
-    ("/speculate", "Run K=4 speculative Ghost Race (/speculate <prompt>)"),
+    (
+        "/speculate",
+        "Run K=4 speculative Ghost Race (/speculate <prompt>)",
+    ),
     ("/sentinels", "Open Sentinel Pulse drawer (or Ctrl+E)"),
-    ("/morning", "Open Morning Desk dream & triage brief (or Ctrl+D)"),
+    (
+        "/morning",
+        "Open Morning Desk dream & triage brief (or Ctrl+D)",
+    ),
     ("/melange", "Toggle Melange Recording ribbon (or Ctrl+R)"),
     ("/verify", "Verify SHA-256 audit log chain integrity"),
     ("/audit", "Verify SHA-256 chain & show recent audit entries"),
     ("/sessions", "Open session switcher modal"),
-    ("/theme", "Switch theme (brand|instrument|synthwave|twilight|fireside|matcha|obsidian)"),
+    (
+        "/theme",
+        "Switch theme (brand|instrument|synthwave|twilight|fireside|matcha|obsidian)",
+    ),
     ("/motion", "Toggle liquid-ink & reactive hairline motion"),
-    ("/auto", "Toggle auto-approval mode (hard-deny always active)"),
+    (
+        "/auto",
+        "Toggle auto-approval mode (hard-deny always active)",
+    ),
     ("/new", "Start a new conversation session"),
-    ("/goal", "Set or show the standing goal (/goal <text>, /goal done)"),
+    (
+        "/goal",
+        "Set or show the standing goal (/goal <text>, /goal done)",
+    ),
     ("/plan", "Plan a task (/plan <task>, /plan go, /plan step)"),
-    ("/tasks", "Open Background Tasks modal (tail output or kill)"),
-    ("/agents", "Open Subagent Fleet cockpit — track, inspect & steer (or Ctrl+F)"),
-    ("/spawn", "Spawn a specialist subagent (/spawn <role> <prompt>)"),
-    ("/steer", "Steer or follow up with a subagent (/steer <id|role> [!now] <msg>)"),
-    ("/undo", "Restore latest workspace checkpoint (/undo [list|<turn_id>])"),
+    (
+        "/tasks",
+        "Open Background Tasks modal (tail output or kill)",
+    ),
+    (
+        "/agents",
+        "Open Subagent Fleet cockpit — track, inspect & steer (or Ctrl+F)",
+    ),
+    (
+        "/spawn",
+        "Spawn a specialist subagent (/spawn <role> <prompt>)",
+    ),
+    (
+        "/steer",
+        "Steer or follow up with a subagent (/steer <id|role> [!now] <msg>)",
+    ),
+    (
+        "/undo",
+        "Restore latest workspace checkpoint (/undo [list|<turn_id>])",
+    ),
     ("/thinking", "Toggle expanded reasoning & effect trace"),
     ("/rsi", "Show Active RSI telemetry scorecard"),
     ("/good", "Mark last turn as good for RSI"),
@@ -1475,7 +1513,8 @@ impl AppState {
                         let target_vel = (backlog * 11.5).max(54.0);
                         let blend = 1.0 - (-dt * 14.0).exp();
                         last.reveal_vel += (target_vel - last.reveal_vel) * blend;
-                        last.revealed_pos = (last.revealed_pos + last.reveal_vel * dt).min(total as f32);
+                        last.revealed_pos =
+                            (last.revealed_pos + last.reveal_vel * dt).min(total as f32);
                         let next_chars = (last.revealed_pos.floor() as usize)
                             .max(last.revealed_chars + 1)
                             .min(total);
@@ -1830,7 +1869,8 @@ impl AppState {
                 self.live_status = Some("waiting for your answer".to_string());
                 self.live_status_expires = None;
                 let clean_q = sanitize_terminal_text(question);
-                let clean_opts: Vec<String> = options.iter().map(|o| sanitize_single_line(o)).collect();
+                let clean_opts: Vec<String> =
+                    options.iter().map(|o| sanitize_single_line(o)).collect();
                 let m = self.ensure_assistant();
                 m.push_tir(format!("❓ {}", sanitize_single_line(&clean_q)));
                 let checked = vec![false; clean_opts.len()];
@@ -1854,7 +1894,10 @@ impl AppState {
                 let clean_persona = sanitize_single_line(persona);
                 let clean_preview = sanitize_single_line(prompt_preview);
                 // Transient toast — NEVER sets `turn_active` so user prompt & Ctrl+C stay responsive.
-                self.set_toast_status(format!("⚡ {clean_role} · running…"), Duration::from_secs(8));
+                self.set_toast_status(
+                    format!("⚡ {clean_role} · running…"),
+                    Duration::from_secs(8),
+                );
                 let m = self.ensure_assistant();
                 if let Some(existing) = m.subagents.iter_mut().find(|c| c.id == *id) {
                     existing.role = clean_role;
@@ -2328,7 +2371,11 @@ async fn load_session_into_state(
                 }
                 "assistant" => {
                     if m.content.trim().is_empty()
-                        && m.reasoning_content.as_deref().unwrap_or("").trim().is_empty()
+                        && m.reasoning_content
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .is_empty()
                     {
                         continue;
                     }
@@ -2576,11 +2623,16 @@ async fn melange_refresh_state(state: &mut AppState) {
         format!("What-if: {safe_branch_disp}")
     };
 
-    let (Ok(enc_sid), Ok(enc_branch)) = (encode_path_segment(&sid), encode_path_segment(&branch)) else {
+    let (Ok(enc_sid), Ok(enc_branch)) = (encode_path_segment(&sid), encode_path_segment(&branch))
+    else {
         return;
     };
-    if let Ok((d_status, detail)) =
-        melange_http_request("GET", &format!("/api/store/{enc_sid}/branch/{enc_branch}"), None).await
+    if let Ok((d_status, detail)) = melange_http_request(
+        "GET",
+        &format!("/api/store/{enc_sid}/branch/{enc_branch}"),
+        None,
+    )
+    .await
     {
         if (200..300).contains(&d_status) {
             let total = detail
@@ -2812,7 +2864,9 @@ async fn melange_query_where_from(state: &mut AppState) {
                         "This recording can show which step's output this is (step {step}), but did not keep which action inside the step made it."
                     )
                 });
-            state.push_system(format!("── Where did this come from? (step {step}) ──\n{answer}"));
+            state.push_system(format!(
+                "── Where did this come from? (step {step}) ──\n{answer}"
+            ));
         }
         Ok((403, val)) => {
             let reason = val
@@ -2861,7 +2915,8 @@ async fn melange_query_house_rules(state: &mut AppState) {
                 .cloned()
                 .unwrap_or_default();
             if rules.is_empty() {
-                state.push_system("── House rules ──\nNo house rules are pinned on this recording.");
+                state
+                    .push_system("── House rules ──\nNo house rules are pinned on this recording.");
             } else {
                 let mut out = format!("── House rules ({}) ──", rules.len());
                 for r in rules {
@@ -3019,10 +3074,7 @@ pub async fn run_tui(
         while let Ok(ev) = event::read() {
             if matches!(
                 ev,
-                CtEvent::Key(_)
-                    | CtEvent::Mouse(_)
-                    | CtEvent::Resize(_, _)
-                    | CtEvent::Paste(_)
+                CtEvent::Key(_) | CtEvent::Mouse(_) | CtEvent::Resize(_, _) | CtEvent::Paste(_)
             ) && ui_tx.blocking_send(ev).is_err()
             {
                 break;
@@ -3329,14 +3381,18 @@ async fn handle_key(
         match key.code {
             KeyCode::Char('q') | KeyCode::Char('Q') => {
                 if let Some(ActiveModal::AskUser { id, .. }) = state.modal.take() {
-                    let _ = runtime.resolve_ask_user(&id, String::new(), Vec::new()).await;
+                    let _ = runtime
+                        .resolve_ask_user(&id, String::new(), Vec::new())
+                        .await;
                 }
                 state.should_quit = true;
                 return;
             }
             KeyCode::Char('c') | KeyCode::Char('C') => {
                 if let Some(ActiveModal::AskUser { id, .. }) = state.modal.take() {
-                    let _ = runtime.resolve_ask_user(&id, String::new(), Vec::new()).await;
+                    let _ = runtime
+                        .resolve_ask_user(&id, String::new(), Vec::new())
+                        .await;
                     state.cancel_active_turn(Some(runtime));
                     return;
                 }
@@ -3453,7 +3509,10 @@ async fn handle_key(
                     if let Some(target) = cases.get(*selected).cloned() {
                         match runtime.resolve_sentinel_case(&target.id, "approved").await {
                             Ok(updated) => {
-                                state.upsert_sentinel_case(scrub_sentinel_case(runtime, updated.clone()));
+                                state.upsert_sentinel_case(scrub_sentinel_case(
+                                    runtime,
+                                    updated.clone(),
+                                ));
                                 state.audit_report = audit_verify_async(runtime).await;
                                 let note = updated
                                     .resolution_note
@@ -3494,7 +3553,10 @@ async fn handle_key(
                             Ok(updated) => {
                                 state.upsert_sentinel_case(scrub_sentinel_case(runtime, updated));
                                 state.audit_report = audit_verify_async(runtime).await;
-                                state.push_system(format!("· Sentinel dismissed '{}'", target.title));
+                                state.push_system(format!(
+                                    "· Sentinel dismissed '{}'",
+                                    target.title
+                                ));
                             }
                             Err(e) => {
                                 state.push_system(format!(
@@ -3575,7 +3637,9 @@ async fn handle_key(
             } => match key.code {
                 KeyCode::Esc => {
                     let ask_id = id.clone();
-                    let _ = runtime.resolve_ask_user(&ask_id, String::new(), Vec::new()).await;
+                    let _ = runtime
+                        .resolve_ask_user(&ask_id, String::new(), Vec::new())
+                        .await;
                     state.live_status = Some("continuing".to_string());
                     state.push_system("· Dismissed question");
                     return;
@@ -3606,7 +3670,10 @@ async fn handle_key(
                         if let Some(slot) = checked.get_mut(*cursor) {
                             *slot = !*slot;
                         }
-                    } else if *cursor >= options.len() || options.is_empty() || !custom_input.is_empty() {
+                    } else if *cursor >= options.len()
+                        || options.is_empty()
+                        || !custom_input.is_empty()
+                    {
                         *cursor = options.len();
                         custom_input.push(' ');
                     }
@@ -3634,9 +3701,7 @@ async fn handle_key(
                     } else {
                         "(empty)".to_string()
                     };
-                    let resolved = runtime
-                        .resolve_ask_user(&ask_id, answer, selected)
-                        .await;
+                    let resolved = runtime.resolve_ask_user(&ask_id, answer, selected).await;
                     state.live_status = Some("continuing".to_string());
                     let m = state.ensure_assistant();
                     if resolved {
@@ -3737,18 +3802,14 @@ async fn handle_key(
                                     info.status
                                 ));
                                 state.audit_report = audit_verify_async(runtime).await;
-                                if output_preview
-                                    .as_ref()
-                                    .is_some_and(|o| o.id == target.id)
-                                {
-                                    *output_preview = runtime
-                                        .read_bg_task_output(&target.id, 40)
-                                        .await
-                                        .ok()
-                                        .map(|mut o| {
-                                            o.output = runtime.scrub(&o.output);
-                                            o
-                                        });
+                                if output_preview.as_ref().is_some_and(|o| o.id == target.id) {
+                                    *output_preview =
+                                        runtime.read_bg_task_output(&target.id, 40).await.ok().map(
+                                            |mut o| {
+                                                o.output = runtime.scrub(&o.output);
+                                                o
+                                            },
+                                        );
                                 }
                             }
                             Err(e) => {
@@ -3780,14 +3841,13 @@ async fn handle_key(
                         }
                         if output_preview.is_some() {
                             if let Some(target) = tasks.get(*selected) {
-                                *output_preview = runtime
-                                    .read_bg_task_output(&target.id, 40)
-                                    .await
-                                    .ok()
-                                    .map(|mut o| {
-                                        o.output = runtime.scrub(&o.output);
-                                        o
-                                    });
+                                *output_preview =
+                                    runtime.read_bg_task_output(&target.id, 40).await.ok().map(
+                                        |mut o| {
+                                            o.output = runtime.scrub(&o.output);
+                                            o
+                                        },
+                                    );
                             }
                         }
                     }
@@ -3823,7 +3883,8 @@ async fn handle_key(
                         KeyCode::Enter => {
                             let val = std::mem::take(input_buf);
                             let trimmed = val.trim().to_string();
-                            let mode_taken = std::mem::replace(input_mode, SubagentModalInput::None);
+                            let mode_taken =
+                                std::mem::replace(input_mode, SubagentModalInput::None);
                             match mode_taken {
                                 SubagentModalInput::Steer { interrupt } => {
                                     if !trimmed.is_empty() {
@@ -3935,9 +3996,7 @@ async fn handle_key(
                                                     .await;
                                             }
                                             Err(e) => {
-                                                state.push_system(format!(
-                                                    "⚠ Spawn failed: {e}"
-                                                ));
+                                                state.push_system(format!("⚠ Spawn failed: {e}"));
                                             }
                                         }
                                     }
@@ -4276,8 +4335,7 @@ async fn handle_key(
                 state.push_system(format!("◈ Thinking level → {}", next));
                 return;
             }
-            KeyCode::Char('S')
-            | KeyCode::Char('s')
+            KeyCode::Char('S') | KeyCode::Char('s')
                 if matches!(key.code, KeyCode::Char('S'))
                     || key.modifiers.contains(KeyModifiers::SHIFT) =>
             {
@@ -4669,7 +4727,10 @@ async fn launch_chat_turn(
     ev_tx: &tokio::sync::mpsc::UnboundedSender<StreamEvent>,
 ) {
     if state.is_streaming() {
-        state.set_toast_status("busy — press Esc to cancel active turn", Duration::from_secs(4));
+        state.set_toast_status(
+            "busy — press Esc to cancel active turn",
+            Duration::from_secs(4),
+        );
         state.set_input(input.to_string());
         return;
     }
@@ -4708,7 +4769,10 @@ async fn launch_speculate_turn(
     spec_tx: &tokio::sync::mpsc::UnboundedSender<SpeculateEvent>,
 ) {
     if state.is_streaming() {
-        state.set_toast_status("busy — press Esc to cancel active turn", Duration::from_secs(4));
+        state.set_toast_status(
+            "busy — press Esc to cancel active turn",
+            Duration::from_secs(4),
+        );
         state.set_input(prompt.to_string());
         return;
     }
@@ -4924,19 +4988,18 @@ async fn handle_undo_command(
     };
     let rt_list = runtime.clone();
     let sid_list = sid.clone();
-    let checkpoints = match tokio::task::spawn_blocking(move || rt_list.list_checkpoints(&sid_list))
-        .await
-    {
-        Ok(Ok(list)) => list,
-        Ok(Err(e)) => {
-            state.push_system(format!("⚠ /undo failed to list checkpoints: {e}"));
-            return;
-        }
-        Err(e) => {
-            state.push_system(format!("⚠ /undo task failed: {e}"));
-            return;
-        }
-    };
+    let checkpoints =
+        match tokio::task::spawn_blocking(move || rt_list.list_checkpoints(&sid_list)).await {
+            Ok(Ok(list)) => list,
+            Ok(Err(e)) => {
+                state.push_system(format!("⚠ /undo failed to list checkpoints: {e}"));
+                return;
+            }
+            Err(e) => {
+                state.push_system(format!("⚠ /undo task failed: {e}"));
+                return;
+            }
+        };
     if checkpoints.is_empty() {
         state.push_system("No workspace checkpoints recorded for this session yet.");
         return;
@@ -4944,7 +5007,11 @@ async fn handle_undo_command(
 
     let trimmed = arg.map(|s| s.trim()).filter(|s| !s.is_empty());
     if matches!(trimmed, Some("list") | Some("ls")) {
-        let mut out = format!("── Checkpoints for #{} ({}) ──", short_id(&sid), checkpoints.len());
+        let mut out = format!(
+            "── Checkpoints for #{} ({}) ──",
+            short_id(&sid),
+            checkpoints.len()
+        );
         for cp in &checkpoints {
             let short_tree: String = cp.tree_hash.chars().take(12).collect();
             out.push_str(&format!(
@@ -5008,7 +5075,9 @@ async fn handle_undo_command(
             state.push_system(msg);
         }
         Ok(Err(e)) => {
-            state.push_system(format!("⚠ /undo restore failed for '{target_turn_id}': {e}"));
+            state.push_system(format!(
+                "⚠ /undo restore failed for '{target_turn_id}': {e}"
+            ));
         }
         Err(e) => {
             state.push_system(format!("⚠ /undo restore task failed: {e}"));
@@ -5078,7 +5147,10 @@ async fn handle_command(
                         allowed_tools: None,
                         cwd: None,
                     };
-                    match runtime.spawn_subagent_direct(req, Some(ev_tx.clone())).await {
+                    match runtime
+                        .spawn_subagent_direct(req, Some(ev_tx.clone()))
+                        .await
+                    {
                         Ok(info) => {
                             state.session_subagents =
                                 runtime.list_subagents(state.session_id.as_deref()).await;
@@ -5120,7 +5192,14 @@ async fn handle_command(
                     .map(|s| s.id.clone())
                     .unwrap_or_else(|| target_key.to_string());
                 match runtime
-                    .steer_subagent(&resolved_id, "human", msg, interrupt, None, Some(ev_tx.clone()))
+                    .steer_subagent(
+                        &resolved_id,
+                        "human",
+                        msg,
+                        interrupt,
+                        None,
+                        Some(ev_tx.clone()),
+                    )
                     .await
                 {
                     Ok((resumed, info)) => {
@@ -5236,9 +5315,8 @@ async fn handle_command(
                 })
                 .await
                 {
-                    Ok(Ok(Some(tid))) => {
-                        state.push_system(format!("✓ Feedback '{fb}' recorded ({})", short_id(&tid)))
-                    }
+                    Ok(Ok(Some(tid))) => state
+                        .push_system(format!("✓ Feedback '{fb}' recorded ({})", short_id(&tid))),
                     Ok(Ok(None)) => state.push_system("No recent turn in this session to label"),
                     Ok(Err(e)) => state.push_system(format!("{head} failed: {e}")),
                     Err(e) => state.push_system(format!("{head} task failed: {e}")),
@@ -5323,7 +5401,11 @@ async fn handle_command(
             state.thinking_visible = !state.thinking_visible;
             state.push_system(format!(
                 "Trace (thinking & effects) {}",
-                if state.thinking_visible { "expanded" } else { "collapsed" }
+                if state.thinking_visible {
+                    "expanded"
+                } else {
+                    "collapsed"
+                }
             ));
         }
         "/auto" | "/yolo" => {
@@ -5512,10 +5594,7 @@ fn push_markdown_lines(
 
         // Blockquotes
         if let Some(q) = trimmed.strip_prefix("> ") {
-            let mut spans = vec![
-                prefix,
-                Span::styled("▎ ", Style::default().fg(pal.accent)),
-            ];
+            let mut spans = vec![prefix, Span::styled("▎ ", Style::default().fg(pal.accent))];
             spans.push(Span::styled(
                 q.to_string(),
                 Style::default()
@@ -5606,7 +5685,11 @@ fn sanitize_effect_line(raw: &str) -> String {
 
 fn format_subagent_chip(chip: &SubagentChip) -> String {
     if chip.running {
-        let icon = if chip.status == "paused" { "⏸" } else { "⚡" };
+        let icon = if chip.status == "paused" {
+            "⏸"
+        } else {
+            "⚡"
+        };
         let step_part = if chip.max_steps > 0 && chip.step > 0 {
             format!(" · {}/{}", chip.step, chip.max_steps)
         } else {
@@ -5648,9 +5731,7 @@ fn push_subagent_lines(
     for chip in subagents {
         let chip_text = format_subagent_chip(chip);
         let style = if chip.running {
-            Style::default()
-                .fg(pal.accent)
-                .add_modifier(Modifier::BOLD)
+            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)
         } else {
             let is_ok = chip.status.eq_ignore_ascii_case("ok")
                 || chip.status.eq_ignore_ascii_case("completed")
@@ -5676,7 +5757,9 @@ fn push_subagent_lines(
                     Span::styled("  │ ", Style::default().fg(pal.border)),
                     Span::styled(
                         sanitize_effect_line(&format!("{prefix}{}", chip.prompt_preview.trim())),
-                        Style::default().fg(pal.muted).add_modifier(Modifier::ITALIC),
+                        Style::default()
+                            .fg(pal.muted)
+                            .add_modifier(Modifier::ITALIC),
                     ),
                 ]));
             } else if !chip.running && !chip.summary.trim().is_empty() {
@@ -5734,10 +5817,7 @@ fn push_effect_lines(
                     effects.len()
                 )
             } else {
-                format!(
-                    "  ▸ Effects ({}): {summary} · Tab to expand",
-                    effects.len()
-                )
+                format!("  ▸ Effects ({}): {summary} · Tab to expand", effects.len())
             }
         };
         lines.push(Line::from(vec![Span::styled(label, style)]));
@@ -5889,9 +5969,10 @@ fn thought_whisper_line(thinking: &str, pal: Palette, anim_secs: f32) -> Line<'s
         &chars[..]
     };
 
-    let mut spans = vec![
-        Span::styled(format!("  {orb} "), Style::default().fg(orb_color)),
-    ];
+    let mut spans = vec![Span::styled(
+        format!("  {orb} "),
+        Style::default().fg(orb_color),
+    )];
     if chars.len() > max_len {
         spans.push(Span::styled(
             "…",
@@ -5961,7 +6042,8 @@ fn apply_ink_trail(
                         untouched.push(ch);
                     } else {
                         if !untouched.is_empty() {
-                            new_spans.push(Span::styled(std::mem::take(&mut untouched), base_style));
+                            new_spans
+                                .push(Span::styled(std::mem::take(&mut untouched), base_style));
                         }
                         let d = dist_from_tip + (line_chars - 1 - pos);
                         let p = (d as f32) / (TRAIL_LEN as f32);
@@ -5996,10 +6078,9 @@ fn apply_ink_trail(
             let pulse = ((anim_secs * 5.5).sin() + 1.0) * 0.5;
             let cursor_fg = lerp_rgb(pal.accent, pal.secondary, pulse * 0.65);
             let cursor_fg = lerp_rgb(cursor_fg, spark, 0.35);
-            last_line.spans.push(Span::styled(
-                glyph,
-                Style::default().fg(cursor_fg),
-            ));
+            last_line
+                .spans
+                .push(Span::styled(glyph, Style::default().fg(cursor_fg)));
         }
     }
 }
@@ -6047,9 +6128,7 @@ fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
                         if state.thinking_visible {
                             lines.push(Line::from(vec![Span::styled(
                                 format!("  ▾ Reasoning ({t_chars} chars · Tab to collapse)"),
-                                Style::default()
-                                    .fg(pal.dim)
-                                    .add_modifier(Modifier::ITALIC),
+                                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
                             )]));
                             push_multiline(
                                 &mut lines,
@@ -6069,9 +6148,7 @@ fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
                         } else {
                             lines.push(Line::from(vec![Span::styled(
                                 format!("  ▸ Thought ({t_chars} chars · Tab to expand)"),
-                                Style::default()
-                                    .fg(pal.dim)
-                                    .add_modifier(Modifier::ITALIC),
+                                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
                             )]));
                         }
                     }
@@ -6090,7 +6167,8 @@ fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
                 if !visible_text.is_empty() {
                     let start_idx = lines.len();
                     let mark_pulse = ((anim_secs * 4.5).sin() + 1.0) * 0.5;
-                    let (mark, mark_fg) = if is_last && state.is_streaming() && state.motion_enabled {
+                    let (mark, mark_fg) = if is_last && state.is_streaming() && state.motion_enabled
+                    {
                         (
                             if mark_pulse > 0.5 { "✦ " } else { "✧ " },
                             lerp_rgb(pal.secondary, pal.accent, mark_pulse),
@@ -6102,9 +6180,7 @@ fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
                         &mut lines,
                         Span::styled(
                             mark,
-                            Style::default()
-                                .fg(mark_fg)
-                                .add_modifier(Modifier::BOLD),
+                            Style::default().fg(mark_fg).add_modifier(Modifier::BOLD),
                         ),
                         "  ",
                         visible_text,
@@ -6232,11 +6308,8 @@ fn render(f: &mut Frame, state: &mut AppState) {
 
     let show_sidebar = state.sidebar_visible && area.width >= 88;
     if show_sidebar {
-        let cols = Layout::horizontal([
-            Constraint::Min(56),
-            Constraint::Length(27),
-        ])
-        .split(conv_area);
+        let cols =
+            Layout::horizontal([Constraint::Min(56), Constraint::Length(27)]).split(conv_area);
         render_conversation(f, cols[0], state);
         render_sidebar(f, cols[1], state);
     } else {
@@ -6315,11 +6388,9 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
     let pal = state.palette();
     let anim = state.anim_secs();
     let gpu_txt = match &state.basalt {
-        Some(b) if b.reachable && b.vram_used_mib.is_finite() && b.temp_c.is_finite() => format!(
-            "{:.1}GiB · {:.0}°C",
-            b.vram_used_mib / 1024.0,
-            b.temp_c
-        ),
+        Some(b) if b.reachable && b.vram_used_mib.is_finite() && b.temp_c.is_finite() => {
+            format!("{:.1}GiB · {:.0}°C", b.vram_used_mib / 1024.0, b.temp_c)
+        }
         _ => "offline".to_string(),
     };
     let sid = state
@@ -6373,10 +6444,7 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
             }
         })
         .unwrap_or("Default");
-    let no_export = state
-        .active_scope
-        .as_ref()
-        .is_some_and(|s| s.no_rsi_export);
+    let no_export = state.active_scope.as_ref().is_some_and(|s| s.no_rsi_export);
     let scope_label = if no_export {
         format!("[Scope: {scope_name} 🔒 No-Export]")
     } else {
@@ -6420,8 +6488,15 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
         if i > 0 {
             left_spans.push(Span::raw(" "));
         }
-        let (shape, col) = if alert { ("▲", pal.warn) } else { ("✓", pal.ok) };
-        left_spans.push(Span::styled(format!("{shape}{dom}"), Style::default().fg(col)));
+        let (shape, col) = if alert {
+            ("▲", pal.warn)
+        } else {
+            ("✓", pal.ok)
+        };
+        left_spans.push(Span::styled(
+            format!("{shape}{dom}"),
+            Style::default().fg(col),
+        ));
     }
     if open_count > 0 {
         left_spans.push(Span::styled(
@@ -6886,7 +6961,13 @@ fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppState) {
         return;
     }
     let pal = state.palette();
-    let pad_x: u16 = if area.width >= 20 { 2 } else if area.width >= 3 { 1 } else { 0 };
+    let pad_x: u16 = if area.width >= 20 {
+        2
+    } else if area.width >= 3 {
+        1
+    } else {
+        0
+    };
     let pad_top: u16 = if area.height >= 8 { 1 } else { 0 };
     let inner = Rect::new(
         area.x.saturating_add(pad_x),
@@ -6917,13 +6998,38 @@ fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppState) {
             content.push(Line::from(""));
         } else if matches!(state.theme, TuiTheme::Instrument | TuiTheme::Brand) {
             content.push(Line::from(vec![
-                Span::styled("▲ ", Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
-                Span::styled("(", Style::default().fg(pal.secondary).add_modifier(Modifier::BOLD)),
-                Span::styled("▪", Style::default().fg(pal.text).add_modifier(Modifier::BOLD)),
-                Span::styled(" ▾ ", Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
-                Span::styled("▪", Style::default().fg(pal.text).add_modifier(Modifier::BOLD)),
-                Span::styled(")", Style::default().fg(pal.secondary).add_modifier(Modifier::BOLD)),
-                Span::styled("  MODESTY", Style::default().fg(pal.muted).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    "▲ ",
+                    Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "(",
+                    Style::default()
+                        .fg(pal.secondary)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "▪",
+                    Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    " ▾ ",
+                    Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "▪",
+                    Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    ")",
+                    Style::default()
+                        .fg(pal.secondary)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "  MODESTY",
+                    Style::default().fg(pal.muted).add_modifier(Modifier::BOLD),
+                ),
             ]));
         } else {
             content.push(Line::from(vec![
@@ -7201,7 +7307,11 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
 
     let mut items: Vec<ListItem> = vec![
         ListItem::from(Line::from(Span::styled(
-            if is_instrument { "TELEMETRY" } else { "telemetry" },
+            if is_instrument {
+                "TELEMETRY"
+            } else {
+                "telemetry"
+            },
             if is_instrument {
                 Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
             } else {
@@ -7210,7 +7320,10 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
         ))),
         ListItem::from(Line::from("")),
         ListItem::from(Line::from(vec![
-            Span::styled(if is_instrument { "VRAM  " } else { "vram  " }, Style::default().fg(pal.dim)),
+            Span::styled(
+                if is_instrument { "VRAM  " } else { "vram  " },
+                Style::default().fg(pal.dim),
+            ),
             Span::styled(vram_label, Style::default().fg(pal.muted)),
         ])),
         ListItem::from(if is_instrument {
@@ -7222,8 +7335,14 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
             ))
         }),
         ListItem::from(Line::from(vec![
-            Span::styled(if is_instrument { "KV    " } else { "kv    " }, Style::default().fg(pal.dim)),
-            Span::styled(format!("{}% · {}", kv_pct, state.kv_used), Style::default().fg(pal.muted)),
+            Span::styled(
+                if is_instrument { "KV    " } else { "kv    " },
+                Style::default().fg(pal.dim),
+            ),
+            Span::styled(
+                format!("{}% · {}", kv_pct, state.kv_used),
+                Style::default().fg(pal.muted),
+            ),
         ])),
         ListItem::from(if is_instrument {
             led_bar_line(kv_pct, bar_w, kv_led_color, pal.border)
@@ -7234,8 +7353,14 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
             ))
         }),
         ListItem::from(Line::from(vec![
-            Span::styled(if is_instrument { "FLOW  " } else { "flow  " }, Style::default().fg(pal.dim)),
-            Span::styled(format!("{:.0} t/s", state.last_tok_s), Style::default().fg(pal.ok)),
+            Span::styled(
+                if is_instrument { "FLOW  " } else { "flow  " },
+                Style::default().fg(pal.dim),
+            ),
+            Span::styled(
+                format!("{:.0} t/s", state.last_tok_s),
+                Style::default().fg(pal.ok),
+            ),
             Span::styled(
                 format!(" · {}rb {}f", state.rollbacks, state.folds),
                 Style::default().fg(pal.dim),
@@ -7301,7 +7426,10 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
                 Span::styled(step_str, Style::default().fg(pal.dim)),
             ])));
             if !sa.last_activity.trim().is_empty() {
-                let clean_act: String = sanitize_single_line(&sa.last_activity).chars().take(22).collect();
+                let clean_act: String = sanitize_single_line(&sa.last_activity)
+                    .chars()
+                    .take(22)
+                    .collect();
                 items.push(ListItem::from(Line::from(Span::styled(
                     format!("    {clean_act}"),
                     Style::default().fg(pal.dim),
@@ -7602,8 +7730,12 @@ fn render_input(f: &mut Frame, area: Rect, state: &AppState) {
         let byte_idx = state.input.floor_char_boundary(state.cursor_byte_idx());
         let before = &state.input[..byte_idx];
         let (row, col) = compute_cursor_offset(before, text_area.width);
-        let cx = text_area.x.saturating_add(col.min(text_area.width.saturating_sub(1)));
-        let cy = text_area.y.saturating_add(row.min(text_area.height.saturating_sub(1)));
+        let cx = text_area
+            .x
+            .saturating_add(col.min(text_area.width.saturating_sub(1)));
+        let cy = text_area
+            .y
+            .saturating_add(row.min(text_area.height.saturating_sub(1)));
         f.set_cursor_position((cx, cy));
     }
 }
@@ -7654,7 +7786,9 @@ fn render_slash_hints(f: &mut Frame, conv_area: Rect, state: &AppState) {
     let w = 54u16.min(conv_area.width.saturating_sub(2)).max(1);
     let rect = Rect::new(
         conv_area.x.saturating_add(1),
-        conv_area.y.saturating_add(conv_area.height.saturating_sub(h)),
+        conv_area
+            .y
+            .saturating_add(conv_area.height.saturating_sub(h)),
         w,
         h,
     )
@@ -7870,7 +8004,12 @@ fn render_picker_modal(f: &mut Frame, area: Rect, modal: &ActiveModal, state: &A
                         sanitize_single_line(s.title.trim())
                     };
                     ListItem::from(Line::from(Span::styled(
-                        format!("  {} · {} ({} msgs)", short_id(&s.id), title, s.message_count),
+                        format!(
+                            "  {} · {} ({} msgs)",
+                            short_id(&s.id),
+                            title,
+                            s.message_count
+                        ),
                         style,
                     )))
                 })
@@ -8030,7 +8169,8 @@ fn render_sentinel_drawer(
     selected: usize,
     pal: Palette,
 ) {
-    let Some(rect) = centered_modal_rect(area, 78, 48, 96, pct_of_dim(area.height, 78), 12, 28) else {
+    let Some(rect) = centered_modal_rect(area, 78, 48, 96, pct_of_dim(area.height, 78), 12, 28)
+    else {
         return;
     };
     f.render_widget(Clear, rect);
@@ -8232,7 +8372,8 @@ fn render_morning_desk_modal(
     scroll: &mut usize,
     pal: Palette,
 ) {
-    let Some(rect) = centered_modal_rect(area, 78, 48, 96, pct_of_dim(area.height, 80), 12, 30) else {
+    let Some(rect) = centered_modal_rect(area, 78, 48, 96, pct_of_dim(area.height, 80), 12, 30)
+    else {
         return;
     };
     f.render_widget(Clear, rect);
@@ -8250,9 +8391,7 @@ fn render_morning_desk_modal(
     // 1. Dream Journal / Staged Pack Gate Summary
     lines.push(Line::from(Span::styled(
         " ✦ Dream Journal & Staged Pack",
-        Style::default()
-            .fg(pal.accent)
-            .add_modifier(Modifier::BOLD),
+        Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
     )));
     if let Some(latest) = snapshot.dream_entries.first() {
         for l in sanitize_terminal_text(latest).lines().take(4) {
@@ -8307,7 +8446,11 @@ fn render_morning_desk_modal(
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!("({} pending / {} total)", pending_proposals.len(), snapshot.proposals.len()),
+            format!(
+                "({} pending / {} total)",
+                pending_proposals.len(),
+                snapshot.proposals.len()
+            ),
             Style::default().fg(pal.muted),
         ),
     ]));
@@ -8319,8 +8462,14 @@ fn render_morning_desk_modal(
     } else {
         for p in pending_proposals.iter().take(6) {
             lines.push(Line::from(vec![
-                Span::styled(format!("   • [{}] ", sanitize_single_line(&p.layer)), Style::default().fg(pal.tir)),
-                Span::styled(sanitize_single_line(&p.title), Style::default().fg(pal.text)),
+                Span::styled(
+                    format!("   • [{}] ", sanitize_single_line(&p.layer)),
+                    Style::default().fg(pal.tir),
+                ),
+                Span::styled(
+                    sanitize_single_line(&p.title),
+                    Style::default().fg(pal.text),
+                ),
             ]));
         }
     }
@@ -8349,7 +8498,10 @@ fn render_morning_desk_modal(
     ]));
     for item in snapshot.frontier_queue.iter().take(4) {
         let mark = if item.included { "✓" } else { "○" };
-        let preview: String = sanitize_single_line(&item.prompt_preview).chars().take(58).collect();
+        let preview: String = sanitize_single_line(&item.prompt_preview)
+            .chars()
+            .take(58)
+            .collect();
         lines.push(Line::from(vec![
             Span::styled(
                 format!("   {mark} [{}] ", sanitize_single_line(&item.domain)),
@@ -8469,11 +8621,20 @@ fn render_approval_modal(
         ])
     } else {
         Line::from(vec![
-            Span::styled("[y] Approve", Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "[y] Approve",
+                Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
+            ),
             Span::raw("   "),
-            Span::styled("[a×2] Approve + Auto", Style::default().fg(pal.warn).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "[a×2] Approve + Auto",
+                Style::default().fg(pal.warn).add_modifier(Modifier::BOLD),
+            ),
             Span::raw("   "),
-            Span::styled("[n/Esc] Deny", Style::default().fg(pal.err).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "[n/Esc] Deny",
+                Style::default().fg(pal.err).add_modifier(Modifier::BOLD),
+            ),
         ])
     };
     let lines = vec![
@@ -8541,7 +8702,11 @@ fn render_ask_user_modal(
         let is_cur = idx == cursor;
         let is_checked = checked.get(idx).copied().unwrap_or(false);
         let marker = if multi_select {
-            if is_checked { "[✓]" } else { "[ ]" }
+            if is_checked {
+                "[✓]"
+            } else {
+                "[ ]"
+            }
         } else if is_cur {
             "●"
         } else {
@@ -8570,18 +8735,16 @@ fn render_ask_user_modal(
 
     let on_custom = cursor >= options.len() || options.is_empty();
     let custom_pointer = if on_custom { "▸ " } else { "  " };
-    let mut custom_spans = vec![
-        Span::styled(
-            format!(" {custom_pointer}Custom: "),
-            Style::default()
-                .fg(if on_custom { pal.accent } else { pal.dim })
-                .add_modifier(if on_custom {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
-                }),
-        ),
-    ];
+    let mut custom_spans = vec![Span::styled(
+        format!(" {custom_pointer}Custom: "),
+        Style::default()
+            .fg(if on_custom { pal.accent } else { pal.dim })
+            .add_modifier(if on_custom {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            }),
+    )];
     if custom_input.is_empty() {
         custom_spans.push(Span::styled(
             if on_custom {
@@ -8627,7 +8790,8 @@ fn render_bg_tasks_modal(
     confirm_kill_id: Option<&str>,
     pal: Palette,
 ) {
-    let Some(rect) = centered_modal_rect(area, 80, 48, 98, pct_of_dim(area.height, 80), 12, 30) else {
+    let Some(rect) = centered_modal_rect(area, 80, 48, 98, pct_of_dim(area.height, 80), 12, 30)
+    else {
         return;
     };
     f.render_widget(Clear, rect);
@@ -8649,7 +8813,11 @@ fn render_bg_tasks_modal(
         .title(title)
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(if running_count > 0 { pal.accent } else { pal.muted }));
+        .border_style(Style::default().fg(if running_count > 0 {
+            pal.accent
+        } else {
+            pal.muted
+        }));
     let inner = block.inner(rect);
     f.render_widget(block, rect);
 
@@ -8699,10 +8867,7 @@ fn render_bg_tasks_modal(
                 "✗"
             };
             let cmd_preview: String = t.command.chars().take(42).collect();
-            let pid_str = t
-                .pid
-                .map(|p| format!(" pid:{p}"))
-                .unwrap_or_default();
+            let pid_str = t.pid.map(|p| format!(" pid:{p}")).unwrap_or_default();
             let row = format!(
                 "  {badge} {} · {} [{} · {:.1}s{pid_str}] — {cmd_preview}",
                 short_id(&t.id),
@@ -8737,10 +8902,16 @@ fn render_bg_tasks_modal(
 
     if let Some(out) = output_preview {
         let mut lines: Vec<Line<'static>> = vec![Line::from(vec![
-            Span::styled(" Output ", Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                " Output ",
+                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+            ),
             Span::styled(short_id(&out.id), Style::default().fg(pal.text)),
             Span::styled(
-                format!(" [{} · {:.1}s]  (PgUp/PgDn scroll · x/K kill)", out.status, out.elapsed_s),
+                format!(
+                    " [{} · {:.1}s]  (PgUp/PgDn scroll · x/K kill)",
+                    out.status, out.elapsed_s
+                ),
                 Style::default().fg(pal.dim),
             ),
         ])];
@@ -8772,7 +8943,10 @@ fn render_bg_tasks_modal(
         let detail = vec![
             Line::from(vec![
                 Span::styled(" Command: ", Style::default().fg(pal.dim)),
-                Span::styled(sanitize_single_line(&t.command), Style::default().fg(pal.text)),
+                Span::styled(
+                    sanitize_single_line(&t.command),
+                    Style::default().fg(pal.text),
+                ),
             ]),
             Line::from(vec![
                 Span::styled(" CWD:     ", Style::default().fg(pal.dim)),
@@ -8780,7 +8954,10 @@ fn render_bg_tasks_modal(
             ]),
             Line::from(vec![
                 Span::styled(" Log:     ", Style::default().fg(pal.dim)),
-                Span::styled(sanitize_single_line(&t.log_path), Style::default().fg(pal.muted)),
+                Span::styled(
+                    sanitize_single_line(&t.log_path),
+                    Style::default().fg(pal.muted),
+                ),
             ]),
             Line::from(""),
             Line::from(Span::styled(
@@ -8818,7 +8995,11 @@ fn render_subagents_modal(
         .iter()
         .filter(|s| s.status == "running" || s.status == "paused")
         .count();
-    let scope_label = if scope_all { "All Sessions" } else { "This Session" };
+    let scope_label = if scope_all {
+        "All Sessions"
+    } else {
+        "This Session"
+    };
     let title = format!(
         " Subagent Fleet ({active_n}/{SUBAGENT_MAX_CONCURRENT} active · {} total · {scope_label}) ",
         items.len()
@@ -8842,8 +9023,8 @@ fn render_subagents_modal(
         3
     };
     let rows = Layout::vertical([Constraint::Min(8), Constraint::Length(footer_h)]).split(inner);
-    let cols = Layout::horizontal([Constraint::Percentage(34), Constraint::Percentage(66)])
-        .split(rows[0]);
+    let cols =
+        Layout::horizontal([Constraint::Percentage(34), Constraint::Percentage(66)]).split(rows[0]);
 
     // Left pane: subagent fleet list
     let list_block = Block::default()
@@ -8897,7 +9078,10 @@ fn render_subagents_modal(
                 };
                 let ro = if s.read_only { " RO" } else { "" };
                 let row_bg = if is_sel { pal.code_bg } else { pal.bg };
-                let act: String = sanitize_single_line(&s.last_activity).chars().take(28).collect();
+                let act: String = sanitize_single_line(&s.last_activity)
+                    .chars()
+                    .take(28)
+                    .collect();
                 ListItem::new(vec![
                     Line::from(vec![
                         Span::styled(format!(" {glyph} "), Style::default().fg(col)),
@@ -9122,9 +9306,15 @@ fn render_subagents_modal(
     match input_mode {
         SubagentModalInput::None => {
             let legend = Line::from(vec![
-                Span::styled(" s/Enter", Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    " s/Enter",
+                    Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+                ),
                 Span::styled(" steer/follow-up  ", Style::default().fg(pal.dim)),
-                Span::styled("i", Style::default().fg(pal.warn).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    "i",
+                    Style::default().fg(pal.warn).add_modifier(Modifier::BOLD),
+                ),
                 Span::styled(" interrupt&steer  ", Style::default().fg(pal.dim)),
                 Span::styled("p", Style::default().fg(pal.text)),
                 Span::styled(" pause/resume  ", Style::default().fg(pal.dim)),
@@ -9344,7 +9534,10 @@ mod tests {
             .iter()
             .position(|l| l.contains("✦ Final answer."))
             .expect("assistant reply missing");
-        assert!(eff_idx < reply_idx, "effect summary should appear above reply");
+        assert!(
+            eff_idx < reply_idx,
+            "effect summary should appear above reply"
+        );
         assert!(!texts.iter().any(|l| l.contains("line 1")));
 
         // Expanded (Tab): clean header + capped preview + overflow indicator
@@ -9422,7 +9615,9 @@ mod tests {
         }
         assert_eq!(
             s.messages.last().unwrap().revealed_chars,
-            "Liquid ink flows softly into settled typography.".chars().count()
+            "Liquid ink flows softly into settled typography."
+                .chars()
+                .count()
         );
     }
 
@@ -9705,10 +9900,17 @@ mod tests {
             elapsed_ms: 450,
         });
 
-        let last = state.messages.last().expect("winner promoted to transcript");
+        let last = state
+            .messages
+            .last()
+            .expect("winner promoted to transcript");
         assert_eq!(last.role, Some(Role::Assistant));
         assert!(last.text.contains("Applied clean parser fix."));
-        assert!(last.footer.as_deref().unwrap_or("").contains("★ Ghost A won"));
+        assert!(last
+            .footer
+            .as_deref()
+            .unwrap_or("")
+            .contains("★ Ghost A won"));
     }
 
     #[test]
@@ -9740,10 +9942,19 @@ mod tests {
 
         term.draw(|f| render(f, &mut state)).unwrap();
         let online_txt = buffer_text(&term);
-        assert!(online_txt.contains("[<<] [> play] [>>]"), "got:\n{online_txt}");
+        assert!(
+            online_txt.contains("[<<] [> play] [>>]"),
+            "got:\n{online_txt}"
+        );
         assert!(online_txt.contains("step 25/153"), "got:\n{online_txt}");
-        assert!(online_txt.contains("Original | checked | full recording"), "got:\n{online_txt}");
-        assert!(online_txt.contains('╏') && online_txt.contains('●'), "got:\n{online_txt}");
+        assert!(
+            online_txt.contains("Original | checked | full recording"),
+            "got:\n{online_txt}"
+        );
+        assert!(
+            online_txt.contains('╏') && online_txt.contains('●'),
+            "got:\n{online_txt}"
+        );
     }
 
     #[tokio::test]
@@ -9756,13 +9967,24 @@ mod tests {
         state.melange.total_steps = 20;
 
         // Space toggles play without inserting space into prompt input
-        handle_melange_key(&mut state, KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE)).await;
+        handle_melange_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+        )
+        .await;
         assert!(state.melange.playing);
         assert!(state.input.is_empty());
 
         // `i` opens inline Try Differently prompt without mutating chat input
-        handle_melange_key(&mut state, KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE)).await;
-        assert_eq!(state.melange.prompt_mode, Some(MelangePromptMode::TryDifferently));
+        handle_melange_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE),
+        )
+        .await;
+        assert_eq!(
+            state.melange.prompt_mode,
+            Some(MelangePromptMode::TryDifferently)
+        );
         assert!(state.input.is_empty());
 
         // Esc cancels inline prompt, then second Esc closes ribbon
@@ -9805,7 +10027,10 @@ mod tests {
                 summary: "Expense posting off by $0.04".into(),
                 proof: "Reproduced in bwrap (31ms) · Ghost Fix Verified ✓".into(),
                 repo_path: Some("~/bearden-ledger".into()),
-                diff: Some("--- a/2026.beancount\n+++ b/2026.beancount\n@@ -1 +1 @@\n-10.00\n+10.04".into()),
+                diff: Some(
+                    "--- a/2026.beancount\n+++ b/2026.beancount\n@@ -1 +1 @@\n-10.00\n+10.04"
+                        .into(),
+                ),
                 melange_recording: None,
                 severity: "medium".into(),
                 status: "open".into(),
@@ -9817,9 +10042,15 @@ mod tests {
         });
         term.draw(|f| render(f, &mut state)).unwrap();
         let sent_txt = buffer_text(&term);
-        assert!(sent_txt.contains("2026.beancount imbalance"), "got:\n{sent_txt}");
+        assert!(
+            sent_txt.contains("2026.beancount imbalance"),
+            "got:\n{sent_txt}"
+        );
         assert!(sent_txt.contains("Reproduced in bwrap"), "got:\n{sent_txt}");
-        assert!(sent_txt.contains(SENTINEL_SAFETY_FOOTER), "got:\n{sent_txt}");
+        assert!(
+            sent_txt.contains(SENTINEL_SAFETY_FOOTER),
+            "got:\n{sent_txt}"
+        );
 
         // 3. Morning Desk modal
         state.modal = Some(ActiveModal::MorningDesk {
@@ -9867,7 +10098,10 @@ mod tests {
         assert!(desk_txt.contains("Morning Desk"), "got:\n{desk_txt}");
         assert!(desk_txt.contains("inkling-v8.basalt"), "got:\n{desk_txt}");
         assert!(desk_txt.contains("BFCL-600: 93.4%"), "got:\n{desk_txt}");
-        assert!(desk_txt.contains("Fix TIR escaped quote parser"), "got:\n{desk_txt}");
+        assert!(
+            desk_txt.contains("Fix TIR escaped quote parser"),
+            "got:\n{desk_txt}"
+        );
         assert!(desk_txt.contains("642.5 tok/s"), "got:\n{desk_txt}");
         assert!(desk_txt.contains(".bng healthy"), "got:\n{desk_txt}");
     }
@@ -9948,7 +10182,10 @@ mod tests {
         });
         term.draw(|f| render(f, &mut state)).unwrap();
         let done_txt = buffer_text(&term);
-        assert!(done_txt.contains("✓ 2/2 tasks · all done"), "got:\n{done_txt}");
+        assert!(
+            done_txt.contains("✓ 2/2 tasks · all done"),
+            "got:\n{done_txt}"
+        );
 
         // Clearing todos hides the strip
         state.apply_event(&StreamEvent::TodoUpdated { items: Vec::new() });
@@ -9969,7 +10206,10 @@ mod tests {
             multi_select: true,
         });
 
-        assert_eq!(state.live_status.as_deref(), Some("waiting for your answer"));
+        assert_eq!(
+            state.live_status.as_deref(),
+            Some("waiting for your answer")
+        );
         match &mut state.modal {
             Some(ActiveModal::AskUser {
                 id,
@@ -9986,8 +10226,13 @@ mod tests {
                 checked[0] = true;
                 checked[2] = true;
                 *cursor = 2;
-                let (ans, sel) =
-                    build_ask_user_submission(options, *multi_select, *cursor, checked, custom_input);
+                let (ans, sel) = build_ask_user_submission(
+                    options,
+                    *multi_select,
+                    *cursor,
+                    checked,
+                    custom_input,
+                );
                 assert_eq!(sel, vec!["staging".to_string(), "production".to_string()]);
                 assert_eq!(ans, "staging, production");
             }
@@ -10038,7 +10283,9 @@ mod tests {
             .map(|l| l.to_string())
             .collect();
         assert!(
-            running_lines.iter().any(|l| l.contains("⚡ research · running…")),
+            running_lines
+                .iter()
+                .any(|l| l.contains("⚡ research · running…")),
             "got: {running_lines:?}"
         );
 
@@ -10060,7 +10307,9 @@ mod tests {
             .map(|l| l.to_string())
             .collect();
         assert!(
-            done_lines.iter().any(|l| l.contains("✓ research · 4 hops · 1.2s")),
+            done_lines
+                .iter()
+                .any(|l| l.contains("✓ research · 4 hops · 1.2s")),
             "got: {done_lines:?}"
         );
         assert!(
@@ -10104,11 +10353,7 @@ mod tests {
             kind: Some("tool".into()),
         });
         assert!(
-            state
-                .live_status
-                .as_deref()
-                .unwrap_or("")
-                .contains("3/8"),
+            state.live_status.as_deref().unwrap_or("").contains("3/8"),
             "got: {:?}",
             state.live_status
         );
@@ -10253,7 +10498,10 @@ mod tests {
         });
         term.draw(|f| render(f, &mut state)).unwrap();
         let txt = buffer_text(&term);
-        assert!(txt.contains("Background Tasks · 1 running / 1 total"), "got:\n{txt}");
+        assert!(
+            txt.contains("Background Tasks · 1 running / 1 total"),
+            "got:\n{txt}"
+        );
         assert!(txt.contains("cargo-watch"), "got:\n{txt}");
         assert!(txt.contains("test result: ok. 18 passed"), "got:\n{txt}");
     }
@@ -10352,7 +10600,11 @@ mod tests {
             // Check centered_modal_rect invariants directly (no u16 overflow, always in-bounds)
             let area = Rect::new(0, 0, w, h);
             if let Some(r) = centered_modal_rect(area, 92, 68, 128, pct_of_dim(h, 86), 18, 42) {
-                assert_eq!(r.intersection(area), r, "modal rect out of bounds for {w}x{h}");
+                assert_eq!(
+                    r.intersection(area),
+                    r,
+                    "modal rect out of bounds for {w}x{h}"
+                );
             } else {
                 assert!(w < 4 || h < 3, "unexpected None for {w}x{h}");
             }
@@ -10386,7 +10638,10 @@ mod tests {
             persona: "research".into(),
             prompt_preview: "scan".into(),
         });
-        assert!(!s.is_streaming(), "SubagentStart must not lock input as streaming");
+        assert!(
+            !s.is_streaming(),
+            "SubagentStart must not lock input as streaming"
+        );
 
         s.apply_event(&StreamEvent::SubagentDone {
             id: "sub-1".into(),
@@ -10397,19 +10652,25 @@ mod tests {
             summary: "done".into(),
         });
         assert!(s.live_status.is_some());
-        assert!(!s.is_streaming(), "SubagentDone must NOT permanently poison is_streaming()");
-        assert!(!s.needs_fast_tick(), "SubagentDone must not peg 62.5Hz redraws");
+        assert!(
+            !s.is_streaming(),
+            "SubagentDone must NOT permanently poison is_streaming()"
+        );
+        assert!(
+            !s.needs_fast_tick(),
+            "SubagentDone must not peg 62.5Hz redraws"
+        );
 
         s.set_toast_status("Melange step 2/10 · edit", Duration::from_secs(5));
-        assert!(!s.is_streaming(), "Melange toast must NOT poison is_streaming()");
+        assert!(
+            !s.is_streaming(),
+            "Melange toast must NOT poison is_streaming()"
+        );
     }
 
     #[tokio::test]
     async fn release_key_events_are_ignored_in_handle_key() {
-        let tmp = std::env::temp_dir().join(format!(
-            "modesty-tui-test-rel-{}",
-            std::process::id()
-        ));
+        let tmp = std::env::temp_dir().join(format!("modesty-tui-test-rel-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp);
         let cfg = ModestyConfig {
             data_dir: tmp.to_string_lossy().to_string(),
@@ -10430,7 +10691,14 @@ mod tests {
         assert_eq!(state.input, "a", "KeyEventKind::Release must be ignored");
 
         // Also test /goal is forwarded (not rejected as Unknown command)
-        handle_command(&mut state, "/goal ship audit fixes", &runtime, &ev_tx, &spec_tx).await;
+        handle_command(
+            &mut state,
+            "/goal ship audit fixes",
+            &runtime,
+            &ev_tx,
+            &spec_tx,
+        )
+        .await;
         state.cancel_active_turn(Some(&runtime));
         assert!(
             !state
@@ -10535,7 +10803,10 @@ mod tests {
     fn wcag_aa_contrast_and_linear_lerp_nan_safety() {
         // Brand theme on #22201E
         let brand = TuiTheme::Brand.palette();
-        assert_ne!(brand.code_bg, brand.bg, "Brand code_bg must have distinct elevation");
+        assert_ne!(
+            brand.code_bg, brand.bg,
+            "Brand code_bg must have distinct elevation"
+        );
         for (name, fg) in [
             ("text", brand.text),
             ("muted", brand.muted),

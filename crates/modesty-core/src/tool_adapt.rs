@@ -367,12 +367,7 @@ pub fn adapt_messages_for_profile(messages: &[ChatMessage], profile: &ModelProfi
                 obj.insert("tool_call_id".to_string(), Value::String(cid.to_string()));
             }
             if include_tool_name {
-                if let Some(name) = msg
-                    .name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+                if let Some(name) = msg.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     obj.insert("name".to_string(), Value::String(name.to_string()));
                 }
             }
@@ -552,7 +547,8 @@ fn rewrite_non_tir_tool_description(name: &str, spec: &mut Value) {
         func.insert("description".to_string(), Value::String(desc.to_string()));
     }
     if name == "apply_verified_diff" {
-        if let Some(vb) = func.get_mut("parameters")
+        if let Some(vb) = func
+            .get_mut("parameters")
             .and_then(|p| p.get_mut("properties"))
             .and_then(|p| p.get_mut("verified_badge"))
             .and_then(|v| v.as_object_mut())
@@ -697,9 +693,8 @@ fn sanitize_schema_node(node: &Value, gemini_strict: bool, is_root: bool) -> Val
         let filtered: Vec<Value> = req
             .into_iter()
             .filter(|r| {
-                r.as_str().is_some_and(|name| {
-                    props_map.is_none_or(|pm| pm.contains_key(name))
-                })
+                r.as_str()
+                    .is_some_and(|name| props_map.is_none_or(|pm| pm.contains_key(name)))
             })
             .collect();
         if filtered.is_empty() {
@@ -733,7 +728,10 @@ pub fn adapt_system_prompt_for_profile(base_prompt: &str, profile: &ModelProfile
         let model_label = profile.raw_model.trim();
         if !model_label.is_empty() && !model_label.to_ascii_lowercase().contains("inkling") {
             let replaced = base_prompt
-                .replace("running Inkling-2-Mini on", &format!("running `{model_label}` on"))
+                .replace(
+                    "running Inkling-2-Mini on",
+                    &format!("running `{model_label}` on"),
+                )
                 .replace("Inkling-2-Mini", model_label);
             if replaced != base_prompt {
                 return replaced;
@@ -888,15 +886,8 @@ pub fn normalize_tool_call(tc: &ToolCall) -> ToolCall {
             ("hindsight_recall".to_string(), Value::Object(m))
         }
         // Shell aliases (including TIR `sandbox_shell`/`sandbox_test`) -> `terminal`
-        "terminal"
-        | "exec"
-        | "bash"
-        | "shell"
-        | "sh"
-        | "run_command"
-        | "execute_command"
-        | "sandbox_shell"
-        | "sandbox_test" => {
+        "terminal" | "exec" | "bash" | "shell" | "sh" | "run_command" | "execute_command"
+        | "sandbox_shell" | "sandbox_test" => {
             let mut m = args.as_object().cloned().unwrap_or_default();
             if !m.contains_key("command") {
                 if let Some(cmd) = first_str(&args, &["cmd", "script", "shell_command"]) {
@@ -1030,12 +1021,22 @@ fn first_u64(args: &Value, keys: &[&str]) -> Option<u64> {
 }
 
 /// Safe, bounded read-only directory listing used by `list_dir` in both main runtime and subagents.
-pub fn render_list_dir(root: &std::path::Path, max_depth: usize, show_hidden: bool) -> Result<String, String> {
+pub fn render_list_dir(
+    root: &std::path::Path,
+    max_depth: usize,
+    show_hidden: bool,
+) -> Result<String, String> {
     if !root.exists() {
-        return Err(format!("list_dir error: path '{}' does not exist", root.display()));
+        return Err(format!(
+            "list_dir error: path '{}' does not exist",
+            root.display()
+        ));
     }
     if !root.is_dir() {
-        return Err(format!("list_dir error: '{}' is not a directory", root.display()));
+        return Err(format!(
+            "list_dir error: '{}' is not a directory",
+            root.display()
+        ));
     }
     const MAX_ENTRIES: usize = 250;
     let depth_cap = max_depth.clamp(1, 4);
@@ -1096,7 +1097,15 @@ pub fn render_list_dir(root: &std::path::Path, max_depth: usize, show_hidden: bo
                     return;
                 }
                 if depth < depth_cap {
-                    walk(base, &path, depth + 1, depth_cap, show_hidden, lines, truncated);
+                    walk(
+                        base,
+                        &path,
+                        depth + 1,
+                        depth_cap,
+                        show_hidden,
+                        lines,
+                        truncated,
+                    );
                 }
             } else {
                 let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
@@ -1109,7 +1118,15 @@ pub fn render_list_dir(root: &std::path::Path, max_depth: usize, show_hidden: bo
         }
     }
 
-    walk(root, root, 1, depth_cap, show_hidden, &mut lines, &mut truncated);
+    walk(
+        root,
+        root,
+        1,
+        depth_cap,
+        show_hidden,
+        &mut lines,
+        &mut truncated,
+    );
     if lines.is_empty() {
         return Ok("(empty directory)".to_string());
     }
@@ -1155,14 +1172,19 @@ mod tests {
         assert!(qwen.is_tir);
         assert!(!qwen.is_cloud);
 
-        let claude =
-            ModelProfile::from_model_and_tir_mode("nous/anthropic/claude-sonnet-4.6", "kernel_merge");
+        let claude = ModelProfile::from_model_and_tir_mode(
+            "nous/anthropic/claude-sonnet-4.6",
+            "kernel_merge",
+        );
         assert_eq!(claude.provider, ProviderKind::Nous);
         assert_eq!(claude.family, ModelFamily::Anthropic);
         assert!(claude.is_cloud);
         assert!(!claude.is_tir);
         assert!(claude.should_merge_consecutive_users());
-        assert_eq!(claude.cloud_reasoning_effort(ThinkingLevel::Max), Some("high"));
+        assert_eq!(
+            claude.cloud_reasoning_effort(ThinkingLevel::Max),
+            Some("high")
+        );
         assert_eq!(claude.cloud_reasoning_effort(ThinkingLevel::Off), None);
 
         let gem_nous =
@@ -1171,12 +1193,14 @@ mod tests {
         assert_eq!(gem_nous.family, ModelFamily::Gemini);
         assert!(gem_nous.needs_gemini_schema());
 
-        let gem_direct = ModelProfile::from_model_and_tir_mode("gemini/gemini-2.5-pro", "kernel_merge");
+        let gem_direct =
+            ModelProfile::from_model_and_tir_mode("gemini/gemini-2.5-pro", "kernel_merge");
         assert_eq!(gem_direct.provider, ProviderKind::Gemini);
         assert_eq!(gem_direct.family, ModelFamily::Gemini);
         assert!(gem_direct.needs_gemini_schema());
 
-        let gpt = ModelProfile::from_model_and_tir_mode("openrouter/openai/gpt-4.1", "kernel_merge");
+        let gpt =
+            ModelProfile::from_model_and_tir_mode("openrouter/openai/gpt-4.1", "kernel_merge");
         assert_eq!(gpt.provider, ProviderKind::OpenRouter);
         assert_eq!(gpt.family, ModelFamily::OpenAi);
         assert!(!gpt.include_tool_message_name());
@@ -1214,7 +1238,10 @@ mod tests {
         assert_eq!(fresh[0]["type"], "function");
         assert_eq!(fresh[0]["function"]["name"], "read_file");
         assert_eq!(fresh[0]["function"]["arguments"], "{}");
-        assert_eq!(fresh[0]["extra_content"]["google"]["thought_signature"], "s1");
+        assert_eq!(
+            fresh[0]["extra_content"]["google"]["thought_signature"],
+            "s1"
+        );
     }
 
     #[test]
@@ -1242,8 +1269,10 @@ mod tests {
             sample_msg("assistant", "done"),
         ];
 
-        let claude =
-            ModelProfile::from_model_and_tir_mode("nous/anthropic/claude-sonnet-4.6", "kernel_merge");
+        let claude = ModelProfile::from_model_and_tir_mode(
+            "nous/anthropic/claude-sonnet-4.6",
+            "kernel_merge",
+        );
         let adapted = adapt_messages_for_profile(&msgs, &claude);
 
         // Consecutive user messages merged into 1 multipart user message, empty assistant skipped
@@ -1295,7 +1324,9 @@ mod tests {
         let gem = ModelProfile::from_model_and_tir_mode("gemini/gemini-2.5-pro", "kernel_merge");
         let gem_tools = adapt_tools_for_profile(&base, &gem, true);
         assert_eq!(gem_tools.len(), base.len() + 1);
-        assert!(gem_tools.iter().any(|t| t["function"]["name"] == "list_dir"));
+        assert!(gem_tools
+            .iter()
+            .any(|t| t["function"]["name"] == "list_dir"));
 
         // No TIR phrasing in adapted read_file / terminal / apply_verified_diff / subagent
         let rf = gem_tools
@@ -1336,8 +1367,10 @@ mod tests {
     fn adapt_system_prompt_rewrites_tir_lead_and_preserves_custom_sections() {
         let custom_tir_prompt = "You are Modesty, a self-modifiable Rust + Electron agent harness running Inkling-2-Mini on Basalt TIR v4 with `kernel_merge`. Always use native/TIR-accelerated tools (`fork_think`, `fs_inspect`). FLEET ACCESS: Use mcp__fleet__fleet_health. SELF-MODIFICATION: Edit ~/modesty and run self_rebuild.";
 
-        let claude =
-            ModelProfile::from_model_and_tir_mode("nous/anthropic/claude-sonnet-4.6", "kernel_merge");
+        let claude = ModelProfile::from_model_and_tir_mode(
+            "nous/anthropic/claude-sonnet-4.6",
+            "kernel_merge",
+        );
         let adapted = adapt_system_prompt_for_profile(custom_tir_prompt, &claude);
         assert!(adapted.contains("nous/anthropic/claude-sonnet-4.6"));
         assert!(adapted.contains("NOT Basalt TIR"));
@@ -1363,9 +1396,15 @@ mod tests {
 
         let ls = normalize_tool_call(&mk("fs_inspect", json!({"op": "ls", "path": "crates"})));
         assert_eq!(ls.name, "list_dir");
-        assert_eq!(serde_json::from_str::<Value>(&ls.arguments).unwrap()["path"], "crates");
+        assert_eq!(
+            serde_json::from_str::<Value>(&ls.arguments).unwrap()["path"],
+            "crates"
+        );
 
-        let rg = normalize_tool_call(&mk("fs_inspect", json!({"op": "rg", "query": "foo", "dir": "src"})));
+        let rg = normalize_tool_call(&mk(
+            "fs_inspect",
+            json!({"op": "rg", "query": "foo", "dir": "src"}),
+        ));
         assert_eq!(rg.name, "search_files");
         let rg_a: Value = serde_json::from_str(&rg.arguments).unwrap();
         assert_eq!(rg_a["pattern"], "foo");
@@ -1382,11 +1421,17 @@ mod tests {
 
         let kb = normalize_tool_call(&mk("kb_recall", json!({"q": "proton vpn"})));
         assert_eq!(kb.name, "hindsight_recall");
-        assert_eq!(serde_json::from_str::<Value>(&kb.arguments).unwrap()["query"], "proton vpn");
+        assert_eq!(
+            serde_json::from_str::<Value>(&kb.arguments).unwrap()["query"],
+            "proton vpn"
+        );
 
         let sh = normalize_tool_call(&mk("bash", json!({"cmd": "git status"})));
         assert_eq!(sh.name, "terminal");
-        assert_eq!(serde_json::from_str::<Value>(&sh.arguments).unwrap()["command"], "git status");
+        assert_eq!(
+            serde_json::from_str::<Value>(&sh.arguments).unwrap()["command"],
+            "git status"
+        );
 
         let ed = normalize_tool_call(&mk(
             "str_replace",
@@ -1486,7 +1531,9 @@ fn parse_tool_call_body(body: &str) -> Option<ToolCall> {
         let Some(kend) = pafter.find('>') else { break };
         let key = pafter[..kend].trim().to_string();
         let vstart = &pafter[kend + 1..];
-        let Some(vend) = vstart.find("</parameter>") else { break };
+        let Some(vend) = vstart.find("</parameter>") else {
+            break;
+        };
         let raw = &vstart[..vend];
         if !key.is_empty() {
             let val = hermes_param_value(&key, raw);
@@ -1712,7 +1759,8 @@ mod text_tool_call_tests {
 
     #[test]
     fn json_form_parses() {
-        let content = "<tool_call>{\"name\": \"terminal\", \"arguments\": {\"command\": \"ls\"}}</tool_call>";
+        let content =
+            "<tool_call>{\"name\": \"terminal\", \"arguments\": {\"command\": \"ls\"}}</tool_call>";
         let (cleaned, calls) = extract_text_tool_calls(content).expect("should parse");
         assert_eq!(cleaned, "");
         assert_eq!(calls[0].name, "terminal");

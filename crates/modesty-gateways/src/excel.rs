@@ -133,7 +133,10 @@ fn resolve_expected_excel_token(rt: &ModestyRuntime) -> Option<String> {
     super::load_gateway_token(&rt.data_dir_path())
 }
 
-fn verify_excel_token(rt: &ModestyRuntime, headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
+fn verify_excel_token(
+    rt: &ModestyRuntime,
+    headers: &HeaderMap,
+) -> Result<(), (StatusCode, Json<Value>)> {
     let Some(expected) = resolve_expected_excel_token(rt) else {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -146,7 +149,10 @@ fn verify_excel_token(rt: &ModestyRuntime, headers: &HeaderMap) -> Result<(), (S
         .map(str::trim)
         .unwrap_or("");
     if provided.is_empty() || !super::constant_time_eq(expected.as_bytes(), provided.as_bytes()) {
-        return Err((StatusCode::UNAUTHORIZED, Json(json!({"error": "unauthorized"}))));
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "unauthorized"})),
+        ));
     }
     Ok(())
 }
@@ -175,11 +181,11 @@ pub fn extract_json_object(raw: &str) -> Option<Value> {
     // Strip ```json ... ``` fences if present
     let stripped = if let Some(start) = trimmed.find("```") {
         let after = &trimmed[start + 3..];
-        let body = after
-            .find('\n')
-            .map(|nl| &after[nl + 1..])
-            .unwrap_or(after);
-        body.rfind("```").map(|end| &body[..end]).unwrap_or(body).trim()
+        let body = after.find('\n').map(|nl| &after[nl + 1..]).unwrap_or(after);
+        body.rfind("```")
+            .map(|end| &body[..end])
+            .unwrap_or(body)
+            .trim()
     } else {
         trimmed
     };
@@ -292,7 +298,10 @@ async fn run_excel_llm_once(
             if let StreamEvent::ContentDelta { text } = ev {
                 chars += text.len();
                 if chars % 256 < text.len() {
-                    record_activity(&req_id_owned, &format!("Drafting workbook proposal ({chars} chars)..."));
+                    record_activity(
+                        &req_id_owned,
+                        &format!("Drafting workbook proposal ({chars} chars)..."),
+                    );
                 }
             }
         }
@@ -330,7 +339,10 @@ pub async fn api_excel_activity(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_excel_token(&rt, &headers)?;
     if !is_valid_id(&q.request_id) {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({"error": "invalid request_id"}))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "invalid request_id"})),
+        ));
     }
     let map = excel_state().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(entry) = map.get(&q.request_id) {
@@ -365,7 +377,10 @@ pub async fn api_excel_cancel(
         return Ok(Json(json!({"ok": true, "state": "already-finished"})));
     };
     if entry.workbook_id != body.workbook_id {
-        return Err((StatusCode::CONFLICT, Json(json!({"error": "workbook_id mismatch"}))));
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error": "workbook_id mismatch"})),
+        ));
     }
     if let Some(tx) = entry.cancel_tx.take() {
         let _ = tx.send(());
@@ -413,7 +428,10 @@ pub async fn api_excel_ingest(
     {
         let mut map = excel_state().lock().unwrap_or_else(|e| e.into_inner());
         if map.contains_key(&body.request_id) {
-            return Err((StatusCode::CONFLICT, Json(json!({"error": "duplicate request_id"}))));
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({"error": "duplicate request_id"})),
+            ));
         }
         if map.values().any(|e| e.workbook_id == body.workbook_id) {
             return Err((
@@ -498,7 +516,10 @@ pub async fn api_excel_ingest(
     };
 
     match outcome {
-        Err(_) => Err((StatusCode::GATEWAY_TIMEOUT, Json(json!({"error": "agent timed out"})))),
+        Err(_) => Err((
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(json!({"error": "agent timed out"})),
+        )),
         Ok(Err(e)) => Err((
             StatusCode::BAD_GATEWAY,
             Json(json!({"error": e.to_string()})),

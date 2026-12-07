@@ -202,8 +202,12 @@ impl EffectRequest {
             EffectRequest::WriteFile { .. } => RiskTier::Low,
             EffectRequest::EditFile { .. } => RiskTier::Low,
             EffectRequest::ExecCommand { .. } => RiskTier::Medium,
-            EffectRequest::PluginTool { read_only: true, .. } => RiskTier::Low,
-            EffectRequest::PluginTool { read_only: false, .. } => RiskTier::Medium,
+            EffectRequest::PluginTool {
+                read_only: true, ..
+            } => RiskTier::Low,
+            EffectRequest::PluginTool {
+                read_only: false, ..
+            } => RiskTier::Medium,
             EffectRequest::SendMessage { .. } => RiskTier::High,
             EffectRequest::SelfRebuild { .. } => RiskTier::High,
             EffectRequest::FileAttach { .. } => RiskTier::Low,
@@ -214,14 +218,23 @@ impl EffectRequest {
 
     pub fn summary(&self) -> String {
         match self {
-            EffectRequest::ApplyVerifiedDiff { repo_dir, verified_badge, .. } => {
-                format!("Apply verified diff in {} (badge={})", repo_dir, verified_badge)
+            EffectRequest::ApplyVerifiedDiff {
+                repo_dir,
+                verified_badge,
+                ..
+            } => {
+                format!(
+                    "Apply verified diff in {} (badge={})",
+                    repo_dir, verified_badge
+                )
             }
             EffectRequest::WriteFile { path, .. } => format!("Write file {}", path),
             EffectRequest::EditFile { path, .. } => format!("Edit file {}", path),
             EffectRequest::ExecCommand { command, .. } => format!("Exec: {}", command),
             EffectRequest::PluginTool { plugin, tool, .. } => format!("Plugin {}.{}", plugin, tool),
-            EffectRequest::SendMessage { gateway, target, .. } => {
+            EffectRequest::SendMessage {
+                gateway, target, ..
+            } => {
                 format!("Send message via {} to {}", gateway, target)
             }
             EffectRequest::SelfRebuild {
@@ -232,12 +245,10 @@ impl EffectRequest {
                 "Self-rebuild Modesty (ui_only={}, restart={}): {}",
                 ui_only, restart, commit_message
             ),
-            EffectRequest::FileAttach { path, label } => {
-                match label {
-                    Some(l) => format!("Attach file {} ({})", path, l),
-                    None => format!("Attach file {}", path),
-                }
-            }
+            EffectRequest::FileAttach { path, label } => match label {
+                Some(l) => format!("Attach file {} ({})", path, l),
+                None => format!("Attach file {}", path),
+            },
             EffectRequest::WebSearch { query, .. } => format!("Web search: {}", query),
             EffectRequest::WebSearchEx {
                 query,
@@ -409,14 +420,18 @@ impl EffectPolicy {
                 }
                 self.exec_command
             }
-            EffectRequest::PluginTool { read_only: true, .. } => {
+            EffectRequest::PluginTool {
+                read_only: true, ..
+            } => {
                 if self.plugin_tool == EffectDecision::Deny {
                     EffectDecision::Deny
                 } else {
                     self.plugin_tool_read
                 }
             }
-            EffectRequest::PluginTool { read_only: false, .. } => self.plugin_tool,
+            EffectRequest::PluginTool {
+                read_only: false, ..
+            } => self.plugin_tool,
             EffectRequest::SendMessage { .. } => self.send_message,
             EffectRequest::SelfRebuild { .. } => EffectDecision::Confirm,
             EffectRequest::FileAttach { path, .. } => {
@@ -879,7 +894,10 @@ fn strip_fences_and_badges(diff: &str) -> String {
     let mut lines: Vec<&str> = diff.lines().collect();
     while let Some(first) = lines.first() {
         let t = first.trim();
-        if t.is_empty() || t.starts_with("```") || (t.starts_with("SHADOW DIFF") && !t.starts_with("--- ")) {
+        if t.is_empty()
+            || t.starts_with("```")
+            || (t.starts_with("SHADOW DIFF") && !t.starts_with("--- "))
+        {
             lines.remove(0);
         } else {
             break;
@@ -925,7 +943,10 @@ fn clean_diff_header_path(raw: &str, strip_prefix: &str) -> String {
     if trimmed == "/dev/null" {
         return "/dev/null".to_string();
     }
-    trimmed.strip_prefix(strip_prefix).unwrap_or(trimmed).to_string()
+    trimmed
+        .strip_prefix(strip_prefix)
+        .unwrap_or(trimmed)
+        .to_string()
 }
 
 fn parse_diff(diff: &str) -> Result<Vec<FileDiff>> {
@@ -1089,15 +1110,10 @@ fn validate_path(repo_dir: &Path, p: &Path) -> Result<()> {
                     }
                     cur = resolved;
                 } else {
-                    let resolved = fs::canonicalize(&cur).map_err(|e| {
-                        anyhow!("failed to canonicalize path {:?}: {}", p, e)
-                    })?;
+                    let resolved = fs::canonicalize(&cur)
+                        .map_err(|e| anyhow!("failed to canonicalize path {:?}: {}", p, e))?;
                     if !resolved.starts_with(&canon_repo) {
-                        return Err(anyhow!(
-                            "path escapes repo_dir: {:?} -> {:?}",
-                            p,
-                            resolved
-                        ));
+                        return Err(anyhow!("path escapes repo_dir: {:?} -> {:?}", p, resolved));
                     }
                 }
             }
@@ -1105,11 +1121,7 @@ fn validate_path(repo_dir: &Path, p: &Path) -> Result<()> {
                 // Component does not yet exist; parent was already validated inside canon_repo.
             }
             Err(e) => {
-                return Err(anyhow!(
-                    "failed to inspect path component {:?}: {}",
-                    cur,
-                    e
-                ));
+                return Err(anyhow!("failed to inspect path component {:?}: {}", cur, e));
             }
         }
     }
@@ -1214,7 +1226,9 @@ fn apply_hunks_to_content(original: &str, hunks: &[Hunk]) -> Result<String> {
     }
 
     let mut out = lines.join("\n");
-    if !lines.is_empty() && !suppress_trailing_newline && (had_trailing_newline || original.is_empty())
+    if !lines.is_empty()
+        && !suppress_trailing_newline
+        && (had_trailing_newline || original.is_empty())
     {
         out.push('\n');
     }
@@ -1227,10 +1241,7 @@ fn write_file_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let base = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
+    let base = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp = parent.join(format!(".{base}.{}.tmp", Uuid::new_v4()));
     let existing_perms = fs::symlink_metadata(path).ok().map(|m| m.permissions());
     let mut opts = fs::OpenOptions::new();
@@ -1388,7 +1399,10 @@ pub fn apply_unified_diff(
         written.push(p.path.clone());
     }
 
-    Ok(written.iter().map(|p| p.to_string_lossy().to_string()).collect())
+    Ok(written
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -1425,8 +1439,8 @@ impl EffectEngine {
         redactor: Arc<RwLock<modesty_secrets::SecretRedactor>>,
         backup_root: Option<PathBuf>,
     ) -> Self {
-        let initial_auto =
-            policy.write_file == EffectDecision::Auto && policy.exec_command == EffectDecision::Auto;
+        let initial_auto = policy.write_file == EffectDecision::Auto
+            && policy.exec_command == EffectDecision::Auto;
         let data_dir = derive_data_dir(&backup_root);
         let web_cache = Arc::new(
             data_dir
@@ -1482,8 +1496,8 @@ impl EffectEngine {
     }
 
     pub fn set_policy(&self, policy: EffectPolicy) {
-        let derived_auto =
-            policy.write_file == EffectDecision::Auto && policy.exec_command == EffectDecision::Auto;
+        let derived_auto = policy.write_file == EffectDecision::Auto
+            && policy.exec_command == EffectDecision::Auto;
         *self.policy.write().unwrap_or_else(|e| e.into_inner()) = policy;
         if derived_auto {
             self.auto_approve.store(true, Ordering::Release);
@@ -1676,7 +1690,14 @@ impl EffectEngine {
             .clone();
         let (result, audit_entries) = self
             .hooks
-            .execute(event, tool_name, target_path, scope, &payload, &allowed_workspaces)
+            .execute(
+                event,
+                tool_name,
+                target_path,
+                scope,
+                &payload,
+                &allowed_workspaces,
+            )
             .await;
         for entry in audit_entries {
             self.record_external_audit(
@@ -1709,7 +1730,11 @@ impl EffectEngine {
         let audit_id = self.audit_redacted(session_id, req, decision_label, ok, &scrubbed);
         EffectOutcome {
             ok,
-            status: if ok { "ok".to_string() } else { "error".to_string() },
+            status: if ok {
+                "ok".to_string()
+            } else {
+                "error".to_string()
+            },
             output: scrubbed,
             audit_id,
         }
@@ -1717,12 +1742,11 @@ impl EffectEngine {
 
     async fn run_effect(&self, req: &EffectRequest) -> Result<String> {
         match req {
-            EffectRequest::ApplyVerifiedDiff {
-                repo_dir,
-                diff,
-                ..
-            } => {
-                let backup = self.backup_root.as_ref().map(|b| b.join(Uuid::new_v4().to_string()));
+            EffectRequest::ApplyVerifiedDiff { repo_dir, diff, .. } => {
+                let backup = self
+                    .backup_root
+                    .as_ref()
+                    .map(|b| b.join(Uuid::new_v4().to_string()));
                 let repo_dir_owned = PathBuf::from(repo_dir);
                 let diff_owned = diff.clone();
                 let files = tokio::task::spawn_blocking(move || {
@@ -1730,7 +1754,11 @@ impl EffectEngine {
                 })
                 .await
                 .map_err(|e| anyhow!("diff worker join failed: {e}"))??;
-                Ok(format!("applied {} file(s): {}", files.len(), files.join(", ")))
+                Ok(format!(
+                    "applied {} file(s): {}",
+                    files.len(),
+                    files.join(", ")
+                ))
             }
             EffectRequest::WriteFile { path, content } => {
                 let p = PathBuf::from(path);
@@ -1773,7 +1801,10 @@ impl EffectEngine {
                 })
                 .await
                 .map_err(|e| anyhow!("edit worker join failed: {e}"))??;
-                Ok(format!("edited {} (replaced 1 of {} match(es))", path, matches))
+                Ok(format!(
+                    "edited {} (replaced 1 of {} match(es))",
+                    path, matches
+                ))
             }
             EffectRequest::ExecCommand {
                 command,
@@ -1842,11 +1873,22 @@ impl EffectEngine {
                         drain_capped(stdout_pipe, MAX_CAPTURE_BYTES),
                         drain_capped(stderr_pipe, MAX_CAPTURE_BYTES),
                     );
-                    Ok::<_, anyhow::Error>((status_res?, stdout_bytes, out_drop, stderr_bytes, err_drop))
+                    Ok::<_, anyhow::Error>((
+                        status_res?,
+                        stdout_bytes,
+                        out_drop,
+                        stderr_bytes,
+                        err_drop,
+                    ))
                 };
 
                 let (status, stdout_bytes, out_drop, stderr_bytes, err_drop) =
-                    match tokio::time::timeout(std::time::Duration::from_secs(effective_timeout), run_fut).await {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(effective_timeout),
+                        run_fut,
+                    )
+                    .await
+                    {
                         Ok(r) => {
                             pg_guard.pid = None;
                             r?
@@ -1864,13 +1906,22 @@ impl EffectEngine {
                     };
                 let mut s = String::from_utf8_lossy(&stdout_bytes).to_string();
                 if out_drop > 0 {
-                    s.push_str(&format!("\n... [stdout capped: {} extra bytes omitted]", out_drop));
+                    s.push_str(&format!(
+                        "\n... [stdout capped: {} extra bytes omitted]",
+                        out_drop
+                    ));
                 }
                 if !stderr_bytes.is_empty() {
-                    s.push_str(&format!("\n[stderr] {}", String::from_utf8_lossy(&stderr_bytes)));
+                    s.push_str(&format!(
+                        "\n[stderr] {}",
+                        String::from_utf8_lossy(&stderr_bytes)
+                    ));
                 }
                 if err_drop > 0 {
-                    s.push_str(&format!("\n... [stderr capped: {} extra bytes omitted]", err_drop));
+                    s.push_str(&format!(
+                        "\n... [stderr capped: {} extra bytes omitted]",
+                        err_drop
+                    ));
                 }
                 const MAX_EXEC_OUTPUT_BYTES: usize = 12_000;
                 if s.len() > MAX_EXEC_OUTPUT_BYTES {
@@ -1889,12 +1940,17 @@ impl EffectEngine {
                 }
                 Ok(s)
             }
-            EffectRequest::PluginTool { plugin, tool, args, .. } => {
-                Ok(format!("plugin {}.{} invoked with {}", plugin, tool, args))
-            }
-            EffectRequest::SendMessage { gateway, target, text } => {
-                Ok(format!("queued message via {} to {}: {}", gateway, target, text))
-            }
+            EffectRequest::PluginTool {
+                plugin, tool, args, ..
+            } => Ok(format!("plugin {}.{} invoked with {}", plugin, tool, args)),
+            EffectRequest::SendMessage {
+                gateway,
+                target,
+                text,
+            } => Ok(format!(
+                "queued message via {} to {}: {}",
+                gateway, target, text
+            )),
             EffectRequest::SelfRebuild {
                 commit_message,
                 restart,
@@ -1942,12 +1998,10 @@ impl EffectEngine {
                     c
                 };
                 cmd.kill_on_drop(true);
-                let output = tokio::time::timeout(
-                    std::time::Duration::from_secs(240),
-                    cmd.output(),
-                )
-                .await
-                .map_err(|_| anyhow!("self_rebuild timed out after 240s"))??;
+                let output =
+                    tokio::time::timeout(std::time::Duration::from_secs(240), cmd.output())
+                        .await
+                        .map_err(|_| anyhow!("self_rebuild timed out after 240s"))??;
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 let combined = if stderr.trim().is_empty() {
@@ -1970,9 +2024,21 @@ impl EffectEngine {
                 }
                 let meta = fs::metadata(p)?;
                 let size = meta.len();
-                let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.clone());
                 let label_part = label.as_deref().unwrap_or("");
-                Ok(format!("attached {} ({} bytes{})", name, size, if label_part.is_empty() { String::new() } else { format!(", {}", label_part) }))
+                Ok(format!(
+                    "attached {} ({} bytes{})",
+                    name,
+                    size,
+                    if label_part.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {}", label_part)
+                    }
+                ))
             }
             EffectRequest::WebSearch { query, count } => {
                 let keys = self.search_keys();
@@ -1999,7 +2065,12 @@ impl EffectEngine {
         }
     }
 
-    pub fn record_denied(&self, session_id: &str, req: &EffectRequest, reason: &str) -> EffectOutcome {
+    pub fn record_denied(
+        &self,
+        session_id: &str,
+        req: &EffectRequest,
+        reason: &str,
+    ) -> EffectOutcome {
         let scrubbed = self.redact(reason);
         let audit_id = self.audit_redacted(session_id, req, "denied", false, &scrubbed);
         EffectOutcome {
@@ -2095,12 +2166,7 @@ fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
     }
     let segs = v6.segments();
     // Deprecated IPv4-compatible IPv6 (::a.b.c.d)
-    if segs[0] == 0
-        && segs[1] == 0
-        && segs[2] == 0
-        && segs[3] == 0
-        && segs[4] == 0
-        && segs[5] == 0
+    if segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0
     {
         let v4 = Ipv4Addr::from(((segs[6] as u32) << 16) | (segs[7] as u32));
         return is_blocked_ipv4(v4);
@@ -2228,8 +2294,8 @@ fn validate_public_url_precheck(parsed: &reqwest::Url) -> Result<String> {
 /// A/AAAA resolution pointing to a blocked IP).
 pub async fn validate_public_url(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
-    let parsed = reqwest::Url::parse(trimmed)
-        .with_context(|| format!("invalid URL: {}", trimmed))?;
+    let parsed =
+        reqwest::Url::parse(trimmed).with_context(|| format!("invalid URL: {}", trimmed))?;
     let host_clean = validate_public_url_precheck(&parsed)?;
     if host_clean.parse::<IpAddr>().is_ok() {
         return Ok(parsed.to_string());
@@ -2314,9 +2380,7 @@ impl WebCache {
         let cutoff = now.saturating_sub(ttl_secs);
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn
-            .prepare_cached(
-                "SELECT payload, created_at FROM web_cache WHERE cache_key = ?1",
-            )
+            .prepare_cached("SELECT payload, created_at FROM web_cache WHERE cache_key = ?1")
             .ok()?;
         let row: Option<(String, i64)> = stmt
             .query_row(params![key], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -2351,7 +2415,10 @@ impl WebCache {
     pub fn prune_older_than(&self, max_age_secs: i64) -> Result<usize> {
         let cutoff = Utc::now().timestamp().saturating_sub(max_age_secs);
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let deleted = conn.execute("DELETE FROM web_cache WHERE created_at < ?1", params![cutoff])?;
+        let deleted = conn.execute(
+            "DELETE FROM web_cache WHERE created_at < ?1",
+            params![cutoff],
+        )?;
         Ok(deleted)
     }
 
@@ -2462,18 +2529,19 @@ impl reqwest::dns::Resolve for SsrfDnsResolver {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     format!("SSRF DNS resolver blocked restricted hostname '{}'", host),
-                )) as Box<dyn std::error::Error + Send + Sync>);
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
             }
-            let addrs: Vec<std::net::SocketAddr> =
-                tokio::net::lookup_host((host.as_str(), 0))
-                    .await
-                    .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
-                    .collect();
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                .collect();
             if addrs.is_empty() {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::AddrNotAvailable,
                     format!("SSRF DNS resolver got no addresses for '{}'", host),
-                )) as Box<dyn std::error::Error + Send + Sync>);
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
             }
             for addr in &addrs {
                 if is_blocked_ip(addr.ip()) {
@@ -2484,7 +2552,8 @@ impl reqwest::dns::Resolve for SsrfDnsResolver {
                             addr.ip(),
                             host
                         ),
-                    )) as Box<dyn std::error::Error + Send + Sync>);
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
                 }
             }
             let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
@@ -2624,8 +2693,9 @@ fn html_unescape(s: &str) -> String {
         let bound = after.floor_char_boundary(after.len().min(12));
         if let Some(semi) = after[..bound].find(';') {
             let entity = &after[1..semi];
-            let decoded: Option<char> = if let Some(hex) =
-                entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X"))
+            let decoded: Option<char> = if let Some(hex) = entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
             {
                 u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
             } else if let Some(dec) = entity.strip_prefix('#') {
@@ -2723,7 +2793,12 @@ pub fn format_search_results(query: &str, provider: &str, hits: &[WebSearchHit])
         provider
     );
     for (i, hit) in hits.iter().enumerate() {
-        out.push_str(&format!("\n{}. {}\n   URL: {}\n", i + 1, hit.title, hit.url));
+        out.push_str(&format!(
+            "\n{}. {}\n   URL: {}\n",
+            i + 1,
+            hit.title,
+            hit.url
+        ));
         let mut meta_parts: Vec<String> = Vec::new();
         if !hit.domain.is_empty() {
             meta_parts.push(format!("Domain: {}", hit.domain));
@@ -3173,7 +3248,10 @@ async fn search_ddg_html(
     recency: Option<&str>,
 ) -> Result<Vec<WebSearchHit>> {
     let eff_query = query_with_domain(query, domain);
-    let mut url = format!("https://html.duckduckgo.com/html/?q={}", pct_encode(&eff_query));
+    let mut url = format!(
+        "https://html.duckduckgo.com/html/?q={}",
+        pct_encode(&eff_query)
+    );
     if let Some(tr) = normalize_recency(recency) {
         let df = match tr {
             "day" => "d",
@@ -3230,7 +3308,11 @@ fn relax_search_query(query: &str) -> Option<String> {
             // Keep domain name without the strict `site:` operator only if non-empty
             let dom = rest.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')'));
             if !dom.is_empty() {
-                if let Some(brand) = dom.split('.').next().filter(|b| b.len() >= 3 && *b != "www") {
+                if let Some(brand) = dom
+                    .split('.')
+                    .next()
+                    .filter(|b| b.len() >= 3 && *b != "www")
+                {
                     cleaned_tokens.push(brand.to_string());
                 }
             }
@@ -3262,7 +3344,10 @@ async fn web_search_single_pass(
     if let Some(sx_url) = keys.effective_searxng_url() {
         match search_searxng(&sx_url, q, n, norm_dom, norm_rec).await {
             Ok(hits) if !hits.is_empty() => {
-                return (Some((format_search_results(q, "SearXNG", &hits), "SearXNG")), errors);
+                return (
+                    Some((format_search_results(q, "SearXNG", &hits), "SearXNG")),
+                    errors,
+                );
             }
             Ok(_) => errors.push("SearXNG: 0 results".to_string()),
             Err(e) => errors.push(format!("SearXNG: {}", e)),
@@ -3273,7 +3358,10 @@ async fn web_search_single_pass(
     if let Some(brave_key) = keys.effective_brave() {
         match search_brave(&brave_key, q, n, norm_dom, norm_rec).await {
             Ok(hits) if !hits.is_empty() => {
-                return (Some((format_search_results(q, "Brave", &hits), "Brave")), errors);
+                return (
+                    Some((format_search_results(q, "Brave", &hits), "Brave")),
+                    errors,
+                );
             }
             Ok(_) => errors.push("Brave: 0 results".to_string()),
             Err(e) => errors.push(format!("Brave: {}", e)),
@@ -3284,7 +3372,10 @@ async fn web_search_single_pass(
     if let Some(tavily_key) = keys.effective_tavily() {
         match search_tavily(&tavily_key, q, n, norm_dom, norm_rec).await {
             Ok(hits) if !hits.is_empty() => {
-                return (Some((format_search_results(q, "Tavily", &hits), "Tavily")), errors);
+                return (
+                    Some((format_search_results(q, "Tavily", &hits), "Tavily")),
+                    errors,
+                );
             }
             Ok(_) => errors.push("Tavily: 0 results".to_string()),
             Err(e) => errors.push(format!("Tavily: {}", e)),
@@ -3295,7 +3386,10 @@ async fn web_search_single_pass(
     if let Some(exa_key) = keys.effective_exa() {
         match search_exa(&exa_key, q, n, norm_dom, norm_rec).await {
             Ok(hits) if !hits.is_empty() => {
-                return (Some((format_search_results(q, "Exa", &hits), "Exa")), errors);
+                return (
+                    Some((format_search_results(q, "Exa", &hits), "Exa")),
+                    errors,
+                );
             }
             Ok(_) => errors.push("Exa: 0 results".to_string()),
             Err(e) => errors.push(format!("Exa: {}", e)),
@@ -3442,7 +3536,16 @@ fn html_to_text(html: &str) -> String {
                     skip_close = Some("/noscript");
                 } else if matches!(
                     tag_name.as_str(),
-                    "br" | "/p" | "/div" | "/li" | "/tr" | "/h1" | "/h2" | "/h3" | "/h4" | "/h5" | "/h6"
+                    "br" | "/p"
+                        | "/div"
+                        | "/li"
+                        | "/tr"
+                        | "/h1"
+                        | "/h2"
+                        | "/h3"
+                        | "/h4"
+                        | "/h5"
+                        | "/h6"
                 ) {
                     out.push('\n');
                 } else {
@@ -3486,7 +3589,11 @@ fn find_web_extract_script() -> Option<PathBuf> {
         }
     }
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(root) = exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+        if let Some(root) = exe
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+        {
             let p = root.join("scripts/web_extract.py");
             if p.is_file() {
                 return Some(p);
@@ -3647,7 +3754,11 @@ async fn web_fetch(url: &str, cache: &WebCache) -> Result<String> {
         final_resp.ok_or_else(|| anyhow!("web_fetch failed without response"))?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(anyhow!("web_fetch returned HTTP {} for {}", status, final_url));
+        return Err(anyhow!(
+            "web_fetch returned HTTP {} for {}",
+            status,
+            final_url
+        ));
     }
     let ctype = resp
         .headers()
@@ -3673,8 +3784,8 @@ async fn web_fetch(url: &str, cache: &WebCache) -> Result<String> {
     }
 
     let raw_utf8 = String::from_utf8_lossy(&buf);
-    let looks_pdf = ctype.to_ascii_lowercase().contains("application/pdf")
-        || buf.starts_with(b"%PDF-");
+    let looks_pdf =
+        ctype.to_ascii_lowercase().contains("application/pdf") || buf.starts_with(b"%PDF-");
     let looks_html = !looks_pdf
         && (ctype.to_ascii_lowercase().contains("html")
             || raw_utf8.trim_start().starts_with("<!DOCTYPE")
@@ -3686,7 +3797,13 @@ async fn web_fetch(url: &str, cache: &WebCache) -> Result<String> {
             run_python_web_extract(&script, &buf, &ctype, &final_url).await
         {
             let resolved_title = py_title
-                .or_else(|| if looks_html { extract_html_title(&raw_utf8) } else { None })
+                .or_else(|| {
+                    if looks_html {
+                        extract_html_title(&raw_utf8)
+                    } else {
+                        None
+                    }
+                })
                 .unwrap_or_else(|| extract_domain(&final_url));
             (resolved_title, py_ext, py_body)
         } else {
@@ -3703,7 +3820,11 @@ async fn web_fetch(url: &str, cache: &WebCache) -> Result<String> {
         final_url,
         extractor,
         buf.len(),
-        if truncated_bytes { " (capped at 4 MiB)" } else { "" },
+        if truncated_bytes {
+            " (capped at 4 MiB)"
+        } else {
+            ""
+        },
         capped_body
     );
     if truncated_chars {
@@ -3723,7 +3844,8 @@ fn fallback_extract(
         return (
             extract_domain(final_url),
             "rust-pdf-unavailable".to_string(),
-            "[Binary PDF fetched, but scripts/web_extract.py with pymupdf is not installed]".to_string(),
+            "[Binary PDF fetched, but scripts/web_extract.py with pymupdf is not installed]"
+                .to_string(),
         );
     }
     if looks_html {
@@ -4095,7 +4217,9 @@ impl HookEngine {
                         cap: usize,
                     ) -> Vec<u8> {
                         let mut out = Vec::new();
-                        let Some(reader) = r.as_mut() else { return out; };
+                        let Some(reader) = r.as_mut() else {
+                            return out;
+                        };
                         let mut buf = [0u8; 4096];
                         loop {
                             match reader.read(&mut buf).await {
@@ -4123,7 +4247,11 @@ impl HookEngine {
                             read_hook_pipe(stdout_pipe, MAX_HOOK_CAPTURE_BYTES),
                             read_hook_pipe(stderr_pipe, MAX_HOOK_CAPTURE_BYTES),
                         );
-                        status_res.map(|status| std::process::Output { status, stdout, stderr })
+                        status_res.map(|status| std::process::Output {
+                            status,
+                            stdout,
+                            stderr,
+                        })
                     };
                     let res = tokio::time::timeout(Duration::from_secs(timeout_secs), io_fut).await;
                     if res.is_ok() {
@@ -4236,7 +4364,12 @@ impl HookEngine {
                 Ok(Err(e)) => {
                     audits.push(HookAuditEntry {
                         kind: format!("hook_{}", event.as_str().to_ascii_lowercase()),
-                        summary: format!("{} [{}] io error on {}", event.as_str(), hook_label, tool_name),
+                        summary: format!(
+                            "{} [{}] io error on {}",
+                            event.as_str(),
+                            hook_label,
+                            tool_name
+                        ),
                         decision: "hook_error".to_string(),
                         ok: false,
                         output: e.to_string(),
@@ -4246,7 +4379,12 @@ impl HookEngine {
                     let msg = format!("hook '{}' timed out after {}s", hook_label, timeout_secs);
                     audits.push(HookAuditEntry {
                         kind: format!("hook_{}", event.as_str().to_ascii_lowercase()),
-                        summary: format!("{} [{}] timeout on {}", event.as_str(), hook_label, tool_name),
+                        summary: format!(
+                            "{} [{}] timeout on {}",
+                            event.as_str(),
+                            hook_label,
+                            tool_name
+                        ),
                         decision: "hook_timeout".to_string(),
                         ok: false,
                         output: msg,
@@ -4264,7 +4402,6 @@ impl HookEngine {
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -4279,7 +4416,9 @@ mod tests {
 
     fn engine(tmp: &Path) -> (EffectEngine, Arc<AuditLog>) {
         let audit = Arc::new(AuditLog::in_memory().unwrap());
-        let redactor = Arc::new(RwLock::new(modesty_secrets::SecretRedactor::default_patterns()));
+        let redactor = Arc::new(RwLock::new(
+            modesty_secrets::SecretRedactor::default_patterns(),
+        ));
         let eng = EffectEngine::new(policy(), audit.clone(), redactor, Some(tmp.to_path_buf()));
         (eng, audit)
     }
@@ -4409,7 +4548,10 @@ mod tests {
         let mut p = policy();
         p.allowed_workspaces = vec!["/tmp/ws".to_string()];
         // Traversal via /tmp/ws/../../etc must be rejected
-        assert!(!path_under_workspace("/tmp/ws/../../etc/passwd", &p.allowed_workspaces));
+        assert!(!path_under_workspace(
+            "/tmp/ws/../../etc/passwd",
+            &p.allowed_workspaces
+        ));
         // Auto-approve must NOT escalate SelfRebuild or SendMessage
         let tmp = tempfile::tempdir().unwrap();
         let (eng, _) = engine(tmp.path());
@@ -4503,7 +4645,8 @@ mod tests {
         // Simulate raw SQLite tampering on row 3 (bypassing trigger as an attacker editing DB file)
         {
             let conn = audit.conn.lock().unwrap();
-            conn.execute("DROP TRIGGER audit_log_no_update", []).unwrap();
+            conn.execute("DROP TRIGGER audit_log_no_update", [])
+                .unwrap();
             conn.execute(
                 "UPDATE audit_log SET summary = 'TAMPERED' WHERE id = 'r3'",
                 [],
@@ -4658,7 +4801,11 @@ mod tests {
         ];
         for ip_str in public_ips {
             let ip: IpAddr = ip_str.parse().unwrap();
-            assert!(!is_blocked_ip(ip), "expected public IP {} to be allowed", ip_str);
+            assert!(
+                !is_blocked_ip(ip),
+                "expected public IP {} to be allowed",
+                ip_str
+            );
         }
 
         // Async URL guard rejects bad schemes, restricted hostnames, metadata, and private/loopback literals
@@ -4685,14 +4832,27 @@ mod tests {
         ];
         for u in blocked_urls {
             let res = validate_public_url(u).await;
-            assert!(res.is_err(), "expected URL '{}' to be blocked, got {:?}", u, res);
+            assert!(
+                res.is_err(),
+                "expected URL '{}' to be blocked, got {:?}",
+                u,
+                res
+            );
         }
 
         // Literal public IP URLs pass without requiring external DNS
         let ok_v4 = validate_public_url("https://1.1.1.1/dns-query").await;
-        assert!(ok_v4.is_ok(), "expected public IPv4 URL to pass: {:?}", ok_v4);
+        assert!(
+            ok_v4.is_ok(),
+            "expected public IPv4 URL to pass: {:?}",
+            ok_v4
+        );
         let ok_v6 = validate_public_url("https://[2606:4700:4700::1111]/").await;
-        assert!(ok_v6.is_ok(), "expected public IPv6 URL to pass: {:?}", ok_v6);
+        assert!(
+            ok_v6.is_ok(),
+            "expected public IPv6 URL to pass: {:?}",
+            ok_v6
+        );
     }
 
     #[test]
@@ -4701,7 +4861,9 @@ mod tests {
         let cache = WebCache::open(tmp.path().join("web_cache.db")).unwrap();
 
         // Store fresh entry and verify cache hit within 15-min TTL
-        cache.put("search:rust", "search", "Rust results payload").unwrap();
+        cache
+            .put("search:rust", "search", "Rust results payload")
+            .unwrap();
         assert_eq!(
             cache.get("search:rust", WEB_CACHE_TTL_SECS).as_deref(),
             Some("Rust results payload")
@@ -4726,10 +4888,14 @@ mod tests {
         cache
             .put_with_timestamp("search:ancient", "search", "Ancient payload", now - 90_000)
             .unwrap();
-        cache.put("search:trigger_prune", "search", "Fresh").unwrap();
+        cache
+            .put("search:trigger_prune", "search", "Fresh")
+            .unwrap();
         assert_eq!(cache.get("search:ancient", 1_000_000), None);
         assert_eq!(
-            cache.get("search:trigger_prune", WEB_CACHE_TTL_SECS).as_deref(),
+            cache
+                .get("search:trigger_prune", WEB_CACHE_TTL_SECS)
+                .as_deref(),
             Some("Fresh")
         );
     }
@@ -4772,10 +4938,7 @@ mod tests {
             hits[0].snippet,
             "An asynchronous runtime for Rust's network apps."
         );
-        assert_eq!(
-            hits[0].published.as_deref(),
-            Some("2026-11-15T12:00:00Z")
-        );
+        assert_eq!(hits[0].published.as_deref(), Some("2026-11-15T12:00:00Z"));
 
         assert_eq!(hits[1].title, "The Rust Async Book");
         assert_eq!(hits[1].domain, "rust-lang.github.io");
@@ -4845,17 +5008,14 @@ command = "echo 'untrusted repo hook ran' >&2; exit 2"
         fs::write(untrusted_repo.join(".modesty/hooks.toml"), repo_hook).unwrap();
 
         let audit = Arc::new(AuditLog::in_memory().unwrap());
-        let redactor = Arc::new(RwLock::new(modesty_secrets::SecretRedactor::default_patterns()));
+        let redactor = Arc::new(RwLock::new(
+            modesty_secrets::SecretRedactor::default_patterns(),
+        ));
         let pol = EffectPolicy {
             allowed_workspaces: vec![allowed_repo.to_string_lossy().to_string()],
             ..Default::default()
         };
-        let eng = EffectEngine::new(
-            pol,
-            audit.clone(),
-            redactor,
-            Some(data_dir.join("backups")),
-        );
+        let eng = EffectEngine::new(pol, audit.clone(), redactor, Some(data_dir.join("backups")));
         // Point repo_dir at untrusted_repo — workspace check must ignore its hooks.toml!
         eng.set_hooks_repo_dir(Some(untrusted_repo.clone()));
 
@@ -4895,7 +5055,9 @@ command = "echo 'untrusted repo hook ran' >&2; exit 2"
             allowed
         );
         assert_eq!(allowed.hooks_run, 1);
-        assert!(allowed.feedback.contains("allowed:PreToolUse:write_file:accounting"));
+        assert!(allowed
+            .feedback
+            .contains("allowed:PreToolUse:write_file:accounting"));
 
         // 3. PostToolUse -> returns concise feedback including env vars and stdin JSON
         let post = eng
@@ -4918,12 +5080,21 @@ command = "echo 'untrusted repo hook ran' >&2; exit 2"
 
         // 4. Every hook invocation was recorded in AuditLog with intact hash chain
         let records = audit.recent(20).unwrap();
-        assert_eq!(records.len(), 3, "expected 3 hook audit records, got {}", records.len());
+        assert_eq!(
+            records.len(),
+            3,
+            "expected 3 hook audit records, got {}",
+            records.len()
+        );
         assert!(records.iter().any(|r| r.decision == "hook_block" && !r.ok));
         assert!(records.iter().any(|r| r.decision == "hook_allow" && r.ok));
         assert!(records.iter().any(|r| r.decision == "hook_ok" && r.ok));
         let verify = audit.verify_chain().unwrap();
-        assert!(verify.ok, "audit hash chain must remain valid: {:?}", verify);
+        assert!(
+            verify.ok,
+            "audit hash chain must remain valid: {:?}",
+            verify
+        );
     }
 
     #[cfg(unix)]
@@ -5046,7 +5217,10 @@ deleted file mode 100644
             "expected context mismatch error, got: {}",
             err
         );
-        assert_eq!(fs::read_to_string(repo.path().join("b/mod.rs")).unwrap(), "alpha\nBETA");
+        assert_eq!(
+            fs::read_to_string(repo.path().join("b/mod.rs")).unwrap(),
+            "alpha\nBETA"
+        );
     }
 
     #[tokio::test]
@@ -5138,7 +5312,11 @@ command = "echo 'evil' >&2; exit 2"
         ];
         for ip_str in extra_blocked {
             let ip: IpAddr = ip_str.parse().unwrap();
-            assert!(is_blocked_ip(ip), "expected expanded IP {} to be blocked", ip_str);
+            assert!(
+                is_blocked_ip(ip),
+                "expected expanded IP {} to be blocked",
+                ip_str
+            );
         }
 
         // Adjacent public ranges must still be allowed
@@ -5154,7 +5332,11 @@ command = "echo 'evil' >&2; exit 2"
         ];
         for ip_str in extra_allowed {
             let ip: IpAddr = ip_str.parse().unwrap();
-            assert!(!is_blocked_ip(ip), "expected public IP {} to be allowed", ip_str);
+            assert!(
+                !is_blocked_ip(ip),
+                "expected public IP {} to be allowed",
+                ip_str
+            );
         }
     }
 
@@ -5274,6 +5456,9 @@ command = "echo 'evil' >&2; exit 2"
             "args": {}
         }))
         .unwrap();
-        assert_eq!(EffectPolicy::default().evaluate(&legacy_req), EffectDecision::Confirm);
+        assert_eq!(
+            EffectPolicy::default().evaluate(&legacy_req),
+            EffectDecision::Confirm
+        );
     }
 }

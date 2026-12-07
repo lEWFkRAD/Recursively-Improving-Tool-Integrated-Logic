@@ -118,13 +118,20 @@ pub struct PluginStatusInfo {
 
 impl PluginToolDef {
     fn new(plugin: &str, tool: &Value) -> Self {
-        let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let name = tool
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let description = tool
             .get("description")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let input_schema = tool.get("inputSchema").cloned().unwrap_or(json!({"type": "object"}));
+        let input_schema = tool
+            .get("inputSchema")
+            .cloned()
+            .unwrap_or(json!({"type": "object"}));
         let read_only = tool
             .get("annotations")
             .and_then(|a| a.get("readOnlyHint"))
@@ -242,7 +249,10 @@ impl McpStdioClient {
         if let Some(ref raw_cwd) = manifest.cwd {
             let trimmed = raw_cwd.trim();
             if !trimmed.is_empty() {
-                let expanded = if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+                let expanded = if let Some(rest) = trimmed
+                    .strip_prefix("~/")
+                    .or_else(|| trimmed.strip_prefix("~\\"))
+                {
                     dirs::home_dir()
                         .map(|h| h.join(rest))
                         .unwrap_or_else(|| PathBuf::from(trimmed))
@@ -557,7 +567,11 @@ impl McpHttpClient {
             .with_context(|| format!("HTTP request to plugin '{}' failed", self.plugin))?;
 
         let status = resp.status();
-        if let Some(sid) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+        if let Some(sid) = resp
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+        {
             self.session_id = Some(sid.to_string());
         }
 
@@ -660,7 +674,10 @@ impl McpHttpClient {
                 matched = try_flush_event(&mut data_lines);
             }
             matched.ok_or_else(|| {
-                anyhow!("no matching JSON-RPC SSE response (id={id}) from '{}'", self.plugin)
+                anyhow!(
+                    "no matching JSON-RPC SSE response (id={id}) from '{}'",
+                    self.plugin
+                )
             })?
         } else {
             let mut raw_body: Vec<u8> = Vec::new();
@@ -812,7 +829,12 @@ impl PluginRegistry {
             } else {
                 path.clone()
             };
-            if !manifest_path.exists() || manifest_path.extension().map(|e| e != "toml").unwrap_or(true) {
+            if !manifest_path.exists()
+                || manifest_path
+                    .extension()
+                    .map(|e| e != "toml")
+                    .unwrap_or(true)
+            {
                 continue;
             }
             let text = std::fs::read_to_string(&manifest_path)
@@ -972,9 +994,7 @@ impl PluginRegistry {
                 // Support inline handles such as "Bearer secret://firm/token".
                 let prefix = &v[..idx];
                 let rest = &v[idx..];
-                let end = rest
-                    .find(|c: char| c.is_whitespace())
-                    .unwrap_or(rest.len());
+                let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
                 let handle = &rest[..end];
                 let suffix = &rest[end..];
                 let resolved = vault
@@ -1095,17 +1115,26 @@ impl PluginRegistry {
                     .url
                     .clone()
                     .ok_or_else(|| "missing url for http plugin".to_string())?;
-                McpClient::Http(McpHttpClient::new(manifest.name.clone(), url, resolved.clone()))
+                McpClient::Http(McpHttpClient::new(
+                    manifest.name.clone(),
+                    url,
+                    resolved.clone(),
+                ))
             }
         };
         client.initialize().await.map_err(|e| e.to_string())?;
         let mut tools = client.list_tools().await.map_err(|e| e.to_string())?;
         if !manifest.tools_include.is_empty() {
-            let allowed: HashSet<&str> = manifest.tools_include.iter().map(String::as_str).collect();
+            let allowed: HashSet<&str> =
+                manifest.tools_include.iter().map(String::as_str).collect();
             tools.retain(|t| allowed.contains(t.name.as_str()));
         }
         if !manifest.read_only_tools.is_empty() {
-            let ro_set: HashSet<&str> = manifest.read_only_tools.iter().map(String::as_str).collect();
+            let ro_set: HashSet<&str> = manifest
+                .read_only_tools
+                .iter()
+                .map(String::as_str)
+                .collect();
             for t in &mut tools {
                 if ro_set.contains(t.name.as_str()) {
                     t.read_only = true;
@@ -1137,7 +1166,11 @@ impl PluginRegistry {
     /// Checks registered tool specs first, then matches plugin names sorted by descending
     /// length so prefix-overlapping names (e.g. `fs` vs `fs__local`) never misroute.
     pub fn resolve_qualified(&self, qualified_name: &str) -> Result<(String, String)> {
-        if let Some(td) = self.tools.iter().find(|t| t.qualified_name == qualified_name) {
+        if let Some(td) = self
+            .tools
+            .iter()
+            .find(|t| t.qualified_name == qualified_name)
+        {
             return Ok((td.plugin.clone(), td.name.clone()));
         }
         let prefix = "mcp__";
@@ -1205,12 +1238,21 @@ impl PluginRegistry {
         guard.call_tool(tool, arguments).await
     }
 
-    pub async fn call_qualified(&mut self, qualified_name: &str, arguments: Value) -> Result<String> {
+    pub async fn call_qualified(
+        &mut self,
+        qualified_name: &str,
+        arguments: Value,
+    ) -> Result<String> {
         let (plugin, tool) = self.resolve_qualified(qualified_name)?;
         self.call_tool(&plugin, &tool, arguments).await
     }
 
-    pub async fn call_tool(&mut self, plugin: &str, tool: &str, arguments: Value) -> Result<String> {
+    pub async fn call_tool(
+        &mut self,
+        plugin: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<String> {
         if !self.is_tool_allowed(plugin, tool) {
             return Err(anyhow!(
                 "tool '{}' on plugin '{}' is not in tools_include allowlist",
@@ -1227,7 +1269,8 @@ impl PluginRegistry {
     }
 
     pub async fn shutdown_all(&mut self) {
-        let clients: Vec<Arc<AsyncMutex<McpClient>>> = self.clients.drain().map(|(_, c)| c).collect();
+        let clients: Vec<Arc<AsyncMutex<McpClient>>> =
+            self.clients.drain().map(|(_, c)| c).collect();
         for client in clients {
             let mut guard = client.lock().await;
             guard.shutdown().await;
@@ -1235,16 +1278,19 @@ impl PluginRegistry {
     }
 
     pub fn openai_tool_specs(&self) -> Vec<Value> {
-        self.tools.iter().map(|t| {
-            json!({
-                "type": "function",
-                "function": {
-                    "name": t.qualified_name,
-                    "description": t.description,
-                    "parameters": t.input_schema,
-                }
+        self.tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.qualified_name,
+                        "description": t.description,
+                        "parameters": t.input_schema,
+                    }
+                })
             })
-        }).collect()
+            .collect()
     }
 
     /// Return compacted OpenAI tool specs (trimming verbose JSON Schema metadata and
@@ -1309,19 +1355,16 @@ impl PluginRegistry {
                     continue;
                 }
             }
-            let is_eager = eager_plugins
+            let is_eager = eager_plugins.iter().any(|p| {
+                p.trim() == "*"
+                    || p.trim().eq_ignore_ascii_case("all")
+                    || p.trim().eq_ignore_ascii_case(&t.plugin)
+            }) || self
+                .manifests
                 .iter()
-                .any(|p| {
-                    p.trim() == "*"
-                        || p.trim().eq_ignore_ascii_case("all")
-                        || p.trim().eq_ignore_ascii_case(&t.plugin)
-                })
-                || self
-                    .manifests
-                    .iter()
-                    .find(|m| m.name.eq_ignore_ascii_case(&t.plugin))
-                    .map(|m| m.eager)
-                    .unwrap_or(false);
+                .find(|m| m.name.eq_ignore_ascii_case(&t.plugin))
+                .map(|m| m.eager)
+                .unwrap_or(false);
             if is_eager {
                 continue;
             }
@@ -1340,7 +1383,11 @@ impl PluginRegistry {
                 .map(|m| compact_text(&m.description, 110))
                 .unwrap_or_default();
             if desc.is_empty() {
-                lines.push(format!("- `{plugin}` ({}): {}", tool_names.len(), tool_names.join(", ")));
+                lines.push(format!(
+                    "- `{plugin}` ({}): {}",
+                    tool_names.len(),
+                    tool_names.join(", ")
+                ));
             } else {
                 lines.push(format!(
                     "- `{plugin}` ({}): {} — {}",
@@ -1372,7 +1419,9 @@ impl PluginRegistry {
                     .iter()
                     .any(|p| p.trim().eq_ignore_ascii_case(target))
             {
-                return Err(anyhow!("plugin '{target}' is not enabled in the active scope"));
+                return Err(anyhow!(
+                    "plugin '{target}' is not enabled in the active scope"
+                ));
             }
         }
         let mut matching: Vec<&PluginToolDef> = self
@@ -1514,7 +1563,8 @@ command = "python3"
 args = ["-u", "server.py"]
 description = "filesystem plugin"
 "#,
-        ).unwrap();
+        )
+        .unwrap();
 
         std::fs::write(
             http_dir.join("manifest.toml"),
@@ -1525,7 +1575,8 @@ url = "https://example.com/mcp"
 headers = { Authorization = "secret://web/token" }
 secret_scopes = ["web"]
 "#,
-        ).unwrap();
+        )
+        .unwrap();
 
         let manifests = PluginRegistry::load_manifests_from_dir(dir.path()).unwrap();
         assert_eq!(manifests.len(), 2);
@@ -1594,7 +1645,9 @@ for line in sys.stdin:
             oauth: None,
         };
 
-        let mut client = McpStdioClient::spawn(&manifest, &BTreeMap::new()).await.unwrap();
+        let mut client = McpStdioClient::spawn(&manifest, &BTreeMap::new())
+            .await
+            .unwrap();
         let init = client.initialize().await.unwrap();
         assert!(init.get("serverInfo").is_some());
 
@@ -1602,7 +1655,10 @@ for line in sys.stdin:
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].qualified_name, "mcp__mock__echo");
 
-        let out = client.call_tool("echo", json!({"msg": "hi"})).await.unwrap();
+        let out = client
+            .call_tool("echo", json!({"msg": "hi"}))
+            .await
+            .unwrap();
         assert_eq!(out, "pong");
 
         client.shutdown().await;
@@ -1663,7 +1719,9 @@ for line in sys.stdin:
         let oversized = [b'a'; 128];
         let mut reader = BufReader::new(&oversized[..]);
         let mut out = Vec::new();
-        let err = read_line_bounded(&mut reader, &mut out, 64).await.unwrap_err();
+        let err = read_line_bounded(&mut reader, &mut out, 64)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("exceeded"));
 
         let small = b"{\"ok\":true}\n";
@@ -1751,7 +1809,9 @@ for line in sys.stdin:
         assert!(params.get("title").is_none());
         assert!(params["properties"]["verbose"].get("title").is_none());
         assert!(params["properties"]["verbose"].get("examples").is_none());
-        let prop_desc = params["properties"]["verbose"]["description"].as_str().unwrap();
+        let prop_desc = params["properties"]["verbose"]["description"]
+            .as_str()
+            .unwrap();
         assert!(prop_desc.chars().count() <= 140);
 
         let catalog = reg.deferred_plugin_catalog(None, &eager);
@@ -1790,10 +1850,21 @@ for line in sys.stdin:
         });
         let compacted = compact_tool_schema(&schema);
         assert!(compacted.get("title").is_none());
-        assert!(compacted["properties"].get("title").is_some(), "parameter named 'title' must be preserved");
-        assert!(compacted["properties"]["title"].get("title").is_none(), "metadata 'title' inside param should still be stripped");
-        assert!(compacted["properties"].get("examples").is_some(), "parameter named 'examples' must be preserved");
-        assert!(compacted["properties"]["examples"].get("examples").is_none());
+        assert!(
+            compacted["properties"].get("title").is_some(),
+            "parameter named 'title' must be preserved"
+        );
+        assert!(
+            compacted["properties"]["title"].get("title").is_none(),
+            "metadata 'title' inside param should still be stripped"
+        );
+        assert!(
+            compacted["properties"].get("examples").is_some(),
+            "parameter named 'examples' must be preserved"
+        );
+        assert!(compacted["properties"]["examples"]
+            .get("examples")
+            .is_none());
     }
 
     #[tokio::test]
@@ -1840,9 +1911,27 @@ for line in sys.stdin:
             .await
             .unwrap();
         assert_eq!(tested.len(), 3);
-        assert!(tested.iter().find(|t| t.name == "list_items").unwrap().read_only);
-        assert!(tested.iter().find(|t| t.name == "override_read").unwrap().read_only);
-        assert!(!tested.iter().find(|t| t.name == "delete_item").unwrap().read_only);
+        assert!(
+            tested
+                .iter()
+                .find(|t| t.name == "list_items")
+                .unwrap()
+                .read_only
+        );
+        assert!(
+            tested
+                .iter()
+                .find(|t| t.name == "override_read")
+                .unwrap()
+                .read_only
+        );
+        assert!(
+            !tested
+                .iter()
+                .find(|t| t.name == "delete_item")
+                .unwrap()
+                .read_only
+        );
 
         let mut reg = PluginRegistry::new();
         reg.register_manifest(manifest.clone());

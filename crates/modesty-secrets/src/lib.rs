@@ -102,8 +102,13 @@ fn key_from_passphrase(
     {
         return Err(SecretError::Other("invalid argon2id kdf_params".into()));
     }
-    let params = Params::new(kdf_params.m_kib, kdf_params.t_cost, kdf_params.p_cost, Some(32))
-        .map_err(|e| SecretError::Other(e.to_string()))?;
+    let params = Params::new(
+        kdf_params.m_kib,
+        kdf_params.t_cost,
+        kdf_params.p_cost,
+        Some(32),
+    )
+    .map_err(|e| SecretError::Other(e.to_string()))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = Zeroizing::new([0u8; 32]);
     argon2
@@ -117,8 +122,8 @@ fn encrypt_payload(
     payload: &[u8],
     aad: &[u8],
 ) -> Result<([u8; 24], Vec<u8>), SecretError> {
-    let cipher = XChaCha20Poly1305::new_from_slice(key)
-        .map_err(|e| SecretError::Other(e.to_string()))?;
+    let cipher =
+        XChaCha20Poly1305::new_from_slice(key).map_err(|e| SecretError::Other(e.to_string()))?;
     let mut nonce_bytes = [0u8; 24];
     rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
     let nonce = XNonce::from_slice(&nonce_bytes);
@@ -148,8 +153,8 @@ fn decrypt_payload(
             nonce_bytes.len()
         )));
     }
-    let cipher = XChaCha20Poly1305::new_from_slice(key)
-        .map_err(|e| SecretError::Other(e.to_string()))?;
+    let cipher =
+        XChaCha20Poly1305::new_from_slice(key).map_err(|e| SecretError::Other(e.to_string()))?;
     let nonce = XNonce::from_slice(nonce_bytes);
     cipher
         .decrypt(nonce, Payload { msg: ct, aad })
@@ -218,10 +223,7 @@ fn write_atomic_private(path: &Path, data: &[u8]) -> Result<(), SecretError> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let base_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("vault");
+    let base_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("vault");
 
     let mut rng = rand::rngs::OsRng;
     let (mut file, tmp_path) = {
@@ -351,8 +353,8 @@ impl SecretVault {
         let path = path.as_ref().to_path_buf();
         if path.exists() {
             let raw = std::fs::read_to_string(&path)?;
-            let env: Envelope = serde_json::from_str(&raw)
-                .map_err(|e| SecretError::Other(e.to_string()))?;
+            let env: Envelope =
+                serde_json::from_str(&raw).map_err(|e| SecretError::Other(e.to_string()))?;
             if env.kdf != "argon2id" {
                 return Err(SecretError::Other(format!(
                     "vault KDF mismatch: expected 'argon2id', found '{}'",
@@ -464,8 +466,8 @@ impl SecretVault {
 
         if vault_path.exists() {
             let raw = std::fs::read_to_string(&vault_path)?;
-            let env: Envelope = serde_json::from_str(&raw)
-                .map_err(|e| SecretError::Other(e.to_string()))?;
+            let env: Envelope =
+                serde_json::from_str(&raw).map_err(|e| SecretError::Other(e.to_string()))?;
             if env.kdf != "keyfile" {
                 return Err(SecretError::Other(format!(
                     "vault KDF mismatch: expected 'keyfile', found '{}'",
@@ -503,7 +505,9 @@ impl SecretVault {
     }
 
     pub fn save(&self) -> Result<(), SecretError> {
-        let Some(path) = &self.path else { return Ok(()) };
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
         let payload = VaultPayloadRef {
             entries: &self.entries,
         };
@@ -522,8 +526,8 @@ impl SecretVault {
             nonce_b64: B64.encode(nonce),
             ciphertext_b64: B64.encode(ct),
         };
-        let raw = serde_json::to_string_pretty(&env)
-            .map_err(|e| SecretError::Other(e.to_string()))?;
+        let raw =
+            serde_json::to_string_pretty(&env).map_err(|e| SecretError::Other(e.to_string()))?;
         write_atomic_private(path, raw.as_bytes())?;
         Ok(())
     }
@@ -574,10 +578,17 @@ impl SecretVault {
     }
 
     pub fn list_handles(&self) -> Vec<String> {
-        self.entries.keys().map(|k| format!("secret://{}", k)).collect()
+        self.entries
+            .keys()
+            .map(|k| format!("secret://{}", k))
+            .collect()
     }
 
-    pub fn resolve_handle(&self, handle: &str, allowed_scopes: &[String]) -> Result<String, SecretError> {
+    pub fn resolve_handle(
+        &self,
+        handle: &str,
+        allowed_scopes: &[String],
+    ) -> Result<String, SecretError> {
         let rest = handle
             .strip_prefix("secret://")
             .ok_or_else(|| SecretError::InvalidHandle(handle.to_string()))?;
@@ -591,11 +602,16 @@ impl SecretVault {
             return Err(SecretError::ScopeDenied(scope.to_string()));
         }
         let key = Self::key_for(scope, name);
-        self.entries.get(&key).cloned().ok_or_else(|| SecretError::NotFound(handle.to_string()))
+        self.entries
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| SecretError::NotFound(handle.to_string()))
     }
 
     pub fn get_unscoped(&self, scope: &str, name: &str) -> Option<&str> {
-        self.entries.get(&Self::key_for(scope, name)).map(|s| s.as_str())
+        self.entries
+            .get(&Self::key_for(scope, name))
+            .map(|s| s.as_str())
     }
 
     pub fn resolve_env_map(
@@ -612,7 +628,12 @@ impl SecretVault {
     }
 
     pub fn redactor(&self) -> SecretRedactor {
-        let literals: Vec<String> = self.entries.values().filter(|v| v.len() >= 6).cloned().collect();
+        let literals: Vec<String> = self
+            .entries
+            .values()
+            .filter(|v| v.len() >= 6)
+            .cloned()
+            .collect();
         SecretRedactor::new(literals)
     }
 }
@@ -681,7 +702,8 @@ fn match_pem_private_key(s: &str, pos: usize) -> Option<usize> {
     const MAX_PEM_SCAN_BYTES: usize = 16_384;
 
     let rest = s.get(pos..)?.strip_prefix("-----BEGIN ")?;
-    let header_window = &rest[..rest.floor_char_boundary(rest.len().min(MAX_PEM_HEADER_LABEL + 24))];
+    let header_window =
+        &rest[..rest.floor_char_boundary(rest.len().min(MAX_PEM_HEADER_LABEL + 24))];
     let (pk_idx, pk_suffix_len) = if let Some(idx) = header_window.find("PRIVATE KEY-----") {
         (idx, "PRIVATE KEY-----".len())
     } else {
@@ -696,7 +718,8 @@ fn match_pem_private_key(s: &str, pos: usize) -> Option<usize> {
     }
     let header_len = "-----BEGIN ".len() + pk_idx + pk_suffix_len;
     let after_header_full = &rest[pk_idx + pk_suffix_len..];
-    let scan_limit = after_header_full.floor_char_boundary(after_header_full.len().min(MAX_PEM_SCAN_BYTES));
+    let scan_limit =
+        after_header_full.floor_char_boundary(after_header_full.len().min(MAX_PEM_SCAN_BYTES));
     let after_header = &after_header_full[..scan_limit];
 
     // Non-greedy scan within bounded window for the earliest valid `-----END ...PRIVATE KEY...-----`
@@ -835,7 +858,11 @@ fn match_pattern_at(s: &str, bytes: &[u8], i: usize) -> Option<usize> {
             {
                 j += 1;
             }
-            if j - (i + 3) >= 16 { Some(j) } else { None }
+            if j - (i + 3) >= 16 {
+                Some(j)
+            } else {
+                None
+            }
         }
         b'g' if bytes[i..].starts_with(b"github_pat_") => {
             let start = i + "github_pat_".len();
@@ -843,7 +870,11 @@ fn match_pattern_at(s: &str, bytes: &[u8], i: usize) -> Option<usize> {
             while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
                 j += 1;
             }
-            if j - start >= 20 { Some(j) } else { None }
+            if j - start >= 20 {
+                Some(j)
+            } else {
+                None
+            }
         }
         b'g' if bytes.len() >= i + 4
             && bytes[i + 1] == b'h'
@@ -854,7 +885,11 @@ fn match_pattern_at(s: &str, bytes: &[u8], i: usize) -> Option<usize> {
             while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
                 j += 1;
             }
-            if j - (i + 4) >= 20 { Some(j) } else { None }
+            if j - (i + 4) >= 20 {
+                Some(j)
+            } else {
+                None
+            }
         }
         b'x' if bytes.len() >= i + 5
             && bytes[i..].starts_with(b"xox")
@@ -865,18 +900,24 @@ fn match_pattern_at(s: &str, bytes: &[u8], i: usize) -> Option<usize> {
             while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-') {
                 j += 1;
             }
-            if j - (i + 5) >= 10 { Some(j) } else { None }
+            if j - (i + 5) >= 10 {
+                Some(j)
+            } else {
+                None
+            }
         }
         b'A' if is_word_boundary_before(bytes, i)
             && (bytes[i..].starts_with(b"AKIA") || bytes[i..].starts_with(b"ASIA")) =>
         {
             let mut j = i + 4;
-            while j < bytes.len()
-                && (bytes[j].is_ascii_uppercase() || bytes[j].is_ascii_digit())
-            {
+            while j < bytes.len() && (bytes[j].is_ascii_uppercase() || bytes[j].is_ascii_digit()) {
                 j += 1;
             }
-            if j - (i + 4) >= 16 { Some(j) } else { None }
+            if j - (i + 4) >= 16 {
+                Some(j)
+            } else {
+                None
+            }
         }
         b'A' if is_word_boundary_before(bytes, i) && bytes[i..].starts_with(b"AIza") => {
             let mut j = i + 4;
@@ -885,7 +926,11 @@ fn match_pattern_at(s: &str, bytes: &[u8], i: usize) -> Option<usize> {
             {
                 j += 1;
             }
-            if j - (i + 4) >= 20 { Some(j) } else { None }
+            if j - (i + 4) >= 20 {
+                Some(j)
+            } else {
+                None
+            }
         }
         b'B' | b'b'
             if is_word_boundary_before(bytes, i)
@@ -912,7 +957,11 @@ fn match_pattern_at(s: &str, bytes: &[u8], i: usize) -> Option<usize> {
             {
                 j += 1;
             }
-            if j - tok_start >= 16 { Some(j) } else { None }
+            if j - tok_start >= 16 {
+                Some(j)
+            } else {
+                None
+            }
         }
         b'B' | b'b'
             if is_word_boundary_before(bytes, i)
@@ -1011,18 +1060,23 @@ mod tests {
     #[test]
     fn scope_denial() {
         let mut v = SecretVault::in_memory();
-        v.entries.insert("net/key".to_string(), "abc123secret".to_string());
+        v.entries
+            .insert("net/key".to_string(), "abc123secret".to_string());
         let allowed = vec!["net".to_string()];
         assert!(v.resolve_handle("secret://net/key", &allowed).is_ok());
-        let err = v.resolve_handle("secret://other/key", &allowed).unwrap_err();
+        let err = v
+            .resolve_handle("secret://other/key", &allowed)
+            .unwrap_err();
         assert!(matches!(err, SecretError::ScopeDenied(_)));
     }
 
     #[test]
     fn resolve_env_map_works() {
         let mut v = SecretVault::in_memory();
-        v.entries.insert("app/a".to_string(), "value-a-123".to_string());
-        v.entries.insert("app/b".to_string(), "value-b-123".to_string());
+        v.entries
+            .insert("app/a".to_string(), "value-a-123".to_string());
+        v.entries
+            .insert("app/b".to_string(), "value-b-123".to_string());
         let mut refs = BTreeMap::new();
         refs.insert("A".to_string(), "secret://app/a".to_string());
         refs.insert("B".to_string(), "secret://app/b".to_string());
@@ -1035,7 +1089,8 @@ mod tests {
     #[test]
     fn redactor_scrubs_literals_and_patterns() {
         let mut v = SecretVault::in_memory();
-        v.entries.insert("app/k".to_string(), "my-unique-value-123".to_string());
+        v.entries
+            .insert("app/k".to_string(), "my-unique-value-123".to_string());
         let r = v.redactor();
         let out = r.scrub("token is my-unique-value-123 and key sk-ABCDEFGHIJKLMNOPQRSTUVWX");
         assert!(!out.contains("my-unique-value-123"));
@@ -1053,14 +1108,18 @@ mod tests {
         let ghp = "ghp_1234567890abcdefghij";
         let xox = "xoxb-1234567890-abcdef";
         let bearer = "Bearer   eyJhbGciOiJIUzI1NiJ9.payload";
-        let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----";
+        let pem =
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----";
         let combined = format!("⚡ {ghp} | {xox} | {bearer} | {pem} | tail");
         let out = r.scrub(&combined);
         assert!(!out.contains(ghp));
         assert!(!out.contains(xox));
         assert!(!out.contains("eyJhbGciOiJIUzI1NiJ9"));
         assert!(!out.contains("MIIEpAIBAAKCAQEA"));
-        assert_eq!(out, "⚡ [REDACTED] | [REDACTED] | [REDACTED] | [REDACTED] | tail");
+        assert_eq!(
+            out,
+            "⚡ [REDACTED] | [REDACTED] | [REDACTED] | [REDACTED] | tail"
+        );
     }
 
     #[test]
@@ -1212,7 +1271,10 @@ mod tests {
         // Truncated PEM private key (no END marker) must still redact key body
         let trunc_pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234567890abcdef\nXYZ9876543210abcdefghijklmnop";
         let out_pem = r.scrub(trunc_pem);
-        assert!(!out_pem.contains("MIIEpAIBAAKCAQEA"), "truncated PEM leaked: {out_pem}");
+        assert!(
+            !out_pem.contains("MIIEpAIBAAKCAQEA"),
+            "truncated PEM leaked: {out_pem}"
+        );
 
         // URL password containing ) must still be redacted
         assert_eq!(
@@ -1226,7 +1288,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("vault.enc");
         {
-            let mut v = SecretVault::open_or_create_with_passphrase(&p, "strong-passphrase").unwrap();
+            let mut v =
+                SecretVault::open_or_create_with_passphrase(&p, "strong-passphrase").unwrap();
             v.set("app", "k", "secret-val").unwrap();
         }
         let raw = std::fs::read_to_string(&p).unwrap();

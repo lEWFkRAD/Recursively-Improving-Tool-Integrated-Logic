@@ -29,18 +29,36 @@ mod te_ansi {
         paint_with(enabled(), code, s)
     }
 
-    pub fn orange(s: &str) -> String { paint("1;38;2;240;84;40", s) }   // #F05428 Signal Orange
-    pub fn cobalt(s: &str) -> String { paint("38;2;64;134;245", s) }    // #4086F5 Encoder Cobalt
-    pub fn mint(s: &str) -> String   { paint("38;2;27;158;104", s) }    // #1B9E68 Encoder Mint
-    pub fn ochre(s: &str) -> String  { paint("38;2;212;150;26", s) }    // #D4961A Encoder Ochre
-    pub fn red(s: &str) -> String    { paint("1;38;2;212;53;44", s) }   // #D4352C Signal Red
-    pub fn dim(s: &str) -> String    { paint("38;2;138;135;126", s) }   // Silkscreen Stone
-    pub fn stone(s: &str) -> String  { paint("1;38;2;236;234;227", s) } // Warm Stone
+    pub fn orange(s: &str) -> String {
+        paint("1;38;2;240;84;40", s)
+    } // #F05428 Signal Orange
+    pub fn cobalt(s: &str) -> String {
+        paint("38;2;64;134;245", s)
+    } // #4086F5 Encoder Cobalt
+    pub fn mint(s: &str) -> String {
+        paint("38;2;27;158;104", s)
+    } // #1B9E68 Encoder Mint
+    pub fn ochre(s: &str) -> String {
+        paint("38;2;212;150;26", s)
+    } // #D4961A Encoder Ochre
+    pub fn red(s: &str) -> String {
+        paint("1;38;2;212;53;44", s)
+    } // #D4352C Signal Red
+    pub fn dim(s: &str) -> String {
+        paint("38;2;138;135;126", s)
+    } // Silkscreen Stone
+    pub fn stone(s: &str) -> String {
+        paint("1;38;2;236;234;227", s)
+    } // Warm Stone
 
     pub fn kv_led(used: u64, ctx: u64, width: usize) -> String {
         let cap = ctx.max(1);
         let pct = ((used.saturating_mul(100) + cap / 2) / cap).min(100) as usize;
-        let filled = if used > 0 { ((pct * width + 50) / 100).max(1).min(width) } else { 0 };
+        let filled = if used > 0 {
+            ((pct * width + 50) / 100).max(1).min(width)
+        } else {
+            0
+        };
         let empty = width.saturating_sub(filled);
         let lit = "▪".repeat(filled);
         let off = "▫".repeat(empty);
@@ -311,7 +329,10 @@ enum SecretAction {
         stdin: bool,
     },
     List,
-    Rm { scope: String, name: String },
+    Rm {
+        scope: String,
+        name: String,
+    },
 }
 
 #[derive(Clone, Subcommand)]
@@ -407,10 +428,7 @@ enum CheckpointAction {
         json: bool,
     },
     /// Restore workspace files to a saved session checkpoint (saves a safety backup ref first)
-    Restore {
-        session: String,
-        turn: String,
-    },
+    Restore { session: String, turn: String },
 }
 
 fn passphrase(cli: &Cli) -> Option<String> {
@@ -430,9 +448,10 @@ fn load_config(cli: &Cli) -> ModestyConfig {
             .map(PathBuf::from)
     });
 
-    let config_path: Option<PathBuf> = cli.config.clone().or_else(|| {
-        data_dir_override.as_ref().map(|d| d.join("config.toml"))
-    });
+    let config_path: Option<PathBuf> = cli
+        .config
+        .clone()
+        .or_else(|| data_dir_override.as_ref().map(|d| d.join("config.toml")));
 
     let mut cfg = ModestyConfig::load_or_default(config_path.as_deref());
 
@@ -534,7 +553,11 @@ async fn build_runtime(
                                         reg.register_connected(name, client, tools);
                                     }
                                     Err(err) => {
-                                        tracing::warn!("plugin '{}' failed to start: {}", name, err);
+                                        tracing::warn!(
+                                            "plugin '{}' failed to start: {}",
+                                            name,
+                                            err
+                                        );
                                         let mut reg = rt_bg.plugins.lock().await;
                                         reg.record_error(name, err);
                                     }
@@ -587,9 +610,16 @@ fn chmod_755(#[allow(unused_variables)] path: &std::path::Path) {
     }
 }
 
-fn cmd_portable(dir: PathBuf, base_url: Option<&str>, desktop: bool, binary: Option<&std::path::Path>) -> Result<()> {
+fn cmd_portable(
+    dir: PathBuf,
+    base_url: Option<&str>,
+    desktop: bool,
+    binary: Option<&std::path::Path>,
+) -> Result<()> {
     std::fs::create_dir_all(&dir).context("failed to create portable target dir")?;
-    let dir = dir.canonicalize().context("failed to resolve portable target dir")?;
+    let dir = dir
+        .canonicalize()
+        .context("failed to resolve portable target dir")?;
 
     let data_dir = dir.join("data");
     std::fs::create_dir_all(&data_dir).context("failed to create portable data dir")?;
@@ -633,7 +663,8 @@ fn cmd_portable(dir: PathBuf, base_url: Option<&str>, desktop: bool, binary: Opt
         if let Some(b) = base_url {
             cfg.base_url = b.to_string();
         }
-        cfg.save_to(&cfg_path).context("failed to write drive config")?;
+        cfg.save_to(&cfg_path)
+            .context("failed to write drive config")?;
     }
 
     // Launchers: run.sh for Unix, run.bat for Windows.
@@ -766,7 +797,10 @@ async fn cmd_ask(
     let tx_task = tx.clone();
 
     let handle = tokio::spawn(async move {
-        if let Err(e) = rt_task.run_turn(&sid_task, &prompt_text, tx_task.clone()).await {
+        if let Err(e) = rt_task
+            .run_turn(&sid_task, &prompt_text, tx_task.clone())
+            .await
+        {
             let _ = tx_task.send(StreamEvent::Error {
                 message: e.to_string(),
             });
@@ -822,7 +856,11 @@ async fn cmd_ask(
                 hops_compressed,
                 tokens_saved,
             } => {
-                eprintln!("\n{} {}", te_ansi::ochre("▪ KV FOLD"), te_ansi::dim(&format!("{hops_compressed} steps · -{tokens_saved} tok")));
+                eprintln!(
+                    "\n{} {}",
+                    te_ansi::ochre("▪ KV FOLD"),
+                    te_ansi::dim(&format!("{hops_compressed} steps · -{tokens_saved} tok"))
+                );
             }
             StreamEvent::ToolCallProgress { .. } => {}
             StreamEvent::ToolCallPending { approval } => {
@@ -845,13 +883,24 @@ async fn cmd_ask(
                     sanitize_terminal_text(&outcome.output)
                 );
             }
-            StreamEvent::FileAttached { name, size, label, .. } => {
+            StreamEvent::FileAttached {
+                name, size, label, ..
+            } => {
                 let l = label.as_deref().unwrap_or(name.as_str());
-                eprintln!("\n{} {} {}", te_ansi::cobalt("▪ FILE"), l, te_ansi::dim(&format!("({size})")));
+                eprintln!(
+                    "\n{} {} {}",
+                    te_ansi::cobalt("▪ FILE"),
+                    l,
+                    te_ansi::dim(&format!("({size})"))
+                );
             }
             StreamEvent::TodoUpdated { items } => {
                 let done = items.iter().filter(|i| i.status == "done").count();
-                eprintln!("\n{} {}", te_ansi::mint("▪ TASKS"), te_ansi::dim(&format!("{done}/{}", items.len())));
+                eprintln!(
+                    "\n{} {}",
+                    te_ansi::mint("▪ TASKS"),
+                    te_ansi::dim(&format!("{done}/{}", items.len()))
+                );
             }
             StreamEvent::AskUser {
                 id,
@@ -869,7 +918,11 @@ async fn cmd_ask(
                 persona,
                 prompt_preview,
             } => {
-                eprintln!("\n{} {}", te_ansi::cobalt(&format!("▪ AGENT {id} {role}/{persona}")), prompt_preview);
+                eprintln!(
+                    "\n{} {}",
+                    te_ansi::cobalt(&format!("▪ AGENT {id} {role}/{persona}")),
+                    prompt_preview
+                );
             }
             StreamEvent::SubagentDone {
                 id,
@@ -886,13 +939,15 @@ async fn cmd_ask(
                 );
             }
             StreamEvent::CheckpointCreated {
-                turn_id,
-                tree_hash,
-                ..
+                turn_id, tree_hash, ..
             } => {
                 let end = tree_hash.floor_char_boundary(tree_hash.len().min(10));
                 let short = &tree_hash[..end];
-                eprintln!("\n{} {}", te_ansi::mint("▪ CHECKPOINT"), te_ansi::dim(&format!("turn={turn_id} tree={short}")));
+                eprintln!(
+                    "\n{} {}",
+                    te_ansi::mint("▪ CHECKPOINT"),
+                    te_ansi::dim(&format!("turn={turn_id} tree={short}"))
+                );
             }
             StreamEvent::Done { trace } => {
                 let kv_tok = trace.prompt_tokens + trace.completion_tokens;
@@ -902,7 +957,11 @@ async fn cmd_ask(
                     eprintln!(
                         "\n{} {} {} {} {}",
                         te_ansi::orange("▲"),
-                        te_ansi::dim(&format!("{} steps · {:.0} tok/s", trace.tir_hops.len(), trace.decode_tok_s)),
+                        te_ansi::dim(&format!(
+                            "{} steps · {:.0} tok/s",
+                            trace.tir_hops.len(),
+                            trace.decode_tok_s
+                        )),
                         te_ansi::dim("· KV"),
                         kv_bar,
                         te_ansi::dim(&format!("{kv_tok}/{model_ctx} tok"))
@@ -911,7 +970,11 @@ async fn cmd_ask(
                     eprintln!(
                         "\n{} {} {}",
                         te_ansi::orange("▲"),
-                        te_ansi::dim(&format!("{} steps · {:.0} tok/s", trace.tir_hops.len(), trace.decode_tok_s)),
+                        te_ansi::dim(&format!(
+                            "{} steps · {:.0} tok/s",
+                            trace.tir_hops.len(),
+                            trace.decode_tok_s
+                        )),
                         te_ansi::dim(&format!("· {kv_tok} tok"))
                     );
                 }
@@ -1011,7 +1074,9 @@ async fn cmd_ask(
                     StreamEvent::ToolExecuted { tool, outcome } => {
                         eprintln!("\n[EFFECT {tool} -> {}] {}", outcome.status, outcome.output);
                     }
-                    StreamEvent::FileAttached { name, size, label, .. } => {
+                    StreamEvent::FileAttached {
+                        name, size, label, ..
+                    } => {
                         let l = label.as_deref().unwrap_or(name.as_str());
                         eprintln!("\n[ATTACHED] {} ({})", l, size);
                     }
@@ -1050,9 +1115,7 @@ async fn cmd_ask(
                         );
                     }
                     StreamEvent::CheckpointCreated {
-                        turn_id,
-                        tree_hash,
-                        ..
+                        turn_id, tree_hash, ..
                     } => {
                         let end = tree_hash.floor_char_boundary(tree_hash.len().min(10));
                         let short = &tree_hash[..end];
@@ -1099,7 +1162,10 @@ async fn cmd_status(cli: &Cli) -> Result<()> {
     let tok_ok = cfg.load_kernel_token().is_some();
     println!("Modesty Status");
     println!("  endpoint:     {}", cfg.base_url);
-    println!("  model:        {} (thinking={})", cfg.model, cfg.thinking_level);
+    println!(
+        "  model:        {} (thinking={})",
+        cfg.model, cfg.thinking_level
+    );
     println!("  tir_mode:     {}", cfg.tir_mode);
     println!(
         "  kernel_token: {}",
@@ -1117,8 +1183,8 @@ async fn cmd_status(cli: &Cli) -> Result<()> {
     } else {
         println!("  basalt:       unreachable");
     }
-    let manifests = PluginRegistry::load_manifests_from_dir(data_dir.join("plugins"))
-        .unwrap_or_default();
+    let manifests =
+        PluginRegistry::load_manifests_from_dir(data_dir.join("plugins")).unwrap_or_default();
     let enabled = manifests.iter().filter(|m| m.enabled).count();
     println!("  plugins:      {} configured plugin(s)", enabled);
     let rsi_path = data_dir.join("rsi.db");
@@ -1135,7 +1201,10 @@ async fn cmd_models(cli: &Cli) -> Result<()> {
     let basalt = BasaltClient::new(&cfg);
     let models = basalt.fetch_models(&cfg.model).await;
     println!("Active model:    {}", cfg.model);
-    println!("Thinking level:  {} (options: off, low, medium, high, max)", cfg.thinking_level);
+    println!(
+        "Thinking level:  {} (options: off, low, medium, high, max)",
+        cfg.thinking_level
+    );
     println!("\nAvailable models ({}):", models.len());
     for m in models {
         let mark = if m.id == cfg.model { "*" } else { " " };
@@ -1244,7 +1313,8 @@ fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
                 .unwrap_or_else(|_| PathBuf::from("/home/jeffrey-watts/modesty"));
             let mut script = repo_dir.join("scripts/coevolution_router.py");
             if !script.exists() {
-                let fallback = PathBuf::from("/home/jeffrey-watts/modesty/scripts/coevolution_router.py");
+                let fallback =
+                    PathBuf::from("/home/jeffrey-watts/modesty/scripts/coevolution_router.py");
                 if fallback.exists() {
                     script = fallback;
                 }
@@ -1291,7 +1361,10 @@ fn cmd_audit(cli: &Cli, limit: usize, action: Option<AuditAction>) -> Result<()>
             println!("{}", serde_json::to_string_pretty(&report)?);
         } else {
             println!("Audit Chain Verification");
-            println!("  status:          {}", if report.ok { "OK" } else { "TAMPERED / BROKEN" });
+            println!(
+                "  status:          {}",
+                if report.ok { "OK" } else { "TAMPERED / BROKEN" }
+            );
             println!("  total_records:   {}", report.total);
             println!("  verified_chain:  {}", report.verified);
             println!("  legacy_unhashed: {}", report.legacy_unhashed);
@@ -1443,19 +1516,20 @@ fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
         );
         Ok((rt, eff))
     };
-    let current_pin = probe_status_pin(&cfg.base_url, env!("CARGO_PKG_VERSION")).unwrap_or_else(|_| {
-        let model = if cfg.model.trim().is_empty() {
-            "inkling2-mini-rsi-v7"
-        } else {
-            cfg.model.as_str()
-        };
-        VersionPin::current(
-            env!("CARGO_PKG_VERSION"),
-            model,
-            "core6-18/passes3",
-            "nvfp4",
-        )
-    });
+    let current_pin =
+        probe_status_pin(&cfg.base_url, env!("CARGO_PKG_VERSION")).unwrap_or_else(|_| {
+            let model = if cfg.model.trim().is_empty() {
+                "inkling2-mini-rsi-v7"
+            } else {
+                cfg.model.as_str()
+            };
+            VersionPin::current(
+                env!("CARGO_PKG_VERSION"),
+                model,
+                "core6-18/passes3",
+                "nvfp4",
+            )
+        });
     match action {
         JobsAction::Create { plan } => {
             let text = std::fs::read_to_string(&plan)
@@ -1484,9 +1558,7 @@ fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
             let outcome = resume_job(&store, &job_id, &effector, &opts)?;
             print(serde_json::to_value(&outcome)?)
         }
-        JobsAction::Status { job_id } => {
-            print(serde_json::to_value(store.get_state(&job_id)?)?)
-        }
+        JobsAction::Status { job_id } => print(serde_json::to_value(store.get_state(&job_id)?)?),
         JobsAction::List => print(serde_json::to_value(list_jobs(&store)?)?),
         JobsAction::Approve { job_id, step } => {
             approve_step(&store, &job_id, &step, &human)?;
@@ -1497,8 +1569,9 @@ fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
             print(serde_json::json!({ "ok": true }))
         }
         JobsAction::Control { job_id, value } => {
-            let control = Control::parse(&value)
-                .ok_or_else(|| anyhow::anyhow!("unknown control '{value}' (run|pause|stop|kill)"))?;
+            let control = Control::parse(&value).ok_or_else(|| {
+                anyhow::anyhow!("unknown control '{value}' (run|pause|stop|kill)")
+            })?;
             set_control(&store, &job_id, &human, control)?;
             print(serde_json::json!({ "ok": true }))
         }
@@ -1535,7 +1608,9 @@ fn cmd_ui(args: &[String]) -> Result<()> {
     if let Some(home) = dirs::home_dir() {
         candidates.push(home.join("modesty/desktop/launch.sh"));
     }
-    candidates.push(PathBuf::from("/home/jeffrey-watts/modesty/desktop/launch.sh"));
+    candidates.push(PathBuf::from(
+        "/home/jeffrey-watts/modesty/desktop/launch.sh",
+    ));
 
     let launcher = candidates
         .into_iter()
@@ -1618,7 +1693,12 @@ fn main() -> Result<()> {
         Some(Command::Checkpoint { action }) => return cmd_checkpoint(&cli, action),
         Some(Command::Jobs { action }) => return cmd_jobs(&cli, action),
         Some(Command::Ui { args }) => return cmd_ui(&args),
-        Some(Command::Portable { dir, base_url, desktop, binary }) => {
+        Some(Command::Portable {
+            dir,
+            base_url,
+            desktop,
+            binary,
+        }) => {
             return cmd_portable(dir, base_url.as_deref(), desktop, binary.as_deref());
         }
         _ => {}
@@ -1640,13 +1720,7 @@ fn main() -> Result<()> {
             session,
             show_thinking,
             no_plugins,
-        }) => tui_rt()?.block_on(cmd_ask(
-            &cli,
-            prompt,
-            session,
-            show_thinking,
-            no_plugins,
-        )),
+        }) => tui_rt()?.block_on(cmd_ask(&cli, prompt, session, show_thinking, no_plugins)),
         Some(Command::Serve { bind, telegram }) => {
             let workers = std::thread::available_parallelism()
                 .map(|n| n.get().clamp(4, 8))
@@ -1739,7 +1813,8 @@ mod tests {
             })
         ));
 
-        let c5 = Cli::try_parse_from(["modesty", "checkpoint", "list", "sess-1", "--json"]).unwrap();
+        let c5 =
+            Cli::try_parse_from(["modesty", "checkpoint", "list", "sess-1", "--json"]).unwrap();
         assert!(matches!(
             c5.command,
             Some(Command::Checkpoint {
@@ -1747,7 +1822,8 @@ mod tests {
             }) if session == "sess-1"
         ));
 
-        let c6 = Cli::try_parse_from(["modesty", "checkpoint", "restore", "sess-1", "turn-2"]).unwrap();
+        let c6 =
+            Cli::try_parse_from(["modesty", "checkpoint", "restore", "sess-1", "turn-2"]).unwrap();
         assert!(matches!(
             c6.command,
             Some(Command::Checkpoint {
@@ -1764,9 +1840,15 @@ mod tests {
         let c9 = Cli::try_parse_from(["modesty", "desktop"]).unwrap();
         assert!(matches!(c9.command, Some(Command::Ui { .. })));
 
-        let c10 =
-            Cli::try_parse_from(["modesty", "secret", "set", "telegram", "bot_token", "--stdin"])
-                .unwrap();
+        let c10 = Cli::try_parse_from([
+            "modesty",
+            "secret",
+            "set",
+            "telegram",
+            "bot_token",
+            "--stdin",
+        ])
+        .unwrap();
         assert!(matches!(
             c10.command,
             Some(Command::Secret {

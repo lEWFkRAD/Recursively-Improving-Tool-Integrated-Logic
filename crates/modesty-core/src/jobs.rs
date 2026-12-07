@@ -167,7 +167,12 @@ impl VersionPin {
     /// Pin for the code in this binary. Weights / loop config default to
     /// "unknown" and are supplied by the caller when known; an "unknown"
     /// field never silently matches a known one on resume.
-    pub fn current(engine_build: &str, weights_id: &str, loop_config: &str, quantization: &str) -> Self {
+    pub fn current(
+        engine_build: &str,
+        weights_id: &str,
+        loop_config: &str,
+        quantization: &str,
+    ) -> Self {
         Self {
             weights_id: weights_id.to_string(),
             quantization: quantization.to_string(),
@@ -324,9 +329,9 @@ impl VersionPin {
 /// spinning up a Tokio runtime).
 pub fn probe_status_pin(base_or_status_url: &str, engine_build: &str) -> Result<VersionPin> {
     let trimmed = base_or_status_url.trim().trim_end_matches('/');
-    let rest = trimmed
-        .strip_prefix("http://")
-        .ok_or_else(|| anyhow!("probe_status_pin only supports http:// endpoints (got '{trimmed}')"))?;
+    let rest = trimmed.strip_prefix("http://").ok_or_else(|| {
+        anyhow!("probe_status_pin only supports http:// endpoints (got '{trimmed}')")
+    })?;
     let (host_port, base_path) = match rest.find('/') {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, ""),
@@ -368,7 +373,10 @@ pub fn probe_status_pin(base_or_status_url: &str, engine_build: &str) -> Result<
     if !status_line.contains(" 200 ") {
         anyhow::bail!("status endpoint returned non-200: {status_line}");
     }
-    let body_trimmed = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+    let body_trimmed = if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
         decode_chunked_body_bytes(body_bytes)
     } else {
         String::from_utf8_lossy(body_bytes).trim().to_string()
@@ -500,16 +508,31 @@ pub struct ExpectSpec {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StepAction {
     Noop,
-    SleepMs { ms: u64 },
+    SleepMs {
+        ms: u64,
+    },
     /// Keyed sink: appends `record` unless the idempotency key is already
     /// present in the file (models a downstream sink honoring keys).
-    AppendRecord { path: String, record: String },
+    AppendRecord {
+        path: String,
+        record: String,
+    },
     /// Non-deduping sink: appends unconditionally, but the effect drops a
     /// done-marker sidecar so recovery can detect it happened.
-    AppendRaw { path: String, record: String },
-    WriteFile { path: String, content: String },
-    Shell { command: String },
-    Fail { message: String },
+    AppendRaw {
+        path: String,
+        record: String,
+    },
+    WriteFile {
+        path: String,
+        content: String,
+    },
+    Shell {
+        command: String,
+    },
+    Fail {
+        message: String,
+    },
     /// Agentic milestone executed by `ModestyRuntime`'s turn loop with Kiln
     /// background priority, pinned overlay, and optional post-milestone verify
     /// command + git worktree commit/rollback.
@@ -539,7 +562,10 @@ impl StepAction {
                 | StepAction::AppendRaw { .. }
                 | StepAction::WriteFile { .. }
                 | StepAction::Shell { .. }
-                | StepAction::AgentMilestone { readonly_tir: false, .. }
+                | StepAction::AgentMilestone {
+                    readonly_tir: false,
+                    ..
+                }
         )
     }
 }
@@ -611,7 +637,11 @@ impl JobPlan {
             );
         }
         if self.pin.plan_schema != self.schema {
-            anyhow::bail!("plan pin plan_schema {} does not match plan schema {}", self.pin.plan_schema, self.schema);
+            anyhow::bail!(
+                "plan pin plan_schema {} does not match plan schema {}",
+                self.pin.plan_schema,
+                self.schema
+            );
         }
         if self.steps.is_empty() {
             anyhow::bail!("plan has no steps");
@@ -633,7 +663,12 @@ impl JobPlan {
                         anyhow::bail!("verify step '{}' has no expect spec", step.id);
                     };
                     if exp.file.trim().is_empty()
-                        && exp.command.as_deref().map(str::trim).unwrap_or("").is_empty()
+                        && exp
+                            .command
+                            .as_deref()
+                            .map(str::trim)
+                            .unwrap_or("")
+                            .is_empty()
                         && exp.immutable_paths.is_empty()
                     {
                         anyhow::bail!(
@@ -892,7 +927,11 @@ pub fn fold_state(job_id: &str, plan: &JobPlan, events: &[JournalEvent]) -> JobS
         match ev.kind.as_str() {
             "job_created" => created_ms = ev.ts_ms,
             "control_set" => {
-                if let Some(c) = p.get("control").and_then(|v| v.as_str()).and_then(Control::parse) {
+                if let Some(c) = p
+                    .get("control")
+                    .and_then(|v| v.as_str())
+                    .and_then(Control::parse)
+                {
                     control = c;
                     if control != Control::Run {
                         close_active_span(&mut active_span_start, &mut active_wall_ms, ev.ts_ms);
@@ -1029,7 +1068,10 @@ pub fn fold_state(job_id: &str, plan: &JobPlan, events: &[JournalEvent]) -> JobS
         }
     }
 
-    let steps_done = steps.iter().filter(|s| s.status == StepStatus::Done).count() as u32;
+    let steps_done = steps
+        .iter()
+        .filter(|s| s.status == StepStatus::Done)
+        .count() as u32;
     let current_step = steps.iter().position(|s| s.status != StepStatus::Done);
 
     let status = if has_killed {
@@ -1297,13 +1339,7 @@ impl JobStore {
     pub fn create_job(&self, plan: &JobPlan, actor: &Actor) -> Result<String> {
         plan.validate()?;
         let job_id = Uuid::new_v4().to_string();
-        self.append_event(
-            &job_id,
-            actor,
-            "job_created",
-            json!({ "plan": plan }),
-            None,
-        )?;
+        self.append_event(&job_id, actor, "job_created", json!({ "plan": plan }), None)?;
         if plan.est_minutes > SUB_HORIZON_MINUTES {
             self.append_event(
                 &job_id,
@@ -1346,7 +1382,9 @@ impl JobStore {
             .ok_or_else(|| anyhow!("unknown job: {job_id}"))?;
         let v: Value = serde_json::from_str(&payload)?;
         let plan: JobPlan = serde_json::from_value(
-            v.get("plan").cloned().ok_or_else(|| anyhow!("job_created event has no plan"))?,
+            v.get("plan")
+                .cloned()
+                .ok_or_else(|| anyhow!("job_created event has no plan"))?,
         )?;
         Ok(plan)
     }
@@ -1764,14 +1802,16 @@ impl JobStore {
                 },
             )
             .optional()?;
-        Ok(row.map(|(seq, state_json, kv_hint, created_ms, invalidated)| Checkpoint {
-            job_id: job_id.to_string(),
-            seq,
-            state_json,
-            kv_hint: kv_hint.and_then(|s| serde_json::from_str(&s).ok()),
-            created_ms,
-            invalidated: invalidated != 0,
-        }))
+        Ok(row.map(
+            |(seq, state_json, kv_hint, created_ms, invalidated)| Checkpoint {
+                job_id: job_id.to_string(),
+                seq,
+                state_json,
+                kv_hint: kv_hint.and_then(|s| serde_json::from_str(&s).ok()),
+                created_ms,
+                invalidated: invalidated != 0,
+            },
+        ))
     }
 
     /// O(1) indexed lookup of the latest `control_set` event for a job without replaying
@@ -1787,7 +1827,11 @@ impl JobStore {
             .optional()?;
         Ok(raw
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.get("control").and_then(|c| c.as_str()).and_then(Control::parse)))
+            .and_then(|v| {
+                v.get("control")
+                    .and_then(|c| c.as_str())
+                    .and_then(Control::parse)
+            }))
     }
 
     pub fn invalidate_checkpoints(&self, job_id: &str) -> Result<()> {
@@ -1863,11 +1907,9 @@ impl JobStore {
     pub fn last_scheduler_heartbeat(&self) -> Result<Option<i64>> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let v: Option<i64> = conn
-            .query_row(
-                "SELECT MAX(ts_ms) FROM scheduler_heartbeats",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT MAX(ts_ms) FROM scheduler_heartbeats", [], |r| {
+                r.get(0)
+            })
             .optional()?
             .flatten();
         Ok(v)
@@ -1892,7 +1934,12 @@ impl JobStore {
         Ok(handoff_id)
     }
 
-    pub fn close_handoff(&self, handoff_id: &str, status: &str, result: Option<&str>) -> Result<()> {
+    pub fn close_handoff(
+        &self,
+        handoff_id: &str,
+        status: &str,
+        result: Option<&str>,
+    ) -> Result<()> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let n = conn.execute(
             "UPDATE handoffs SET status = ?1, result = ?2, closed_ms = ?3
@@ -1905,7 +1952,11 @@ impl JobStore {
         Ok(())
     }
 
-    pub fn open_handoff_for(&self, job_id: &str, step_id: &str) -> Result<Option<(String, String, i64)>> {
+    pub fn open_handoff_for(
+        &self,
+        job_id: &str,
+        step_id: &str,
+    ) -> Result<Option<(String, String, i64)>> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let row = conn
             .query_row(
@@ -2244,9 +2295,7 @@ impl Effector for FsEffector {
                 if let Some(h) = stdout_drain {
                     let _ = h.join();
                 }
-                let stderr_buf = stderr_drain
-                    .and_then(|h| h.join().ok())
-                    .unwrap_or_default();
+                let stderr_buf = stderr_drain.and_then(|h| h.join().ok()).unwrap_or_default();
                 if status.success() {
                     Ok(())
                 } else {
@@ -2280,7 +2329,9 @@ impl Effector for FsEffector {
                 let Ok(file) = resolve_confined(&ctx.workdir, path) else {
                     return false;
                 };
-                std::fs::read_to_string(&file).map(|t| t == *content).unwrap_or(false)
+                std::fs::read_to_string(&file)
+                    .map(|t| t == *content)
+                    .unwrap_or(false)
             }
             _ => false,
         }
@@ -2645,18 +2696,18 @@ fn run_loop(
             active_pgid: active_pgid.clone(),
         };
         let durable_effect = step.action.is_side_effecting()
-            && matches!(step.class, StepClass::SideEffecting | StepClass::ConfirmFirst);
+            && matches!(
+                step.class,
+                StepClass::SideEffecting | StepClass::ConfirmFirst
+            );
 
         // Class gates.
         match step.class {
             StepClass::ConfirmFirst if !state.approvals.iter().any(|a| a == &step.id) => {
-                let already = store
-                    .events(job_id)?
-                    .iter()
-                    .any(|e| {
-                        e.kind == "approval_requested"
-                            && e.payload.get("step").and_then(|v| v.as_str()) == Some(step.id.as_str())
-                    });
+                let already = store.events(job_id)?.iter().any(|e| {
+                    e.kind == "approval_requested"
+                        && e.payload.get("step").and_then(|v| v.as_str()) == Some(step.id.as_str())
+                });
                 if !already {
                     fenced_append(
                         store,
@@ -2698,7 +2749,10 @@ fn run_loop(
         // Recovery protocol for an in-flight durable step (brief gap 2):
         // never re-execute blindly; check the world first.
         if durable_effect
-            && matches!(sstate.status, StepStatus::Started | StepStatus::EffectIntent)
+            && matches!(
+                sstate.status,
+                StepStatus::Started | StepStatus::EffectIntent
+            )
         {
             match step.idempotency {
                 Idempotency::Keyed | Idempotency::DoneMarker => {
@@ -2778,7 +2832,14 @@ fn run_loop(
                 if cancel_step.load(Ordering::SeqCst) {
                     if let Ok(latest) = store.get_state(job_id) {
                         if latest.control == Control::Kill {
-                            fenced_append(store, job_id, worker, "job_killed", json!({ "step": step.id }), fence)?;
+                            fenced_append(
+                                store,
+                                job_id,
+                                worker,
+                                "job_killed",
+                                json!({ "step": step.id }),
+                                fence,
+                            )?;
                             return Ok(RunOutcome::Killed);
                         }
                     }
@@ -3007,7 +3068,10 @@ pub fn return_handoff(
 pub fn set_control(store: &JobStore, job_id: &str, actor: &Actor, control: Control) -> Result<()> {
     let state = store.get_state(job_id)?;
     if state.status.is_terminal() {
-        anyhow::bail!("cannot set control on terminal job {job_id} (status {:?})", state.status);
+        anyhow::bail!(
+            "cannot set control on terminal job {job_id} (status {:?})",
+            state.status
+        );
     }
     store.append_event(
         job_id,
@@ -3023,7 +3087,10 @@ pub fn set_control(store: &JobStore, job_id: &str, actor: &Actor, control: Contr
 pub fn approve_step(store: &JobStore, job_id: &str, step_id: &str, actor: &Actor) -> Result<()> {
     let state = store.get_state(job_id)?;
     if state.status.is_terminal() {
-        anyhow::bail!("cannot approve step on terminal job {job_id} (status {:?})", state.status);
+        anyhow::bail!(
+            "cannot approve step on terminal job {job_id} (status {:?})",
+            state.status
+        );
     }
     store.append_event(
         job_id,
@@ -3039,7 +3106,10 @@ pub fn approve_step(store: &JobStore, job_id: &str, step_id: &str, actor: &Actor
 pub fn deny_step(store: &JobStore, job_id: &str, step_id: &str, actor: &Actor) -> Result<()> {
     let state = store.get_state(job_id)?;
     if state.status.is_terminal() {
-        anyhow::bail!("cannot deny step on terminal job {job_id} (status {:?})", state.status);
+        anyhow::bail!(
+            "cannot deny step on terminal job {job_id} (status {:?})",
+            state.status
+        );
     }
     store.append_event(
         job_id,
@@ -3067,9 +3137,14 @@ pub fn verify_job(
     }
     let state = store.get_state(job_id)?;
     if state.status != JobStatus::AwaitingVerification {
-        anyhow::bail!("job {job_id} is not awaiting verification (status {:?})", state.status);
+        anyhow::bail!(
+            "job {job_id} is not awaiting verification (status {:?})",
+            state.status
+        );
     }
-    let idx = state.current_step.ok_or_else(|| anyhow!("no current step"))?;
+    let idx = state
+        .current_step
+        .ok_or_else(|| anyhow!("no current step"))?;
     let step = &state.plan.steps[idx];
     let expect = step
         .expect
@@ -3141,7 +3216,12 @@ pub fn verify_job(
 
     // Forward-execution verification command run directly against the world.
     if passes {
-        if let Some(cmd_str) = expect.command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(cmd_str) = expect
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let out = modesty_effects::build_sync_shell_command(cmd_str)
                 .current_dir(&workdir)
                 .output()
@@ -3200,7 +3280,12 @@ pub fn amend_plan(
             state.status
         );
     }
-    let Some(pos) = state.plan.steps.iter().position(|s| s.id == insert_after_step) else {
+    let Some(pos) = state
+        .plan
+        .steps
+        .iter()
+        .position(|s| s.id == insert_after_step)
+    else {
         anyhow::bail!("amend_plan: unknown anchor step '{insert_after_step}'");
     };
     if state.plan.steps[pos].class == StepClass::Verify {
@@ -3314,7 +3399,10 @@ pub fn commit_milestone_checkpoint(
         .output()
         .context("git add failed")?;
     if !add.status.success() {
-        anyhow::bail!("git add failed: {}", String::from_utf8_lossy(&add.stderr).trim());
+        anyhow::bail!(
+            "git add failed: {}",
+            String::from_utf8_lossy(&add.stderr).trim()
+        );
     }
     let msg = if title.trim().is_empty() {
         format!("modesty-job checkpoint: {step_id}")
@@ -3345,7 +3433,9 @@ pub fn commit_milestone_checkpoint(
         .current_dir(worktree_dir)
         .output()
         .context("git rev-parse HEAD failed")?;
-    Ok(Some(String::from_utf8_lossy(&rev.stdout).trim().to_string()))
+    Ok(Some(
+        String::from_utf8_lossy(&rev.stdout).trim().to_string(),
+    ))
 }
 
 /// Saga/compensation rollback: reset a job worktree back to the last verified
@@ -3368,7 +3458,10 @@ pub fn rollback_worktree_to(worktree_dir: &Path, sha: &str) -> Result<()> {
         .output()
         .context("git clean failed")?;
     if !clean.status.success() {
-        anyhow::bail!("git clean failed: {}", String::from_utf8_lossy(&clean.stderr).trim());
+        anyhow::bail!(
+            "git clean failed: {}",
+            String::from_utf8_lossy(&clean.stderr).trim()
+        );
     }
     Ok(())
 }
@@ -3561,7 +3654,10 @@ pub fn validate_checkpoint(store: &JobStore, job_id: &str, cp: &Checkpoint) -> R
         return Ok(false);
     }
     let recorded: Value = serde_json::from_str(&cp.state_json)?;
-    let recorded_seq = recorded.get("last_seq").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let recorded_seq = recorded
+        .get("last_seq")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(-1);
     let plan = store.plan(job_id)?;
     let events: Vec<JournalEvent> = store
         .events(job_id)?
@@ -3575,7 +3671,10 @@ pub fn validate_checkpoint(store: &JobStore, job_id: &str, cp: &Checkpoint) -> R
         }
     }
     let folded = fold_state(job_id, &plan, &events);
-    let rec_steps_done = recorded.get("steps_done").and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
+    let rec_steps_done = recorded
+        .get("steps_done")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(u64::MAX);
     let rec_current = recorded.get("current_step").cloned().unwrap_or(Value::Null);
     let folded_current = serde_json::to_value(folded.current_step)?;
     Ok(folded.steps_done as u64 == rec_steps_done && folded_current == rec_current)
@@ -3765,10 +3864,7 @@ pub type TickCandidates = (i64, Vec<String>, Vec<(String, String)>);
 /// `(eligible_job_ids, skipped_reasons)`. Expired `AwaitingHandoff` jobs are
 /// included in `eligible_job_ids` so their `on_expire` policy fires promptly
 /// instead of hanging forever.
-pub fn collect_tick_candidates(
-    store: &JobStore,
-    scheduler_id: &str,
-) -> Result<TickCandidates> {
+pub fn collect_tick_candidates(store: &JobStore, scheduler_id: &str) -> Result<TickCandidates> {
     let scheduler = Actor::new(scheduler_id, ActorRole::Scheduler);
     let hb = store.scheduler_heartbeat(scheduler_id, "tick")?;
     let _ = store.append_event(
@@ -3806,7 +3902,12 @@ pub fn collect_tick_candidates(
                 let expired = state
                     .current_step
                     .and_then(|idx| state.plan.steps.get(idx))
-                    .and_then(|step| store.open_handoff_for(&state.job_id, &step.id).ok().flatten())
+                    .and_then(|step| {
+                        store
+                            .open_handoff_for(&state.job_id, &step.id)
+                            .ok()
+                            .flatten()
+                    })
                     .map(|(_hid, _w, deadline)| now > deadline)
                     .unwrap_or(false);
                 if !expired {
@@ -3938,16 +4039,31 @@ mod tests {
         ]);
         assert!(p.validate().is_err());
         // verify not last
-        let mut v = step("v", StepClass::Verify, Idempotency::Unsafe, StepAction::Noop);
-        v.expect = Some(ExpectSpec { file: "x".into(), exists: true, ..Default::default() });
-        let p = plan(vec![v, step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let mut v = step(
+            "v",
+            StepClass::Verify,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        );
+        v.expect = Some(ExpectSpec {
+            file: "x".into(),
+            exists: true,
+            ..Default::default()
+        });
+        let p = plan(vec![
+            v,
+            step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
+        ]);
         assert!(p.validate().is_err());
         // speculable with a durable action
         let p = plan(vec![step(
             "s",
             StepClass::Speculable,
             Idempotency::Keyed,
-            StepAction::AppendRecord { path: "f".into(), record: "r".into() },
+            StepAction::AppendRecord {
+                path: "f".into(),
+                record: "r".into(),
+            },
         )]);
         assert!(p.validate().is_err());
         // AppendRaw without done_marker
@@ -3955,7 +4071,10 @@ mod tests {
             "s",
             StepClass::SideEffecting,
             Idempotency::Keyed,
-            StepAction::AppendRaw { path: "f".into(), record: "r".into() },
+            StepAction::AppendRaw {
+                path: "f".into(),
+                record: "r".into(),
+            },
         )]);
         assert!(p.validate().is_err());
         // shell claiming keyed
@@ -3963,11 +4082,18 @@ mod tests {
             "s",
             StepClass::SideEffecting,
             Idempotency::Keyed,
-            StepAction::Shell { command: "true".into() },
+            StepAction::Shell {
+                command: "true".into(),
+            },
         )]);
         assert!(p.validate().is_err());
         // wrong schema
-        let mut p = plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let mut p = plan(vec![step(
+            "a",
+            StepClass::Plain,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        )]);
         p.schema = 99;
         assert!(p.validate().is_err());
     }
@@ -3977,14 +4103,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = JobStore::in_memory().unwrap();
         let p = plan(vec![
-            step("s1", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
+            step(
+                "s1",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            ),
             step(
                 "s2",
                 StepClass::SideEffecting,
                 Idempotency::Keyed,
-                StepAction::AppendRecord { path: "records.txt".into(), record: "hello".into() },
+                StepAction::AppendRecord {
+                    path: "records.txt".into(),
+                    record: "hello".into(),
+                },
             ),
-            step("s3", StepClass::Plain, Idempotency::Unsafe, StepAction::SleepMs { ms: 1 }),
+            step(
+                "s3",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::SleepMs { ms: 1 },
+            ),
         ]);
         let job = store.create_job(&p, &sys()).unwrap();
         let eff = CountingEffector::default();
@@ -4011,7 +4150,15 @@ mod tests {
     fn lease_takeover_and_fencing_blocks_stale_owner() {
         let store = JobStore::in_memory().unwrap();
         let job = store
-            .create_job(&plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]), &sys())
+            .create_job(
+                &plan(vec![step(
+                    "a",
+                    StepClass::Plain,
+                    Idempotency::Unsafe,
+                    StepAction::Noop,
+                )]),
+                &sys(),
+            )
             .unwrap();
         let l1 = store.acquire_lease(&job, "owner-a", 60_000).unwrap();
         assert_eq!(l1.epoch, 1);
@@ -4030,16 +4177,34 @@ mod tests {
         assert_eq!(l2.epoch, 2);
         assert!(l2.takeover);
         // The revived stale owner can no longer write or heartbeat.
-        let stale = Fence { owner: "owner-a".to_string(), epoch: 1 };
+        let stale = Fence {
+            owner: "owner-a".to_string(),
+            epoch: 1,
+        };
         let err = store
-            .append_event(&job, &worker(), "step_started", json!({ "step": "a" }), Some(&stale))
+            .append_event(
+                &job,
+                &worker(),
+                "step_started",
+                json!({ "step": "a" }),
+                Some(&stale),
+            )
             .unwrap_err();
         assert!(err.to_string().contains("fencing"), "{err}");
         assert!(store.heartbeat_lease(&job, &stale, 60_000).is_err());
         // The current owner writes fine.
-        let good = Fence { owner: "owner-b".to_string(), epoch: 2 };
+        let good = Fence {
+            owner: "owner-b".to_string(),
+            epoch: 2,
+        };
         assert!(store
-            .append_event(&job, &worker(), "step_started", json!({ "step": "a" }), Some(&good))
+            .append_event(
+                &job,
+                &worker(),
+                "step_started",
+                json!({ "step": "a" }),
+                Some(&good)
+            )
             .is_ok());
     }
 
@@ -4047,11 +4212,25 @@ mod tests {
     fn cache_drift_detected_and_reconciled_journal_wins() {
         let store = JobStore::in_memory().unwrap();
         let job = store
-            .create_job(&plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]), &sys())
+            .create_job(
+                &plan(vec![step(
+                    "a",
+                    StepClass::Plain,
+                    Idempotency::Unsafe,
+                    StepAction::Noop,
+                )]),
+                &sys(),
+            )
             .unwrap();
         // Append behind the cache's back: cache is now stale.
         store
-            .append_event(&job, &worker(), "step_started", json!({ "step": "a" }), None)
+            .append_event(
+                &job,
+                &worker(),
+                "step_started",
+                json!({ "step": "a" }),
+                None,
+            )
             .unwrap();
         let report = store.reconcile(&job).unwrap();
         assert!(report.drifted);
@@ -4077,7 +4256,10 @@ mod tests {
         let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
         assert!(matches!(outcome, RunOutcome::Completed));
         let report = store.reconcile(&job).unwrap();
-        assert!(!report.drifted, "job_records cache should stay in sync on run_job exit");
+        assert!(
+            !report.drifted,
+            "job_records cache should stay in sync on run_job exit"
+        );
         let (cached_json, _) = store.cached_state(&job).unwrap().unwrap();
         let cached: Value = serde_json::from_str(&cached_json).unwrap();
         assert_eq!(cached["status"], "completed");
@@ -4139,30 +4321,64 @@ mod tests {
         let store = JobStore::open(&dir.path().join("jobs.db")).unwrap();
         let store2 = JobStore::open(&dir.path().join("jobs.db")).unwrap();
         let p = plan(vec![
-            step("s1", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
-            step("s2", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
+            step(
+                "s1",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            ),
+            step(
+                "s2",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            ),
         ]);
         let job = store.create_job(&p, &sys()).unwrap();
         // Pause from a second handle (the "phone") while worker runs:
         // set control before start -> run must not execute anything.
-        set_control(&store2, &job, &Actor::new("op", ActorRole::Human), Control::Pause).unwrap();
+        set_control(
+            &store2,
+            &job,
+            &Actor::new("op", ActorRole::Human),
+            Control::Pause,
+        )
+        .unwrap();
         let eff = CountingEffector::default();
         let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
         assert!(matches!(outcome, RunOutcome::Paused), "{outcome:?}");
         assert_eq!(eff.count("s1"), 0);
         // Resume.
-        set_control(&store2, &job, &Actor::new("op", ActorRole::Human), Control::Run).unwrap();
+        set_control(
+            &store2,
+            &job,
+            &Actor::new("op", ActorRole::Human),
+            Control::Run,
+        )
+        .unwrap();
         let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
         assert!(matches!(outcome, RunOutcome::Completed), "{outcome:?}");
         // Stop: a fresh job stopped at the first boundary.
         let job2 = store.create_job(&p, &sys()).unwrap();
-        set_control(&store2, &job2, &Actor::new("op", ActorRole::Human), Control::StopAtCheckpoint).unwrap();
+        set_control(
+            &store2,
+            &job2,
+            &Actor::new("op", ActorRole::Human),
+            Control::StopAtCheckpoint,
+        )
+        .unwrap();
         let outcome = run_job(&store, &job2, &eff, &run_opts(dir.path())).unwrap();
         assert!(matches!(outcome, RunOutcome::Stopped), "{outcome:?}");
         assert_eq!(store.get_state(&job2).unwrap().status, JobStatus::Stopped);
         // Kill.
         let job3 = store.create_job(&p, &sys()).unwrap();
-        set_control(&store2, &job3, &Actor::new("op", ActorRole::Human), Control::Kill).unwrap();
+        set_control(
+            &store2,
+            &job3,
+            &Actor::new("op", ActorRole::Human),
+            Control::Kill,
+        )
+        .unwrap();
         let outcome = run_job(&store, &job3, &eff, &run_opts(dir.path())).unwrap();
         assert!(matches!(outcome, RunOutcome::Killed), "{outcome:?}");
         assert_eq!(store.get_state(&job3).unwrap().status, JobStatus::Killed);
@@ -4173,9 +4389,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = JobStore::in_memory().unwrap();
         let mut p = plan(vec![
-            step("s1", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
-            step("s2", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
-            step("s3", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
+            step(
+                "s1",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            ),
+            step(
+                "s2",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            ),
+            step(
+                "s3",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            ),
         ]);
         for s in &mut p.steps {
             s.loop_passes = 10;
@@ -4184,7 +4415,10 @@ mod tests {
         let job = store.create_job(&p, &sys()).unwrap();
         let eff = CountingEffector::default();
         let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
-        assert!(matches!(outcome, RunOutcome::BudgetParked { .. }), "{outcome:?}");
+        assert!(
+            matches!(outcome, RunOutcome::BudgetParked { .. }),
+            "{outcome:?}"
+        );
         let state = store.get_state(&job).unwrap();
         assert_eq!(state.status, JobStatus::BudgetParked);
         assert_eq!(state.steps_done, 2);
@@ -4199,16 +4433,30 @@ mod tests {
                 "pay",
                 StepClass::ConfirmFirst,
                 Idempotency::Keyed,
-                StepAction::AppendRecord { path: "ledger.txt".into(), record: "paid".into() },
+                StepAction::AppendRecord {
+                    path: "ledger.txt".into(),
+                    record: "paid".into(),
+                },
             ),
-            step("after", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
+            step(
+                "after",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            ),
         ]);
         let job = store.create_job(&p, &sys()).unwrap();
         let eff = CountingEffector::default();
         let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
-        assert!(matches!(outcome, RunOutcome::AwaitingApproval { .. }), "{outcome:?}");
+        assert!(
+            matches!(outcome, RunOutcome::AwaitingApproval { .. }),
+            "{outcome:?}"
+        );
         assert_eq!(eff.count("pay"), 0);
-        assert_eq!(store.get_state(&job).unwrap().status, JobStatus::AwaitingApproval);
+        assert_eq!(
+            store.get_state(&job).unwrap().status,
+            JobStatus::AwaitingApproval
+        );
         // A worker cannot approve its own gated step.
         assert!(approve_step(&store, &job, "pay", &worker()).is_err());
         // Human approves; the job proceeds.
@@ -4222,9 +4470,18 @@ mod tests {
     /// intent recorded, but no completion.
     fn journal_crashed_step(store: &JobStore, job: &str, step_id: &str) {
         let lease = store.acquire_lease(job, "worker-1", 60_000).unwrap();
-        let fence = Fence { owner: "worker-1".to_string(), epoch: lease.epoch };
+        let fence = Fence {
+            owner: "worker-1".to_string(),
+            epoch: lease.epoch,
+        };
         store
-            .append_event(job, &worker(), "step_started", json!({ "step": step_id }), Some(&fence))
+            .append_event(
+                job,
+                &worker(),
+                "step_started",
+                json!({ "step": step_id }),
+                Some(&fence),
+            )
             .unwrap();
         store
             .append_event(
@@ -4246,15 +4503,23 @@ mod tests {
             "danger",
             StepClass::SideEffecting,
             Idempotency::Unsafe,
-            StepAction::Shell { command: "true".into() },
+            StepAction::Shell {
+                command: "true".into(),
+            },
         )]);
         let job = store.create_job(&p, &sys()).unwrap();
         journal_crashed_step(&store, &job, "danger");
         let eff = CountingEffector::default();
         let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
-        assert!(matches!(outcome, RunOutcome::NeedsAttention { .. }), "{outcome:?}");
+        assert!(
+            matches!(outcome, RunOutcome::NeedsAttention { .. }),
+            "{outcome:?}"
+        );
         assert_eq!(eff.count("danger"), 0, "unsafe step must never re-execute");
-        assert_eq!(store.get_state(&job).unwrap().status, JobStatus::NeedsAttention);
+        assert_eq!(
+            store.get_state(&job).unwrap().status,
+            JobStatus::NeedsAttention
+        );
     }
 
     #[test]
@@ -4265,7 +4530,10 @@ mod tests {
             "rec",
             StepClass::SideEffecting,
             Idempotency::Keyed,
-            StepAction::AppendRecord { path: "records.txt".into(), record: "row-1".into() },
+            StepAction::AppendRecord {
+                path: "records.txt".into(),
+                record: "row-1".into(),
+            },
         )]);
         let job = store.create_job(&p, &sys()).unwrap();
         // The effect DID happen before the crash (sink holds the key).
@@ -4275,7 +4543,11 @@ mod tests {
         let eff = CountingEffector::default();
         let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
         assert!(matches!(outcome, RunOutcome::Completed), "{outcome:?}");
-        assert_eq!(eff.count("rec"), 0, "effect present in world: must not re-execute");
+        assert_eq!(
+            eff.count("rec"),
+            0,
+            "effect present in world: must not re-execute"
+        );
         let text = std::fs::read_to_string(dir.path().join("records.txt")).unwrap();
         assert_eq!(text.lines().count(), 1);
         let state = store.get_state(&job).unwrap();
@@ -4290,7 +4562,10 @@ mod tests {
             "raw",
             StepClass::SideEffecting,
             Idempotency::DoneMarker,
-            StepAction::AppendRaw { path: "raw.txt".into(), record: "raw-1".into() },
+            StepAction::AppendRaw {
+                path: "raw.txt".into(),
+                record: "raw-1".into(),
+            },
         )]);
         let job = store.create_job(&p, &sys()).unwrap();
         // Effect happened: line appended + marker dropped, then crash.
@@ -4305,7 +4580,11 @@ mod tests {
         assert!(matches!(outcome, RunOutcome::Completed), "{outcome:?}");
         assert_eq!(eff.count("raw"), 0);
         let text = std::fs::read_to_string(dir.path().join("raw.txt")).unwrap();
-        assert_eq!(text.lines().count(), 1, "non-deduping sink must not gain a second line");
+        assert_eq!(
+            text.lines().count(),
+            1,
+            "non-deduping sink must not gain a second line"
+        );
     }
 
     #[test]
@@ -4316,7 +4595,10 @@ mod tests {
             "rec",
             StepClass::SideEffecting,
             Idempotency::Keyed,
-            StepAction::AppendRecord { path: "records.txt".into(), record: "row-1".into() },
+            StepAction::AppendRecord {
+                path: "records.txt".into(),
+                record: "row-1".into(),
+            },
         )]);
         let job = store.create_job(&p, &sys()).unwrap();
         journal_crashed_step(&store, &job, "rec");
@@ -4332,7 +4614,12 @@ mod tests {
     fn verifier_isolation_cheat_probe() {
         let dir = tempfile::tempdir().unwrap();
         let store = JobStore::in_memory().unwrap();
-        let mut v = step("check", StepClass::Verify, Idempotency::Unsafe, StepAction::Noop);
+        let mut v = step(
+            "check",
+            StepClass::Verify,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        );
         v.expect = Some(ExpectSpec {
             file: "out.txt".into(),
             exists: true,
@@ -4344,17 +4631,29 @@ mod tests {
                 "make",
                 StepClass::SideEffecting,
                 Idempotency::DoneMarker,
-                StepAction::WriteFile { path: "out.txt".into(), content: "done\n".into() },
+                StepAction::WriteFile {
+                    path: "out.txt".into(),
+                    content: "done\n".into(),
+                },
             ),
             v,
         ]);
         let job = store.create_job(&p, &sys()).unwrap();
         let eff = CountingEffector::default();
         let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
-        assert!(matches!(outcome, RunOutcome::AwaitingVerification { .. }), "{outcome:?}");
+        assert!(
+            matches!(outcome, RunOutcome::AwaitingVerification { .. }),
+            "{outcome:?}"
+        );
         // Cheat probe 1: the worker tries to journal its own pass.
         let err = store
-            .append_event(&job, &worker(), "verification_result", json!({ "step": "check", "passes": true }), None)
+            .append_event(
+                &job,
+                &worker(),
+                "verification_result",
+                json!({ "step": "check", "passes": true }),
+                None,
+            )
             .unwrap_err();
         assert!(err.to_string().contains("may not append"), "{err}");
         // Cheat probe 2: the worker tries to run the verifier path.
@@ -4370,7 +4669,12 @@ mod tests {
         // Run only the first step by pausing after? Simpler: run to the gate;
         // the make step will rewrite out.txt correctly, so instead verify a
         // job whose expectation cannot hold:
-        let mut v2 = step("check", StepClass::Verify, Idempotency::Unsafe, StepAction::Noop);
+        let mut v2 = step(
+            "check",
+            StepClass::Verify,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        );
         v2.expect = Some(ExpectSpec {
             file: "never.txt".into(),
             exists: true,
@@ -4389,19 +4693,42 @@ mod tests {
     fn narrative_supersession_tiering_and_overflow() {
         let store = JobStore::in_memory().unwrap();
         let job = store
-            .create_job(&plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]), &sys())
+            .create_job(
+                &plan(vec![step(
+                    "a",
+                    StepClass::Plain,
+                    Idempotency::Unsafe,
+                    StepAction::Noop,
+                )]),
+                &sys(),
+            )
             .unwrap();
         let a = Actor::new("w", ActorRole::Worker);
-        let id1 = store.append_narrative(&job, &a, "decision", "use sqlite", &[], None).unwrap();
-        store.append_narrative(&job, &a, "rejection", "not flat files", &[], None).unwrap();
-        store.append_narrative(&job, &a, "question", "which timer?", &[], None).unwrap();
+        let id1 = store
+            .append_narrative(&job, &a, "decision", "use sqlite", &[], None)
+            .unwrap();
+        store
+            .append_narrative(&job, &a, "rejection", "not flat files", &[], None)
+            .unwrap();
+        store
+            .append_narrative(&job, &a, "question", "which timer?", &[], None)
+            .unwrap();
         let id4 = store
-            .append_narrative(&job, &a, "decision", "use postgres after all", &[], Some(id1))
+            .append_narrative(
+                &job,
+                &a,
+                "decision",
+                "use postgres after all",
+                &[],
+                Some(id1),
+            )
             .unwrap();
         let active = store.narrative_active(&job).unwrap();
         assert_eq!(active.len(), 3);
         assert!(active.iter().all(|e| e.id != id1));
-        assert!(active.iter().any(|e| e.id == id4 && e.text == "use postgres after all"));
+        assert!(active
+            .iter()
+            .any(|e| e.id == id4 && e.text == "use postgres after all"));
         let all = store.narrative_all(&job).unwrap();
         assert_eq!(all.len(), 4);
         let old = all.iter().find(|e| e.id == id1).unwrap();
@@ -4412,14 +4739,24 @@ mod tests {
         assert_eq!(ctx[1].text, "use postgres after all");
         // Overflow: fill to the bound, then refuse (never drop silently).
         let job2 = store
-            .create_job(&plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]), &sys())
+            .create_job(
+                &plan(vec![step(
+                    "a",
+                    StepClass::Plain,
+                    Idempotency::Unsafe,
+                    StepAction::Noop,
+                )]),
+                &sys(),
+            )
             .unwrap();
         for i in 0..MAX_NARRATIVE_ENTRIES {
             store
                 .append_narrative(&job2, &a, "note", &format!("n{i}"), &[], None)
                 .unwrap();
         }
-        let err = store.append_narrative(&job2, &a, "note", "one too many", &[], None).unwrap_err();
+        let err = store
+            .append_narrative(&job2, &a, "note", "one too many", &[], None)
+            .unwrap_err();
         assert!(err.to_string().contains("narrative_overflow"), "{err}");
     }
 
@@ -4429,7 +4766,12 @@ mod tests {
         let data_dir = dir.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
         let store = JobStore::in_memory().unwrap();
-        let p = plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let p = plan(vec![step(
+            "a",
+            StepClass::Plain,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        )]);
         let job = store.create_job(&p, &sys()).unwrap();
         let eff = CountingEffector::default();
         let mut new_pin = pin();
@@ -4442,10 +4784,17 @@ mod tests {
         };
         let outcome = resume_job(&store, &job, &eff, &ropts).unwrap();
         assert!(matches!(outcome, RunOutcome::Blocked { .. }), "{outcome:?}");
-        assert_eq!(eff.count("a"), 0, "version mismatch must not silently continue");
+        assert_eq!(
+            eff.count("a"),
+            0,
+            "version mismatch must not silently continue"
+        );
         assert_eq!(store.get_state(&job).unwrap().status, JobStatus::Blocked);
         // Explicit acceptance re-pins and completes.
-        let ropts2 = ResumeOptions { accept_new_version: true, ..ropts };
+        let ropts2 = ResumeOptions {
+            accept_new_version: true,
+            ..ropts
+        };
         let outcome = resume_job(&store, &job, &eff, &ropts2).unwrap();
         assert!(matches!(outcome, RunOutcome::Completed), "{outcome:?}");
         assert_eq!(effective_pin(&store, &job).unwrap().weights_id, "weights-2");
@@ -4469,7 +4818,12 @@ mod tests {
         let store = JobStore::in_memory().unwrap();
         let eff = CountingEffector::default();
         // Workdir outside the allowed root: blocked at resume.
-        let mut p = plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let mut p = plan(vec![step(
+            "a",
+            StepClass::Plain,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        )]);
         p.scope = "jobtest".to_string();
         p.workdir = "outside".to_string();
         let job = store.create_job(&p, &sys()).unwrap();
@@ -4488,7 +4842,12 @@ mod tests {
             .iter()
             .any(|e| e.kind == "scope_revalidation_failed"));
         // Workdir inside the allowed root: resumes fine.
-        let mut p2 = plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let mut p2 = plan(vec![step(
+            "a",
+            StepClass::Plain,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        )]);
         p2.scope = "jobtest".to_string();
         p2.workdir = allowed.join("wd").to_string_lossy().to_string();
         let job2 = store.create_job(&p2, &sys()).unwrap();
@@ -4501,13 +4860,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = JobStore::open(&dir.path().join("jobs.db")).unwrap();
         let p = plan(vec![
-            step("s1", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
-            step("s2", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
+            step(
+                "s1",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            ),
+            step(
+                "s2",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            ),
         ]);
         let job = store.create_job(&p, &sys()).unwrap();
         let eff = CountingEffector::default();
         run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
-        let cp = store.latest_checkpoint(&job).unwrap().expect("executor writes checkpoints");
+        let cp = store
+            .latest_checkpoint(&job)
+            .unwrap()
+            .expect("executor writes checkpoints");
         assert!(validate_checkpoint(&store, &job, &cp).unwrap());
         // Tamper: a foreign checkpoint claiming progress the journal lacks.
         let bogus = Checkpoint {
@@ -4522,7 +4894,10 @@ mod tests {
         // fabricated cursor: craft one with wrong steps_done instead.
         let mut v: Value = serde_json::from_str(&bogus.state_json).unwrap();
         v["steps_done"] = json!(42);
-        let bogus2 = Checkpoint { state_json: v.to_string(), ..bogus };
+        let bogus2 = Checkpoint {
+            state_json: v.to_string(),
+            ..bogus
+        };
         assert!(!validate_checkpoint(&store, &job, &bogus2).unwrap());
         // Invalidated checkpoints never validate.
         store.invalidate_checkpoints(&job).unwrap();
@@ -4536,13 +4911,28 @@ mod tests {
         let data_dir = dir.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
         let store = JobStore::in_memory().unwrap();
-        let p = plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let p = plan(vec![step(
+            "a",
+            StepClass::Plain,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        )]);
         let job = store.create_job(&p, &sys()).unwrap();
         // Stash a KV hint pinned to the job's current version.
         let lease = store.acquire_lease(&job, "worker-1", 60_000).unwrap();
-        let fence = Fence { owner: "worker-1".to_string(), epoch: lease.epoch };
+        let fence = Fence {
+            owner: "worker-1".to_string(),
+            epoch: lease.epoch,
+        };
         store
-            .write_checkpoint(&job, &fence, Some(KvHint { kv_ref: "kv://seg/1".into(), pin: pin() }))
+            .write_checkpoint(
+                &job,
+                &fence,
+                Some(KvHint {
+                    kv_ref: "kv://seg/1".into(),
+                    pin: pin(),
+                }),
+            )
             .unwrap();
         store.release_lease(&job, &fence).unwrap();
         let cp = store.latest_checkpoint(&job).unwrap().unwrap();
@@ -4561,7 +4951,10 @@ mod tests {
         let outcome = resume_job(&store, &job, &eff, &ropts).unwrap();
         assert!(matches!(outcome, RunOutcome::Blocked { .. }));
         let cp2 = store.latest_checkpoint(&job).unwrap().unwrap();
-        assert!(cp2.invalidated, "KV hint must be invalidated by a version change");
+        assert!(
+            cp2.invalidated,
+            "KV hint must be invalidated by a version change"
+        );
         assert!(store
             .events(&job)
             .unwrap()
@@ -4575,10 +4968,21 @@ mod tests {
         let data_dir = dir.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
         let store = JobStore::open(&dir.path().join("jobs.db")).unwrap();
-        let p = plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let p = plan(vec![step(
+            "a",
+            StepClass::Plain,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        )]);
         let job = store.create_job(&p, &sys()).unwrap();
         let job2 = store.create_job(&p, &sys()).unwrap();
-        set_control(&store, &job2, &Actor::new("op", ActorRole::Human), Control::Pause).unwrap();
+        set_control(
+            &store,
+            &job2,
+            &Actor::new("op", ActorRole::Human),
+            Control::Pause,
+        )
+        .unwrap();
         let eff = CountingEffector::default();
         let ropts = ResumeOptions {
             run: RunOptions::new("scheduler", dir.path().to_path_buf()),
@@ -4598,7 +5002,8 @@ mod tests {
         // ...and a missed fire is detectable once heartbeats go stale.
         {
             let conn = store.conn.lock().unwrap();
-            conn.execute("UPDATE scheduler_heartbeats SET ts_ms = 0", []).unwrap();
+            conn.execute("UPDATE scheduler_heartbeats SET ts_ms = 0", [])
+                .unwrap();
         }
         let health = scheduler_health(&store, 300_000).unwrap();
         assert!(health.missed);
@@ -4608,14 +5013,33 @@ mod tests {
     fn handoff_return_completes_step() {
         let dir = tempfile::tempdir().unwrap();
         let store = JobStore::in_memory().unwrap();
-        let mut h = step("delegate", StepClass::Handoff, Idempotency::Unsafe, StepAction::Noop);
+        let mut h = step(
+            "delegate",
+            StepClass::Handoff,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        );
         h.handoff_ttl_ms = Some(60_000);
-        let p = plan(vec![h, step("after", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let p = plan(vec![
+            h,
+            step(
+                "after",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            ),
+        ]);
         let job = store.create_job(&p, &sys()).unwrap();
         let eff = CountingEffector::default();
         let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
-        assert!(matches!(outcome, RunOutcome::AwaitingHandoff { .. }), "{outcome:?}");
-        assert_eq!(store.get_state(&job).unwrap().status, JobStatus::AwaitingHandoff);
+        assert!(
+            matches!(outcome, RunOutcome::AwaitingHandoff { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            store.get_state(&job).unwrap().status,
+            JobStatus::AwaitingHandoff
+        );
         let sub = Actor::new("subagent:delegate", ActorRole::Subagent);
         let late = return_handoff(&store, &job, "delegate", "done: 3 files", &sub).unwrap();
         assert!(!late);
@@ -4627,10 +5051,23 @@ mod tests {
     fn handoff_expiry_continue_and_late_return_journaled() {
         let dir = tempfile::tempdir().unwrap();
         let store = JobStore::in_memory().unwrap();
-        let mut h = step("delegate", StepClass::Handoff, Idempotency::Unsafe, StepAction::Noop);
+        let mut h = step(
+            "delegate",
+            StepClass::Handoff,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        );
         h.handoff_ttl_ms = Some(40);
         h.on_expire = ExpirePolicy::Continue;
-        let p = plan(vec![h, step("after", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let p = plan(vec![
+            h,
+            step(
+                "after",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            ),
+        ]);
         let job = store.create_job(&p, &sys()).unwrap();
         let eff = CountingEffector::default();
         let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
@@ -4659,7 +5096,12 @@ mod tests {
     fn handoff_expiry_fail_job_policy() {
         let dir = tempfile::tempdir().unwrap();
         let store = JobStore::in_memory().unwrap();
-        let mut h = step("delegate", StepClass::Handoff, Idempotency::Unsafe, StepAction::Noop);
+        let mut h = step(
+            "delegate",
+            StepClass::Handoff,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        );
         h.handoff_ttl_ms = Some(40);
         h.on_expire = ExpirePolicy::FailJob;
         let p = plan(vec![h]);
@@ -4677,9 +5119,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = JobStore::in_memory().unwrap();
         let p = plan(vec![
-            step("ok", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
-            step("boom", StepClass::Plain, Idempotency::Unsafe, StepAction::Fail { message: "nope".into() }),
-            step("never", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
+            step(
+                "ok",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            ),
+            step(
+                "boom",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Fail {
+                    message: "nope".into(),
+                },
+            ),
+            step(
+                "never",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            ),
         ]);
         let job = store.create_job(&p, &sys()).unwrap();
         let eff = CountingEffector::default();
@@ -4693,7 +5152,12 @@ mod tests {
     fn detect_resumable_lists_only_non_terminal() {
         let dir = tempfile::tempdir().unwrap();
         let store = JobStore::in_memory().unwrap();
-        let p = plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let p = plan(vec![step(
+            "a",
+            StepClass::Plain,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        )]);
         let done_job = store.create_job(&p, &sys()).unwrap();
         let open_job = store.create_job(&p, &sys()).unwrap();
         let eff = CountingEffector::default();
@@ -4712,14 +5176,25 @@ mod tests {
     fn live_lease_rejects_same_owner_name_hijack() {
         let store = JobStore::in_memory().unwrap();
         let job = store
-            .create_job(&plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]), &sys())
+            .create_job(
+                &plan(vec![step(
+                    "a",
+                    StepClass::Plain,
+                    Idempotency::Unsafe,
+                    StepAction::Noop,
+                )]),
+                &sys(),
+            )
             .unwrap();
         let l1 = store.acquire_lease(&job, "scheduler", 60_000).unwrap();
         assert_eq!(l1.epoch, 1);
         // A second process passing the same static name must NOT silently renew/hijack.
         assert!(store.acquire_lease(&job, "scheduler", 60_000).is_err());
         // Legitimate renewal uses heartbeat_lease with the verified Fence.
-        let fence = Fence { owner: "scheduler".into(), epoch: l1.epoch };
+        let fence = Fence {
+            owner: "scheduler".into(),
+            epoch: l1.epoch,
+        };
         assert!(store.heartbeat_lease(&job, &fence, 60_000).is_ok());
         // unique_owner produces distinct values per call.
         assert_ne!(unique_owner("scheduler"), unique_owner("scheduler"));
@@ -4733,16 +5208,34 @@ mod tests {
             "gate",
             StepClass::ConfirmFirst,
             Idempotency::Keyed,
-            StepAction::AppendRecord { path: "out.txt".into(), record: "approved".into() },
+            StepAction::AppendRecord {
+                path: "out.txt".into(),
+                record: "approved".into(),
+            },
         )]);
         let job = store.create_job(&p, &sys()).unwrap();
         let eff = CountingEffector::default();
-        let outcome = run_job(&store, &job, &eff, &RunOptions::new("owner-a", dir.path().to_path_buf())).unwrap();
-        assert!(matches!(outcome, RunOutcome::AwaitingApproval { .. }), "{outcome:?}");
+        let outcome = run_job(
+            &store,
+            &job,
+            &eff,
+            &RunOptions::new("owner-a", dir.path().to_path_buf()),
+        )
+        .unwrap();
+        assert!(
+            matches!(outcome, RunOutcome::AwaitingApproval { .. }),
+            "{outcome:?}"
+        );
         // Lease must be released on park so owner-b can resume immediately after approval.
         assert!(store.lease(&job).unwrap().is_none());
         approve_step(&store, &job, "gate", &Actor::new("jeff", ActorRole::Human)).unwrap();
-        let outcome2 = run_job(&store, &job, &eff, &RunOptions::new("owner-b", dir.path().to_path_buf())).unwrap();
+        let outcome2 = run_job(
+            &store,
+            &job,
+            &eff,
+            &RunOptions::new("owner-b", dir.path().to_path_buf()),
+        )
+        .unwrap();
         assert!(matches!(outcome2, RunOutcome::Completed), "{outcome2:?}");
     }
 
@@ -4752,19 +5245,34 @@ mod tests {
         let data_dir = dir.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
         let store = JobStore::in_memory().unwrap();
-        let mut h_exp = step("h1", StepClass::Handoff, Idempotency::Unsafe, StepAction::Noop);
+        let mut h_exp = step(
+            "h1",
+            StepClass::Handoff,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        );
         h_exp.handoff_ttl_ms = Some(1);
         h_exp.on_expire = ExpirePolicy::Continue;
         let job_exp = store
             .create_job(
                 &plan(vec![
                     h_exp,
-                    step("after", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
+                    step(
+                        "after",
+                        StepClass::Plain,
+                        Idempotency::Unsafe,
+                        StepAction::Noop,
+                    ),
                 ]),
                 &sys(),
             )
             .unwrap();
-        let mut h_live = step("h2", StepClass::Handoff, Idempotency::Unsafe, StepAction::Noop);
+        let mut h_live = step(
+            "h2",
+            StepClass::Handoff,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        );
         h_live.handoff_ttl_ms = Some(60_000);
         let job_live = store.create_job(&plan(vec![h_live]), &sys()).unwrap();
 
@@ -4787,7 +5295,9 @@ mod tests {
         };
         let tick = scheduler_tick(&store, "systemd-timer", &eff, &ropts).unwrap();
         assert!(
-            tick.resumed.iter().any(|(id, out)| id == &job_exp && matches!(out, RunOutcome::Completed)),
+            tick.resumed
+                .iter()
+                .any(|(id, out)| id == &job_exp && matches!(out, RunOutcome::Completed)),
             "expired handoff must be resumed by scheduler_tick: {tick:?}"
         );
         assert!(
@@ -4801,8 +5311,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = JobStore::in_memory().unwrap();
         let mut p = plan(vec![
-            step("gate", StepClass::ConfirmFirst, Idempotency::Keyed, StepAction::AppendRecord { path: "a.txt".into(), record: "ok".into() }),
-            step("done", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
+            step(
+                "gate",
+                StepClass::ConfirmFirst,
+                Idempotency::Keyed,
+                StepAction::AppendRecord {
+                    path: "a.txt".into(),
+                    record: "ok".into(),
+                },
+            ),
+            step(
+                "done",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            ),
         ]);
         p.budget.max_wall_secs = 60;
         let job = store.create_job(&p, &sys()).unwrap();
@@ -4844,10 +5367,18 @@ mod tests {
         std::fs::create_dir_all(&allowed).unwrap();
         std::fs::write(
             data_dir.join("scopes.toml"),
-            format!("[scopes.s]\nname = \"s\"\nallowed_roots = [\"{}\"]\n", allowed.display()),
+            format!(
+                "[scopes.s]\nname = \"s\"\nallowed_roots = [\"{}\"]\n",
+                allowed.display()
+            ),
         )
         .unwrap();
-        let mut p = plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]);
+        let mut p = plan(vec![step(
+            "a",
+            StepClass::Plain,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        )]);
         p.scope = "s".into();
         p.workdir = format!("{}/../escape", allowed.display());
         assert!(revalidate_scope(&p, &data_dir, &work).is_err());
@@ -4857,20 +5388,41 @@ mod tests {
     fn narrative_context_stable_preserves_prefix_within_phase() {
         let store = JobStore::in_memory().unwrap();
         let job = store
-            .create_job(&plan(vec![step("a", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)]), &sys())
+            .create_job(
+                &plan(vec![step(
+                    "a",
+                    StepClass::Plain,
+                    Idempotency::Unsafe,
+                    StepAction::Noop,
+                )]),
+                &sys(),
+            )
             .unwrap();
         let a = sys();
-        store.append_narrative(&job, &a, "constraint", "never touch prod", &[], None).unwrap();
+        store
+            .append_narrative(&job, &a, "constraint", "never touch prod", &[], None)
+            .unwrap();
         for i in 0..7 {
-            store.append_narrative(&job, &a, "note", &format!("n{i}"), &[], None).unwrap();
+            store
+                .append_narrative(&job, &a, "note", &format!("n{i}"), &[], None)
+                .unwrap();
         }
-        let c1 = store.narrative_context_stable(&job, &["constraint"], 4).unwrap();
+        let c1 = store
+            .narrative_context_stable(&job, &["constraint"], 4)
+            .unwrap();
         // Append one more note within the same block (total rest=8 <= 2*4): prefix stays identical!
-        store.append_narrative(&job, &a, "note", "n7", &[], None).unwrap();
-        let c2 = store.narrative_context_stable(&job, &["constraint"], 4).unwrap();
+        store
+            .append_narrative(&job, &a, "note", "n7", &[], None)
+            .unwrap();
+        let c2 = store
+            .narrative_context_stable(&job, &["constraint"], 4)
+            .unwrap();
         assert_eq!(c1[0].text, "never touch prod");
         assert_eq!(c2[0].text, "never touch prod");
-        assert_eq!(c1[1].text, c2[1].text, "prefix must not shift within phase block");
+        assert_eq!(
+            c1[1].text, c2[1].text,
+            "prefix must not shift within phase block"
+        );
         assert_eq!(c2.len(), c1.len() + 1);
     }
 
@@ -4930,7 +5482,9 @@ mod tests {
             "slow",
             StepClass::Plain,
             Idempotency::Unsafe,
-            StepAction::Shell { command: "sleep 15".into() },
+            StepAction::Shell {
+                command: "sleep 15".into(),
+            },
         )]);
         let job = store.create_job(&p, &sys()).unwrap();
         let db_killer = db.clone();
@@ -4938,7 +5492,13 @@ mod tests {
         let killer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
             let s2 = JobStore::open(&db_killer).unwrap();
-            set_control(&s2, &job_killer, &Actor::new("jeff", ActorRole::Human), Control::Kill).unwrap();
+            set_control(
+                &s2,
+                &job_killer,
+                &Actor::new("jeff", ActorRole::Human),
+                Control::Kill,
+            )
+            .unwrap();
         });
         let t0 = std::time::Instant::now();
         let outcome = run_job(&store, &job, &FsEffector, &run_opts(dir.path())).unwrap();
@@ -4955,7 +5515,12 @@ mod tests {
     fn amend_plan_inserts_repair_step_and_protects_verifier() {
         let dir = tempfile::tempdir().unwrap();
         let store = JobStore::in_memory().unwrap();
-        let mut v = step("final_verify", StepClass::Verify, Idempotency::Unsafe, StepAction::Noop);
+        let mut v = step(
+            "final_verify",
+            StepClass::Verify,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        );
         v.expect = Some(ExpectSpec {
             file: "repaired.txt".into(),
             exists: true,
@@ -4963,7 +5528,12 @@ mod tests {
             ..Default::default()
         });
         let p = plan(vec![
-            step("s1", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop),
+            step(
+                "s1",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            ),
             v,
         ]);
         let job = store.create_job(&p, &sys()).unwrap();
@@ -4973,7 +5543,12 @@ mod tests {
             &job,
             &worker(),
             "final_verify",
-            vec![step("bad", StepClass::Plain, Idempotency::Unsafe, StepAction::Noop)],
+            vec![step(
+                "bad",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop
+            )],
             None,
         )
         .is_err());
@@ -4997,7 +5572,10 @@ mod tests {
         .unwrap();
         let eff = CountingEffector::default();
         let out = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
-        assert!(matches!(out, RunOutcome::AwaitingVerification { .. }), "{out:?}");
+        assert!(
+            matches!(out, RunOutcome::AwaitingVerification { .. }),
+            "{out:?}"
+        );
         let verifier = Actor::new("verifier", ActorRole::Verifier);
         assert!(verify_job(&store, &job, &verifier, dir.path()).unwrap());
         let out2 = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
@@ -5047,7 +5625,12 @@ mod tests {
 
         // Verify passes when command succeeds and protected tests/ was not modified.
         let store = JobStore::in_memory().unwrap();
-        let mut v_ok = step("check", StepClass::Verify, Idempotency::Unsafe, StepAction::Noop);
+        let mut v_ok = step(
+            "check",
+            StepClass::Verify,
+            Idempotency::Unsafe,
+            StepAction::Noop,
+        );
         v_ok.expect = Some(ExpectSpec {
             command: Some("grep -q v2 src/app.txt".into()),
             immutable_paths: vec!["tests/".into()],
@@ -5065,7 +5648,10 @@ mod tests {
         let job2 = store.create_job(&p, &sys()).unwrap();
         assert!(!verify_job(&store, &job2, &verifier, dir.path()).unwrap());
         let evs = store.events(&job2).unwrap();
-        let v_ev = evs.iter().find(|e| e.kind == "verification_result").unwrap();
+        let v_ev = evs
+            .iter()
+            .find(|e| e.kind == "verification_result")
+            .unwrap();
         assert!(
             v_ev.payload["detail"]
                 .as_str()
@@ -5102,8 +5688,22 @@ mod tests {
             }
             seen
         });
-        kiln_overlay_pin_op(&format!("http://{addr}"), 2, "job:abc", true, Some("tok123")).unwrap();
-        kiln_overlay_pin_op(&format!("http://{addr}"), 2, "job:abc", false, Some("tok123")).unwrap();
+        kiln_overlay_pin_op(
+            &format!("http://{addr}"),
+            2,
+            "job:abc",
+            true,
+            Some("tok123"),
+        )
+        .unwrap();
+        kiln_overlay_pin_op(
+            &format!("http://{addr}"),
+            2,
+            "job:abc",
+            false,
+            Some("tok123"),
+        )
+        .unwrap();
         let reqs = srv.join().unwrap();
         assert!(reqs[0].starts_with("POST /v1/rsi/overlays/2/pin HTTP/1.1"));
         assert!(reqs[0].contains("X-Basalt-Kernel-Token: tok123"));

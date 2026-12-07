@@ -543,7 +543,10 @@ pub(crate) fn manifest_file_path_for(plugins_dir: &FsPath, name: &str) -> PathBu
     plugins_dir.join(format!("{name}.toml"))
 }
 
-pub(crate) fn write_manifest_atomic(path: &FsPath, manifest: &PluginManifest) -> Result<(), String> {
+pub(crate) fn write_manifest_atomic(
+    path: &FsPath,
+    manifest: &PluginManifest,
+) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create plugins directory: {e}"))?;
@@ -659,13 +662,8 @@ pub struct CallConnectorToolReq {
 
 pub async fn api_connectors_list(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     rt.reload_vault_from_disk().await;
-    let secret_handles: HashSet<String> = rt
-        .vault
-        .read()
-        .await
-        .list_handles()
-        .into_iter()
-        .collect();
+    let secret_handles: HashSet<String> =
+        rt.vault.read().await.list_handles().into_iter().collect();
 
     let (statuses, all_tools) = {
         let reg = rt.plugins.lock().await;
@@ -713,7 +711,13 @@ pub async fn api_connectors_list(State(rt): State<Arc<ModestyRuntime>>) -> Json<
             .unwrap_or_else(|| tpl.id.to_string());
 
         let auth_mode = matched
-            .map(|s| if s.manifest.oauth.is_some() { "oauth" } else { "token" })
+            .map(|s| {
+                if s.manifest.oauth.is_some() {
+                    "oauth"
+                } else {
+                    "token"
+                }
+            })
             .unwrap_or("none");
 
         catalog_json.push(json!({
@@ -831,8 +835,7 @@ pub async fn api_connectors_install(
     };
 
     let path = manifest_file_path_for(&rt.plugins_dir(), &plugin_name);
-    write_manifest_atomic(&path, &manifest)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    write_manifest_atomic(&path, &manifest).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     let connect_res = rt.upsert_and_connect_plugin(manifest.clone()).await;
     let tools = {
@@ -886,10 +889,7 @@ async fn build_template_manifest(
     if !script_path.is_file() {
         return Err((
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!(
-                "connector script not found at {}",
-                script_path.display()
-            ),
+            format!("connector script not found at {}", script_path.display()),
         ));
     }
 
@@ -907,11 +907,7 @@ async fn build_template_manifest(
     for field in &tpl.fields {
         if field.kind == "secret" {
             has_secret_scope = true;
-            let raw_val = req
-                .secrets
-                .get(field.key)
-                .map(|s| s.trim())
-                .unwrap_or("");
+            let raw_val = req.secrets.get(field.key).map(|s| s.trim()).unwrap_or("");
             if !raw_val.is_empty() {
                 let skey =
                     validate_secret_key(field.key).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
@@ -1000,7 +996,12 @@ async fn build_custom_http_manifest(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "HTTP connector requires 'url'".to_string()))?;
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                "HTTP connector requires 'url'".to_string(),
+            )
+        })?;
     let parsed = url::Url::parse(raw_url)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid url: {e}")))?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -1019,10 +1020,7 @@ async fn build_custom_http_manifest(
         .filter(|s| !s.is_empty())
         .unwrap_or("Authorization")
         .to_string();
-    let auth_prefix = req
-        .auth_prefix
-        .as_deref()
-        .unwrap_or("Bearer ");
+    let auth_prefix = req.auth_prefix.as_deref().unwrap_or("Bearer ");
 
     let token_val = req
         .auth_token
@@ -1180,11 +1178,14 @@ pub async fn api_connectors_test(
     let run_health = body.map(|b| b.run_health_tool).unwrap_or(true);
     let mut manifest = {
         let reg = rt.plugins.lock().await;
-        reg.list_manifests()
-            .into_iter()
-            .find(|m| m.name == name)
+        reg.list_manifests().into_iter().find(|m| m.name == name)
     }
-    .ok_or_else(|| (StatusCode::NOT_FOUND, format!("connector '{name}' not found")))?;
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            format!("connector '{name}' not found"),
+        )
+    })?;
 
     let _ = crate::oauth::maybe_refresh_oauth_token(&rt, &mut manifest, false).await;
 
@@ -1266,16 +1267,18 @@ pub async fn api_connectors_toggle(
     let name = validate_plugin_name(&raw_name).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let mut manifest = {
         let reg = rt.plugins.lock().await;
-        reg.list_manifests()
-            .into_iter()
-            .find(|m| m.name == name)
+        reg.list_manifests().into_iter().find(|m| m.name == name)
     }
-    .ok_or_else(|| (StatusCode::NOT_FOUND, format!("connector '{name}' not found")))?;
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            format!("connector '{name}' not found"),
+        )
+    })?;
 
     manifest.enabled = req.enabled;
     let path = manifest_file_path_for(&rt.plugins_dir(), &name);
-    write_manifest_atomic(&path, &manifest)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    write_manifest_atomic(&path, &manifest).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     match rt.upsert_and_connect_plugin(manifest.clone()).await {
         Ok(count) => Ok(Json(json!({
@@ -1311,7 +1314,12 @@ pub async fn api_connectors_reload(
         reg.list_manifests()
             .into_iter()
             .find(|m| m.name == name)
-            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("connector '{name}' not found")))?
+            .ok_or_else(|| {
+                (
+                    StatusCode::NOT_FOUND,
+                    format!("connector '{name}' not found"),
+                )
+            })?
     };
 
     let _ = crate::oauth::maybe_refresh_oauth_token(&rt, &mut manifest, false).await;
@@ -1352,9 +1360,7 @@ pub async fn api_connectors_delete(
     let name = validate_plugin_name(&raw_name).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let manifest_opt = {
         let reg = rt.plugins.lock().await;
-        reg.list_manifests()
-            .into_iter()
-            .find(|m| m.name == name)
+        reg.list_manifests().into_iter().find(|m| m.name == name)
     };
     rt.disconnect_plugin_live(&name, true).await;
 
@@ -1381,13 +1387,7 @@ pub async fn api_connectors_delete(
                 continue;
             };
             if scopes.iter().any(|s| s == sc) {
-                if rt
-                    .vault
-                    .write()
-                    .await
-                    .remove(sc, key)
-                    .unwrap_or(false)
-                {
+                if rt.vault.write().await.remove(sc, key).unwrap_or(false) {
                     revoked_secrets += 1;
                 }
             }
@@ -1431,7 +1431,10 @@ pub async fn api_connectors_tools(
         (exists, connected, tools)
     };
     if !exists {
-        return Err((StatusCode::NOT_FOUND, format!("connector '{name}' not found")));
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("connector '{name}' not found"),
+        ));
     }
     Ok(Json(json!({
         "ok": true,
@@ -1538,8 +1541,19 @@ mod tests {
     #[test]
     fn catalog_contains_all_first_wave_connectors() {
         let ids: Vec<&str> = catalog_templates().iter().map(|t| t.id).collect();
-        for expected in ["mail", "cloudflare", "stripe", "github", "linear", "slack", "notion"] {
-            assert!(ids.contains(&expected), "missing catalog template {expected}");
+        for expected in [
+            "mail",
+            "cloudflare",
+            "stripe",
+            "github",
+            "linear",
+            "slack",
+            "notion",
+        ] {
+            assert!(
+                ids.contains(&expected),
+                "missing catalog template {expected}"
+            );
         }
     }
 

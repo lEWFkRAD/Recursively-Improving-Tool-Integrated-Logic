@@ -185,7 +185,11 @@ fn scrub_pii_and_secrets(text: &str, redactor: &modesty_secrets::SecretRedactor)
         if (bytes[i..].starts_with(b"/home/") || bytes[i..].starts_with(b"/Users/"))
             && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
         {
-            let prefix_len = if bytes[i..].starts_with(b"/home/") { 6 } else { 7 };
+            let prefix_len = if bytes[i..].starts_with(b"/home/") {
+                6
+            } else {
+                7
+            };
             let mut j = i + prefix_len;
             while j < len
                 && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'-' | b'_' | b'.'))
@@ -223,10 +227,15 @@ fn scrub_pii_and_secrets(text: &str, redactor: &modesty_secrets::SecretRedactor)
             }
         }
         // 3. Email addresses: local@domain.tld
-        if bytes[i].is_ascii_alphanumeric() && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'.' | b'_' | b'%' | b'+' | b'-'))) {
+        if bytes[i].is_ascii_alphanumeric()
+            && (i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[i - 1], b'.' | b'_' | b'%' | b'+' | b'-')))
+        {
             let mut j = i;
             while j < len
-                && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'.' | b'_' | b'%' | b'+' | b'-'))
+                && (bytes[j].is_ascii_alphanumeric()
+                    || matches!(bytes[j], b'.' | b'_' | b'%' | b'+' | b'-'))
             {
                 j += 1;
             }
@@ -336,9 +345,15 @@ impl RsiStore {
             CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id, ts);
             CREATE INDEX IF NOT EXISTS idx_turns_ts ON turns(ts DESC);",
         )?;
-        let _ = conn.execute("ALTER TABLE turns ADD COLUMN cached_prompt_tokens INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute(
+            "ALTER TABLE turns ADD COLUMN cached_prompt_tokens INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         if conn
-            .execute("ALTER TABLE turns ADD COLUMN cache_tracked INTEGER NOT NULL DEFAULT 0", [])
+            .execute(
+                "ALTER TABLE turns ADD COLUMN cache_tracked INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
             .is_ok()
         {
             let _ = conn.execute(
@@ -348,10 +363,22 @@ impl RsiStore {
                 [],
             );
         }
-        let _ = conn.execute("ALTER TABLE turns ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0", []);
-        let _ = conn.execute("ALTER TABLE turns ADD COLUMN anomaly_tags TEXT NOT NULL DEFAULT '[]'", []);
-        let _ = conn.execute("ALTER TABLE turns ADD COLUMN scope TEXT NOT NULL DEFAULT ''", []);
-        let _ = conn.execute("ALTER TABLE turns ADD COLUMN exportable INTEGER NOT NULL DEFAULT 1", []);
+        let _ = conn.execute(
+            "ALTER TABLE turns ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE turns ADD COLUMN anomaly_tags TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE turns ADD COLUMN scope TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE turns ADD COLUMN exportable INTEGER NOT NULL DEFAULT 1",
+            [],
+        );
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -401,15 +428,32 @@ impl RsiStore {
                 exportable=excluded.exportable",
         )?;
         stmt.execute(params![
-            t.id, t.ts, t.session_id, t.model, t.prompt_preview, t.response_preview,
-            t.prompt_tokens as i64, t.completion_tokens as i64,
-            t.cached_prompt_tokens as i64, t.reasoning_tokens as i64,
-            if t.decode_tok_s.is_finite() { t.decode_tok_s } else { 0.0 },
+            t.id,
+            t.ts,
+            t.session_id,
+            t.model,
+            t.prompt_preview,
+            t.response_preview,
+            t.prompt_tokens as i64,
+            t.completion_tokens as i64,
+            t.cached_prompt_tokens as i64,
+            t.reasoning_tokens as i64,
+            if t.decode_tok_s.is_finite() {
+                t.decode_tok_s
+            } else {
+                0.0
+            },
             hops_json,
-            t.kv_rollbacks as i64, t.kv_tokens_reclaimed as i64, t.kv_folds as i64,
-            t.kv_tokens_saved as i64, t.client_tool_calls as i64,
-            t.verified_diff_applied as i64, t.user_feedback, tags_json,
-            scope, exportable as i64
+            t.kv_rollbacks as i64,
+            t.kv_tokens_reclaimed as i64,
+            t.kv_folds as i64,
+            t.kv_tokens_saved as i64,
+            t.client_tool_calls as i64,
+            t.verified_diff_applied as i64,
+            t.user_feedback,
+            tags_json,
+            scope,
+            exportable as i64
         ])?;
         Ok(())
     }
@@ -428,11 +472,7 @@ impl RsiStore {
         Ok(n > 0)
     }
 
-    pub fn set_latest_feedback(
-        &self,
-        session_id: &str,
-        feedback: &str,
-    ) -> Result<Option<String>> {
+    pub fn set_latest_feedback(&self, session_id: &str, feedback: &str) -> Result<Option<String>> {
         let fb = match feedback.trim() {
             "good" => "good",
             "bad" => "bad",
@@ -448,7 +488,10 @@ impl RsiStore {
             )
             .optional()?;
         if let Some(id) = row {
-            tx.execute("UPDATE turns SET feedback = ?1 WHERE id = ?2", params![fb, id])?;
+            tx.execute(
+                "UPDATE turns SET feedback = ?1 WHERE id = ?2",
+                params![fb, id],
+            )?;
             tx.commit()?;
             Ok(Some(id))
         } else {
@@ -470,7 +513,9 @@ impl RsiStore {
             let hops_raw: String = r.get(11)?;
             let hops: Vec<TirHopRecord> = serde_json::from_str(&hops_raw).unwrap_or_default();
             let verified: i64 = r.get(17)?;
-            let tags_raw: String = r.get::<_, Option<String>>(19)?.unwrap_or_else(|| "[]".to_string());
+            let tags_raw: String = r
+                .get::<_, Option<String>>(19)?
+                .unwrap_or_else(|| "[]".to_string());
             let cache_tracked: bool = r.get::<_, i64>(20).unwrap_or(0) != 0;
             let mut anomaly_tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
             let mut trace = TurnTrace {
@@ -535,8 +580,7 @@ impl RsiStore {
             let tags_raw: String = r
                 .get::<_, Option<String>>(19)?
                 .unwrap_or_else(|| "[]".to_string());
-            let mut anomaly_tags: Vec<String> =
-                serde_json::from_str(&tags_raw).unwrap_or_default();
+            let mut anomaly_tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
             let mut trace = TurnTrace {
                 id: r.get(0)?,
                 ts: r.get(1)?,
@@ -602,7 +646,8 @@ impl RsiStore {
             ..Default::default()
         };
         let mut tools: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        let mut anomaly_map: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut anomaly_map: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
         let mut tools_per_turn: Vec<usize> = Vec::new();
         let mut decodes: Vec<f64> = Vec::new();
         let mut tracked_prompt_tokens = 0u64;
@@ -627,8 +672,9 @@ impl RsiStore {
                     tir_cohort_client_tools.saturating_add(t.client_tool_calls as usize);
             }
             sc.total_kv_rollbacks = sc.total_kv_rollbacks.saturating_add(t.kv_rollbacks as u64);
-            sc.total_kv_tokens_reclaimed =
-                sc.total_kv_tokens_reclaimed.saturating_add(t.kv_tokens_reclaimed);
+            sc.total_kv_tokens_reclaimed = sc
+                .total_kv_tokens_reclaimed
+                .saturating_add(t.kv_tokens_reclaimed);
             sc.total_kv_folds = sc.total_kv_folds.saturating_add(t.kv_folds as u64);
             sc.total_kv_tokens_saved = sc.total_kv_tokens_saved.saturating_add(t.kv_tokens_saved);
             sc.verified_diffs_applied += t.verified_diff_applied as usize;
@@ -668,7 +714,8 @@ impl RsiStore {
             sc.kv_cache_hit_pct = if tracked_prompt_tokens == 0 {
                 0.0
             } else {
-                (sc.total_cached_prompt_tokens as f64 / tracked_prompt_tokens as f64 * 100.0).min(100.0)
+                (sc.total_cached_prompt_tokens as f64 / tracked_prompt_tokens as f64 * 100.0)
+                    .min(100.0)
             };
             let bursts = tools_per_turn.iter().filter(|&&n| n >= 5).count();
             sc.pct_bursts_5plus = bursts as f64 / traces.len() as f64 * 100.0;
@@ -718,7 +765,9 @@ impl RsiStore {
                 let hops_raw: String = r.get(11)?;
                 let hops: Vec<TirHopRecord> = serde_json::from_str(&hops_raw).unwrap_or_default();
                 let verified: i64 = r.get(17)?;
-                let tags_raw: String = r.get::<_, Option<String>>(19)?.unwrap_or_else(|| "[]".to_string());
+                let tags_raw: String = r
+                    .get::<_, Option<String>>(19)?
+                    .unwrap_or_else(|| "[]".to_string());
                 let anomaly_tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
                 Ok(TurnTrace {
                     id: r.get(0)?,
@@ -761,10 +810,7 @@ impl RsiStore {
             .unwrap_or("rsi.jsonl");
         static EXPORT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = EXPORT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp_path = parent.join(format!(
-            ".{base}.{}.{seq}.tmp",
-            std::process::id()
-        ));
+        let tmp_path = parent.join(format!(".{base}.{}.{seq}.tmp", std::process::id()));
         let file = std::fs::File::create(&tmp_path)?;
         let mut writer = BufWriter::new(file);
         for t in &traces {
@@ -791,16 +837,29 @@ impl RsiStore {
 pub fn format_scorecard(sc: &RsiScorecard) -> String {
     let mut out = String::new();
     out.push_str(&format!("RSI Scorecard (last {} turns)\n", sc.total_turns));
-    out.push_str(&format!("  TIR hops: {} (ok {} / err {}) | TIR efficiency: {:.1}%\n",
-        sc.total_tir_hops, sc.tir_ok_hops, sc.tir_err_hops, sc.tir_efficiency_pct));
-    out.push_str(&format!("  KV: {} rollbacks, {} tokens reclaimed, {} folds, {} tokens saved | Cache hit: {:.1}%\n",
-        sc.total_kv_rollbacks, sc.total_kv_tokens_reclaimed, sc.total_kv_folds, sc.total_kv_tokens_saved, sc.kv_cache_hit_pct));
+    out.push_str(&format!(
+        "  TIR hops: {} (ok {} / err {}) | TIR efficiency: {:.1}%\n",
+        sc.total_tir_hops, sc.tir_ok_hops, sc.tir_err_hops, sc.tir_efficiency_pct
+    ));
+    out.push_str(&format!(
+        "  KV: {} rollbacks, {} tokens reclaimed, {} folds, {} tokens saved | Cache hit: {:.1}%\n",
+        sc.total_kv_rollbacks,
+        sc.total_kv_tokens_reclaimed,
+        sc.total_kv_folds,
+        sc.total_kv_tokens_saved,
+        sc.kv_cache_hit_pct
+    ));
     out.push_str(&format!("  Client tools/turn: mean {:.2} (pre-TIR {:.1}), p90 {} (pre-TIR {}), bursts>=5: {:.1}% (pre-TIR {:.1}%)\n",
         sc.mean_client_tools_per_turn, PRE_TIR_MEAN_TOOLS, sc.p90_client_tools_per_turn,
         PRE_TIR_P90_TOOLS, sc.pct_bursts_5plus, PRE_TIR_PCT_BURSTS_5PLUS));
-    out.push_str(&format!("  Median decode: {:.1} tok/s | Anomalous turns: {}\n", sc.median_decode_tok_s, sc.anomalous_turns));
-    out.push_str(&format!("  Verified diffs: {} | feedback good {} / bad {}\n",
-        sc.verified_diffs_applied, sc.feedback_good, sc.feedback_bad));
+    out.push_str(&format!(
+        "  Median decode: {:.1} tok/s | Anomalous turns: {}\n",
+        sc.median_decode_tok_s, sc.anomalous_turns
+    ));
+    out.push_str(&format!(
+        "  Verified diffs: {} | feedback good {} / bad {}\n",
+        sc.verified_diffs_applied, sc.feedback_good, sc.feedback_bad
+    ));
     if !sc.top_tir_tools.is_empty() {
         out.push_str("  Top TIR tools:\n");
         for (tool, n) in &sc.top_tir_tools {
@@ -924,13 +983,24 @@ mod tests {
         store.record_turn(&bypass, &r).unwrap();
         let sc = store.scorecard(10).unwrap();
         assert_eq!(sc.anomalous_turns, 1);
-        assert!(sc.anomaly_counts.iter().any(|(k, v)| k == "tir_bypass_burst" && *v == 1));
-        assert!(sc.anomaly_counts.iter().any(|(k, v)| k == "low_decode_tps" && *v == 1));
+        assert!(sc
+            .anomaly_counts
+            .iter()
+            .any(|(k, v)| k == "tir_bypass_burst" && *v == 1));
+        assert!(sc
+            .anomaly_counts
+            .iter()
+            .any(|(k, v)| k == "low_decode_tps" && *v == 1));
         assert!((sc.kv_cache_hit_pct - 50.0).abs() < 1e-6);
 
         let out = dir.path().join("prio.jsonl");
         store.export_jsonl(&out, 10).unwrap();
-        let first_line = std::fs::read_to_string(&out).unwrap().lines().next().unwrap().to_string();
+        let first_line = std::fs::read_to_string(&out)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string();
         let first: TurnTrace = serde_json::from_str(&first_line).unwrap();
         assert_eq!(first.id, "bypass");
     }
@@ -1127,13 +1197,19 @@ mod tests {
         };
 
         store
-            .record_turn(&mk("t1", "2026-12-04T12:00:00Z", "f0a044e9-1111", 3, 2), &red)
+            .record_turn(
+                &mk("t1", "2026-12-04T12:00:00Z", "f0a044e9-1111", 3, 2),
+                &red,
+            )
             .unwrap();
         store
             .record_turn(&mk("t2", "2026-12-04T12:01:00Z", "other-sess", 9, 9), &red)
             .unwrap();
         store
-            .record_turn(&mk("t3", "2026-12-04T12:02:00Z", "f0a044e9-1111", 1, 5), &red)
+            .record_turn(
+                &mk("t3", "2026-12-04T12:02:00Z", "f0a044e9-1111", 1, 5),
+                &red,
+            )
             .unwrap();
 
         let exact = store.session_turns("f0a044e9-1111", 10).unwrap();
@@ -1185,7 +1261,9 @@ mod tests {
         store.record_turn(&t1, &r).unwrap();
         store.record_turn(&t2, &r).unwrap();
         store.record_turn(&t3, &r).unwrap();
-        store.record_turn_scoped(&priv_t, &r, "accounting", false).unwrap();
+        store
+            .record_turn_scoped(&priv_t, &r, "accounting", false)
+            .unwrap();
 
         let sc = store.scorecard(10).unwrap();
         // True even-N median of [100.0, 200.0] (ignoring t3=0.0, plus priv_t=42.0 -> [42, 100, 200] => 100.0)

@@ -251,7 +251,8 @@ async fn discover_oauth_metadata(
 
     for cand in auth_candidates {
         if let Some(meta) = fetch_json_if_ok::<AuthServerMeta>(client, &cand).await {
-            let _ = validate_https_endpoint(&meta.authorization_endpoint, "authorization_endpoint")?;
+            let _ =
+                validate_https_endpoint(&meta.authorization_endpoint, "authorization_endpoint")?;
             let _ = validate_https_endpoint(&meta.token_endpoint, "token_endpoint")?;
             if let Some(ref reg) = meta.registration_endpoint {
                 let _ = validate_https_endpoint(reg, "registration_endpoint")?;
@@ -431,8 +432,12 @@ pub async fn api_connectors_oauth_start(
             }
         });
 
-    let mut auth_url = url::Url::parse(&meta.authorization_endpoint)
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("invalid authorize URL: {e}")))?;
+    let mut auth_url = url::Url::parse(&meta.authorization_endpoint).map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            format!("invalid authorize URL: {e}"),
+        )
+    })?;
     {
         let mut qp = auth_url.query_pairs_mut();
         qp.append_pair("response_type", "code");
@@ -458,15 +463,13 @@ pub async fn api_connectors_oauth_start(
         .or_else(|| tpl.as_ref().map(|t| t.description.to_string()))
         .unwrap_or_else(|| format!("OAuth remote MCP connector ({raw_mcp_url})"));
 
-    let auth_method = dcr
-        .token_endpoint_auth_method
-        .unwrap_or_else(|| {
-            if dcr.client_secret.is_some() {
-                "client_secret_post".to_string()
-            } else {
-                "none".to_string()
-            }
-        });
+    let auth_method = dcr.token_endpoint_auth_method.unwrap_or_else(|| {
+        if dcr.client_secret.is_some() {
+            "client_secret_post".to_string()
+        } else {
+            "none".to_string()
+        }
+    });
 
     {
         let mut store = oauth_store().lock().unwrap();
@@ -606,7 +609,11 @@ pub async fn api_connectors_oauth_callback(
         );
         return (
             StatusCode::BAD_REQUEST,
-            render_callback_html(false, "Missing authorization code", "The provider did not return an authorization code."),
+            render_callback_html(
+                false,
+                "Missing authorization code",
+                "The provider did not return an authorization code.",
+            ),
         );
     };
 
@@ -768,13 +775,7 @@ pub async fn api_connectors_oauth_callback(
     }
 }
 
-fn record_completed(
-    state: &str,
-    name: &str,
-    ok: bool,
-    tool_count: usize,
-    error: Option<String>,
-) {
+fn record_completed(state: &str, name: &str, ok: bool, tool_count: usize, error: Option<String>) {
     let mut store = oauth_store().lock().unwrap();
     store.prune();
     store.completed.insert(
@@ -925,11 +926,14 @@ pub async fn api_connectors_oauth_refresh(
     let name = validate_plugin_name(&raw_name).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let mut manifest = {
         let reg = rt.plugins.lock().await;
-        reg.list_manifests()
-            .into_iter()
-            .find(|m| m.name == name)
+        reg.list_manifests().into_iter().find(|m| m.name == name)
     }
-    .ok_or_else(|| (StatusCode::NOT_FOUND, format!("connector '{name}' not found")))?;
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            format!("connector '{name}' not found"),
+        )
+    })?;
 
     maybe_refresh_oauth_token(&rt, &mut manifest, true)
         .await
@@ -990,8 +994,12 @@ pub async fn api_connectors_github_import_gh(
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let tpl = find_template("github")
-        .ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "github template missing".into()))?;
+    let tpl = find_template("github").ok_or_else(|| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "github template missing".into(),
+        )
+    })?;
     let script_path = rt.connectors_scripts_dir().join(tpl.script_file);
     if !script_path.is_file() {
         return Err((
@@ -1008,7 +1016,10 @@ pub async fn api_connectors_github_import_gh(
     rt.sync_redactor().await;
 
     let mut env = BTreeMap::new();
-    env.insert("GITHUB_TOKEN".to_string(), "secret://github/token".to_string());
+    env.insert(
+        "GITHUB_TOKEN".to_string(),
+        "secret://github/token".to_string(),
+    );
     env.insert(
         "GITHUB_API_URL".to_string(),
         "https://api.github.com".to_string(),
@@ -1045,8 +1056,7 @@ pub async fn api_connectors_github_import_gh(
     };
 
     let path = manifest_file_path_for(&rt.plugins_dir(), "github");
-    write_manifest_atomic(&path, &manifest)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    write_manifest_atomic(&path, &manifest).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     match rt.upsert_and_connect_plugin(manifest).await {
         Ok(count) => Ok(Json(json!({
