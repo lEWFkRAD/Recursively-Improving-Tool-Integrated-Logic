@@ -44,15 +44,56 @@
 
   function friendlyToolLabel(tool) {
     const t = String(tool || 'action').toLowerCase();
+    if (t === 'read_file' || t === 'fs_read') return 'Read file';
+    if (t === 'search_files' || t === 'fs_search' || t === 'grep') return 'Searched files';
+    if (t === 'list_dir' || t === 'fs_list') return 'Listed directory';
     if (t === 'edit_file') return 'Edited file';
-    if (t === 'write_file') return 'Wrote file';
-    if (t === 'apply_verified_diff') return 'Applied verified diff';
+    if (t === 'write_file' || t === 'create_file') return 'Wrote file';
+    if (t === 'apply_verified_diff' || t === 'apply_patch') return 'Applied verified diff';
     if (t === 'terminal' || t === 'exec') return 'Ran shell command';
+    if (t === 'bg_task') return 'Background command';
+    if (t === 'web_search') return 'Web search';
+    if (t === 'web_fetch') return 'Fetched URL';
     if (t === 'self_rebuild') return 'Rebuilt Modesty';
     if (t === 'job') return 'Updated durable job';
     if (t === 'file_attach') return 'Attached file';
+    if (t === 'subagent') return 'Subagent task';
+    if (t === 'memory_update') return 'Updated memory';
+    if (t === 'hindsight_recall') return 'Recalled memory';
+    if (t === 'hindsight_retain') return 'Stored memory';
+    if (t === 'hindsight_reflect') return 'Reflected on memory';
+    if (t === 'load_skill') return 'Loaded skill';
+    if (t === 'plan_set' || t === 'plan_step') return 'Updated plan';
+    if (t === 'goal_update') return 'Updated goal';
+    if (t === 'session_stats') return 'Checked telemetry';
     if (t.startsWith('mcp__')) return `Plugin · ${tool.slice(5).replace(/__/g, ' / ')}`;
     return tool || 'Action';
+  }
+
+  function toolChannelMeta(tool) {
+    const t = String(tool || 'action').toLowerCase();
+    if (t === 'read_file' || t === 'search_files' || t === 'list_dir' || t.startsWith('fs_')) {
+      return { kind: 'read', code: 'FS' };
+    }
+    if (t === 'edit_file' || t === 'write_file' || t === 'create_file' || t === 'apply_verified_diff' || t === 'apply_patch') {
+      return { kind: 'write', code: 'WR' };
+    }
+    if (t === 'terminal' || t === 'exec' || t === 'bg_task') {
+      return { kind: 'exec', code: 'SH' };
+    }
+    if (t === 'web_search' || t === 'web_fetch') {
+      return { kind: 'net', code: 'NET' };
+    }
+    if (t.startsWith('mcp__')) {
+      return { kind: 'plugin', code: 'MCP' };
+    }
+    if (t === 'subagent') {
+      return { kind: 'agent', code: 'AGT' };
+    }
+    if (t === 'memory_update' || t.startsWith('hindsight_')) {
+      return { kind: 'mem', code: 'MEM' };
+    }
+    return { kind: 'sys', code: 'SYS' };
   }
 
   function barDimensions(cls, ms) {
@@ -420,37 +461,105 @@
         else row.appendChild(ledger);
       }
 
+      const isErr = info.ok === false;
+      const chanMeta = toolChannelMeta(info.tool);
+      const rawOut = String(info.output || info.summary || '').trim();
+      const hasOut = rawOut.length > 0;
+      const isLongOut = rawOut.length > 260;
+
       const card = document.createElement('div');
-      card.className = 'membrane-receipt ' + (info.ok === false ? 'err' : 'ok');
+      card.className = 'membrane-receipt ' + (isErr ? 'err' : 'ok') + (hasOut ? '' : ' no-out');
+      card.dataset.toolKind = chanMeta.kind;
 
       const head = document.createElement('div');
       head.className = 'membrane-receipt-head';
+
+      const leftEl = document.createElement(hasOut ? 'button' : 'div');
+      leftEl.className = hasOut ? 'membrane-head-btn' : 'membrane-head-left';
+      if (hasOut) {
+        leftEl.type = 'button';
+        leftEl.setAttribute('aria-expanded', 'true');
+        leftEl.title = 'Toggle output well';
+      }
+
+      const led = document.createElement('span');
+      led.className = 'membrane-led ' + (isErr ? 'err' : 'ok');
+      led.setAttribute('aria-hidden', 'true');
+
+      const chan = document.createElement('span');
+      chan.className = 'membrane-chan';
+      chan.textContent = chanMeta.code;
 
       const verb = document.createElement('span');
       verb.className = 'membrane-verb';
       verb.textContent = `${friendlyToolLabel(info.tool)}`;
 
-      const badge = document.createElement('span');
-      badge.className = 'membrane-seal ' + (info.ok === false ? 'err' : 'ok');
-      badge.textContent = info.ok === false ? '✗ Failed' : '✓ Done';
+      leftEl.appendChild(led);
+      leftEl.appendChild(chan);
+      leftEl.appendChild(verb);
 
-      head.appendChild(verb);
-      head.appendChild(badge);
+      if (hasOut) {
+        const chev = document.createElement('span');
+        chev.className = 'membrane-chev';
+        chev.setAttribute('aria-hidden', 'true');
+        chev.textContent = '▾';
+        leftEl.appendChild(chev);
+      }
+
+      const rightEl = document.createElement('div');
+      rightEl.className = 'membrane-head-right';
+
+      let expandBtn = null;
+      if (isLongOut) {
+        expandBtn = document.createElement('button');
+        expandBtn.type = 'button';
+        expandBtn.className = 'membrane-expand-btn';
+        expandBtn.textContent = 'MORE';
+        expandBtn.title = 'Expand full output';
+        expandBtn.setAttribute('aria-expanded', 'false');
+        rightEl.appendChild(expandBtn);
+      }
+
+      const badge = document.createElement('span');
+      badge.className = 'membrane-seal ' + (isErr ? 'err' : 'ok');
+      badge.textContent = isErr ? 'ERR' : 'OK';
+      badge.title = isErr ? 'Failed' : 'Completed';
+      badge.setAttribute('aria-label', isErr ? 'Failed' : 'Done');
+      rightEl.appendChild(badge);
+
+      head.appendChild(leftEl);
+      head.appendChild(rightEl);
       card.appendChild(head);
 
-      const rawOut = String(info.output || info.summary || '').trim();
-      if (rawOut) {
+      if (hasOut) {
         const preview = document.createElement('pre');
         preview.className = 'membrane-out';
-        const clipped = rawOut.length > 260 ? rawOut.slice(0, 260) + '…' : rawOut;
+        const clipped = isLongOut ? rawOut.slice(0, 260) + '…' : rawOut;
         preview.textContent = clipped;
-        if (rawOut.length > 260) {
+
+        leftEl.onclick = () => {
+          const collapsed = card.classList.toggle('collapsed');
+          leftEl.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        };
+
+        if (isLongOut) {
           preview.title = 'Click to expand full output';
           preview.classList.add('expandable');
-          preview.onclick = () => {
+          const toggleExpand = () => {
+            if (card.classList.contains('collapsed')) {
+              card.classList.remove('collapsed');
+              leftEl.setAttribute('aria-expanded', 'true');
+            }
             const expanded = preview.classList.toggle('expanded');
             preview.textContent = expanded ? rawOut.slice(0, 4000) : clipped;
+            if (expandBtn) {
+              expandBtn.textContent = expanded ? 'LESS' : 'MORE';
+              expandBtn.title = expanded ? 'Collapse output' : 'Expand full output';
+              expandBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+            }
           };
+          preview.onclick = toggleExpand;
+          if (expandBtn) expandBtn.onclick = toggleExpand;
         }
         card.appendChild(preview);
       }

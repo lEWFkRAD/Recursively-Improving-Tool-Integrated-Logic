@@ -292,3 +292,22 @@ test('splitStableMarkdownBlocks never loses or duplicates list items across part
   assert.deepEqual([...step3.stable], ['Hello\n\n- item']);
   assert.equal(step3.tail, 'Next');
 });
+
+test('M-01 hardware telemetry styling for Read File, Shell Command, and inline tool cards', () => {
+  const wo = read('renderer/modules/workbench-optics.js');
+  const css = read('renderer/styles.css');
+
+  assert.match(wo, /read_file.*'Read file'/, 'friendlyToolLabel must map read_file cleanly');
+  assert.match(wo, /terminal.*'Ran shell command'/, 'friendlyToolLabel must map terminal/exec cleanly');
+  assert.match(wo, /function toolChannelMeta/, 'workbench-optics must classify hardware channel stamps');
+  assert.match(wo, /membrane-led/, 'Tool receipts must include hardware status LED element');
+  assert.match(wo, /membrane-chan/, 'Tool receipts must include engraved channel stamp element');
+  assert.match(wo, /card\.dataset\.toolKind/, 'Tool receipts must tag data-tool-kind');
+
+  assert.doesNotMatch(css, /\.membrane-receipt\s*\{[^}]*border-left:\s*3px solid var\(--accent\)/, 'Tool receipts must not use generic AI 3px accent left stripe');
+  assert.match(css, /:is\(body\[data-theme="rack"\],\s*body\[data-theme="nocturne"\]\)\s+\.membrane-receipt\b/, 'M-01 themes must style .membrane-receipt as recessed CNC module');
+  assert.match(css, /:is\(body\[data-theme="rack"\],\s*body\[data-theme="nocturne"\]\)\s+\.membrane-led\.ok\b/, 'M-01 themes must style phosphor status LEDs');
+  assert.match(css, /:is\(body\[data-theme="rack"\],\s*body\[data-theme="nocturne"\]\)\s+\.tir-summary-pill\b/, 'M-01 themes must style .tir-summary-pill');
+  assert.match(css, /:is\(body\[data-theme="rack"\],\s*body\[data-theme="nocturne"\]\)\s+\.approval-card\b/, 'M-01 themes must style .approval-card');
+  assert.match(css, /:is\(body\[data-theme="rack"\],\s*body\[data-theme="nocturne"\]\)\s+\.ask-user-card\b/, 'M-01 themes must style .ask-user-card');
+});
