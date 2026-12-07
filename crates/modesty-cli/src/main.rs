@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 // Teenage Engineering / Braun Instrument true-color ANSI palette for interactive stderr.
@@ -1318,25 +1318,15 @@ fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
             }
         }
         RsiAction::Triage { dry_run, input } => {
-            let repo_dir = std::env::var("MODESTY_REPO_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| PathBuf::from("/home/jeffrey-watts/modesty"));
-            let mut script = repo_dir.join("scripts/coevolution_router.py");
-            if !script.exists() {
-                let fallback =
-                    PathBuf::from("/home/jeffrey-watts/modesty/scripts/coevolution_router.py");
-                if fallback.exists() {
-                    script = fallback;
-                }
-            }
-            if !script.exists() {
+            let rel = Path::new("scripts").join("coevolution_router.py");
+            let Some(script) = find_in_repo(&rel) else {
                 eprintln!(
-                    "Co-evolution router script not found at {}.",
-                    script.display()
+                    "Co-evolution router script not found ({} under $MODESTY_REPO_DIR, the checkout this binary was built from, or ~/modesty).",
+                    rel.display()
                 );
                 std::process::exit(1);
-            }
-            let mut cmd = std::process::Command::new("python3");
+            };
+            let mut cmd = std::process::Command::new(modesty_gateways::resolve_python_binary());
             cmd.arg(&script);
             if dry_run {
                 cmd.arg("--dry-run");
@@ -1611,31 +1601,77 @@ fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
     }
 }
 
-fn cmd_ui(args: &[String]) -> Result<()> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
+/// Places a Modesty checkout may live, in priority order: `$MODESTY_REPO_DIR`,
+/// the checkout this binary was built in (`<repo>/target/<profile>/modesty`),
+/// then `~/modesty`.
+fn repo_dir_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
     if let Ok(repo) = std::env::var("MODESTY_REPO_DIR") {
         let trimmed = repo.trim();
         if !trimmed.is_empty() {
-            candidates.push(PathBuf::from(trimmed).join("desktop/launch.sh"));
+            out.push(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(repo) = exe
+            .ancestors()
+            .skip(1)
+            .find(|dir| dir.join("Cargo.toml").is_file() && dir.join("crates").is_dir())
+        {
+            out.push(repo.to_path_buf());
         }
     }
     if let Some(home) = dirs::home_dir() {
-        candidates.push(home.join("modesty/desktop/launch.sh"));
+        out.push(home.join("modesty"));
     }
-    candidates.push(PathBuf::from(
-        "/home/jeffrey-watts/modesty/desktop/launch.sh",
-    ));
+    out
+}
 
-    let launcher = candidates
+/// First existing `<repo>/<rel>` across [`repo_dir_candidates`].
+fn find_in_repo(rel: &Path) -> Option<PathBuf> {
+    repo_dir_candidates()
         .into_iter()
-        .find(|p| p.is_file())
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Modesty desktop launcher not found (checked $MODESTY_REPO_DIR/desktop/launch.sh and ~/modesty/desktop/launch.sh)"
-            )
-        })?;
+        .map(|repo| repo.join(rel))
+        .find(|p| p.exists())
+}
 
-    let child = std::process::Command::new(&launcher)
+/// The program that starts the desktop app from `desktop_dir`. Unix runs
+/// `launch.sh` (sandbox and glass flags). Windows cannot exec a shell
+/// script, so it starts Electron directly, as the Start-menu shortcut does.
+fn desktop_launch_command(desktop_dir: &Path) -> Option<std::process::Command> {
+    if cfg!(windows) {
+        let electron = desktop_dir.join(r"node_modules\electron\dist\electron.exe");
+        if !electron.is_file() {
+            return None;
+        }
+        let mut cmd = std::process::Command::new(electron);
+        cmd.arg(desktop_dir);
+        Some(cmd)
+    } else {
+        let script = desktop_dir.join("launch.sh");
+        script.is_file().then(|| std::process::Command::new(script))
+    }
+}
+
+fn cmd_ui(args: &[String]) -> Result<()> {
+    let Some((desktop_dir, mut cmd)) = repo_dir_candidates()
+        .into_iter()
+        .map(|repo| repo.join("desktop"))
+        .find_map(|dir| desktop_launch_command(&dir).map(|cmd| (dir, cmd)))
+    else {
+        let what = if cfg!(windows) {
+            r"desktop\node_modules\electron\dist\electron.exe (run `npm install` in desktop\ first)"
+        } else {
+            "desktop/launch.sh"
+        };
+        anyhow::bail!(
+            "Modesty desktop launcher not found: looked for {what} under $MODESTY_REPO_DIR, the checkout this binary was built from, and ~/modesty"
+        );
+    };
+    let launcher = PathBuf::from(cmd.get_program());
+
+    let child = cmd
+        .current_dir(&desktop_dir)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

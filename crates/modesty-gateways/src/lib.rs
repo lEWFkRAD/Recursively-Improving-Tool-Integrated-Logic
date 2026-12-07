@@ -32,6 +32,7 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex as TokioMutex;
 
 mod connectors;
+pub use connectors::resolve_python_binary;
 mod doc_reader;
 mod excel;
 mod oauth;
@@ -2213,7 +2214,7 @@ with Image.open(p) as im:
     im.save(buf, format="JPEG", quality=82, optimize=True)
     sys.stdout.write("data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii"))
 "#;
-    let Ok(mut child) = std::process::Command::new("python3")
+    let Ok(mut child) = std::process::Command::new(resolve_python_binary())
         .arg("-I")
         .arg("-c")
         .arg(py_script)
@@ -5657,7 +5658,12 @@ async fn api_morning_desk_queue_toggle(
 }
 
 async fn api_morning_desk_refresh_bng(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/jeffrey-watts".to_string());
+    let Some(home) = dirs::home_dir() else {
+        return Json(json!({
+            "ok": false,
+            "locked_reason": "Could not determine the home directory.",
+        }));
+    };
     let script = std::env::var("MODESTY_BNG_SCRIPT")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| {
@@ -5687,7 +5693,7 @@ async fn api_morning_desk_refresh_bng(State(rt): State<Arc<ModestyRuntime>>) -> 
     let _ = std::fs::create_dir_all(&out_dir);
     let out_bng = out_dir.join("inkling_corpus.bng.new");
     let input_code = std::path::PathBuf::from(&home).join("modesty/crates");
-    let mut cmd = tokio::process::Command::new("python3");
+    let mut cmd = tokio::process::Command::new(resolve_python_binary());
     cmd.arg(&script)
         .arg("--tokenizer")
         .arg(&tokenizer)
@@ -6490,7 +6496,7 @@ async fn api_build_watch_start(State(_rt): State<Arc<ModestyRuntime>>) -> impl I
         .open(&log_path)
         .ok();
 
-    let mut cmd = tokio::process::Command::new("python3");
+    let mut cmd = tokio::process::Command::new(resolve_python_binary());
     cmd.arg(&script)
         .current_dir(&workdir)
         .env("BUILD_WATCH_SOURCE", "both")

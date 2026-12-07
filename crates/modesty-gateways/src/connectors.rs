@@ -525,7 +525,10 @@ fn validate_secret_key(key: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-fn resolve_python_binary() -> String {
+/// The Python interpreter to spawn: `python` on Windows (where `python3`
+/// is usually the Microsoft Store stub), `/usr/bin/python3` or `python3`
+/// elsewhere.
+pub fn resolve_python_binary() -> String {
     if cfg!(windows) {
         "python".to_string()
     } else if FsPath::new("/usr/bin/python3").is_file() {
