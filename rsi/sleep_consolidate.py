@@ -60,7 +60,7 @@ MELANGE_DIR = MODESTY_DIR / "melange"
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RSI_VENV_PY = REPO_ROOT / ".venv" / "bin" / "python"
-RSI_V8_SCRIPT = REPO_ROOT / "scripts" / "run_rsi_v8_tir_kernel.py"
+RSI_V8_SCRIPT = REPO_ROOT / "rsi" / "run_rsi_v8_tir_kernel.py"
 COEVOLUTION_SCRIPT = HOME / "modesty" / "scripts" / "coevolution_router.py"
 MELANGE_SRC_DIR = HOME / "melange" / "src"
 
@@ -1221,6 +1221,9 @@ def format_journal_entry(report: dict[str, Any]) -> str:
         f"- **N-Gram `.bng` Refresh**: status=`{bng.get('status')}`, swapped={bng.get('swapped')}",
         f"- **Staged Pack**: staged={staged.get('staged')} ({staged.get('pack_path') or staged.get('reason', 'none')})",
     ]
+    if not staged.get("staged") and staged.get("stderr_tail"):
+        tail_oneline = " ".join(str(staged["stderr_tail"]).split())[:280]
+        lines.append(f"- **Staged Pack Error Tail**: `{tail_oneline}`")
     coev = report.get("coevolution")
     if isinstance(coev, dict) and coev.get("ok") and isinstance(coev.get("summary"), dict):
         q = coev["summary"].get("queues", {})
@@ -1348,6 +1351,16 @@ def main(argv: list[str] | None = None) -> int:
                 staging_result = {
                     "staged": False,
                     "reason": "dry_run (would stage winning .basalt pack into ~/.modesty/staged_pack.json)",
+                }
+            elif not RSI_V8_SCRIPT.exists():
+                rsi_v8_result = {
+                    "executed": False,
+                    "returncode": -2,
+                    "script_path": str(RSI_V8_SCRIPT),
+                }
+                staging_result = {
+                    "staged": False,
+                    "reason": f"RSI-v8 script missing at {RSI_V8_SCRIPT}",
                 }
             else:
                 cmd = [
