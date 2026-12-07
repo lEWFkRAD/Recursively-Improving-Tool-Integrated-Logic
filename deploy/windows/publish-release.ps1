@@ -14,6 +14,8 @@ param(
     [string]$DeployRoot = "\\SHATNER\M\modesty-deploy",
     [string]$BinaryPath = "",
     [string]$SkillsSource = "",
+    [string]$ElectronDist = "",
+    [switch]$SkipDesktop,
     [switch]$PromoteCanaryToStable
 )
 
@@ -60,8 +62,7 @@ if (-not (Test-Path $BinaryPath)) {
 
 $ReleaseDir = Join-Path $ReleasesDir $Version
 $RelPluginsDir = Join-Path $ReleaseDir "plugins"
-$RelDesktopDir = Join-Path $ReleaseDir "desktop"
-New-Item -ItemType Directory -Force -Path $ReleaseDir, $RelPluginsDir, $RelDesktopDir | Out-Null
+New-Item -ItemType Directory -Force -Path $ReleaseDir, $RelPluginsDir | Out-Null
 
 $DestBin = Join-Path $ReleaseDir "modesty.exe"
 Copy-Item -Path $BinaryPath -Destination $DestBin -Force
@@ -71,19 +72,23 @@ Copy-Item -Path (Join-Path $ScriptDir "config.staff.toml") -Destination (Join-Pa
 Copy-Item -Path (Join-Path $ScriptDir "scopes.staff.toml") -Destination (Join-Path $ReleaseDir "scopes.staff.toml") -Force
 Copy-Item -Path (Join-Path $ScriptDir "update-modesty.ps1") -Destination (Join-Path $ReleaseDir "update-modesty.ps1") -Force
 Copy-Item -Path (Join-Path $ScriptDir "wire-excel-modesty.ps1") -Destination (Join-Path $ReleaseDir "wire-excel-modesty.ps1") -Force
+Copy-Item -Path (Join-Path $ScriptDir "ModestyDesktop.psm1") -Destination (Join-Path $ReleaseDir "ModestyDesktop.psm1") -Force
 
 foreach ($p in @("anydoc-mcp.toml", "openaccountants.toml", "zvec-grep.toml", "cua-history.toml")) {
     Copy-Item -Path (Join-Path $ScriptDir "plugins\$p") -Destination (Join-Path $RelPluginsDir $p) -Force
 }
 
-# Copy lightweight desktop renderer + main scripts (excluding node_modules)
-foreach ($f in @("main.js", "preload.js", "package.json", "launch.cmd")) {
-    $src = Join-Path $RepoRoot "desktop\$f"
-    if (Test-Path $src) { Copy-Item -Path $src -Destination (Join-Path $RelDesktopDir $f) -Force }
-}
-$srcRenderer = Join-Path $RepoRoot "desktop\renderer"
-if (Test-Path $srcRenderer) {
-    Copy-Item -Path $srcRenderer -Destination (Join-Path $RelDesktopDir "renderer") -Recurse -Force
+# Desktop app: full app files into the release, Electron runtime once per
+# version under runtime\, both tree-hashed into the manifest so staff PCs can
+# verify them before installing.
+$Desktop = $null
+if (-not $SkipDesktop) {
+    Import-Module (Join-Path $ScriptDir "ModestyDesktop.psm1") -Force
+    if (-not $ElectronDist) {
+        $ElectronDist = Join-Path $RepoRoot "desktop\node_modules\electron\dist"
+    }
+    $Desktop = Publish-ModestyDesktop -DesktopSource (Join-Path $RepoRoot "desktop") -ElectronDist $ElectronDist -ReleaseDir $ReleaseDir -DeployRoot $DeployRoot
+    Write-Host "[publish-release] Staged desktop app (Electron $($Desktop.electron_version))"
 }
 
 if ($SkillsSource -and (Test-Path $SkillsSource)) {
@@ -101,6 +106,7 @@ $Manifest = [PSCustomObject]@{
     channel      = $Channel
     sha256       = $Hash
     binary_bytes = (Get-Item $DestBin).Length
+    desktop      = $Desktop
     published_at = (Get-Date).ToUniversalTime().ToString("o")
     published_by = "$env:USERNAME@$env:COMPUTERNAME"
 }

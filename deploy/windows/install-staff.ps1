@@ -4,7 +4,9 @@
 .DESCRIPTION
     Installs modesty.exe, firm config.toml / scopes.toml, SHATNER + local MCP plugins,
     firm SKILL.md library, and the user-level 'Modesty Server' Scheduled Task with
-    health-checked restart and automatic binary rollback on failure.
+    health-checked restart and automatic binary rollback on failure. Then installs
+    the Modesty desktop app under %LOCALAPPDATA%\Modesty\desktop with Start-menu
+    and desktop shortcuts (skip with -SkipDesktop / -NoDesktopShortcut).
 #>
 [CmdletBinding()]
 param(
@@ -21,7 +23,10 @@ param(
     [string]$Sage50Script = "",
     [switch]$InstallUpdaterTask,
     [switch]$SkipTask,
-    [switch]$SkipSkills
+    [switch]$SkipSkills,
+    [string]$ElectronDist = "",
+    [switch]$SkipDesktop,
+    [switch]$NoDesktopShortcut
 )
 
 Set-StrictMode -Version Latest
@@ -218,6 +223,31 @@ if (-not $healthy) {
     throw "Modesty failed post-install health check on $BindAddr."
 }
 
+# 6a. Desktop app + Start-menu/desktop shortcuts. The server is already
+# healthy, so a desktop problem is reported but does not fail the install.
+$DesktopStatus = "skipped"
+if (-not $SkipDesktop) {
+    if (-not $ElectronDist) {
+        $ElectronDist = Join-Path $RepoRoot "desktop\node_modules\electron\dist"
+    }
+    if (Test-Path (Join-Path $ElectronDist "electron.exe")) {
+        try {
+            Import-Module (Join-Path $ScriptDir "ModestyDesktop.psm1") -Force
+            $ShortcutDirs = @(Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs")
+            if (-not $NoDesktopShortcut) { $ShortcutDirs += [Environment]::GetFolderPath("Desktop") }
+            $desk = Install-ModestyDesktop -AppSource (Join-Path $RepoRoot "desktop") -ElectronDist $ElectronDist -ShortcutDirs $ShortcutDirs
+            $DesktopStatus = "installed (Electron $($desk.electron_version))"
+            Write-Host "[modesty-install] Installed desktop app -> $($desk.app_dir); shortcuts: $($desk.shortcuts -join ', ')"
+        } catch {
+            $DesktopStatus = "failed: $($_.Exception.Message)"
+            Write-Warning "[modesty-install] Desktop app install failed: $($_.Exception.Message)"
+        }
+    } else {
+        $DesktopStatus = "skipped: no Electron runtime at $ElectronDist"
+        Write-Warning "[modesty-install] No Electron runtime at $ElectronDist. In desktop\ run 'npm ci' then 'npx install-electron --no', or pass -ElectronDist (e.g. $DeployRoot\runtime\electron-<version>), then re-run."
+    }
+}
+
 # 6b. Optional release-channel updater + fleet heartbeat scheduled tasks
 if ($InstallUpdaterTask -and -not $SkipTask) {
     $UpdaterScript = Join-Path $DataDir "update-modesty.ps1"
@@ -270,4 +300,5 @@ Write-Host "[modesty-install] OK: Modesty healthy on http://$BindAddr"
     ToolCount        = @($plugins.tools).Count
     DocReader        = $docReader.backend
     ExcelAdapter     = if ($excelHealth) { $excelHealth.service } else { "unverified" }
+    DesktopApp       = $DesktopStatus
 } | ConvertTo-Json -Depth 4

@@ -7,6 +7,8 @@
     updates ONLY fleet-owned files (modesty.exe, config.firm.toml, scopes.toml,
     fleet MCP manifests, skills), preserves all user state and opt-in plugins,
     restarts Modesty Server, and automatically rolls back if /api/health fails.
+    Then updates the desktop app when the release carries one, after checking
+    its app and Electron tree hashes against manifest.json.
 #>
 [CmdletBinding()]
 param(
@@ -156,5 +158,33 @@ $NewState = [PSCustomObject]@{
     updated_at = (Get-Date).ToUniversalTime().ToString("o")
 }
 [IO.File]::WriteAllText($StatePath, ($NewState | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
+
+# 5. Desktop app (hash-verified; a failure here never rolls back the server)
+$ManifestPath = Join-Path $ReleaseDir "manifest.json"
+$DesktopModule = Join-Path $ReleaseDir "ModestyDesktop.psm1"
+$RelDesktop = $null
+if (Test-Path $ManifestPath) {
+    $rel = Get-Content -Path $ManifestPath -Raw | ConvertFrom-Json
+    if ($rel.PSObject.Properties["desktop"]) { $RelDesktop = $rel.desktop }
+}
+if ($RelDesktop -and (Test-Path $DesktopModule)) {
+    try {
+        Import-Module $DesktopModule -Force
+        # Always refresh the Start-menu entry; touch the desktop icon only if
+        # the user still has one (don't resurrect a deleted shortcut daily).
+        $ShortcutDirs = @(Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs")
+        $UserDesktop = [Environment]::GetFolderPath("Desktop")
+        if (Test-Path (Join-Path $UserDesktop "Modesty.lnk")) { $ShortcutDirs += $UserDesktop }
+        $d = Install-ModestyDesktop `
+            -ShortcutDirs $ShortcutDirs `
+            -AppSource (Join-Path $ReleaseDir "desktop") `
+            -ElectronDist (Join-Path $DeployRoot "runtime\electron-$($RelDesktop.electron_version)") `
+            -ExpectedAppHash $RelDesktop.app_tree_sha256 `
+            -ExpectedElectronHash $RelDesktop.electron_tree_sha256
+        Write-Log "Desktop app updated (Electron $($d.electron_version))"
+    } catch {
+        Write-Log "WARNING: desktop app update failed: $($_.Exception.Message)"
+    }
+}
 Write-Log "OK: updated to $TargetVersion ($Channel)"
 return $NewState
