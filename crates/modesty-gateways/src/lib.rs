@@ -35,6 +35,8 @@ mod connectors;
 mod doc_reader;
 mod excel;
 mod oauth;
+pub mod peers;
+pub mod peers_worker;
 mod push;
 pub use oauth::refresh_expiring_oauth_plugins;
 use tokio::task::JoinHandle;
@@ -4545,6 +4547,8 @@ pub async fn autostart_configured_gateways(runtime: Arc<ModestyRuntime>) {
             }));
         }
     }
+    drop(g);
+    peers_worker::ensure_peer_worker_started(runtime).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -7773,6 +7777,31 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/gateways/discord", post(api_configure_discord))
         .route("/api/gateways/sms", post(api_configure_sms))
         .route("/api/sms/twilio", post(api_sms_twilio))
+        .route("/api/peers/status", get(peers::api_peers_status))
+        .route("/api/peers/config", post(peers::api_peers_configure))
+        .route("/api/peers/card", get(peers::api_peers_card))
+        .route("/api/peers/card.svg", get(peers::api_peers_card_svg))
+        .route("/api/peers/drafts", get(peers::api_peers_drafts))
+        .route("/api/peers", get(peers::api_peers_list))
+        .route("/api/peers/add", post(peers::api_peers_add))
+        .route("/api/peers/:peer_id", patch(peers::api_peers_update))
+        .route(
+            "/api/peers/:peer_id/approve",
+            post(peers::api_peers_approve),
+        )
+        .route(
+            "/api/peers/:peer_id/messages",
+            get(peers::api_peers_messages),
+        )
+        .route("/api/peers/:peer_id/send", post(peers::api_peers_send))
+        .route(
+            "/api/peers/messages/:msg_id/approve",
+            post(peers::api_peers_message_approve),
+        )
+        .route(
+            "/api/peers/messages/:msg_id/reject",
+            post(peers::api_peers_message_reject),
+        )
         .layer(axum::middleware::from_fn_with_state(
             runtime.clone(),
             csrf_origin_guard,

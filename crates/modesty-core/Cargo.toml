@@ -21,6 +21,7 @@ modesty-secrets = { path = "../modesty-secrets" }
 modesty-effects = { path = "../modesty-effects" }
 modesty-rsi = { path = "../modesty-rsi" }
 modesty-plugins = { path = "../modesty-plugins" }
+modesty-peer = { path = "../modesty-peer" }
 
 [dev-dependencies]
 tempfile.workspace = true

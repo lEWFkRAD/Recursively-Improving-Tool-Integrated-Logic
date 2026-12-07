@@ -1598,6 +1598,7 @@ dependencies = [
  "dirs",
  "futures-util",
  "modesty-effects",
+ "modesty-peer",
  "modesty-plugins",
  "modesty-rsi",
  "modesty-secrets",
@@ -1644,7 +1645,9 @@ dependencies = [
  "futures-util",
  "modesty-core",
  "modesty-effects",
+ "modesty-peer",
  "modesty-plugins",
+ "modesty-relay",
  "modesty-rsi",
  "modesty-secrets",
  "p256",
@@ -1656,11 +1659,34 @@ dependencies = [
  "serde_json",
  "sha2",
  "subtle",
+ "tempfile",
  "tokio",
  "toml",
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "modesty-peer"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "chrono",
+ "hmac",
+ "p256",
+ "rand 0.8.8",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "url",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1678,6 +1704,30 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "modesty-relay"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "futures-util",
+ "modesty-peer",
+ "rand 0.8.8",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

@@ -11842,3 +11842,101 @@ body[data-theme="glassos-light"] {
   -webkit-user-drag: none;
   user-select: none;
 }
+
+/* ---- Peer-to-Peer Agent Messaging Panel ---- */
+.peers-nav-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+.peers-nav-btn:hover { background: var(--bg-hover); color: var(--text); }
+.peers-nav-btn.active { background: var(--bg-active); color: var(--text); }
+.peers-nav-btn:focus-visible { outline: 2px solid var(--accent) !important; outline-offset: 2px; }
+.peers-body { display: flex; flex-direction: column; gap: 14px; padding: 4px 2px; overflow-y: auto; max-height: 75vh; }
+.peers-banner {
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.peers-banner.error {
+  background: rgba(255, 101, 86, 0.14);
+  border: 1px solid rgba(255, 101, 86, 0.4);
+  color: var(--bad, #ff6556);
+}
+.peers-banner.info {
+  background: rgba(63, 189, 182, 0.12);
+  border: 1px solid rgba(63, 189, 182, 0.35);
+  color: var(--ok, #3fbdb6);
+}
+.peers-section { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.peers-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.peers-section-head h4 { margin: 0; }
+.peers-section h4 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--text); }
+.peers-status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
+.peers-status-grid .label { display: block; font-size: 11px; color: var(--text-muted); }
+.peers-status-grid .value.ok { color: var(--ok, #3fbdb6); }
+.peers-status-grid .value.warn { color: var(--warn, #e8b931); }
+.peers-error { color: var(--bad, #ff6556); margin-top: 6px; }
+.peers-card-row { display: flex; gap: 12px; align-items: flex-start; }
+.peers-card-qr-wrap {
+  width: 140px;
+  height: 140px;
+  border-radius: 8px;
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+}
+.peers-card-qr { width: 100%; height: 100%; object-fit: contain; display: block; }
+.peers-card-qr-placeholder { font-size: 11px; color: #555; text-align: center; padding: 10px; }
+.peers-card-info { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.peers-card-uri { width: 100%; resize: none; height: 64px; font-size: 11px; background: var(--bg-inset, rgba(0,0,0,0.25)); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px; font-family: var(--font-mono, monospace); }
+.peers-contact-row, .peers-draft-row { border-bottom: 1px solid var(--border); padding: 8px 0; }
+.peers-contact-row:last-child, .peers-draft-row:last-child { border-bottom: none; }
+.peers-contact-row.selected { background: color-mix(in srgb, var(--bg-hover) 55%, transparent); border-radius: 8px; padding: 8px; }
+.peers-contact-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.peers-contact-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--text-muted); margin-top: 4px; }
+.peers-row-actions { display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap; align-items: center; }
+.peers-draft-body { font-size: 12px; color: var(--text); margin-top: 4px; white-space: pre-wrap; }
+.peers-empty { font-size: 12px; color: var(--text-muted); }
+.peers-form, .peers-send-form { display: flex; flex-direction: column; gap: 8px; }
+.peers-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
+.peers-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-muted); }
+.peers-checkbox-row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 12px; color: var(--text); }
+.peers-checkbox-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.peers-form select, .peers-form input[type="text"], .peers-form input[type="url"], .peers-form textarea,
+.peers-send-form select, .peers-send-form input, .peers-send-form textarea {
+  background: var(--bg-inset, rgba(0,0,0,0.25)); color: var(--text);
+  border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px;
+}
+.peers-history-list { display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow-y: auto; }
+.peers-msg-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--bg-inset, rgba(0,0,0,0.18));
+}
+.peers-msg-item.outbound { border-left: 3px solid var(--accent, #5ea3ff); }
+.peers-msg-item.inbound { border-left: 3px solid var(--ok, #3fbdb6); }
+.peers-msg-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-muted); margin-bottom: 4px; }
+.peers-msg-subject { font-size: 12px; font-weight: 600; color: var(--text); margin-bottom: 3px; }
+.peers-msg-body { font-size: 12px; color: var(--text); white-space: pre-wrap; word-break: break-word; }

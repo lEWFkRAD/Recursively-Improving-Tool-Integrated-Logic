@@ -1,0 +1,26 @@
+[package]
+name = "modesty-relay"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+rand.workspace = true
+base64.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+clap.workspace = true
+tracing.workspace = true
+modesty-peer = { path = "../modesty-peer" }
+
+[dev-dependencies]
+reqwest.workspace = true
+tempfile.workspace = true
