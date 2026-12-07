@@ -3961,6 +3961,16 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    /// Pick a test command for the platform's job shell (sh on Unix,
+    /// PowerShell on Windows); job steps run through build_shell_command.
+    fn per_shell(sh: &str, powershell: &str) -> String {
+        if cfg!(windows) {
+            powershell.to_string()
+        } else {
+            sh.to_string()
+        }
+    }
+
     fn pin() -> VersionPin {
         VersionPin::current("engine-1", "weights-1", "loop-1", "nvfp4")
     }
@@ -5642,7 +5652,10 @@ mod tests {
             StepAction::Noop,
         );
         v_ok.expect = Some(ExpectSpec {
-            command: Some("grep -q v2 src/app.txt".into()),
+            command: Some(per_shell(
+                "grep -q v2 src/app.txt",
+                "if (Select-String -Quiet -SimpleMatch v2 src/app.txt) { exit 0 } else { exit 1 }",
+            )),
             immutable_paths: vec!["tests/".into()],
             base_git_sha: Some(base_sha.clone()),
             ..Default::default()
@@ -5729,8 +5742,12 @@ mod tests {
             StepClass::Plain,
             Idempotency::Unsafe,
             StepAction::Shell {
-                // Emit 160 KB to stdout + 80 KB to stderr (exceeds 64 KB Linux pipe buffer)
-                command: "python3 -c 'import sys; sys.stdout.write(\"A\"*163840); sys.stderr.write(\"E\"*81920)'".into(),
+                // Emit 160 KB to stdout + 80 KB to stderr (exceeds the 64 KB Linux
+                // pipe buffer and the 4 KB Windows default) without needing Python.
+                command: per_shell(
+                    "python3 -c 'import sys; sys.stdout.write(\"A\"*163840); sys.stderr.write(\"E\"*81920)'",
+                    "[Console]::Out.Write('A' * 163840); [Console]::Error.Write('E' * 81920)",
+                ),
             },
         )]);
         p.budget.max_steps = 1; // exact step count: must complete, NOT park as BudgetParked!
