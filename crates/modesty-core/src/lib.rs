@@ -8834,6 +8834,9 @@ async fn run_subagent_worker(
             sub_tx,
         );
 
+        // TurnCompletion carries several Vec payloads, so the unit variants are
+        // dwarfed by it; boxing would churn the borrow checker for a style point.
+        #[allow(clippy::large_enum_variant)]
         enum StreamOutcome {
             Completed(Result<TurnCompletion>),
             InterruptedForSteer,
@@ -9451,6 +9454,7 @@ fn walk_content_matching(
             }
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn recurse(
         dir: &Path,
         pattern: &str,
@@ -9540,7 +9544,7 @@ async fn run_search_files_cross_platform(
         });
         let hits = tokio::task::spawn_blocking(move || walk_files_matching(&full_path, &g, 5, 120))
             .await
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         return Ok(hits.join("\n"));
     }
 
@@ -9578,7 +9582,7 @@ async fn run_search_files_cross_platform(
                 walk_content_matching(&full_path, &pattern, glob_arg.as_deref(), ignore_case, 120)
             })
             .await
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err.to_string()))?;
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
             Ok(hits.join("\n"))
         }
         Ok(Err(e)) => Err(e),
@@ -15646,10 +15650,7 @@ fn batch_has_conflicting_mutations_with_cwd(
             _ => {}
         }
     }
-    if global_mut_count > 0 && (has_any_file_write || has_any_file_read) {
-        return true;
-    }
-    false
+    global_mut_count > 0 && (has_any_file_write || has_any_file_read)
 }
 
 /// Runtime-backed effector that delegates standard filesystem/shell actions to
@@ -17782,6 +17783,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn firm_config_layered_merge_enforces_security_locks() {
         let dir = std::env::temp_dir().join(format!("modesty-firm-cfg-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();

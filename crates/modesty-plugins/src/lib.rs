@@ -799,6 +799,12 @@ pub struct PluginRegistry {
     errors: HashMap<String, String>,
 }
 
+/// A prepared connection snapshot: manifest plus its resolved secrets, safe to
+/// use after both `plugins.lock()` and `vault.read()` have been dropped.
+pub type PreparedConnection = (PluginManifest, BTreeMap<String, String>);
+/// Early-exit result for a manifest that never reached a handshake.
+pub type EarlyConnectionResult = (String, Result<usize, String>);
+
 impl Default for PluginRegistry {
     fn default() -> Self {
         Self::new()
@@ -1013,10 +1019,7 @@ impl PluginRegistry {
     pub fn prepare_enabled_connections(
         &self,
         vault: &SecretVault,
-    ) -> (
-        Vec<(PluginManifest, BTreeMap<String, String>)>,
-        Vec<(String, Result<usize, String>)>,
-    ) {
+    ) -> (Vec<PreparedConnection>, Vec<EarlyConnectionResult>) {
         let mut ready = Vec::new();
         let mut early_results = Vec::new();
         for manifest in &self.manifests {

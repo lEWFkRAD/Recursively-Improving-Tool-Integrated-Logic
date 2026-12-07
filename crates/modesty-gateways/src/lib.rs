@@ -1546,8 +1546,6 @@ struct OpenAiChatReq {
     model: Option<String>,
     messages: Vec<OpenAiChatMessage>,
     user: Option<String>,
-    #[serde(default)]
-    reasoning_effort: Option<String>,
 }
 
 fn resolve_openai_scope_and_persona(
@@ -6102,6 +6100,11 @@ fn build_watch_upstream_base() -> String {
 /// Forward live streaming HTML drafts from `write_file` tool progress to local Build Watch
 /// (`POST /api/draft`) through a coalesced single-worker queue so drafts stay strictly ordered
 /// and never spawn unbounded concurrent HTTP POSTs.
+type DraftQueue = (
+    Arc<std::sync::Mutex<HashMap<String, Value>>>,
+    Arc<tokio::sync::Notify>,
+);
+
 fn forward_build_watch_draft(sid: &str, ev: &StreamEvent) {
     let payload = match ev {
         StreamEvent::ToolCallProgress {
@@ -6132,10 +6135,7 @@ fn forward_build_watch_draft(sid: &str, ev: &StreamEvent) {
         _ => return,
     };
 
-    static DRAFT_QUEUE: OnceLock<(
-        Arc<std::sync::Mutex<HashMap<String, Value>>>,
-        Arc<tokio::sync::Notify>,
-    )> = OnceLock::new();
+    static DRAFT_QUEUE: OnceLock<DraftQueue> = OnceLock::new();
     let (pending, notify) = DRAFT_QUEUE.get_or_init(|| {
         let map: Arc<std::sync::Mutex<HashMap<String, Value>>> =
             Arc::new(std::sync::Mutex::new(HashMap::new()));

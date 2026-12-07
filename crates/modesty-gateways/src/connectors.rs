@@ -1386,10 +1386,10 @@ pub async fn api_connectors_delete(
             let Some((sc, key)) = rest.split_once('/') else {
                 continue;
             };
-            if scopes.iter().any(|s| s == sc) {
-                if rt.vault.write().await.remove(sc, key).unwrap_or(false) {
-                    revoked_secrets += 1;
-                }
+            if scopes.iter().any(|s| s == sc)
+                && rt.vault.write().await.remove(sc, key).unwrap_or(false)
+            {
+                revoked_secrets += 1;
             }
         }
         if revoked_secrets > 0 {
