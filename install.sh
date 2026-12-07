@@ -10,23 +10,7 @@ INSTALL_DIR="${HOME}/.local/bin"
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m)
 
-case "${OS}-${ARCH}" in
-  linux-x86_64)
-    BINARY="modesty-Linux-X64"
-    ;;
-  darwin-arm64)
-    BINARY="modesty-macOS-ARM64"
-    ;;
-  darwin-x86_64)
-    BINARY="modesty-macOS-X64"
-    ;;
-  *)
-    echo "Error: unsupported platform ${OS}-${ARCH}"
-    echo "Windows users: download modesty-Windows-X64.exe from the release page."
-    echo "Other platforms: build from source or wait for a future release."
-    exit 1
-    ;;
-esac
+
 
 URL="https://github.com/${REPO}/releases/download/${VERSION}/${BINARY}"
 

@@ -307,7 +307,7 @@ Licensed under the [MIT License](LICENSE).
 
 Want to try Modesty before it's fully polished? Here's how:
 
-### Quick Install (Linux x86_64)
+### Quick Install (Linux x86_64, macOS Apple Silicon, macOS Intel)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lEWFkRAD/modesty/v0.1.0/install.sh | bash
@@ -315,9 +315,13 @@ curl -fsSL https://raw.githubusercontent.com/lEWFkRAD/modesty/v0.1.0/install.sh 
 
 This downloads the prebuilt binary to `~/.local/bin/modesty`. Make sure that directory is in your PATH.
 
+### Windows
+
+Download `modesty-Windows-X64.exe` from the [releases page](https://github.com/lEWFkRAD/modesty/releases/tag/v0.1.0) and run it. No toolchain required.
+
 ### Build from Source
 
-If you're on Windows or macOS, or prefer to build yourself:
+Prefer to build yourself?
 
 ```bash
 git clone https://github.com/lEWFkRAD/modesty.git

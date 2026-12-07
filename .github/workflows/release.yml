@@ -94,11 +94,11 @@ jobs:
         run: |
           cd dist
           for dir in */; do
-            os_arch="${dir%/}"
+            name="${dir%/}"
             if [ -f "${dir}modesty.exe" ]; then
-              cp "${dir}modesty.exe" "../modesty-${os_arch}.exe"
+              cp "${dir}modesty.exe" "../${name}.exe"
             elif [ -f "${dir}modesty" ]; then
-              cp "${dir}modesty" "../modesty-${os_arch}"
+              cp "${dir}modesty" "../${name}"
             fi
           done
           cd ..
