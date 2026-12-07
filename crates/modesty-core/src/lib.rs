@@ -29,6 +29,7 @@ use modesty_rsi::{RsiStore, TirHopRecord, TurnTrace};
 use modesty_secrets::{SecretRedactor, SecretVault};
 
 pub mod jobs;
+pub mod peers;
 pub mod personas;
 pub mod tool_adapt;
 
@@ -12620,6 +12621,36 @@ impl ModestyRuntime {
                         }
                     }
                 }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "peer_list",
+                        "description": "List active peer-to-peer Modesty agent contacts (peer_id, display name, trust tier, hop budget). Read-only.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {}
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "peer_message",
+                        "description": "Send an encrypted message to an active peer agent over the peer relay. For ask_first peers this queues a draft pending human approval; for read_answer/collaborate peers within hop limits it sends immediately. Requires body; optional subject, thread_id, reply_to, draft_only.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "peer_id": {"type": "string", "description": "Peer contact id (m1_...)"},
+                                "body": {"type": "string", "description": "Message body to send"},
+                                "subject": {"type": "string", "description": "Optional short subject line"},
+                                "thread_id": {"type": "string", "description": "Optional existing thread id to continue"},
+                                "reply_to": {"type": "string", "description": "Optional msg_id being replied to"},
+                                "draft_only": {"type": "boolean", "description": "Force queueing as a draft pending approval even if auto-reply is allowed"}
+                            },
+                            "required": ["peer_id", "body"]
+                        }
+                    }
+                }),
             ]
         })
     }
@@ -14657,6 +14688,20 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                             };
                         }
 
+                        // Peer-to-peer agent messaging tools (Slice 3)
+                        if tc.name == "peer_list" || tc.name == "peer_message" {
+                            let outcome = self
+                                .execute_peer_tool(session_id, &tc, &args, scope_ref, force_auto)
+                                .await;
+                            return ToolExecResult::Executed {
+                                tc,
+                                wire_name,
+                                outcome,
+                                verified_diff: false,
+                                verify_state_update: None,
+                            };
+                        }
+
                         // Built-in memory, skills, checklist, and ask_user tools
                         if let Some(outcome) = self
                             .try_execute_memory_tool(session_id, &tc, scope_ref, tx_ref)
@@ -15486,6 +15531,115 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
+    }
+
+    async fn execute_peer_tool(
+        &self,
+        session_id: &str,
+        tc: &ToolCall,
+        args: &Value,
+        scope: Option<&ScopeDefinition>,
+        force_auto: bool,
+    ) -> EffectOutcome {
+        let ok_json = |v: Value| EffectOutcome {
+            ok: true,
+            status: "ok".to_string(),
+            output: serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()),
+            audit_id: Uuid::new_v4().to_string(),
+        };
+        let err = |msg: String| EffectOutcome {
+            ok: false,
+            status: "error".to_string(),
+            output: format!("DENIED: {msg}"),
+            audit_id: Uuid::new_v4().to_string(),
+        };
+        let read_only = tc.name == "peer_list";
+        let eff = EffectRequest::PluginTool {
+            plugin: "peer".to_string(),
+            tool: tc.name.clone(),
+            args: args.clone(),
+            read_only,
+        };
+        if let Err(e) = enforce_scope_for_effect(scope, &self.config.cwd, &eff) {
+            return self.effects.record_denied(session_id, &eff, &e.to_string());
+        }
+        let policy_decision = match self.effects.evaluate(&eff) {
+            EffectDecision::Confirm if force_auto => EffectDecision::Auto,
+            other => other,
+        };
+        if matches!(policy_decision, EffectDecision::Deny) {
+            return self
+                .effects
+                .record_denied(session_id, &eff, "denied by effect policy");
+        }
+
+        let audit_detail = format!("session={session_id} tool={}", tc.name);
+        match tc.name.as_str() {
+            "peer_list" => match crate::peers::peer_list(self).await {
+                Ok(v) => {
+                    let out = ok_json(v);
+                    self.effects.record_custom_audit(
+                        session_id,
+                        "peer_list",
+                        "Listed active peer contacts",
+                        "allowed",
+                        true,
+                        &audit_detail,
+                    );
+                    out
+                }
+                Err(e) => err(e),
+            },
+            "peer_message" => {
+                let peer_id = args
+                    .get("peer_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
+                if peer_id.is_empty() || body.trim().is_empty() {
+                    return err("peer_message requires non-empty peer_id and body".to_string());
+                }
+                let subject = args.get("subject").and_then(|v| v.as_str());
+                let thread_id = args.get("thread_id").and_then(|v| v.as_str());
+                let reply_to = args.get("reply_to").and_then(|v| v.as_str());
+                let requested_draft = args
+                    .get("draft_only")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                // When EffectEngine policy requires confirmation, force draft_only so
+                // outbound sends are always human-approved instead of bypassing policy.
+                let draft_only =
+                    requested_draft || matches!(policy_decision, EffectDecision::Confirm);
+                match crate::peers::peer_message_with_scope(
+                    self, peer_id, body, subject, thread_id, reply_to, draft_only, scope,
+                )
+                .await
+                {
+                    Ok(v) => {
+                        let queued = v
+                            .get("queued_draft")
+                            .and_then(|b| b.as_bool())
+                            .unwrap_or(false);
+                        self.effects.record_custom_audit(
+                            session_id,
+                            "peer_message",
+                            &format!("peer={peer_id} queued_draft={queued}"),
+                            if queued {
+                                "pending_approval"
+                            } else {
+                                "allowed"
+                            },
+                            true,
+                            &audit_detail,
+                        );
+                        ok_json(v)
+                    }
+                    Err(e) => err(e),
+                }
+            }
+            other => err(format!("unknown peer tool '{other}'")),
+        }
     }
 
     async fn execute_job_tool(
@@ -18073,7 +18227,7 @@ mod tests {
     #[test]
     fn builtin_tools_minimal() {
         let tools = ModestyRuntime::builtin_tool_specs();
-        assert_eq!(tools.len(), 24);
+        assert_eq!(tools.len(), 26);
         assert!(tools
             .iter()
             .any(|t| t["function"]["name"] == "session_stats"));

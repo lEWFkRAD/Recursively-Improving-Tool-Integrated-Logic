@@ -36,6 +36,8 @@ pub use connectors::resolve_python_binary;
 mod doc_reader;
 mod excel;
 mod oauth;
+pub mod peers;
+pub mod peers_worker;
 mod push;
 pub use oauth::refresh_expiring_oauth_plugins;
 use tokio::task::JoinHandle;
@@ -4725,6 +4727,8 @@ pub async fn autostart_configured_gateways(runtime: Arc<ModestyRuntime>) {
             }));
         }
     }
+    drop(g);
+    peers_worker::ensure_peer_worker_started(runtime).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -7760,7 +7764,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/apple-touch-icon.png", get(api_icon_png))
         .route("/icon.svg", get(api_icon_svg))
         .route("/sw.js", get(api_sw_js))
-        .route("/modules/:file", get(api_static_module))
+        .route("/modules/{file}", get(api_static_module))
         .route("/api/health", get(api_health))
         .route("/api/pairing", get(api_pairing))
         .route("/api/pairing.svg", get(api_pairing_svg))
@@ -7768,10 +7772,10 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/auth/logout", post(api_auth_logout))
         .route("/api/auth/check", get(api_auth_check))
         .route("/api/file", get(api_file))
-        .route("/api/raw/*rest", get(api_raw))
+        .route("/api/raw/{*rest}", get(api_raw))
         .route("/api/goal", get(api_goal).post(api_goal_action))
-        .route("/api/sessions/:id/plan", get(api_session_plan))
-        .route("/api/sessions/:id/plan/step", post(api_session_plan_step))
+        .route("/api/sessions/{id}/plan", get(api_session_plan))
+        .route("/api/sessions/{id}/plan/step", post(api_session_plan_step))
         .route("/api/voice/stt", post(api_voice_stt))
         .route("/api/voice/tts", post(api_voice_tts))
         .route("/api/personas", get(api_personas))
@@ -7786,49 +7790,49 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/scopes/active", post(api_set_scope_active))
         .route("/api/sessions", get(api_sessions).post(api_create_session))
         .route(
-            "/api/sessions/:id",
+            "/api/sessions/{id}",
             patch(api_rename_session).delete(api_delete_session),
         )
-        .route("/api/sessions/:id/cancel", post(api_cancel_session_turn))
-        .route("/api/sessions/:id/messages", get(api_messages))
+        .route("/api/sessions/{id}/cancel", post(api_cancel_session_turn))
+        .route("/api/sessions/{id}/messages", get(api_messages))
         .route("/api/chat", post(api_chat))
         .route("/api/push/register", post(api_push_register))
         .route("/api/chat-stream", post(api_chat))
         .route("/api/tasks", get(api_tasks_list))
-        .route("/api/tasks/:id/output", get(api_task_output))
-        .route("/api/tasks/:id/send", post(api_task_send))
-        .route("/api/tasks/:id/kill", post(api_task_kill))
+        .route("/api/tasks/{id}/output", get(api_task_output))
+        .route("/api/tasks/{id}/send", post(api_task_send))
+        .route("/api/tasks/{id}/kill", post(api_task_kill))
         .route("/api/subagents", get(api_subagents_list))
         .route("/api/subagents/spawn", post(api_subagents_spawn))
-        .route("/api/subagents/:id", get(api_subagent_detail))
-        .route("/api/subagents/:id/stream", get(api_subagent_stream))
-        .route("/api/subagents/:id/steer", post(api_subagent_steer))
-        .route("/api/subagents/:id/control", post(api_subagent_control))
+        .route("/api/subagents/{id}", get(api_subagent_detail))
+        .route("/api/subagents/{id}/stream", get(api_subagent_stream))
+        .route("/api/subagents/{id}/steer", post(api_subagent_steer))
+        .route("/api/subagents/{id}/control", post(api_subagent_control))
         .route("/api/preview-panels", get(api_preview_panels))
         .route("/api/build-watch-start", post(api_build_watch_start))
         .route("/api/build-watch", get(api_build_watch_root_redirect))
         .route("/api/build-watch/", get(api_build_watch_root_get))
         .route(
-            "/api/build-watch/*rest",
+            "/api/build-watch/{*rest}",
             get(api_build_watch_proxy_get).post(api_build_watch_proxy_post),
         )
         .route("/api/jobs", get(api_jobs_list))
-        .route("/api/jobs/:id", get(api_job_detail))
-        .route("/api/jobs/:id/control", post(api_job_control))
-        .route("/api/jobs/:id/approve", post(api_job_approve))
-        .route("/api/jobs/:id/deny", post(api_job_deny))
-        .route("/api/checkpoints/:session", get(api_checkpoints_list))
+        .route("/api/jobs/{id}", get(api_job_detail))
+        .route("/api/jobs/{id}/control", post(api_job_control))
+        .route("/api/jobs/{id}/approve", post(api_job_approve))
+        .route("/api/jobs/{id}/deny", post(api_job_deny))
+        .route("/api/checkpoints/{session}", get(api_checkpoints_list))
         .route(
-            "/api/checkpoints/:session/:turn/restore",
+            "/api/checkpoints/{session}/{turn}/restore",
             post(api_checkpoint_restore),
         )
-        .route("/api/ask/:id", post(api_ask_resolve))
-        .route("/api/todos/:session", get(api_todos_get))
+        .route("/api/ask/{id}", post(api_ask_resolve))
+        .route("/api/todos/{session}", get(api_todos_get))
         .route("/api/speculate", post(api_speculate))
         .route("/api/speculate/apply", post(api_speculate_apply))
         .route("/api/approvals", get(api_approvals))
-        .route("/api/approvals/:id/decide", post(api_decide))
-        .route("/api/approvals/:id/decide-stream", post(api_decide_stream))
+        .route("/api/approvals/{id}/decide", post(api_decide))
+        .route("/api/approvals/{id}/decide-stream", post(api_decide_stream))
         .route("/api/policy/auto-approve", post(api_set_auto_approve))
         .route(
             "/api/settings",
@@ -7854,7 +7858,7 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
             get(oauth::api_connectors_oauth_callback),
         )
         .route(
-            "/api/connectors/oauth/status/:state",
+            "/api/connectors/oauth/status/{state}",
             get(oauth::api_connectors_oauth_status),
         )
         .route(
@@ -7862,31 +7866,31 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
             post(oauth::api_connectors_github_import_gh),
         )
         .route(
-            "/api/connectors/:name/refresh-token",
+            "/api/connectors/{name}/refresh-token",
             post(oauth::api_connectors_oauth_refresh),
         )
         .route(
-            "/api/connectors/:name/test",
+            "/api/connectors/{name}/test",
             post(connectors::api_connectors_test),
         )
         .route(
-            "/api/connectors/:name/tools",
+            "/api/connectors/{name}/tools",
             get(connectors::api_connectors_tools),
         )
         .route(
-            "/api/connectors/:name/call",
+            "/api/connectors/{name}/call",
             post(connectors::api_connectors_call),
         )
         .route(
-            "/api/connectors/:name/toggle",
+            "/api/connectors/{name}/toggle",
             post(connectors::api_connectors_toggle),
         )
         .route(
-            "/api/connectors/:name/reload",
+            "/api/connectors/{name}/reload",
             post(connectors::api_connectors_reload),
         )
         .route(
-            "/api/connectors/:name",
+            "/api/connectors/{name}",
             delete(connectors::api_connectors_delete),
         )
         .route("/v1/models", get(api_openai_models))
@@ -7905,15 +7909,15 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
             post(doc_reader::api_doc_reader_upload),
         )
         .route(
-            "/api/doc-reader/asset/:job_id/:filename",
+            "/api/doc-reader/asset/{job_id}/{filename}",
             get(doc_reader::api_doc_reader_asset),
         )
         .route(
-            "/api/doc-reader/cancel/:job_id",
+            "/api/doc-reader/cancel/{job_id}",
             post(doc_reader::api_doc_reader_cancel),
         )
         .route("/api/secrets", get(api_secrets_list).post(api_secrets_set))
-        .route("/api/secrets/:scope/:name", delete(api_secrets_delete))
+        .route("/api/secrets/{scope}/{name}", delete(api_secrets_delete))
         .route("/api/audit", get(api_audit))
         .route("/api/audit/verify", post(api_audit_verify))
         .route("/api/melange/status", get(api_melange_status))
@@ -7930,11 +7934,11 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/sentinels/cases", get(api_sentinels_cases))
         .route("/api/sentinels/stream", get(api_sentinels_stream))
         .route(
-            "/api/sentinels/cases/:id/approve",
+            "/api/sentinels/cases/{id}/approve",
             post(api_sentinel_approve),
         )
         .route(
-            "/api/sentinels/cases/:id/dismiss",
+            "/api/sentinels/cases/{id}/dismiss",
             post(api_sentinel_dismiss),
         )
         .route("/api/morning-desk", get(api_morning_desk))
@@ -7952,12 +7956,37 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
         .route("/api/rsi/feedback", post(api_feedback))
         .route("/api/rsi/export", post(api_rsi_export))
         .route("/api/webhook/sentinel", post(api_webhook_sentinel))
-        .route("/api/webhook/:trigger", post(api_webhook))
+        .route("/api/webhook/{trigger}", post(api_webhook))
         .route("/api/gateways", get(api_gateways_status))
         .route("/api/gateways/telegram", post(api_configure_telegram))
         .route("/api/gateways/discord", post(api_configure_discord))
         .route("/api/gateways/sms", post(api_configure_sms))
         .route("/api/sms/twilio", post(api_sms_twilio))
+        .route("/api/peers/status", get(peers::api_peers_status))
+        .route("/api/peers/config", post(peers::api_peers_configure))
+        .route("/api/peers/card", get(peers::api_peers_card))
+        .route("/api/peers/card.svg", get(peers::api_peers_card_svg))
+        .route("/api/peers/drafts", get(peers::api_peers_drafts))
+        .route("/api/peers", get(peers::api_peers_list))
+        .route("/api/peers/add", post(peers::api_peers_add))
+        .route("/api/peers/{peer_id}", patch(peers::api_peers_update))
+        .route(
+            "/api/peers/{peer_id}/approve",
+            post(peers::api_peers_approve),
+        )
+        .route(
+            "/api/peers/{peer_id}/messages",
+            get(peers::api_peers_messages),
+        )
+        .route("/api/peers/{peer_id}/send", post(peers::api_peers_send))
+        .route(
+            "/api/peers/messages/{msg_id}/approve",
+            post(peers::api_peers_message_approve),
+        )
+        .route(
+            "/api/peers/messages/{msg_id}/reject",
+            post(peers::api_peers_message_reject),
+        )
         .layer(axum::middleware::from_fn_with_state(
             runtime.clone(),
             csrf_origin_guard,

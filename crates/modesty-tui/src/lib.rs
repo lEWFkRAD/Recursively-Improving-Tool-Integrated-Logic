@@ -878,6 +878,10 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/good", "Mark last turn as good for RSI"),
     ("/bad", "Mark last turn as needs improvement for RSI"),
     ("/plugins", "List active MCP plugin tools"),
+    (
+        "/peers",
+        "Show peer contacts (/peers send <peer_id> <msg>, /peers draft <peer_id> <msg>)",
+    ),
     ("/clear", "Clear screen messages in current view"),
     ("/help", "Show all keyboard shortcuts & commands"),
     ("/quit", "Exit Modesty TUI"),
@@ -5385,6 +5389,93 @@ async fn handle_command(
                     text.push_str(&format!("\n• {} — {}", t.qualified_name, t.description));
                 }
                 state.push_system(text);
+            }
+        }
+        "/peers" => {
+            let arg = parts.get(1).map(|s| s.trim()).unwrap_or("");
+            let peer_cmd = arg
+                .strip_prefix("send ")
+                .map(|rest| (false, rest))
+                .or_else(|| (arg == "send").then_some((false, "")))
+                .or_else(|| arg.strip_prefix("draft ").map(|rest| (true, rest)))
+                .or_else(|| (arg == "draft").then_some((true, "")));
+            if let Some((draft_only, rest)) = peer_cmd {
+                let rest = rest.trim_start();
+                let mut split = rest.splitn(2, char::is_whitespace);
+                let peer_id = split.next().unwrap_or("").trim();
+                let body = split.next().unwrap_or("").trim();
+                if peer_id.is_empty() || body.is_empty() {
+                    state.push_system(if draft_only {
+                        "Usage: /peers draft <peer_id> <message>"
+                    } else {
+                        "Usage: /peers send <peer_id> <message>"
+                    });
+                } else {
+                    match modesty_core::peers::peer_message(
+                        runtime, peer_id, body, None, None, None, draft_only,
+                    )
+                    .await
+                    {
+                        Ok(v) => {
+                            let queued = v
+                                .get("queued_draft")
+                                .and_then(|b| b.as_bool())
+                                .unwrap_or(false);
+                            state.push_system(if queued {
+                                format!(
+                                    "Peer draft queued ({})",
+                                    v.get("msg_id").and_then(|s| s.as_str()).unwrap_or("?")
+                                )
+                            } else {
+                                format!(
+                                    "Peer message sent ({})",
+                                    v.get("msg_id").and_then(|s| s.as_str()).unwrap_or("?")
+                                )
+                            });
+                        }
+                        Err(e) => state.push_system(format!(
+                            "peer {} failed: {e}",
+                            if draft_only { "draft" } else { "send" }
+                        )),
+                    }
+                }
+            } else {
+                match modesty_core::peers::peer_list(runtime).await {
+                    Ok(v) => {
+                        let count = v.get("count").and_then(|n| n.as_u64()).unwrap_or(0);
+                        if count == 0 {
+                            state.push_system(
+                                "No active peer contacts. Configure a relay via POST /api/peers/config and pair with /api/peers/card.",
+                            );
+                        } else {
+                            let mut text = format!("── Peer agents ({count}) ──");
+                            if let Some(arr) = v.get("contacts").and_then(|c| c.as_array()) {
+                                for c in arr {
+                                    text.push_str(&format!(
+                                        "\n• {} [{}] — {} (hops ≤ {}, last seen {})",
+                                        c.get("display_name")
+                                            .and_then(|s| s.as_str())
+                                            .unwrap_or("?"),
+                                        c.get("peer_id").and_then(|s| s.as_str()).unwrap_or("?"),
+                                        c.get("trust_tier").and_then(|s| s.as_str()).unwrap_or("?"),
+                                        c.get("max_auto_hops")
+                                            .and_then(|n| n.as_u64())
+                                            .unwrap_or(0),
+                                        c.get("last_seen_at")
+                                            .and_then(|n| n.as_i64())
+                                            .map(|ts| ts.to_string())
+                                            .unwrap_or_else(|| "never".to_string()),
+                                    ));
+                                }
+                            }
+                            text.push_str(
+                                "\nSend: /peers send <peer_id> <message>  |  Force draft: /peers draft <peer_id> <message>",
+                            );
+                            state.push_system(text);
+                        }
+                    }
+                    Err(e) => state.push_system(format!("peer list failed: {e}")),
+                }
             }
         }
         "/motion" | "/fx" => {

@@ -1253,6 +1253,10 @@ document.addEventListener('keydown', (e) => {
       window.StudioModules.JobsPanel.close();
       return;
     }
+    if (window.StudioModules?.PeersPanel?.isOpen?.()) {
+      window.StudioModules.PeersPanel.close();
+      return;
+    }
     for (const mid of ['nocturne-model-modal', 'nocturne-slash-modal', 'nocturne-artifact-modal']) {
       const m = document.getElementById(mid);
       if (m && !m.classList.contains('hidden')) {
@@ -4176,6 +4180,7 @@ async function init() {
   window.StudioModules?.BuildWatchPanel?.init?.(studioHost);
   initSplitInspectorResizer();
   window.StudioModules?.JobsPanel?.init?.(studioHost);
+  window.StudioModules?.PeersPanel?.init?.(studioHost);
   window.StudioModules?.WorkbenchOptics?.init?.(studioHost);
   window.StudioModules?.SplitChat?.init?.(studioHost);
 

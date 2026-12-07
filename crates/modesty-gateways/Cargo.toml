@@ -18,14 +18,19 @@ dirs.workspace = true
 tracing.workspace = true
 base64.workspace = true
 rand.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 subtle.workspace = true
 url.workspace = true
 percent-encoding = "2.3"
 p256.workspace = true
-qrcode = "0.14"
+qrcode = "0.15"
 modesty-core = { path = "../modesty-core" }
 modesty-effects = { path = "../modesty-effects" }
 modesty-plugins = { path = "../modesty-plugins" }
 modesty-secrets = { path = "../modesty-secrets" }
 modesty-rsi = { path = "../modesty-rsi" }
+modesty-peer = { path = "../modesty-peer" }
+
+[dev-dependencies]
+modesty-relay = { path = "../modesty-relay" }
+tempfile.workspace = true

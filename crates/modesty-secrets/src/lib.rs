@@ -10,7 +10,8 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
     XChaCha20Poly1305, XNonce,
 };
-use rand::RngCore;
+use rand::rand_core::UnwrapErr;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
@@ -125,10 +126,10 @@ fn encrypt_payload(
     let cipher =
         XChaCha20Poly1305::new_from_slice(key).map_err(|e| SecretError::Other(e.to_string()))?;
     let mut nonce_bytes = [0u8; 24];
-    rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
-    let nonce = XNonce::from_slice(&nonce_bytes);
+    UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut nonce_bytes);
+    let nonce = XNonce::from(nonce_bytes);
     let ct = cipher
-        .encrypt(nonce, Payload { msg: payload, aad })
+        .encrypt(&nonce, Payload { msg: payload, aad })
         .map_err(|e| SecretError::Other(e.to_string()))?;
     Ok((nonce_bytes, ct))
 }
@@ -155,9 +156,10 @@ fn decrypt_payload(
     }
     let cipher =
         XChaCha20Poly1305::new_from_slice(key).map_err(|e| SecretError::Other(e.to_string()))?;
-    let nonce = XNonce::from_slice(nonce_bytes);
+    let nonce = XNonce::try_from(nonce_bytes)
+        .map_err(|_| SecretError::Other("corrupted vault nonce length".to_string()))?;
     cipher
-        .decrypt(nonce, Payload { msg: ct, aad })
+        .decrypt(&nonce, Payload { msg: ct, aad })
         .map(Zeroizing::new)
         .map_err(|_| SecretError::BadPassphrase)
 }
@@ -225,7 +227,7 @@ fn write_atomic_private(path: &Path, data: &[u8]) -> Result<(), SecretError> {
         .unwrap_or_else(|| Path::new("."));
     let base_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("vault");
 
-    let mut rng = rand::rngs::OsRng;
+    let mut rng = UnwrapErr(rand::rngs::SysRng);
     let (mut file, tmp_path) = {
         let mut attempt = 0u32;
         loop {
@@ -388,7 +390,7 @@ impl SecretVault {
                 ));
             }
             let mut salt = [0u8; 16];
-            rand::rngs::OsRng.fill_bytes(&mut salt);
+            UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut salt);
             let kdf_params = KdfParams::default();
             let key = key_from_passphrase(passphrase, &salt, kdf_params)?;
             let vault = Self {
@@ -430,7 +432,7 @@ impl SecretVault {
             match opts.open(&key_path) {
                 Ok(mut f) => {
                     let mut k = Zeroizing::new([0u8; 32]);
-                    rand::rngs::OsRng.fill_bytes(&mut *k);
+                    UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut *k);
                     if let Err(e) = f.write_all(&*k).and_then(|_| f.sync_all()) {
                         drop(f);
                         let _ = std::fs::remove_file(&key_path);
@@ -490,7 +492,7 @@ impl SecretVault {
             })
         } else {
             let mut salt = [0u8; 16];
-            rand::rngs::OsRng.fill_bytes(&mut salt);
+            UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut salt);
             let vault = Self {
                 path: Some(vault_path),
                 key: *key,

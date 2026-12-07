@@ -15,7 +15,7 @@ use axum::{
 use base64::Engine as _;
 use modesty_core::ModestyRuntime;
 use modesty_plugins::{PluginManifest, PluginOAuthConfig, PluginTransport};
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -94,7 +94,7 @@ fn oauth_http_client() -> reqwest::Client {
 
 fn random_base64url(num_bytes: usize) -> String {
     let mut buf = vec![0u8; num_bytes];
-    rand::rngs::OsRng.fill_bytes(&mut buf);
+    rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut buf);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&buf)
 }
 
