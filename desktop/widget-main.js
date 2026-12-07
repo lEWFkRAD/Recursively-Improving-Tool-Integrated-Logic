@@ -17,6 +17,7 @@ const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const { fileURLToPath } = require('url');
+const { pickOzonePlatform } = require('./linux-display');
 
 const BIND_ADDR = process.env.MODESTY_BIND || '127.0.0.1:8790';
 const DESKTOP_PREFS_PATH = path.join(os.homedir(), '.modesty', 'desktop-prefs.json');
@@ -106,9 +107,8 @@ if (!gotLock) {
   }
   if (process.platform === 'linux') {
     app.commandLine.appendSwitch('enable-transparent-visuals');
-    if (process.env.WAYLAND_DISPLAY) {
-      app.commandLine.appendSwitch('ozone-platform', 'wayland');
-    }
+    const ozonePlatform = pickOzonePlatform();
+    if (ozonePlatform) app.commandLine.appendSwitch('ozone-platform', ozonePlatform);
   }
 
   const FULL_WIDTH = 388;

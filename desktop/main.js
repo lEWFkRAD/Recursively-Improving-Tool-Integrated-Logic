@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const { fileURLToPath } = require('url');
+const { pickOzonePlatform } = require('./linux-display');
 
 const BIND_ADDR = process.env.MODESTY_BIND || '127.0.0.1:8790';
 // Gateway endpoint: MODESTY_URL / MODESTY_TOKEN env win; otherwise
@@ -328,9 +329,9 @@ if (!gotSingleInstanceLock) {
   // Linux/Wayland: run on native Wayland instead of XWayland when a Wayland
   // session is present; XWayland compositing of this window costs a pinned
   // CPU core in the renderer (observed 2026-12-04 on Omarchy/Hyprland).
-  if (process.platform === 'linux' && process.env.WAYLAND_DISPLAY) {
-    app.commandLine.appendSwitch('ozone-platform', 'wayland');
-  }
+  // Exception (pure-NVIDIA -> XWayland, MODESTY_OZONE override): linux-display.js.
+  const ozonePlatform = pickOzonePlatform();
+  if (ozonePlatform) app.commandLine.appendSwitch('ozone-platform', ozonePlatform);
 
   function normalizeUiScale(raw) {
     const n = Number(raw);
