@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::ScopesFile;
+use crate::{path_contains_component_subsequence, ScopesFile};
 
 pub const JOB_SCHEMA_VERSION: i64 = 1;
 pub const PLAN_SCHEMA_VERSION: u32 = 1;
@@ -3622,6 +3622,7 @@ fn expand_home(raw: &str) -> PathBuf {
 /// NOW, not what it said when the job started.
 pub fn revalidate_scope(plan: &JobPlan, data_dir: &Path, workdir_root: &Path) -> Result<()> {
     let scopes = ScopesFile::load_or_default(data_dir);
+    scopes.ensure_valid()?;
     let def = scopes
         .scopes
         .get(&plan.scope)
@@ -3640,8 +3641,9 @@ pub fn revalidate_scope(plan: &JobPlan, data_dir: &Path, workdir_root: &Path) ->
             );
         }
         for denied in &def.denied_subpaths {
-            let wd_str = wd.to_string_lossy();
-            if wd_str.split('/').any(|seg| seg == denied) {
+            // Match on path components, not '/', so Windows paths and
+            // multi-segment entries like "private/keys" are caught too.
+            if path_contains_component_subsequence(&wd, Path::new(denied)) {
                 anyhow::bail!("job workdir is inside denied subpath '{denied}'");
             }
         }
@@ -4813,7 +4815,7 @@ mod tests {
         std::fs::write(
             data_dir.join("scopes.toml"),
             format!(
-                "[scopes.jobtest]\nname = \"jobtest\"\nallowed_roots = [\"{}\"]\n",
+                "[scopes.jobtest]\nname = \"jobtest\"\nallowed_roots = ['{}']\n",
                 allowed.display()
             ),
         )

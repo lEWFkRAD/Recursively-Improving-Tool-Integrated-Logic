@@ -446,28 +446,40 @@ impl ModestyConfig {
         merged
     }
 
-    pub fn load_or_default(path: Option<&Path>) -> Self {
+    /// Load `config.toml` merged with the sibling `config.firm.toml`.
+    ///
+    /// Missing files fall back to defaults, but a file that exists and cannot
+    /// be read or parsed is an error. This fails closed: a broken firm config
+    /// must never silently drop firm policy locks, and a broken user config
+    /// must never be replaced by defaults (callers save the loaded config back).
+    pub fn load(path: Option<&Path>) -> Result<Self> {
         let user_path = match path {
             Some(p) => p.to_path_buf(),
             None => Self::expand_path(DEFAULT_DATA_DIR).join("config.toml"),
         };
         let firm_path = user_path.parent().map(|dir| dir.join("config.firm.toml"));
 
-        let parsed_firm = firm_path
-            .as_ref()
-            .filter(|p| p.is_file())
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|text| toml::from_str::<ModestyConfig>(&text).ok());
-
+        let parsed_firm = match firm_path.as_ref().filter(|p| p.is_file()) {
+            Some(p) => Some(Self::parse_file(p).with_context(|| {
+                format!(
+                    "firm config {} is invalid; refusing to run without firm policy",
+                    p.display()
+                )
+            })?),
+            None => None,
+        };
         let parsed_user = if user_path.is_file() {
-            std::fs::read_to_string(&user_path)
-                .ok()
-                .and_then(|text| toml::from_str::<ModestyConfig>(&text).ok())
+            Some(Self::parse_file(&user_path).with_context(|| {
+                format!(
+                    "config {} is invalid; fix it or move it aside",
+                    user_path.display()
+                )
+            })?)
         } else {
             None
         };
 
-        match (parsed_firm, parsed_user) {
+        Ok(match (parsed_firm, parsed_user) {
             (Some(firm), Some(user)) => Self::merge_firm_and_local(firm, user),
             (Some(mut firm), None) => {
                 firm.firm_config_active = true;
@@ -475,7 +487,12 @@ impl ModestyConfig {
             }
             (None, Some(user)) => user,
             (None, None) => Self::default(),
-        }
+        })
+    }
+
+    fn parse_file(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)?;
+        Ok(toml::from_str::<ModestyConfig>(&text)?)
     }
 
     pub fn load_kernel_token(&self) -> Option<String> {
@@ -526,6 +543,10 @@ pub struct ScopeDefinition {
 pub struct ScopesFile {
     #[serde(default)]
     pub scopes: BTreeMap<String, ScopeDefinition>,
+    /// Set when `scopes.toml` exists but could not be read or parsed. Scope
+    /// enforcement refuses to run while this is set (fail closed).
+    #[serde(skip)]
+    pub load_error: Option<String>,
 }
 
 impl ScopesFile {
@@ -633,14 +654,27 @@ impl ScopesFile {
                 enabled_plugins: vec![],
             },
         );
-        Self { scopes }
+        Self {
+            scopes,
+            load_error: None,
+        }
     }
 
     pub fn load_or_default(data_dir: &Path) -> Self {
         let mut merged = Self::builtin_defaults();
         let path = data_dir.join("scopes.toml");
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(parsed) = toml::from_str::<ScopesFile>(&text) {
+        let parsed = match std::fs::read_to_string(&path) {
+            Ok(text) => toml::from_str::<ScopesFile>(&text).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return merged,
+            Err(e) => Err(e.to_string()),
+        };
+        match parsed {
+            Err(e) => {
+                let msg = format!("{} is invalid: {e}", path.display());
+                tracing::error!("{msg}; scope enforcement will refuse tool access until fixed");
+                merged.load_error = Some(msg);
+            }
+            Ok(parsed) => {
                 for (key, mut def) in parsed.scopes {
                     let norm = key.trim().to_ascii_lowercase();
                     if norm.is_empty() {
@@ -691,6 +725,14 @@ impl ScopesFile {
             }
         }
         merged
+    }
+
+    /// Error if `scopes.toml` exists but failed to load (see `load_error`).
+    pub fn ensure_valid(&self) -> Result<()> {
+        match &self.load_error {
+            Some(e) => anyhow::bail!("{e}; refusing scope-checked access until it is fixed"),
+            None => Ok(()),
+        }
     }
 
     pub fn get(&self, name: &str) -> Option<&ScopeDefinition> {
@@ -816,7 +858,7 @@ pub fn resolve_path_for_scope(path: &Path) -> PathBuf {
     resolve_path_for_scope_depth(path, 0)
 }
 
-fn path_contains_component_subsequence(path: &Path, sub: &Path) -> bool {
+pub(crate) fn path_contains_component_subsequence(path: &Path, sub: &Path) -> bool {
     use std::path::Component;
     let path_segs: Vec<&std::ffi::OsStr> = path
         .components()
@@ -10634,7 +10676,7 @@ impl ModestyRuntime {
                 } else {
                     Some(parent_session_id)
                 };
-                self.resolve_scope(sid).await
+                self.resolve_scope(sid).await?
             }
         };
         let active_model = match model_override.filter(|s| !s.trim().is_empty()) {
@@ -11034,8 +11076,15 @@ impl ModestyRuntime {
         ScopesFile::load_or_default(&self.data_dir_path())
     }
 
-    fn resolve_scope_sync(&self, scope_id: Option<&str>) -> Result<Option<ScopeDefinition>> {
+    /// Like `scopes()`, but fails closed when `scopes.toml` is invalid.
+    fn checked_scopes(&self) -> Result<ScopesFile> {
         let file = self.scopes();
+        file.ensure_valid()?;
+        Ok(file)
+    }
+
+    fn resolve_scope_sync(&self, scope_id: Option<&str>) -> Result<Option<ScopeDefinition>> {
+        let file = self.checked_scopes()?;
         let explicit = scope_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -11085,10 +11134,12 @@ impl ModestyRuntime {
         self.live_scope.read().await.clone()
     }
 
-    pub async fn resolve_scope(&self, session_id: Option<&str>) -> Option<ScopeDefinition> {
-        let name = self.active_scope_name(session_id).await?;
-        let file = self.scopes();
-        file.get(&name).cloned()
+    pub async fn resolve_scope(&self, session_id: Option<&str>) -> Result<Option<ScopeDefinition>> {
+        let file = self.checked_scopes()?;
+        let Some(name) = self.active_scope_name(session_id).await else {
+            return Ok(None);
+        };
+        Ok(file.get(&name).cloned())
     }
 
     pub async fn set_active_scope(
@@ -11103,7 +11154,7 @@ impl ModestyRuntime {
         let resolved = match cleaned.as_deref() {
             None | Some("default") => None,
             Some(name) => {
-                let file = self.scopes();
+                let file = self.checked_scopes()?;
                 let def = file
                     .get(name)
                     .cloned()
@@ -11290,7 +11341,7 @@ impl ModestyRuntime {
             if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
                 None
             } else {
-                let file = self.scopes();
+                let file = self.checked_scopes()?;
                 let def = file
                     .get(trimmed)
                     .cloned()
@@ -11298,7 +11349,7 @@ impl ModestyRuntime {
                 Some(def)
             }
         } else {
-            self.resolve_scope(session_id).await
+            self.resolve_scope(session_id).await?
         };
         enforce_scope_path_for_def(active_scope.as_ref(), Path::new(&self.config.cwd))?;
 
@@ -11596,7 +11647,7 @@ impl ModestyRuntime {
         let active_scope = if scope_id.is_some() {
             self.resolve_scope_sync(scope_id)?
         } else {
-            self.resolve_scope(session_id).await
+            self.resolve_scope(session_id).await?
         };
 
         let audit_sid = session_id
@@ -13749,7 +13800,10 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             return format!("Cannot switch to `{resolved}`: {err}");
         }
 
-        let mut cfg = ModestyConfig::load_or_default(Some(&self.config.config_file_path()));
+        let mut cfg = match ModestyConfig::load(Some(&self.config.config_file_path())) {
+            Ok(cfg) => cfg,
+            Err(err) => return format!("Cannot update config: {err:#}"),
+        };
         self.set_model(&resolved).await;
         cfg.model = resolved.clone();
         if let Some(lvl) = requested_effort {
@@ -13781,7 +13835,10 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                 "Invalid effort `{trimmed}`. Choose one of: `off`, `low`, `medium`, `high`, `max`."
             );
         };
-        let mut cfg = ModestyConfig::load_or_default(Some(&self.config.config_file_path()));
+        let mut cfg = match ModestyConfig::load(Some(&self.config.config_file_path())) {
+            Ok(cfg) => cfg,
+            Err(err) => return format!("Cannot update config: {err:#}"),
+        };
         self.set_thinking_level(level).await;
         cfg.model = self.active_model().await;
         cfg.thinking_level = level;
@@ -13986,7 +14043,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             });
             return Ok(trace);
         }
-        let active_scope = self.resolve_scope(Some(session_id)).await;
+        let active_scope = self.resolve_scope(Some(session_id)).await?;
         let scope_name = active_scope.as_ref().map(|s| s.name.clone());
         let active_model = match model_override {
             Some(m) if !m.trim().is_empty() => m.trim().to_string(),
@@ -17421,7 +17478,7 @@ impl ModestyRuntime {
             .tool_name
             .clone()
             .unwrap_or_else(|| pending.request.kind_name().to_string());
-        let active_scope = self.resolve_scope(Some(&pending.session_id)).await;
+        let active_scope = self.resolve_scope(Some(&pending.session_id)).await?;
         let mut created_checkpoint: Option<CheckpointInfo> = None;
         let mut outcome = if approve {
             if let Err(e) =
@@ -17959,7 +18016,7 @@ mod tests {
         user.policy.deny_command_patterns = vec!["custom-bad".into()];
         user.save_to(&dir.join("config.toml")).unwrap();
 
-        let loaded = ModestyConfig::load_or_default(Some(&dir.join("config.toml")));
+        let loaded = ModestyConfig::load(Some(&dir.join("config.toml"))).unwrap();
         assert!(loaded.firm_config_active);
         assert_eq!(loaded.cwd, "C:/Users/Susan/Work");
         assert_eq!(loaded.thinking_level, ThinkingLevel::High);
@@ -18146,6 +18203,89 @@ encrypt_melange_timeline = false
         assert_eq!(res.hindsight_bank, "hermes-research");
         assert!(res.no_rsi_export);
         assert!(res.locked_reason.is_some());
+        assert!(loaded.ensure_valid().is_ok());
+    }
+
+    // A Windows path in a TOML basic string ("C:\Users\...") is an invalid
+    // escape; that must surface as an error, never as silently-dropped policy.
+    const INVALID_WINDOWS_PATH_TOML: &str = "cwd = \"C:\\Users\\Susan\\Work\"\n";
+
+    #[test]
+    fn invalid_firm_config_fails_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user_path = tmp.path().join("config.toml");
+        ModestyConfig::default().save_to(&user_path).unwrap();
+        std::fs::write(
+            tmp.path().join("config.firm.toml"),
+            INVALID_WINDOWS_PATH_TOML,
+        )
+        .unwrap();
+
+        let err = ModestyConfig::load(Some(&user_path)).unwrap_err();
+        assert!(format!("{err:#}").contains("firm config"), "{err:#}");
+    }
+
+    #[test]
+    fn invalid_user_config_is_an_error_not_defaults() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user_path = tmp.path().join("config.toml");
+        std::fs::write(&user_path, INVALID_WINDOWS_PATH_TOML).unwrap();
+        assert!(ModestyConfig::load(Some(&user_path)).is_err());
+
+        // Missing files are still fine and give defaults.
+        let empty = tempfile::tempdir().unwrap();
+        let cfg = ModestyConfig::load(Some(&empty.path().join("config.toml"))).unwrap();
+        assert!(!cfg.firm_config_active);
+    }
+
+    #[tokio::test]
+    async fn invalid_scopes_toml_fails_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(
+            data_dir.join("scopes.toml"),
+            "[scopes.code]\nallowed_roots = [\"C:\\Users\\Susan\\Work\"]\n",
+        )
+        .unwrap();
+
+        let file = ScopesFile::load_or_default(&data_dir);
+        assert!(file.load_error.is_some());
+        assert!(file.ensure_valid().is_err());
+        assert!(
+            file.get("default").is_some(),
+            "built-ins still listed for UI"
+        );
+
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: tmp.path().to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let vault = SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+        let probe = tmp.path().join("ok.rs");
+        assert!(rt.enforce_scope_path(None, &probe).is_err());
+        assert!(rt.enforce_scope_path(Some("code"), &probe).is_err());
+        assert!(rt.enforce_scope_plugin(None, "fs").is_err());
+        assert!(rt.resolve_scope(None).await.is_err());
+    }
+
+    #[test]
+    fn denied_subpath_component_match_uses_native_separators() {
+        let p = PathBuf::from("work")
+            .join("private")
+            .join("keys")
+            .join("id.pem");
+        assert!(path_contains_component_subsequence(
+            &p,
+            Path::new("private/keys")
+        ));
+        assert!(path_contains_component_subsequence(&p, Path::new("keys")));
+        assert!(!path_contains_component_subsequence(
+            &p,
+            Path::new("private/other")
+        ));
     }
 
     #[tokio::test]
@@ -18786,7 +18926,11 @@ encrypt_melange_timeline = false
             Some("journal")
         );
 
-        let scope = rt.resolve_scope(Some(&sid1)).await.expect("personal scope");
+        let scope = rt
+            .resolve_scope(Some(&sid1))
+            .await
+            .unwrap()
+            .expect("personal scope");
         assert!(scope.no_rsi_export);
         assert!(scope.enabled_plugins.iter().any(|p| p == "kindle-pages"));
         assert!(!should_record_rsi_for_scope(Some(&scope)));
@@ -18800,7 +18944,10 @@ encrypt_melange_timeline = false
         // Sibling default session keeps the global live_system_prompt and is untouched
         let other_sid = rt.create_session().await;
         assert_eq!(
-            rt.resolve_scope(Some(&other_sid)).await.map(|s| s.name),
+            rt.resolve_scope(Some(&other_sid))
+                .await
+                .unwrap()
+                .map(|s| s.name),
             None
         );
         let (default_prompt, _) = rt
@@ -18828,7 +18975,7 @@ encrypt_melange_timeline = false
             format!(
                 r#"
 [scopes.strict]
-allowed_roots = ["{}"]
+allowed_roots = ['{}']
 denied_subpaths = ["bearden-ledger", "private/keys"]
 enabled_plugins = ["fs", "git"]
 hindsight_bank = "hermes-strict"
@@ -19251,7 +19398,7 @@ no_rsi_export = true
         std::fs::write(
             data_dir.join("scopes.toml"),
             format!(
-                "[scopes.locked]\nallowed_roots = [\"{}\"]\ndays = 0\nhindsight_bank = \"hermes-locked\"\n",
+                "[scopes.locked]\nallowed_roots = ['{}']\ndays = 0\nhindsight_bank = \"hermes-locked\"\n",
                 allowed.display()
             ),
         )

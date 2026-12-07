@@ -2313,7 +2313,10 @@ async fn load_session_into_state(
 ) {
     state.reset_turn_state_for_session_change();
     state.session_id = Some(session_id.to_string());
-    state.active_scope = runtime.resolve_scope(Some(session_id)).await;
+    state.active_scope = runtime
+        .resolve_scope(Some(session_id))
+        .await
+        .unwrap_or_default();
     state.active_todos = runtime
         .get_session_todos(session_id)
         .await
@@ -2404,7 +2407,10 @@ async fn persist_model_thinking(runtime: &Arc<ModestyRuntime>) {
     let thinking_level = runtime.active_thinking_level().await;
     let cfg_path = runtime.config.config_file_path();
     let _ = tokio::task::spawn_blocking(move || {
-        let mut cfg = ModestyConfig::load_or_default(Some(&cfg_path));
+        // Never overwrite an unreadable config with defaults.
+        let Ok(mut cfg) = ModestyConfig::load(Some(&cfg_path)) else {
+            return;
+        };
         cfg.model = model;
         cfg.thinking_level = thinking_level;
         let _ = cfg.save_to(&cfg_path);
@@ -3037,7 +3043,7 @@ pub async fn run_tui(
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let active_scope = runtime.resolve_scope(Some(&sid)).await;
+    let active_scope = runtime.resolve_scope(Some(&sid)).await.unwrap_or_default();
     let audit_report = audit_verify_async(&runtime).await;
     let open_sentinels: Vec<SentinelCase> = runtime
         .list_sentinel_cases(Some("open"))
@@ -4392,7 +4398,7 @@ async fn handle_key(
                 state.reset_turn_state_for_session_change();
                 let id = runtime.create_session().await;
                 state.session_id = Some(id.clone());
-                state.active_scope = runtime.resolve_scope(Some(&id)).await;
+                state.active_scope = runtime.resolve_scope(Some(&id)).await.unwrap_or_default();
                 state.messages.clear();
                 state.scroll = 0;
                 state.push_system(format!("── New session {} ──", short_id(&id)));
@@ -5114,7 +5120,7 @@ async fn handle_command(
             state.reset_turn_state_for_session_change();
             let id = runtime.create_session().await;
             state.session_id = Some(id.clone());
-            state.active_scope = runtime.resolve_scope(Some(&id)).await;
+            state.active_scope = runtime.resolve_scope(Some(&id)).await.unwrap_or_default();
             state.messages.clear();
             state.scroll = 0;
             state.push_system(format!("── New session {} ──", short_id(&id)));

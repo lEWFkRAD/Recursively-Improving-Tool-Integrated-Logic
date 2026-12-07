@@ -194,7 +194,7 @@ fn real_main() -> Result<()> {
     };
     let build_milestone_effector =
         || -> Result<(tokio::runtime::Runtime, modesty_core::RuntimeMilestoneEffector)> {
-            let mut cfg = modesty_core::ModestyConfig::load_or_default(None);
+            let mut cfg = modesty_core::ModestyConfig::load(None)?;
             if let Ok(u) = std::env::var("MODESTY_BASE_URL") {
                 if !u.trim().is_empty() {
                     cfg.base_url = u;

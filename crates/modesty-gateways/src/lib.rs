@@ -829,7 +829,8 @@ async fn api_set_model(
     State(rt): State<Arc<ModestyRuntime>>,
     Json(req): Json<ModelSelectReq>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let mut cfg = ModestyConfig::load_or_default(Some(&rt.config.config_file_path()));
+    let mut cfg = ModestyConfig::load(Some(&rt.config.config_file_path()))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
     if let Some(m) = req
         .model
         .as_deref()
@@ -1361,7 +1362,8 @@ async fn api_save_settings(
     State(rt): State<Arc<ModestyRuntime>>,
     Json(req): Json<SettingsUpdateReq>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let mut cfg = ModestyConfig::load_or_default(Some(&rt.config.config_file_path()));
+    let mut cfg = ModestyConfig::load(Some(&rt.config.config_file_path()))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
     let mut restart_needed = false;
 
     if let Some(v) = req
@@ -1480,7 +1482,16 @@ async fn api_set_auto_approve(
     Json(body): Json<AutoApproveReq>,
 ) -> Json<Value> {
     rt.effects.set_auto_approve(body.enabled);
-    let mut cfg = ModestyConfig::load_or_default(Some(&rt.config.config_file_path()));
+    let mut cfg = match ModestyConfig::load(Some(&rt.config.config_file_path())) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            return Json(json!({
+                "ok": false,
+                "error": format!("{e:#}"),
+                "auto_approve": rt.effects.is_auto_approve(),
+            }))
+        }
+    };
     cfg.auto_approve = body.enabled;
     let _ = cfg.save_to(&rt.config.config_file_path());
     Json(json!({"ok": true, "auto_approve": rt.effects.is_auto_approve()}))

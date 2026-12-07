@@ -437,7 +437,7 @@ fn passphrase(cli: &Cli) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn load_config(cli: &Cli) -> ModestyConfig {
+fn load_config(cli: &Cli) -> Result<ModestyConfig> {
     // Resolve the data dir first: --data-dir flag > MODESTY_DATA_DIR env >
     // <data-dir>/config.toml > default (~/.modesty). This is what makes a
     // portable drive launcher work, since run.sh only sets MODESTY_DATA_DIR.
@@ -453,7 +453,7 @@ fn load_config(cli: &Cli) -> ModestyConfig {
         .clone()
         .or_else(|| data_dir_override.as_ref().map(|d| d.join("config.toml")));
 
-    let mut cfg = ModestyConfig::load_or_default(config_path.as_deref());
+    let mut cfg = ModestyConfig::load(config_path.as_deref())?;
 
     if let Some(d) = data_dir_override {
         cfg.data_dir = d.to_string_lossy().to_string();
@@ -489,7 +489,7 @@ fn load_config(cli: &Cli) -> ModestyConfig {
             eprintln!("warning: unknown --thinking '{raw}' (use off, low, medium, high, or max)");
         }
     }
-    cfg
+    Ok(cfg)
 }
 
 async fn build_runtime(
@@ -497,7 +497,7 @@ async fn build_runtime(
     load_plugins: bool,
     plugins_in_background: bool,
 ) -> Result<(Arc<ModestyRuntime>, PathBuf)> {
-    let cfg = load_config(cli);
+    let cfg = load_config(cli)?;
     let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
     std::fs::create_dir_all(&data_dir).context("failed to create modesty data dir")?;
 
@@ -663,7 +663,7 @@ fn cmd_portable(
     // Write (or refresh) the drive config, baking in the tunnel URL if given.
     let cfg_path = data_dir.join("config.toml");
     if base_url.is_some() || !cfg_path.exists() {
-        let mut cfg = ModestyConfig::load_or_default(Some(&cfg_path));
+        let mut cfg = ModestyConfig::load(Some(&cfg_path))?;
         cfg.data_dir = "./data".to_string();
         if let Some(b) = base_url {
             cfg.base_url = b.to_string();
@@ -1160,7 +1160,7 @@ async fn cmd_ask(
 }
 
 async fn cmd_status(cli: &Cli) -> Result<()> {
-    let cfg = load_config(cli);
+    let cfg = load_config(cli)?;
     let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
     let basalt = BasaltClient::new(&cfg);
     let st = basalt.fetch_status().await;
@@ -1207,7 +1207,7 @@ async fn cmd_status(cli: &Cli) -> Result<()> {
 }
 
 async fn cmd_models(cli: &Cli) -> Result<()> {
-    let cfg = load_config(cli);
+    let cfg = load_config(cli)?;
     let basalt = BasaltClient::new(&cfg);
     let models = basalt.fetch_models(&cfg.model).await;
     println!("Active model:    {}", cfg.model);
@@ -1229,7 +1229,7 @@ async fn cmd_models(cli: &Cli) -> Result<()> {
 }
 
 fn cmd_secret(cli: &Cli, action: SecretAction) -> Result<()> {
-    let cfg = load_config(cli);
+    let cfg = load_config(cli)?;
     let dir = ModestyConfig::expand_path(&cfg.data_dir);
     std::fs::create_dir_all(&dir)?;
     let mut vault = SecretVault::open_or_create_auto(&dir, passphrase(cli).as_deref())
@@ -1292,7 +1292,7 @@ fn cmd_secret(cli: &Cli, action: SecretAction) -> Result<()> {
 }
 
 fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
-    let cfg = load_config(cli);
+    let cfg = load_config(cli)?;
     let dir = ModestyConfig::expand_path(&cfg.data_dir);
     std::fs::create_dir_all(&dir)?;
     let store = RsiStore::open(dir.join("rsi.db")).context("failed to open RSI store")?;
@@ -1356,7 +1356,7 @@ fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
 }
 
 fn cmd_audit(cli: &Cli, limit: usize, action: Option<AuditAction>) -> Result<()> {
-    let cfg = load_config(cli);
+    let cfg = load_config(cli)?;
     let dir = ModestyConfig::expand_path(&cfg.data_dir);
     let audit_path = dir.join("audit.db");
     if let Some(AuditAction::Verify { json }) = action {
@@ -1418,9 +1418,13 @@ fn cmd_audit(cli: &Cli, limit: usize, action: Option<AuditAction>) -> Result<()>
 }
 
 fn cmd_scope(cli: &Cli, action: ScopeAction) -> Result<()> {
-    let cfg = load_config(cli);
+    let cfg = load_config(cli)?;
     let dir = ModestyConfig::expand_path(&cfg.data_dir);
     let scopes = ScopesFile::load_or_default(&dir);
+    if let Some(e) = &scopes.load_error {
+        eprintln!("error: {e}");
+        eprintln!("(showing built-in scopes only; tool access is blocked until it is fixed)");
+    }
     match action {
         ScopeAction::List { json } => {
             let list = scopes.list();
@@ -1453,7 +1457,7 @@ fn cmd_scope(cli: &Cli, action: ScopeAction) -> Result<()> {
 }
 
 fn cmd_checkpoint(cli: &Cli, action: CheckpointAction) -> Result<()> {
-    let cfg = load_config(cli);
+    let cfg = load_config(cli)?;
     match action {
         CheckpointAction::List { session, json } => {
             let mgr = CheckpointManager::new(PathBuf::from(&cfg.cwd));
@@ -1494,7 +1498,7 @@ fn cmd_checkpoint(cli: &Cli, action: CheckpointAction) -> Result<()> {
 /// safe to run while the gateway is up. Job workdir: <data-dir>/job-work.
 fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
     use modesty_core::jobs::*;
-    let cfg = load_config(cli);
+    let cfg = load_config(cli)?;
     let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
     std::fs::create_dir_all(&data_dir).context("failed to create modesty data dir")?;
     let store = std::sync::Arc::new(JobStore::open(&data_dir.join("jobs.db"))?);
