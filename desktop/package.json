@@ -11,7 +11,7 @@
     "build:glassen": "esbuild glassen-entry.js --bundle --format=iife --platform=browser --target=chrome120 --loader:.wasm=binary --outfile=renderer/glassen-bundle.js && cp node_modules/glassen/dist/style.css renderer/glassen.css"
   },
   "devDependencies": {
-    "electron": "^35.7.5",
+    "electron": "^45.6.1",
     "esbuild": "^0.27.0"
   },
   "dependencies": {
