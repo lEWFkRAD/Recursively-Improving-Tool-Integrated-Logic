@@ -103,8 +103,18 @@ class TirWorker:
         else:
             raise ValueError(f"unknown TIR worker method: {method!r}")
         pf = p.get("pipe_filter")
-        if isinstance(pf, dict) and not out.startswith("ERROR:"):
-            out = self._apply_pipe_filter(out, pf, method=method, params=p)
+        if not out.startswith("ERROR:"):
+            if isinstance(pf, dict):
+                out = self._apply_pipe_filter(out, pf, method=method, params=p)
+            elif isinstance(pf, list):
+                for idx, stage in enumerate(pf):
+                    if isinstance(stage, dict):
+                        out = self._apply_pipe_filter(
+                            out,
+                            stage,
+                            method=method if idx == 0 else "",
+                            params=p if idx == 0 else None,
+                        )
         return out
 
     @staticmethod
@@ -888,13 +898,23 @@ class TirWorker:
                 argv.append("--stat")
             return _clip(self._run_argv(argv), limit)
 
+        if probe.startswith("systemctl_status:") or probe.startswith("systemctl_status "):
+            sep = ":" if probe.startswith("systemctl_status:") else " "
+            inline_unit = probe.split(sep, 1)[1].strip()
+            if inline_unit and not str(target or "").strip():
+                target = inline_unit
+            probe = "systemctl_status"
+
         if probe == "systemctl_status":
             unit = str(target or "").strip()
-            if not UNIT_NAME_RE.match(unit):
-                raise PolicyDenied(f"invalid systemd unit name: {unit!r}")
             argv = ["systemctl"]
             if params.get("user"):
                 argv.append("--user")
+            if not unit:
+                argv.extend(["list-units", "--type=service", "--state=running", "--no-pager"])
+                return _clip(self._run_argv(argv), limit)
+            if not UNIT_NAME_RE.match(unit):
+                raise PolicyDenied(f"invalid systemd unit name: {unit!r}")
             argv.extend(["status", "--no-pager", "-n", "12", unit])
             return _clip(self._run_argv(argv), limit)
 
