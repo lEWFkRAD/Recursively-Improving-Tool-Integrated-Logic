@@ -7,12 +7,9 @@ use anyhow::Result;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::config::{ModelInfo, ThinkingLevel};
 use crate::events::{BasaltStatus, StreamEvent};
-use crate::store::ChatMessage;
 use crate::tool_adapt::ModelProfile;
-
-use super::{BasaltRequestOptions, TurnCompletion};
+use crate::types::{BasaltRequestOptions, ChatMessage, ModelInfo, ThinkingLevel, TurnCompletion};
 
 /// Boxed `Send` future alias so [`LlmTransport`] is object-safe without proc-macro crates.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

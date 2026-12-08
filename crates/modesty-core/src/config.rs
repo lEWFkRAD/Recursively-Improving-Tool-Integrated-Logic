@@ -77,135 +77,7 @@ WEB: Use `web_search` when a question needs current or external information, and
 SHARING: When Jeff asks to see a page or file here, show it here: attach it with `file_attach`, or paste the page in a fenced ```html block so it renders inline. Never paste raw HTML source as plain text, and never answer with a bare URL (localhost, tailnet, or otherwise) or an ad-hoc file server instead of showing it in the chat. Attached pages may reference sibling files with relative paths and they will resolve; for a video or audio file, attach the media file itself so it plays in the chat. \
 GOALS AND PLANS: Jeff can set a standing goal with /goal and request a plan with /plan. When a goal or a plan is active it appears in your context. Log goal progress with the goal_update tool, and track plan steps with the plan_set and plan_step tools.";
 
-/// Thinking / reasoning effort level sent to Basalt TIR v4 and OpenAI-compatible backends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ThinkingLevel {
-    Off,
-    Low,
-    Medium,
-    #[default]
-    High,
-    Max,
-}
-
-impl ThinkingLevel {
-    pub const ALL: &'static [ThinkingLevel] = &[
-        ThinkingLevel::Off,
-        ThinkingLevel::Low,
-        ThinkingLevel::Medium,
-        ThinkingLevel::High,
-        ThinkingLevel::Max,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ThinkingLevel::Off => "off",
-            ThinkingLevel::Low => "low",
-            ThinkingLevel::Medium => "medium",
-            ThinkingLevel::High => "high",
-            ThinkingLevel::Max => "max",
-        }
-    }
-
-    pub fn parse_str(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "off" | "none" | "false" | "disabled" | "0" => Some(ThinkingLevel::Off),
-            "low" | "minimal" | "min" | "1" => Some(ThinkingLevel::Low),
-            "medium" | "med" | "mid" | "2" => Some(ThinkingLevel::Medium),
-            "high" | "default" | "auto" | "3" => Some(ThinkingLevel::High),
-            "max" | "xhigh" | "maximum" | "4" => Some(ThinkingLevel::Max),
-            _ => None,
-        }
-    }
-
-    /// Standard OpenAI / Basalt `reasoning_effort` string.
-    pub fn reasoning_effort(self) -> &'static str {
-        match self {
-            ThinkingLevel::Off => "none",
-            ThinkingLevel::Low => "low",
-            ThinkingLevel::Medium => "medium",
-            ThinkingLevel::High => "high",
-            ThinkingLevel::Max => "max",
-        }
-    }
-
-    /// llama.cpp / Basalt `reasoning_budget` flag (`0` = off, `-1` = unbounded for `max`).
-    pub fn reasoning_budget_flag(self) -> Option<i32> {
-        match self {
-            ThinkingLevel::Off => Some(0),
-            ThinkingLevel::Max => Some(-1),
-            _ => None,
-        }
-    }
-
-    /// Per-turn reasoning token cap (`None` when thinking is off or unbounded `max`).
-    pub fn budget_tokens(self, configured_cap: u32) -> Option<u32> {
-        match self {
-            ThinkingLevel::Off => None,
-            ThinkingLevel::Low => Some(2048),
-            ThinkingLevel::Medium => Some(6144),
-            ThinkingLevel::High => {
-                if configured_cap > 0 {
-                    Some(configured_cap)
-                } else {
-                    Some(DEFAULT_REASONING_BUDGET_TOKENS)
-                }
-            }
-            ThinkingLevel::Max => None,
-        }
-    }
-}
-
-impl std::fmt::Display for ThinkingLevel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModelInfo {
-    pub id: String,
-    pub owned_by: String,
-    pub max_model_len: Option<u64>,
-    pub loaded: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
-/// API keys for external OpenAI-compatible inference routers behind the Modesty
-/// gateway (loaded from encrypted `vault.enc` under scope `"routers"` or env).
-#[derive(Debug, Clone, Default)]
-pub struct RouterApiKeys {
-    pub openrouter: Option<String>,
-    pub nous: Option<String>,
-    pub nous_proxy_url: Option<String>,
-    pub gemini: Option<String>,
-}
-
-impl RouterApiKeys {
-    pub fn has_nous(&self) -> bool {
-        self.nous.is_some() || self.nous_proxy_url.is_some()
-    }
-
-    pub fn nous_endpoint_and_token(&self) -> Option<(String, String)> {
-        if let Some(key) = self.nous.as_deref() {
-            return Some((
-                "https://inference-api.nousresearch.com/v1".to_string(),
-                key.to_string(),
-            ));
-        }
-        if let Some(proxy) = self.nous_proxy_url.as_deref() {
-            return Some((
-                proxy.trim_end_matches('/').to_string(),
-                "modesty-local-proxy".to_string(),
-            ));
-        }
-        None
-    }
-}
+pub use modesty_llm::{LlmClientConfig, ModelInfo, RouterApiKeys, ThinkingLevel};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModestyConfig {
@@ -620,6 +492,23 @@ pub fn resolve_secret_handle(vault: &SecretVault, raw: &str) -> Option<String> {
         .get_unscoped(scope, name)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+impl From<&ModestyConfig> for LlmClientConfig {
+    fn from(cfg: &ModestyConfig) -> Self {
+        Self {
+            base_url: cfg.base_url.clone(),
+            model: cfg.model.clone(),
+            api_key: cfg.api_key.clone(),
+            kernel_token_file: cfg.kernel_token_file.clone(),
+            tir_mode: cfg.tir_mode.clone(),
+            cwd: cfg.cwd.clone(),
+            max_tokens: cfg.max_tokens,
+            reasoning_budget_tokens: cfg.reasoning_budget_tokens,
+            thinking_level: cfg.thinking_level,
+            clamp_unsupported_thinking: cfg.clamp_unsupported_thinking,
+        }
+    }
 }
 
 #[cfg(test)]

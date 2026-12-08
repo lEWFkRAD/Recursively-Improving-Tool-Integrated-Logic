@@ -1592,6 +1592,7 @@ dependencies = [
  "modesty-secrets",
  "modesty-tui",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]
@@ -1605,6 +1606,8 @@ dependencies = [
  "dirs",
  "futures-util",
  "modesty-effects",
+ "modesty-jobs",
+ "modesty-llm",
  "modesty-peer",
  "modesty-plugins",
  "modesty-rsi",
@@ -1672,6 +1675,40 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "modesty-jobs"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs",
+ "modesty-effects",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "uuid",
+]
+
+[[package]]
+name = "modesty-llm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "modesty-effects",
+ "modesty-rsi",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -1778,7 +1815,6 @@ dependencies = [
  "modesty-secrets",
  "percent-encoding",
  "ratatui",
- "reqwest",
  "serde_json",
  "tokio",
  "unicode-segmentation",

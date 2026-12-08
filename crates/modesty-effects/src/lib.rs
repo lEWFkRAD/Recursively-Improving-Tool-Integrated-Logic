@@ -133,6 +133,31 @@ pub fn expand_path(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
+/// Returns `true` if `path`'s normal components contain `sub`'s normal components as a contiguous subsequence.
+pub fn path_contains_component_subsequence(path: &Path, sub: &Path) -> bool {
+    use std::path::Component;
+    let path_segs: Vec<&std::ffi::OsStr> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    let sub_segs: Vec<&std::ffi::OsStr> = sub
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    if sub_segs.is_empty() || sub_segs.len() > path_segs.len() {
+        return false;
+    }
+    path_segs
+        .windows(sub_segs.len())
+        .any(|w| w == sub_segs.as_slice())
+}
+
 // ---------------------------------------------------------------------------
 // Decision / risk types
 // ---------------------------------------------------------------------------

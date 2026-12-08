@@ -7,10 +7,11 @@ pub mod bg_tasks;
 pub mod checkpoints;
 pub mod config;
 pub mod desk;
-pub mod events;
+pub use modesty_llm::events;
 pub mod history;
-pub mod jobs;
-pub mod llm;
+pub use modesty_jobs as jobs;
+pub use modesty_llm as llm;
+pub mod melange;
 pub mod memory;
 pub mod parallel_tools;
 pub mod peers;
@@ -19,7 +20,7 @@ pub mod runtime;
 pub mod scopes;
 pub mod store;
 pub mod subagents;
-pub mod tool_adapt;
+pub use modesty_llm::tool_adapt;
 pub mod tools_builtin;
 
 #[cfg(test)]
@@ -51,9 +52,8 @@ pub use history::{
 };
 pub use llm::{
     is_context_overflow_error, is_context_overflow_text, BasaltClient, BasaltRequestOptions,
-    BoxFuture, LlmError, LlmTransport, ToolCall, TurnCompletion,
+    BoxFuture, LlmClientConfig, LlmError, LlmTransport, ToolCall, TurnCompletion,
 };
-pub(crate) use memory::slash_path;
 pub use memory::{
     load_repo_rules, offload_large_tool_output, parse_skill_frontmatter, HindsightClient,
     HindsightStatus, MemorySnapshot, SkillEntry, SkillRegistry,
@@ -64,12 +64,12 @@ pub use parallel_tools::{
 };
 pub use personas::{persona_by_name, persona_names, Persona};
 pub use runtime::{annotate_plugin_tool_read_only, ModestyRuntime, RuntimeMilestoneEffector};
+pub(crate) use scopes::resolve_tool_path;
 pub use scopes::{
     enforce_scope_path_for_def, enforce_scope_plugin_for_def, extract_diff_target_paths,
     is_verification_command, resolve_path_for_scope, should_record_rsi_for_scope, ScopeDefinition,
     ScopesFile,
 };
-pub(crate) use scopes::{path_contains_component_subsequence, resolve_tool_path};
 pub use store::{normalize_session_origin, ChatMessage, SessionStore, SessionSummary};
 pub use subagents::{
     filter_tools_for_subagent, filter_tools_for_subagent_with_allowlist,

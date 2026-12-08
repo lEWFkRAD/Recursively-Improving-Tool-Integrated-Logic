@@ -19,6 +19,8 @@ dirs.workspace = true
 tracing.workspace = true
 modesty-secrets = { path = "../modesty-secrets" }
 modesty-effects = { path = "../modesty-effects" }
+modesty-jobs = { path = "../modesty-jobs" }
+modesty-llm = { path = "../modesty-llm" }
 modesty-rsi = { path = "../modesty-rsi" }
 modesty-plugins = { path = "../modesty-plugins" }
 modesty-peer = { path = "../modesty-peer" }

@@ -21,7 +21,7 @@
 //! - Budgets are denominated in steps, wall-clock, and loop-passes
 //!   (amendment 5.7), never tokens alone.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::{path_contains_component_subsequence, ScopesFile};
+use modesty_effects::path_contains_component_subsequence;
 
 pub const JOB_SCHEMA_VERSION: i64 = 1;
 pub const PLAN_SCHEMA_VERSION: u32 = 1;
@@ -3632,14 +3632,99 @@ pub fn effective_pin(store: &JobStore, job_id: &str) -> Result<VersionPin> {
     Ok(pin)
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct JobScopeEntry {
+    #[serde(default)]
+    allowed_roots: Vec<String>,
+    #[serde(default)]
+    denied_subpaths: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct JobScopesFile {
+    #[serde(default)]
+    scopes: BTreeMap<String, JobScopeEntry>,
+}
+
+fn builtin_job_scopes() -> BTreeMap<String, JobScopeEntry> {
+    let mut scopes = BTreeMap::new();
+    scopes.insert(
+        "code".to_string(),
+        JobScopeEntry {
+            allowed_roots: vec![
+                "~/modesty".to_string(),
+                "~/basalt-tir-rsi".to_string(),
+                "~/melange".to_string(),
+                "~/model-tests/basalt-inkling-20261121".to_string(),
+                "~/recursive-self-improving-loopers".to_string(),
+            ],
+            denied_subpaths: vec!["bearden-ledger".to_string(), "bearden-portal".to_string()],
+        },
+    );
+    scopes.insert(
+        "accounting".to_string(),
+        JobScopeEntry {
+            allowed_roots: vec![
+                "~/bearden-ledger".to_string(),
+                "~/bearden-portal".to_string(),
+            ],
+            denied_subpaths: vec![],
+        },
+    );
+    scopes.insert(
+        "fleet".to_string(),
+        JobScopeEntry {
+            allowed_roots: vec![],
+            denied_subpaths: vec!["~".to_string()],
+        },
+    );
+    scopes.insert(
+        "personal".to_string(),
+        JobScopeEntry {
+            allowed_roots: vec!["~/Documents".to_string(), "~/Notes".to_string()],
+            denied_subpaths: vec!["bearden-ledger".to_string(), "bearden-portal".to_string()],
+        },
+    );
+    scopes.insert("default".to_string(), JobScopeEntry::default());
+    scopes
+}
+
+fn load_job_scopes_checked(data_dir: &Path) -> Result<BTreeMap<String, JobScopeEntry>> {
+    let mut merged = builtin_job_scopes();
+    let path = data_dir.join("scopes.toml");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(merged),
+        Err(e) => {
+            anyhow::bail!(
+                "{} is invalid: {e}; refusing scope-checked access until it is fixed",
+                path.display()
+            );
+        }
+    };
+    let parsed: JobScopesFile = toml::from_str(&text).map_err(|e| {
+        anyhow!(
+            "{} is invalid: {e}; refusing scope-checked access until it is fixed",
+            path.display()
+        )
+    })?;
+    for (key, def) in parsed.scopes {
+        let norm = key.trim().to_ascii_lowercase();
+        if !norm.is_empty() {
+            merged.insert(norm, def);
+        }
+    }
+    Ok(merged)
+}
+
 /// Scope revalidation (brief gap 10): permissions are what scopes.toml says
 /// NOW, not what it said when the job started.
 pub fn revalidate_scope(plan: &JobPlan, data_dir: &Path, workdir_root: &Path) -> Result<()> {
-    let scopes = ScopesFile::load_or_default(data_dir);
-    scopes.ensure_valid()?;
+    let scopes = load_job_scopes_checked(data_dir)?;
+    let scope_key = plan.scope.trim().to_ascii_lowercase();
     let def = scopes
-        .scopes
-        .get(&plan.scope)
+        .get(&scope_key)
+        .or_else(|| scopes.get(&plan.scope))
         .ok_or_else(|| anyhow!("scope '{}' no longer exists in scopes.toml", plan.scope))?;
     if !def.allowed_roots.is_empty() {
         let wd = canonicalize_best_effort(&job_workdir(plan, workdir_root));

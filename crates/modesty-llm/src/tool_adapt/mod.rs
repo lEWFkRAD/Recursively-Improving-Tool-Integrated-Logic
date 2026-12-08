@@ -39,7 +39,6 @@ pub use text_calls::extract_text_tool_calls;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ModestyRuntime;
     use crate::{ChatMessage, ThinkingLevel, ToolCall};
     use serde_json::{json, Value};
 
@@ -194,75 +193,6 @@ mod tests {
         assert_eq!(adapted[3]["content"], "(empty tool output)");
         assert!(adapted[3].get("name").is_none()); // stripped for Anthropic
         assert_eq!(adapted[4]["content"], "done");
-    }
-
-    #[test]
-    fn adapt_tools_rewrites_descriptions_adds_list_dir_and_sanitizes_gemini_schemas() {
-        let mut base = ModestyRuntime::builtin_tool_specs();
-        // Add an MCP-like tool with Gemini-hostile schema fields
-        base.push(json!({
-            "type": "function",
-            "function": {
-                "name": "mcp__demo__run",
-                "description": "Demo tool",
-                "parameters": {
-                    "$schema": "http://json-schema.org/draft-07/schema#",
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "tags": {"type": "array"},
-                        "opt": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "Optional value"},
-                        "mode": {"type": ["string", "null"], "default": "fast"}
-                    },
-                    "required": ["opt", "nonexistent_field"]
-                }
-            }
-        }));
-
-        let tir = ModelProfile::from_model_and_tir_mode("inkling2-mini", "kernel_merge");
-        let tir_tools = adapt_tools_for_profile(&base, &tir, true);
-        assert_eq!(tir_tools.len(), base.len());
-
-        let gem = ModelProfile::from_model_and_tir_mode("gemini/gemini-2.5-pro", "kernel_merge");
-        let gem_tools = adapt_tools_for_profile(&base, &gem, true);
-        assert_eq!(gem_tools.len(), base.len() + 1);
-        assert!(gem_tools
-            .iter()
-            .any(|t| t["function"]["name"] == "list_dir"));
-
-        // No TIR phrasing in adapted read_file / terminal / apply_verified_diff / subagent
-        let rf = gem_tools
-            .iter()
-            .find(|t| t["function"]["name"] == "read_file")
-            .unwrap();
-        assert!(!rf["function"]["description"]
-            .as_str()
-            .unwrap()
-            .contains("Basalt TIR"));
-
-        // Every tool's array property has `items` and no forbidden Gemini keywords
-        let demo = gem_tools
-            .iter()
-            .find(|t| t["function"]["name"] == "mcp__demo__run")
-            .unwrap();
-        let params = &demo["function"]["parameters"];
-        assert!(params.get("$schema").is_none());
-        assert!(params.get("additionalProperties").is_none());
-        assert!(params["properties"]["tags"].get("items").is_some());
-        assert_eq!(params["properties"]["opt"]["type"], "string");
-        assert_eq!(params["properties"]["opt"]["description"], "Optional value");
-        assert_eq!(params["properties"]["mode"]["type"], "string");
-        assert!(params["properties"]["mode"].get("default").is_none());
-        assert_eq!(params["required"], json!(["opt"]));
-
-        // Builtin `job` tool's `steps` array also has `items`
-        let job = gem_tools
-            .iter()
-            .find(|t| t["function"]["name"] == "job")
-            .unwrap();
-        assert!(job["function"]["parameters"]["properties"]["steps"]
-            .get("items")
-            .is_some());
     }
 
     #[test]

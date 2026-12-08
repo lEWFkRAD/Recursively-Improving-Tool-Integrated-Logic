@@ -3,7 +3,9 @@ resolver = "2"
 members = [
     "crates/modesty-secrets",
     "crates/modesty-effects",
+    "crates/modesty-jobs",
     "crates/modesty-rsi",
+    "crates/modesty-llm",
     "crates/modesty-plugins",
     "crates/modesty-core",
     "crates/modesty-gateways",

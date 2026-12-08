@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use modesty_core::{ModestyConfig, ModestyRuntime};
-use modesty_gateways::peers_worker::stop_peer_worker;
+use modesty_gateways::peers_worker::PeerWorkerRegistry;
 use modesty_relay::{build_router as build_relay_router, RelayConfig, RelayState};
 use modesty_secrets::SecretVault;
 use reqwest::{Client, StatusCode};
@@ -60,6 +60,7 @@ impl Drop for TestRelay {
 struct TestGateway {
     base_url: String,
     data_dir: std::path::PathBuf,
+    peer_workers: Arc<PeerWorkerRegistry>,
     _dir: TempDir,
     task: tokio::task::JoinHandle<()>,
 }
@@ -74,7 +75,9 @@ impl TestGateway {
         };
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let data_dir = rt.data_dir_path();
-        let app = modesty_gateways::build_router(rt);
+        let state = modesty_gateways::AppState::new(rt);
+        let peer_workers = state.peer_workers.clone();
+        let app = modesty_gateways::build_router_with_state(state);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
@@ -83,6 +86,7 @@ impl TestGateway {
         Self {
             base_url: format!("http://{addr}"),
             data_dir,
+            peer_workers,
             _dir: dir,
             task,
         }
@@ -396,7 +400,10 @@ async fn two_gateways_pair_send_drafts_ping_pong_and_block_invite_replay() {
     assert!(pong_seen, "Bob never received Pong reply from Alice");
 
     // Cleanly stop workers so background tasks don't linger.
-    stop_peer_worker(&alice.data_dir).await;
-    stop_peer_worker(&bob.data_dir).await;
-    stop_peer_worker(&charlie.data_dir).await;
+    alice.peer_workers.stop_peer_worker(&alice.data_dir).await;
+    bob.peer_workers.stop_peer_worker(&bob.data_dir).await;
+    charlie
+        .peer_workers
+        .stop_peer_worker(&charlie.data_dir)
+        .await;
 }

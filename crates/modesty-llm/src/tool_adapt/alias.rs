@@ -262,7 +262,7 @@ pub fn render_list_dir(
             }
             if matches!(name.as_ref(), "target" | "node_modules" | ".git") {
                 let path = entry.path();
-                let rel = crate::slash_path(path.strip_prefix(base).unwrap_or(&path));
+                let rel = slash_path(path.strip_prefix(base).unwrap_or(&path));
                 lines.push(format!("{rel}/ (skipped)"));
                 if lines.len() >= MAX_ENTRIES {
                     *truncated = true;
@@ -274,7 +274,7 @@ pub fn render_list_dir(
                 continue;
             };
             let path = entry.path();
-            let rel = crate::slash_path(path.strip_prefix(base).unwrap_or(&path));
+            let rel = slash_path(path.strip_prefix(base).unwrap_or(&path));
             if ft.is_dir() {
                 lines.push(format!("{rel}/"));
                 if lines.len() >= MAX_ENTRIES {
@@ -320,4 +320,14 @@ pub fn render_list_dir(
         out.push_str("\n[... truncated at 250 entries; narrow path or lower max_depth ...]");
     }
     Ok(out)
+}
+
+fn slash_path(rel: &std::path::Path) -> String {
+    let mut parts = Vec::new();
+    for comp in rel.components() {
+        if let std::path::Component::Normal(seg) = comp {
+            parts.push(seg.to_string_lossy().into_owned());
+        }
+    }
+    parts.join("/")
 }

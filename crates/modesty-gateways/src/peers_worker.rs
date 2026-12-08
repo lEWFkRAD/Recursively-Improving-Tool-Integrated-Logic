@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
@@ -656,95 +656,112 @@ struct WorkerSlot {
     handle: JoinHandle<()>,
 }
 
-static PEER_WORKERS: OnceLock<TokioMutex<HashMap<PathBuf, WorkerSlot>>> = OnceLock::new();
-
-fn worker_registry() -> &'static TokioMutex<HashMap<PathBuf, WorkerSlot>> {
-    PEER_WORKERS.get_or_init(|| TokioMutex::new(HashMap::new()))
+/// Per-gateway registry of active peer SSE inbox workers (owned by [`crate::AppState`]).
+#[derive(Default)]
+pub struct PeerWorkerRegistry {
+    slots: TokioMutex<HashMap<PathBuf, WorkerSlot>>,
 }
 
-pub async fn worker_status(data_dir: &Path) -> PeerWorkerStatus {
-    let status_arc = {
-        let reg = worker_registry().lock().await;
-        reg.get(data_dir).map(|slot| slot.status.clone())
-    };
-    match status_arc {
-        Some(arc) => arc.lock().await.clone(),
-        None => PeerWorkerStatus::default(),
+impl Drop for PeerWorkerRegistry {
+    fn drop(&mut self) {
+        if let Ok(mut reg) = self.slots.try_lock() {
+            for (_, slot) in reg.drain() {
+                let _ = slot.shutdown_tx.send(true);
+                slot.handle.abort();
+            }
+        }
     }
 }
 
-pub async fn stop_peer_worker(data_dir: &Path) {
-    let slot_opt = {
-        let mut reg = worker_registry().lock().await;
-        reg.remove(data_dir)
-    };
-    if let Some(slot) = slot_opt {
-        let _ = slot.shutdown_tx.send(true);
-        slot.handle.abort();
-        let mut st = slot.status.lock().await;
-        st.running = false;
-        st.connected = false;
-    }
-}
-
-pub async fn ensure_peer_worker_started(rt: Arc<ModestyRuntime>) {
-    let data_dir = rt.data_dir_path();
-    let cfg = load_peer_config(&data_dir);
-
-    if !cfg.enabled || cfg.relay_url.trim().is_empty() {
-        stop_peer_worker(&data_dir).await;
-        return;
+impl PeerWorkerRegistry {
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    let relay_url = cfg.relay_url.trim().trim_end_matches('/').to_string();
-    let allow_http_local = cfg.allow_http_local;
+    pub async fn worker_status(&self, data_dir: &Path) -> PeerWorkerStatus {
+        let status_arc = {
+            let reg = self.slots.lock().await;
+            reg.get(data_dir).map(|slot| slot.status.clone())
+        };
+        match status_arc {
+            Some(arc) => arc.lock().await.clone(),
+            None => PeerWorkerStatus::default(),
+        }
+    }
 
-    let mut reg = worker_registry().lock().await;
-    if let Some(existing) = reg.get(&data_dir) {
-        if existing.relay_url == relay_url
-            && existing.allow_http_local == allow_http_local
-            && !existing.handle.is_finished()
-        {
+    pub async fn stop_peer_worker(&self, data_dir: &Path) {
+        let slot_opt = {
+            let mut reg = self.slots.lock().await;
+            reg.remove(data_dir)
+        };
+        if let Some(slot) = slot_opt {
+            let _ = slot.shutdown_tx.send(true);
+            slot.handle.abort();
+            let mut st = slot.status.lock().await;
+            st.running = false;
+            st.connected = false;
+        }
+    }
+
+    pub async fn ensure_peer_worker_started(&self, rt: Arc<ModestyRuntime>) {
+        let data_dir = rt.data_dir_path();
+        let cfg = load_peer_config(&data_dir);
+
+        if !cfg.enabled || cfg.relay_url.trim().is_empty() {
+            self.stop_peer_worker(&data_dir).await;
             return;
         }
-        if let Some(old) = reg.remove(&data_dir) {
-            let _ = old.shutdown_tx.send(true);
-            old.handle.abort();
+
+        let relay_url = cfg.relay_url.trim().trim_end_matches('/').to_string();
+        let allow_http_local = cfg.allow_http_local;
+
+        let mut reg = self.slots.lock().await;
+        if let Some(existing) = reg.get(&data_dir) {
+            if existing.relay_url == relay_url
+                && existing.allow_http_local == allow_http_local
+                && !existing.handle.is_finished()
+            {
+                return;
+            }
+            if let Some(old) = reg.remove(&data_dir) {
+                let _ = old.shutdown_tx.send(true);
+                old.handle.abort();
+            }
         }
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let status = Arc::new(TokioMutex::new(PeerWorkerStatus {
+            running: true,
+            connected: false,
+            relay_url: Some(relay_url.clone()),
+            last_error: None,
+            last_seq_id: None,
+        }));
+
+        let task_status = status.clone();
+        let task_relay_url = relay_url.clone();
+        let handle = tokio::spawn(async move {
+            run_peer_worker_loop(
+                rt,
+                task_relay_url,
+                allow_http_local,
+                shutdown_rx,
+                task_status,
+            )
+            .await;
+        });
+
+        reg.insert(
+            data_dir,
+            WorkerSlot {
+                relay_url,
+                allow_http_local,
+                shutdown_tx,
+                status,
+                handle,
+            },
+        );
     }
-
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let status = Arc::new(TokioMutex::new(PeerWorkerStatus {
-        running: true,
-        connected: false,
-        relay_url: Some(relay_url.clone()),
-        last_error: None,
-        last_seq_id: None,
-    }));
-
-    let task_status = status.clone();
-    let task_relay_url = relay_url.clone();
-    let handle = tokio::spawn(async move {
-        run_peer_worker_loop(
-            rt,
-            task_relay_url,
-            allow_http_local,
-            shutdown_rx,
-            task_status,
-        )
-        .await;
-    });
-
-    reg.insert(
-        data_dir,
-        WorkerSlot {
-            relay_url,
-            allow_http_local,
-            shutdown_tx,
-            status,
-            handle,
-        },
-    );
 }
 
 #[derive(Debug, Default)]

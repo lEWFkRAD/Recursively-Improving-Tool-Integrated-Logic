@@ -2,11 +2,8 @@
 
 use serde_json::{json, Value};
 
-use crate::config::{ModestyConfig, ThinkingLevel};
-use crate::store::ChatMessage;
 use crate::tool_adapt::{self, ModelFamily, ModelProfile, ProviderKind};
-
-use super::BasaltRequestOptions;
+use crate::types::{BasaltRequestOptions, ChatMessage, LlmClientConfig, ThinkingLevel};
 
 /// Resolve the wire model identifier (stripping provider routing prefixes when present).
 pub(crate) fn wire_model_name(trimmed_model: &str, provider: ProviderKind) -> &str {
@@ -31,7 +28,7 @@ pub(crate) fn wire_model_name(trimmed_model: &str, provider: ProviderKind) -> &s
 /// `Nous`, `Gemini`, or `LocalOpenAi`, applying provider-specific reasoning, sampling,
 /// and thought-signature quirks in one place.
 pub(crate) fn build_openai_body(
-    config: &ModestyConfig,
+    config: &LlmClientConfig,
     trimmed_model: &str,
     profile: &ModelProfile,
     thinking_level: ThinkingLevel,
@@ -136,7 +133,7 @@ mod tests {
 
     #[test]
     fn shared_builder_applies_provider_specific_quirks() {
-        let cfg = ModestyConfig::default();
+        let cfg = LlmClientConfig::default();
         let msgs = [sample_user_msg()];
         let opts = BasaltRequestOptions::default();
 

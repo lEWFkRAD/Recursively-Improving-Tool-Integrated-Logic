@@ -36,7 +36,7 @@ use crate::desk::{
 use crate::events::{AskUserResponse, PlanStep, StreamEvent, TodoItem};
 use crate::history::{fold_completed_turns_history, sanitize_tool_call_history};
 use crate::jobs;
-use crate::llm::{BasaltClient, BasaltRequestOptions, ToolCall};
+use crate::llm::{BasaltClient, BasaltRequestOptions, ToolCall, TurnCompletion};
 use crate::memory::HindsightClient;
 use crate::scopes::{
     enforce_scope_path_for_def, enforce_scope_plugin_for_def, extract_diff_target_paths,
@@ -531,6 +531,25 @@ impl ModestyRuntime {
             .write()
             .unwrap_or_else(|e| e.into_inner());
         *g = PassphraseBox(passphrase.filter(|s| !s.is_empty()));
+    }
+
+    /// Run a single-shot LLM completion through the runtime's configured transport,
+    /// optionally forwarding live [`StreamEvent`]s to `tx`.
+    pub async fn complete_oneshot(
+        &self,
+        model: &str,
+        thinking_level: ThinkingLevel,
+        messages: &[ChatMessage],
+        opts: &BasaltRequestOptions,
+        tx: Option<UnboundedSender<StreamEvent>>,
+    ) -> Result<TurnCompletion> {
+        let tx = tx.unwrap_or_else(|| {
+            let (noop_tx, _noop_rx) = tokio::sync::mpsc::unbounded_channel();
+            noop_tx
+        });
+        self.basalt
+            .stream_chat_with_options(model, thinking_level, messages, &[], opts, tx)
+            .await
     }
 
     pub async fn list_bg_tasks(&self) -> Vec<BackgroundTaskInfo> {

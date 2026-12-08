@@ -24,8 +24,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::peers_worker::{
-    audit_peer_event, ensure_peer_worker_started, load_peer_config, open_identity_and_store,
-    peer_http_client, relay_post_envelope, save_peer_config, stop_peer_worker, worker_status,
+    audit_peer_event, load_peer_config, open_identity_and_store, peer_http_client,
+    relay_post_envelope, save_peer_config, PeerWorkerRegistry,
 };
 
 const DEFAULT_INVITE_TTL_SECS: i64 = 86_400;
@@ -137,7 +137,10 @@ pub struct SendPeerReq {
 }
 
 /// `GET /api/peers/status`
-pub async fn api_peers_status(State(rt): State<Arc<ModestyRuntime>>) -> Response {
+pub async fn api_peers_status(
+    State(rt): State<Arc<ModestyRuntime>>,
+    State(workers): State<Arc<PeerWorkerRegistry>>,
+) -> Response {
     let data_dir = rt.data_dir_path();
     let cfg = load_peer_config(&data_dir);
     let (peer_id, contact_count, pending_inbound_count, draft_count) = {
@@ -160,7 +163,7 @@ pub async fn api_peers_status(State(rt): State<Arc<ModestyRuntime>>) -> Response
             drafts,
         )
     };
-    let worker = worker_status(&data_dir).await;
+    let worker = workers.worker_status(&data_dir).await;
 
     json_no_store(
         StatusCode::OK,
@@ -182,6 +185,7 @@ pub async fn api_peers_status(State(rt): State<Arc<ModestyRuntime>>) -> Response
 /// `POST /api/peers/config`
 pub async fn api_peers_configure(
     State(rt): State<Arc<ModestyRuntime>>,
+    State(workers): State<Arc<PeerWorkerRegistry>>,
     Json(req): Json<PeerConfigReq>,
 ) -> Response {
     let data_dir = rt.data_dir_path();
@@ -208,9 +212,9 @@ pub async fn api_peers_configure(
     };
 
     if saved.enabled && !saved.relay_url.is_empty() {
-        ensure_peer_worker_started(rt.clone()).await;
+        workers.ensure_peer_worker_started(rt.clone()).await;
     } else {
-        stop_peer_worker(&data_dir).await;
+        workers.stop_peer_worker(&data_dir).await;
     }
 
     let peer_id = open_identity_and_store(&data_dir)
@@ -218,7 +222,7 @@ pub async fn api_peers_configure(
         .unwrap_or_else(|_| "unknown".to_string());
     audit_peer_event(&rt, "peer_config_updated", &peer_id, "-", "config", true);
 
-    let worker = worker_status(&data_dir).await;
+    let worker = workers.worker_status(&data_dir).await;
     json_no_store(
         StatusCode::OK,
         json!({

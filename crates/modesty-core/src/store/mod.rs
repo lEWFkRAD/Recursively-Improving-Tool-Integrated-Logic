@@ -19,72 +19,12 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-
-use modesty_rsi::TirHopRecord;
 
 // ---------------------------------------------------------------------------
 // Messages / sessions
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct ChatMessage {
-    pub role: String,
-    pub content: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reasoning_content: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool_call_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool_calls: Option<Value>,
-    /// Optional image data URLs (e.g. `data:image/jpeg;base64,...`) attached to this message.
-    /// Serialized as OpenAI-style content parts when present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub images: Option<Vec<String>>,
-    /// Structured TIR hops (including parallel batch metadata) executed during this assistant turn.
-    /// Persisted in `sessions.db` for faithful reload and UI rendering; stripped before provider replay.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tir_hops: Option<Vec<TirHopRecord>>,
-}
-
-impl Serialize for ChatMessage {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("role", &self.role)?;
-        match &self.images {
-            Some(imgs) if !imgs.is_empty() => {
-                let mut parts = Vec::with_capacity(imgs.len() + 1);
-                parts.push(json!({"type": "text", "text": self.content}));
-                for url in imgs {
-                    parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
-                }
-                map.serialize_entry("content", &parts)?;
-            }
-            _ => map.serialize_entry("content", &self.content)?,
-        }
-        if let Some(r) = &self.reasoning_content {
-            map.serialize_entry("reasoning_content", r)?;
-        }
-        if let Some(t) = &self.tool_call_id {
-            map.serialize_entry("tool_call_id", t)?;
-        }
-        if let Some(n) = &self.name {
-            map.serialize_entry("name", n)?;
-        }
-        if let Some(tc) = &self.tool_calls {
-            map.serialize_entry("tool_calls", tc)?;
-        }
-        if let Some(hops) = &self.tir_hops {
-            if !hops.is_empty() {
-                map.serialize_entry("tir_hops", hops)?;
-            }
-        }
-        map.end()
-    }
-}
+pub use modesty_llm::ChatMessage;
 
 /// Maximum length (in Unicode scalar values) stored for a session's client origin label.
 pub(crate) const MAX_SESSION_ORIGIN_CHARS: usize = 128;

@@ -308,8 +308,7 @@ async fn run_excel_llm_once(
         }
     });
     let completion = rt
-        .basalt
-        .stream_chat_with_options(&model, thinking, messages, &[], &opts, tx)
+        .complete_oneshot(&model, thinking, messages, &opts, Some(tx))
         .await;
     let _ = progress_task.await;
     Ok(completion?.content)

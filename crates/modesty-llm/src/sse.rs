@@ -4,8 +4,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::ToolCall;
-use crate::store::ChatMessage;
+use crate::types::{ChatMessage, ToolCall};
 
 #[derive(Serialize)]
 pub(crate) struct StreamOptionsPayload {
@@ -72,24 +71,24 @@ pub(crate) struct SseUsage {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct SseFunctionDelta<'a> {
+pub struct SseFunctionDelta<'a> {
     #[serde(borrow, default)]
-    pub(crate) name: Option<Cow<'a, str>>,
+    pub name: Option<Cow<'a, str>>,
     #[serde(default)]
-    pub(crate) arguments: Option<Value>,
+    pub arguments: Option<Value>,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct SseToolCallDelta<'a> {
-    pub(crate) index: Option<usize>,
+pub struct SseToolCallDelta<'a> {
+    pub index: Option<usize>,
     #[serde(borrow, default)]
-    pub(crate) id: Option<Cow<'a, str>>,
+    pub id: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
-    pub(crate) function: Option<SseFunctionDelta<'a>>,
+    pub function: Option<SseFunctionDelta<'a>>,
     #[serde(default)]
-    pub(crate) extra_content: Option<Value>,
+    pub extra_content: Option<Value>,
     #[serde(default)]
-    pub(crate) thought_signature: Option<Value>,
+    pub thought_signature: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -123,7 +122,7 @@ pub(crate) struct SseChunk<'a> {
 /// Assemble a streamed OpenAI-style tool-call delta (potentially interleaved across parallel
 /// calls by `index`) into `tc_acc`. Returns `(slot_index, name_just_arrived, args_len,
 /// entry_name, updated_args_if_changed)`.
-pub(crate) fn accumulate_tool_call_delta(
+pub fn accumulate_tool_call_delta(
     tc_acc: &mut BTreeMap<usize, ToolCall>,
     fallback_idx: usize,
     item: SseToolCallDelta<'_>,

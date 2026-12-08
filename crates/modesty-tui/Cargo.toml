@@ -9,7 +9,6 @@ tokio = { workspace = true, features = ["signal"] }
 ratatui.workspace = true
 crossterm.workspace = true
 serde_json.workspace = true
-reqwest.workspace = true
 unicode-width = "0.2"
 unicode-segmentation = "1.13"
 percent-encoding = "2.3"

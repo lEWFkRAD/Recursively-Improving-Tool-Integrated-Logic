@@ -1,95 +1,26 @@
-pub mod error;
-pub(crate) mod request;
-pub(crate) mod sse;
-pub mod transport;
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use futures_util::StreamExt;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
 use modesty_rsi::TirHopRecord;
 
-use crate::config::{ModelInfo, ModestyConfig, RouterApiKeys, ThinkingLevel};
+use crate::error::LlmError;
 use crate::events::{BasaltStatus, StreamEvent, TirEventParser};
-use crate::history::{detect_stream_repetition_loop, extract_live_html_draft};
-use crate::store::ChatMessage;
-use crate::tool_adapt::{self, ModelProfile, ProviderKind};
-
-pub use error::{is_context_overflow_error, is_context_overflow_text, LlmError};
-pub(crate) use sse::{
+use crate::sse::{
     accumulate_tool_call_delta, ChatCompletionPayload, SseChunk, StreamOptionsPayload,
 };
-pub use transport::{BoxFuture, LlmTransport};
-
-// ---------------------------------------------------------------------------
-// Tool calls / turn completion
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ToolCall {
-    pub id: String,
-    pub name: String,
-    pub arguments: String,
-    /// Optional provider-specific opaque metadata attached to a tool call (for example
-    /// Gemini's `extra_content.google.thought_signature`), preserved on round-trips for
-    /// Gemini-family models and stripped for providers that reject unknown keys.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub extra_content: Option<Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TurnCompletion {
-    pub content: String,
-    pub reasoning: String,
-    pub tool_calls: Vec<ToolCall>,
-    pub prompt_tokens: u64,
-    pub completion_tokens: u64,
-    pub cached_prompt_tokens: u64,
-    pub reasoning_tokens: u64,
-    pub decode_tok_s: f64,
-    #[serde(default)]
-    pub decode_elapsed_s: f64,
-    pub tir_hops: Vec<TirHopRecord>,
-    pub kv_rollbacks: u32,
-    pub kv_tokens_reclaimed: u64,
-    pub kv_folds: u32,
-    pub kv_tokens_saved: u64,
-    pub kiln_loop_passes: u64,
-    pub kiln_overlay_id: Option<u32>,
-    pub kiln_loop_mode: Option<String>,
-    #[serde(default)]
-    pub finish_reason: Option<String>,
-}
-
-// ---------------------------------------------------------------------------
-// Basalt / Kiln client
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Default)]
-pub struct BasaltRequestOptions {
-    pub scope: Option<String>,
-    pub session_header: Option<String>,
-    pub temperature: Option<f32>,
-    /// Optional Kiln overlay tag (`X-Kiln-Overlay`), pinning a job to its
-    /// creation overlay across zero-restart RSI promotions.
-    pub kiln_overlay: Option<String>,
-    /// Optional Kiln loop schedule (`X-Kiln-Loop-Mode`: `exact` | `contrastive` | `pass1` | `pass2`).
-    pub kiln_loop_mode: Option<String>,
-    /// Optional Kiln scheduling priority (`X-Kiln-Priority`: `background`).
-    pub kiln_priority: Option<String>,
-    /// Optional Kiln TIR policy clamp (`X-Kiln-Tir-Policy`: `readonly`).
-    pub kiln_tir_policy: Option<String>,
-    /// Optional per-request max_tokens override (e.g. short background session titling).
-    pub max_tokens_override: Option<u32>,
-    /// Explicitly disable Basalt native TIR for this request (`X-Basalt-Tir: off`).
-    pub disable_tir: bool,
-}
+use crate::stream_helpers::{detect_stream_repetition_loop, extract_live_html_draft};
+use crate::tool_adapt::{self, ModelProfile, ProviderKind};
+use crate::transport::{BoxFuture, LlmTransport};
+use crate::types::{
+    BasaltRequestOptions, ChatMessage, LlmClientConfig, ModelInfo, RouterApiKeys, ThinkingLevel,
+    ToolCall, TurnCompletion,
+};
 
 /// Build a Bearer `Authorization` header value marked sensitive so tokens are never logged.
 pub(crate) fn bearer_auth_header(token: &str) -> reqwest::header::HeaderValue {
@@ -100,7 +31,7 @@ pub(crate) fn bearer_auth_header(token: &str) -> reqwest::header::HeaderValue {
 }
 
 pub struct BasaltClient {
-    config: ModestyConfig,
+    config: LlmClientConfig,
     http: reqwest::Client,
     external_http: reqwest::Client,
     router_keys: Arc<std::sync::RwLock<RouterApiKeys>>,
@@ -130,7 +61,8 @@ impl Clone for BasaltClient {
 }
 
 impl BasaltClient {
-    pub fn new(config: &ModestyConfig) -> Self {
+    pub fn new(config: impl Into<LlmClientConfig>) -> Self {
+        let config = config.into();
         let mut headers = reqwest::header::HeaderMap::new();
         if let Some(token) = config.load_kernel_token() {
             if let Ok(mut v) = reqwest::header::HeaderValue::from_str(&token) {
@@ -169,7 +101,7 @@ impl BasaltClient {
             status_url: format!("{base}/status"),
             models_url: format!("{base}/models"),
             chat_url: format!("{base}/chat/completions"),
-            config: config.clone(),
+            config,
             http,
             external_http,
             router_keys: Arc::new(std::sync::RwLock::new(RouterApiKeys::default())),
@@ -180,7 +112,10 @@ impl BasaltClient {
     }
 
     /// Construct a `BasaltClient` backed by an injected [`LlmTransport`] (e.g. an in-memory double).
-    pub fn with_transport(config: &ModestyConfig, transport: Arc<dyn LlmTransport>) -> Self {
+    pub fn with_transport(
+        config: impl Into<LlmClientConfig>,
+        transport: Arc<dyn LlmTransport>,
+    ) -> Self {
         let client = Self::new(config);
         client.set_transport_override(Some(transport));
         client
@@ -805,7 +740,7 @@ impl BasaltClient {
                     });
                     return Err(err.into());
                 };
-                let body = request::build_openai_body(
+                let body = crate::request::build_openai_body(
                     &self.config,
                     trimmed_model,
                     &profile,
@@ -858,7 +793,7 @@ impl BasaltClient {
                     });
                     return Err(err.into());
                 };
-                let body = request::build_openai_body(
+                let body = crate::request::build_openai_body(
                     &self.config,
                     trimmed_model,
                     &profile,
@@ -912,7 +847,7 @@ impl BasaltClient {
                     });
                     return Err(err.into());
                 };
-                let body = request::build_openai_body(
+                let body = crate::request::build_openai_body(
                     &self.config,
                     trimmed_model,
                     &profile,
@@ -960,7 +895,7 @@ impl BasaltClient {
                 ("gemini", r)
             }
             ProviderKind::LocalOpenAi => {
-                let body = request::build_openai_body(
+                let body = crate::request::build_openai_body(
                     &self.config,
                     trimmed_model,
                     &profile,
@@ -1564,7 +1499,7 @@ impl BasaltClient {
         opts: &BasaltRequestOptions,
     ) -> Value {
         let full = format!("gemini/{remote_model}");
-        request::build_openai_body(
+        crate::request::build_openai_body(
             &self.config,
             &full,
             profile,
@@ -1620,8 +1555,8 @@ mod llm_tests {
 
     #[test]
     fn gemini_request_body_omits_qwen_sampling_knobs() {
-        let cfg = ModestyConfig::default();
-        let client = BasaltClient::new(&cfg);
+        let cfg = LlmClientConfig::default();
+        let client = BasaltClient::new(cfg.clone());
         // Even if a Gemini route string contains "qwen", Gemini must never emit Qwen sampling knobs.
         let model = "gemini/gemini-2.5-pro-qwen-test";
         let profile = client.model_profile(model);
@@ -1681,12 +1616,12 @@ mod llm_tests {
             captured
         });
 
-        let cfg = ModestyConfig {
+        let cfg = LlmClientConfig {
             base_url: format!("http://{addr}/v1"),
             api_key: Some("secret://routers/api_key".to_string()),
-            ..ModestyConfig::default()
+            ..LlmClientConfig::default()
         };
-        let client = BasaltClient::new(&cfg);
+        let client = BasaltClient::new(cfg.clone());
 
         // First request: unresolved secret:// handle must NOT be sent as a raw Bearer token.
         let _ = client.fetch_status().await;
