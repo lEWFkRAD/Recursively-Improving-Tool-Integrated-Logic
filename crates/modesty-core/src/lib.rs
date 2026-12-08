@@ -286,6 +286,11 @@ pub struct ModestyConfig {
     /// experimental door models without touching the door itself.
     #[serde(default)]
     pub hidden_models: Vec<String>,
+    /// When `true` (default), unsupported Gemini `reasoning_effort` tiers are clamped to the
+    /// nearest supported level per family before sending to `/v1beta/openai`. When `false`,
+    /// the requested level is passed through verbatim. See `map_gemini_reasoning_effort`.
+    #[serde(default = "default_true")]
+    pub clamp_unsupported_thinking: bool,
     /// Maximum concurrent read-only tool calls executed in parallel per batch wave.
     #[serde(default = "default_max_parallel_tool_calls")]
     pub max_parallel_tool_calls: usize,
@@ -324,6 +329,7 @@ impl Default for ModestyConfig {
             reasoning_budget_tokens: default_reasoning_budget_tokens(),
             eager_plugins: default_eager_plugins(),
             hidden_models: Vec::new(),
+            clamp_unsupported_thinking: true,
             max_parallel_tool_calls: default_max_parallel_tool_calls(),
             tool_call_timeout_secs: default_tool_call_timeout_secs(),
         }
@@ -515,7 +521,41 @@ impl ModestyConfig {
 
     fn parse_file(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)?;
-        Ok(toml::from_str::<ModestyConfig>(&text)?)
+        let mut cfg: ModestyConfig = toml::from_str(&text)?;
+        cfg.enforce_api_key_slot()?;
+        Ok(cfg)
+    }
+
+    /// Correction 9 (MOD-50 section 5): reject a raw plaintext API key placed in the
+    /// `api_key` slot of config.toml. The draft's heuristic (a non-handle value longer than
+    /// 24 chars, or starting with "AIza" / "sk-") applies ONLY to this slot, never as a
+    /// generic handle parser. Keys belong in the encrypted vault; store them with
+    /// `modesty secret set routers <name> "<KEY>"` and reference them via
+    /// `secret://routers/<name>` (or rely on the GEMINI_API_KEY / OPENROUTER_API_KEY env
+    /// fallbacks). Returns an actionable error naming the exact vault command.
+    pub fn enforce_api_key_slot(&mut self) -> Result<()> {
+        let Some(raw) = self.api_key.as_deref().map(str::trim) else {
+            return Ok(());
+        };
+        if raw.is_empty() {
+            self.api_key = None;
+            return Ok(());
+        }
+        // A legitimate secret:// handle passes through untouched.
+        if raw.starts_with("secret://") {
+            return Ok(());
+        }
+        let looks_plaintext = raw.len() > 24 || raw.starts_with("AIza") || raw.starts_with("sk-");
+        if looks_plaintext {
+            anyhow::bail!(
+                "config.toml api_key looks like a raw plaintext key, not a vault handle. \
+                 Move it into the encrypted vault and reference it by handle. \
+                 Fix: run `modesty secret set routers api_key \"<KEY>\"` (prefer --stdin), \
+                 then set api_key = \"secret://routers/api_key\" here, or drop api_key entirely \
+                 and use the GEMINI_API_KEY / OPENROUTER_API_KEY environment variables."
+            );
+        }
+        Ok(())
     }
 
     pub fn load_kernel_token(&self) -> Option<String> {
@@ -4030,6 +4070,10 @@ struct SseUsage {
     completion_tokens: Option<u64>,
     cached_prompt_tokens: Option<u64>,
     reasoning_tokens: Option<u64>,
+    /// Total tokens across the request. Used as a fallback when Gemini omits itemized
+    /// `completion_tokens_details.reasoning_tokens` (MOD-50 section 7).
+    #[serde(default)]
+    total_tokens: Option<u64>,
     prompt_tokens_details: Option<SsePromptTokenDetails>,
     completion_tokens_details: Option<SseCompletionTokenDetails>,
     kiln_loop_passes: Option<u64>,
@@ -4981,10 +5025,14 @@ impl BasaltClient {
                 };
                 let mut adapted_messages =
                     tool_adapt::adapt_messages_for_profile(messages, &profile);
+                // Correction 7: if a thought_signature was lost on replay (compaction, imported
+                // history, cache eviction), inject Google's documented bypass sentinel on the
+                // first unsigned function call of the turn and log a warn, rather than letting
+                // Gemini hard-fail with HTTP 400 INVALID_ARGUMENT.
                 if tool_adapt::apply_thought_signature_sentinel(&mut adapted_messages) {
                     tracing::warn!(
                         model = %remote_model,
-                        "injected Gemini thought_signature bypass sentinel on first call of unsigned assistant tool_calls turn"
+                        "gemini: thought_signature missing on replay; injected bypass sentinel (skip_thought_signature_validator)"
                     );
                 }
                 let adapted_tools = tool_adapt::adapt_tools_for_profile(tools, &profile, false);
@@ -5016,7 +5064,11 @@ impl BasaltClient {
                         body["presence_penalty"] = json!(1.0);
                     }
                 }
-                if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
+                if let Some(effort) = tool_adapt::map_gemini_reasoning_effort(
+                    remote_model,
+                    thinking_level.reasoning_effort(),
+                    self.config.clamp_unsupported_thinking,
+                ) {
                     body["reasoning_effort"] = json!(effort);
                 }
                 let r = match tokio::time::timeout(
@@ -5025,7 +5077,17 @@ impl BasaltClient {
                         .post(
                             "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
                         )
-                        .header(reqwest::header::AUTHORIZATION, format!("Bearer {api_key}"))
+                        .header(
+                            reqwest::header::AUTHORIZATION,
+                            // MOD-50 section 5: Bearer header only (never ?key= in the URL),
+                            // marked sensitive so it never appears in debug traces.
+                            {
+                                let mut hv = reqwest::header::HeaderValue::from_str(&format!("Bearer {api_key}"))
+                                    .unwrap_or_else(|_| reqwest::header::HeaderValue::from_static(""));
+                                hv.set_sensitive(true);
+                                hv
+                            },
+                        )
                         .json(&body)
                         .send(),
                 )
@@ -5292,6 +5354,13 @@ impl BasaltClient {
                         .or(u.reasoning_tokens)
                     {
                         reasoning_tokens = rtok;
+                    } else if let Some(tt) = u.total_tokens {
+                        // MOD-50 section 7: when Gemini omits itemized reasoning_tokens,
+                        // fall back to total_tokens minus the itemized prompt/completion counts.
+                        reasoning_tokens = tt.saturating_sub(
+                            u.prompt_tokens.unwrap_or(prompt_tokens)
+                                + u.completion_tokens.unwrap_or(completion_tokens),
+                        );
                     }
                     if let Some(lp) = u.kiln_loop_passes {
                         kiln_loop_passes = lp;
@@ -11177,7 +11246,23 @@ impl ModestyRuntime {
         }
         let checkpoints = CheckpointManager::new(PathBuf::from(&config.cwd));
         let basalt = BasaltClient::new(&config);
-        basalt.set_router_keys(extract_router_keys_from_vault(&vault));
+        let router_keys = extract_router_keys_from_vault(&vault);
+        // MOD-50 section 5: register resolved router keys (including env fallbacks that are
+        // not vault entries) with the shared SecretRedactor before any request is built.
+        {
+            let mut rg = redactor.write().unwrap_or_else(|e| e.into_inner());
+            for k in [
+                router_keys.gemini.as_deref(),
+                router_keys.openrouter.as_deref(),
+                router_keys.nous.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                rg.add_literal(k);
+            }
+        }
+        basalt.set_router_keys(router_keys);
         let runtime = Arc::new(Self {
             basalt,
             hindsight,
@@ -12503,6 +12588,17 @@ impl ModestyRuntime {
         };
         if let Ok(mut guard) = self.redactor.write() {
             *guard = fresh;
+            // MOD-50 section 5: keep env-resolved router keys registered with the redactor.
+            for k in [
+                router_keys.gemini.as_deref(),
+                router_keys.openrouter.as_deref(),
+                router_keys.nous.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                guard.add_literal(k);
+            }
         }
         self.effects.set_search_keys(search_keys);
         self.basalt.set_router_keys(router_keys);
@@ -19435,6 +19531,45 @@ encrypt_melange_timeline = false
         let empty = tempfile::tempdir().unwrap();
         let cfg = ModestyConfig::load(Some(&empty.path().join("config.toml"))).unwrap();
         assert!(!cfg.firm_config_active);
+    }
+
+    #[test]
+    fn plaintext_api_key_in_config_is_rejected_with_vault_command() {
+        // MOD-50 Correction 9: a raw plaintext key in the api_key slot is rejected with an
+        // actionable error naming the vault command.
+        let tmp = tempfile::tempdir().unwrap();
+        let user_path = tmp.path().join("config.toml");
+        let cfg = ModestyConfig {
+            model: "gemini/gemini-4-hydrogen".to_string(),
+            api_key: Some("AIzaSy-fake-key-for-test-only-1234567890".to_string()),
+            ..Default::default()
+        };
+        cfg.save_to(&user_path).unwrap();
+        let err = ModestyConfig::load(Some(&user_path)).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("plaintext"), "{msg}");
+        assert!(msg.contains("modesty secret set routers"), "{msg}");
+
+        // A secret:// handle passes through untouched.
+        let ok_path = tmp.path().join("config_ok.toml");
+        let ok_cfg = ModestyConfig {
+            model: "gemini/gemini-4-hydrogen".to_string(),
+            api_key: Some("secret://routers/gemini".to_string()),
+            ..Default::default()
+        };
+        ok_cfg.save_to(&ok_path).unwrap();
+        let cfg = ModestyConfig::load(Some(&ok_path)).unwrap();
+        assert_eq!(cfg.api_key.as_deref(), Some("secret://routers/gemini"));
+
+        // Short opaque values (e.g. a door token) are not false-flagged.
+        let short_path = tmp.path().join("config_short.toml");
+        let short_cfg = ModestyConfig {
+            api_key: Some("abc123".to_string()),
+            ..Default::default()
+        };
+        short_cfg.save_to(&short_path).unwrap();
+        let cfg = ModestyConfig::load(Some(&short_path)).unwrap();
+        assert_eq!(cfg.api_key.as_deref(), Some("abc123"));
     }
 
     #[tokio::test]
