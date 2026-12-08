@@ -404,6 +404,7 @@ impl ModestyRuntime {
                 }
             }
         }
+        let turn_started_iso = Utc::now().to_rfc3339();
         let mut all_tir_hops: Vec<TirHopRecord> = Vec::new();
         let mut total_prompt_tokens = 0u64;
         let mut total_completion_tokens = 0u64;
@@ -414,6 +415,8 @@ impl ModestyRuntime {
         let mut total_kv_reclaimed = 0u64;
         let mut total_kv_folds = 0u32;
         let mut total_kv_saved = 0u64;
+        let mut total_outer_compactions = 0u32;
+        let mut total_outer_compaction_saved = 0u64;
         let mut total_client_tools = 0u32;
         let mut total_tir_bypass_candidates = 0u32;
         let mut tir_bypass_nudge_sent = false;
@@ -456,13 +459,21 @@ impl ModestyRuntime {
                 cancelled = true;
                 break;
             }
-            // Proactive intra-turn compaction before hitting model context ceiling (~180K est. tokens).
-            // Runs on round 0 as well: a new turn can load a history that is
-            // already at the ceiling (e.g. "continue" on a long session), and
-            // skipping round 0 sends that history straight into an overflow.
-            if estimate_messages_tokens(&messages) > 180_000 {
+            // Proactive intra-turn compaction before hitting model context ceiling (default ~180K
+            // est. tokens; configurable via MODESTY_INTRA_TURN_COMPACT_TOKENS, clamped to 8K..1M).
+            // Runs on round 0 as well: a new turn can load a history that is already at the ceiling
+            // (e.g. "continue" on a long session), and skipping round 0 sends it into an overflow.
+            let compact_threshold: usize = std::env::var("MODESTY_INTRA_TURN_COMPACT_TOKENS")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .map(|n| n.clamp(8_000, 1_000_000))
+                .unwrap_or(180_000);
+            if estimate_messages_tokens(&messages) > compact_threshold {
                 let saved = compact_intra_turn_messages(&mut messages, 6);
                 if saved > 0 {
+                    total_outer_compactions = total_outer_compactions.saturating_add(1);
+                    total_outer_compaction_saved =
+                        total_outer_compaction_saved.saturating_add((saved / 4) as u64);
                     let _ = tx.send(StreamEvent::ReasoningDelta {
                         text: format!(
                             "\n[Harness: compacted ~{} tokens from earlier tool rounds to prevent context overflow]\n",
@@ -638,6 +649,33 @@ impl ModestyRuntime {
             if !completion.content.is_empty() {
                 final_content = completion.content.clone();
             }
+            let live_decode_tok_s = if total_decode_elapsed_s > 0.0 && total_decode_tokens > 0 {
+                total_decode_tokens as f64 / total_decode_elapsed_s
+            } else {
+                last_decode_tok_s
+            };
+            self.update_active_turn_telemetry(
+                session_id,
+                super::ActiveTurnTelemetry {
+                    started_at: turn_started_iso.clone(),
+                    model: active_model.clone(),
+                    prompt_preview: prompt_label.chars().take(100).collect(),
+                    rounds_completed: (round as u32).saturating_add(1),
+                    prompt_tokens: total_prompt_tokens,
+                    cached_prompt_tokens: total_cached_prompt_tokens,
+                    completion_tokens: total_completion_tokens,
+                    reasoning_tokens: total_reasoning_tokens,
+                    last_round_context_tokens,
+                    decode_tok_s: live_decode_tok_s,
+                    kv_rollbacks: total_kv_rollbacks,
+                    kv_folds: total_kv_folds,
+                    outer_compactions: total_outer_compactions,
+                    outer_compaction_tokens_saved: total_outer_compaction_saved,
+                    client_tool_calls: total_client_tools
+                        .saturating_add(completion.tool_calls.len() as u32),
+                    tir_hops: all_tir_hops.clone(),
+                },
+            );
 
             let empty_reply =
                 completion.tool_calls.is_empty() && completion.content.trim().is_empty();

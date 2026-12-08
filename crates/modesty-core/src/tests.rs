@@ -3273,6 +3273,59 @@ async fn session_telemetry_tail_and_session_stats_tool_report_exact_tir_and_oute
     assert_eq!(parsed["totals"]["native_tir_by_tool"]["fork_think"], 1);
     assert_eq!(parsed["turns"][0]["tir_hops"].as_array().unwrap().len(), 2);
 
+    // Live in-flight turn telemetry (e.g., Turn 1 calling session_stats before rsi.db commit)
+    // must be merged into session_stats for the current session and cleared when the guard drops.
+    let sid_live = "sess-live-inflight";
+    let (_lock, active_guard, _cancel_rx) = rt.acquire_session_turn(sid_live).await;
+    rt.update_active_turn_telemetry(
+        sid_live,
+        crate::runtime::ActiveTurnTelemetry {
+            started_at: "2026-12-08T21:30:00Z".into(),
+            model: "qwen4-35b-a3b".into(),
+            prompt_preview: "Deep audit".into(),
+            rounds_completed: 2,
+            prompt_tokens: 40_000,
+            cached_prompt_tokens: 32_000,
+            completion_tokens: 1_500,
+            reasoning_tokens: 400,
+            last_round_context_tokens: 22_000,
+            decode_tok_s: 112.4,
+            kv_rollbacks: 0,
+            kv_folds: 0,
+            outer_compactions: 1,
+            outer_compaction_tokens_saved: 4_200,
+            client_tool_calls: 3,
+            tir_hops: vec![TirHopRecord {
+                tool: "read_file".into(),
+                summary: "read_file(MEMORY.md)".into(),
+                ok: true,
+                latency_ms: 2.1,
+                batch_id: Some("b1".into()),
+                batch_index: Some(0),
+                call_id: Some("b1-0".into()),
+                execution_mode: Some("parallel".into()),
+                batch_wall_ms: Some(4.5),
+                output_preview: None,
+            }],
+        },
+    );
+    let out_live = rt
+        .try_execute_memory_tool(sid_live, &tc, None, &tx)
+        .await
+        .unwrap();
+    assert!(out_live.ok);
+    let parsed_live: Value = serde_json::from_str(&out_live.output).unwrap();
+    assert_eq!(parsed_live["source"], "rsi.db+live_in_flight");
+    assert_eq!(parsed_live["live_turn_included"], true);
+    assert_eq!(parsed_live["turn_count"], 1);
+    assert_eq!(parsed_live["totals"]["native_tir_hops"], 1);
+    assert_eq!(parsed_live["totals"]["outer_harness_tool_calls"], 3);
+    assert_eq!(parsed_live["totals"]["cache_hit_pct"], 80.0);
+    assert_eq!(parsed_live["turns"][0]["in_flight"], true);
+    assert_eq!(parsed_live["turns"][0]["outer_compactions"], 1);
+    drop(active_guard);
+    assert!(rt.active_turn_telemetry(sid_live).is_none());
+
     // Recording 2 tir_bypass_burst turns in the session escalates to a live TIR Routing Directive
     // for TIR-capable models while staying silent for non-TIR/cloud models.
     for i in 2..=3 {

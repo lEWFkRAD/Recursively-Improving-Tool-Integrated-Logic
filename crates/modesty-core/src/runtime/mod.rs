@@ -320,9 +320,30 @@ impl Drop for PendingAskGuard {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ActiveTurnTelemetry {
+    pub(crate) started_at: String,
+    pub(crate) model: String,
+    pub(crate) prompt_preview: String,
+    pub(crate) rounds_completed: u32,
+    pub(crate) prompt_tokens: u64,
+    pub(crate) cached_prompt_tokens: u64,
+    pub(crate) completion_tokens: u64,
+    pub(crate) reasoning_tokens: u64,
+    pub(crate) last_round_context_tokens: u64,
+    pub(crate) decode_tok_s: f64,
+    pub(crate) kv_rollbacks: u32,
+    pub(crate) kv_folds: u32,
+    pub(crate) outer_compactions: u32,
+    pub(crate) outer_compaction_tokens_saved: u64,
+    pub(crate) client_tool_calls: u32,
+    pub(crate) tir_hops: Vec<TirHopRecord>,
+}
+
 pub(crate) struct SessionTurnControl {
     pub(crate) turn_lock: Arc<Mutex<()>>,
     pub(crate) active_cancel: std::sync::Mutex<Option<(u64, tokio::sync::watch::Sender<bool>)>>,
+    pub(crate) active_telemetry: std::sync::Mutex<Option<(u64, ActiveTurnTelemetry)>>,
 }
 
 impl SessionTurnControl {
@@ -330,6 +351,7 @@ impl SessionTurnControl {
         Self {
             turn_lock: Arc::new(Mutex::new(())),
             active_cancel: std::sync::Mutex::new(None),
+            active_telemetry: std::sync::Mutex::new(None),
         }
     }
 
@@ -341,6 +363,22 @@ impl SessionTurnControl {
         } else {
             false
         }
+    }
+
+    pub(crate) fn update_telemetry(&self, seq: u64, snapshot: ActiveTurnTelemetry) {
+        let mut g = self
+            .active_telemetry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *g = Some((seq, snapshot));
+    }
+
+    pub(crate) fn snapshot_telemetry(&self) -> Option<ActiveTurnTelemetry> {
+        self.active_telemetry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(_, t)| t.clone())
     }
 }
 
@@ -358,6 +396,14 @@ impl Drop for ActiveTurnGuard {
             .unwrap_or_else(|e| e.into_inner());
         if g.as_ref().map(|(s, _)| *s) == Some(self.seq) {
             *g = None;
+        }
+        let mut t = self
+            .ctrl
+            .active_telemetry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if t.as_ref().map(|(s, _)| *s) == Some(self.seq) {
+            *t = None;
         }
     }
 }
@@ -897,6 +943,36 @@ impl ModestyRuntime {
         }
         active.sort();
         active
+    }
+
+    pub(crate) fn update_active_turn_telemetry(
+        &self,
+        session_id: &str,
+        snapshot: ActiveTurnTelemetry,
+    ) {
+        let ctrl = {
+            let map = self.session_turns.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(session_id).cloned()
+        };
+        if let Some(c) = ctrl {
+            let seq = c
+                .active_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|(s, _)| *s)
+                .unwrap_or(0);
+            c.update_telemetry(seq, snapshot);
+        }
+    }
+
+    /// Snapshot live in-flight turn telemetry for `session_id`, if a turn is currently running.
+    pub(crate) fn active_turn_telemetry(&self, session_id: &str) -> Option<ActiveTurnTelemetry> {
+        let ctrl = {
+            let map = self.session_turns.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(session_id).cloned()
+        };
+        ctrl.and_then(|c| c.snapshot_telemetry())
     }
 
     pub(crate) async fn acquire_session_turn(
