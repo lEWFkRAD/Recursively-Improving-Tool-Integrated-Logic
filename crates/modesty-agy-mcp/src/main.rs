@@ -22,6 +22,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -29,7 +30,10 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
-const PROTOCOL_VERSION_LATEST: &str = "2024-11-05";
+/// MCP protocol versions this server speaks. Per Correction 5, negotiate: when the client
+/// requests a version we support, echo it back; otherwise answer with our latest.
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+const PROTOCOL_VERSION_LATEST: &str = "2025-03-26";
 const SERVER_NAME: &str = "modesty-agy-mcp";
 const SERVER_VERSION: &str = "0.1.0";
 
@@ -85,12 +89,22 @@ fn tool_error_with_id(id: Value, message: String) -> Value {
     )
 }
 
-fn handle_initialize(id: Value, _params: Option<&Value>) -> Value {
-    // Advertise the MCP protocol version this server implements.
+fn handle_initialize(id: Value, params: Option<&Value>) -> Value {
+    // Correction 5: negotiate the protocol version. If the client requested a version we
+    // support, echo it back; otherwise answer with our latest supported version.
+    let requested = params
+        .and_then(|p| p.get("protocolVersion"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let negotiated = if SUPPORTED_PROTOCOL_VERSIONS.contains(&requested) {
+        requested.to_string()
+    } else {
+        PROTOCOL_VERSION_LATEST.to_string()
+    };
     result_response(
         id,
         json!({
-            "protocolVersion": PROTOCOL_VERSION_LATEST,
+            "protocolVersion": negotiated,
             "capabilities": { "tools": {} },
             "serverInfo": { "name": SERVER_NAME, "version": SERVER_VERSION },
         }),
@@ -167,6 +181,8 @@ fn canonicalize_existing(p: &Path) -> Option<PathBuf> {
 /// through a shell (Correction: no shell interpolation). The prompt is the last positional
 /// value after `-p`.
 fn build_agy_argv(args: &Value, resolved_cwd: &Option<PathBuf>) -> Result<Vec<String>, String> {
+    // cwd is applied to the child via .current_dir() in run_agy, never through argv.
+    let _ = resolved_cwd;
     let bin = std::env::var("MODESTY_AGY_BIN")
         .ok()
         .map(|s| s.trim().to_string())
@@ -250,17 +266,66 @@ fn build_agy_argv(args: &Value, resolved_cwd: &Option<PathBuf>) -> Result<Vec<St
         argv.push("--dangerously-skip-permissions".to_string());
     }
 
-    // Sandboxing: pass --sandbox when the caller asked for it AND the installed agy supports
-    // it (Correction 1). We gate on the flag existing in `agy --help` output at call time is
-    // overkill for v1; document that --sandbox is the recommended hardening and leave it to
-    // the operator via settings. Keep the argv clean here.
-    let _ = resolved_cwd; // cwd is applied via .current_dir() on the child, not argv.
+    // Sandboxing (Correction 1): the cwd jail only constrains where the child STARTS; agy can
+    // still reach absolute paths its own permissions allow. Hardening is opt-in via
+    // MODESTY_AGY_SANDBOX=1/true, which passes agy's --sandbox flag (verified present in agy
+    // 1.5.26 `--help`, headless-safe). Like skip-permissions, it is a daemon/config decision
+    // the model can never set through a tool argument. Otherwise scoping stays with agy's
+    // permissions.allow settings (see the PR description for the full statement).
+    let sandbox = std::env::var("MODESTY_AGY_SANDBOX")
+        .ok()
+        .map(|s| s.trim().eq_ignore_ascii_case("1") || s.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if sandbox {
+        argv.push("--sandbox".to_string());
+    }
 
     Ok(argv)
 }
 
-/// Spawn agy with the resolved cwd, scrubbed env, kill_on_drop, and a clamped timeout. On
-/// expiry the child is killed and an error result returned (no orphan process).
+/// Correction 2b: detect whether agy's configuration would route runs to API billing
+/// rather than subscription quota. The documented API-key path is `modelProvider: "gemini"`
+/// plus GEMINI_API_KEY in ~/.gemini/antigravity-cli/settings.json; the env scrub does NOT
+/// touch that file. Verified against agy 1.5.26 on Onyx-Linux (2026-12-07): settings.json
+/// carries no modelProvider key and no GEMINI/GOOGLE api keys are exported, so delegated
+/// runs stay on subscription quota. Returns Some(warning) when a config would divert the
+/// run away from subscription quota; None otherwise. Never logs credential values.
+fn billing_mode_warning() -> Option<String> {
+    static CACHE: OnceLock<Option<String>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let mut warnings = Vec::new();
+            if std::env::var_os("GEMINI_API_KEY").is_some()
+                || std::env::var_os("GOOGLE_API_KEY").is_some()
+            {
+                warnings.push(
+                    "host process exports GEMINI_API_KEY/GOOGLE_API_KEY; the child env is \
+                     scrubbed of them, but verify agy does not pick them up from its own settings",
+                );
+            }
+            if let Ok(home) = std::env::var("HOME") {
+                let settings_path =
+                    PathBuf::from(home).join(".gemini/antigravity-cli/settings.json");
+                if let Ok(text) = std::fs::read_to_string(&settings_path) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                        if v.get("modelProvider").and_then(|m| m.as_str()) == Some("gemini") {
+                            warnings.push(
+                                "agy settings.json sets modelProvider=\"gemini\": runs may bill \
+                                 via API key (GEMINI_API_KEY) rather than subscription quota",
+                            );
+                        }
+                    }
+                }
+            }
+            if warnings.is_empty() {
+                None
+            } else {
+                Some(warnings.join("; "))
+            }
+        })
+        .clone()
+}
+
 async fn run_agy(id: Value, argv: Vec<String>, cwd: &Option<PathBuf>, timeout_secs: u64) -> Value {
     let timeout = Duration::from_secs(timeout_secs.clamp(10, 1800));
 
@@ -273,9 +338,11 @@ async fn run_agy(id: Value, argv: Vec<String>, cwd: &Option<PathBuf>, timeout_se
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    // Correction 2: remove GEMINI_API_KEY / GOOGLE_API_KEY from the child env so agy stays on
-    // subscription quota rather than silently switching to API billing. Rationale recorded in
-    // the PR; the switch itself could not be verified in Google's docs.
+    // Correction 2: remove GEMINI_API_KEY / GOOGLE_API_KEY from the child env. Intent: keep
+    // the delegated run on subscription quota rather than API billing. This is hygiene, not a
+    // proven trap: the silent-switch claim could not be verified in Google's docs. The
+    // documented API-key path runs through `modelProvider: "gemini"` in agy's settings.json,
+    // which this env scrub does NOT touch; see `billing_mode_warning()` for that check.
     cmd.env_remove("GEMINI_API_KEY");
     cmd.env_remove("GOOGLE_API_KEY");
 
@@ -352,6 +419,9 @@ async fn run_agy(id: Value, argv: Vec<String>, cwd: &Option<PathBuf>, timeout_se
     }
     if !stderr.trim().is_empty() {
         payload.insert("stderr".to_string(), stderr.trim().to_string());
+    }
+    if let Some(w) = billing_mode_warning() {
+        payload.insert("billing_warning".to_string(), w);
     }
     if envelope_line.is_empty() {
         // No parsable envelope: surface the raw exit status so the caller sees what happened.
