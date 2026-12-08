@@ -20,6 +20,7 @@ pub mod scopes;
 pub mod store;
 pub mod subagents;
 pub mod tool_adapt;
+pub mod tools_builtin;
 
 #[cfg(test)]
 mod tests;
@@ -48,7 +49,10 @@ pub use history::{
     fold_completed_turns_history_with_stats, fold_completed_turns_history_with_todos,
     sanitize_tool_call_history,
 };
-pub use llm::{BasaltClient, BasaltRequestOptions, ToolCall, TurnCompletion};
+pub use llm::{
+    is_context_overflow_error, is_context_overflow_text, BasaltClient, BasaltRequestOptions,
+    BoxFuture, LlmError, LlmTransport, ToolCall, TurnCompletion,
+};
 pub(crate) use memory::slash_path;
 pub use memory::{
     load_repo_rules, offload_large_tool_output, parse_skill_frontmatter, HindsightClient,
@@ -74,3 +78,4 @@ pub use subagents::{
     SubagentSummaryCounts, SubagentTraceEvent, SUBAGENT_MAX_CONCURRENT, SUBAGENT_MAX_DEPTH,
 };
 pub use tool_adapt::{ModelFamily, ModelProfile, ProviderKind};
+pub use tools_builtin::{BuiltinToolExecutor, ToolExecutionContext};

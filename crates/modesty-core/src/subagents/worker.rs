@@ -11,8 +11,11 @@ use tokio::sync::{mpsc::UnboundedSender, watch};
 use modesty_secrets::SecretRedactor;
 
 use crate::events::StreamEvent;
-use crate::history::ToolLoopGuard;
-use crate::llm::{BasaltRequestOptions, ToolCall, TurnCompletion};
+use crate::history::{
+    compact_intra_turn_messages, compact_messages_on_overflow, estimate_messages_tokens,
+    EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard,
+};
+use crate::llm::{is_context_overflow_error, BasaltRequestOptions, ToolCall, TurnCompletion};
 use crate::memory::{load_repo_rules, offload_large_tool_output, SkillRegistry};
 use crate::parallel_tools::{self, BatchCallDescriptor, ToolBatchWave};
 use crate::scopes::enforce_scope_path_for_def;
@@ -169,8 +172,9 @@ pub(crate) async fn run_subagent_worker(
     let mut total_tool_calls = prior_tool_calls;
     let mut final_content = String::new();
     let mut last_verify_passed = false;
-    let mut empty_continuations = 0u32;
-    let mut pending_nudge: Option<String> = None;
+    let mut empty_retries = EmptyRetryTracker::default();
+    let mut pending_empty_retry: Option<EmptyRetryDirective> = None;
+    let mut overflow_compacted_this_step = false;
     let mut checkpoint_taken = false;
     let mut sub_loop_guard = ToolLoopGuard::default();
     let step_timeout_secs = execution_timeout_secs.clamp(15, 1800);
@@ -276,11 +280,16 @@ pub(crate) async fn run_subagent_worker(
             Some("running"),
         );
 
+        if estimate_messages_tokens(&messages) > 180_000 {
+            let _ = compact_intra_turn_messages(&mut messages, 6);
+        }
+
         let base_len = messages.len();
-        if let Some(nudge) = pending_nudge.take() {
+        let active_empty_retry = pending_empty_retry.take();
+        if let Some(ref retry) = active_empty_retry {
             messages.push(ChatMessage {
                 role: "user".to_string(),
-                content: nudge,
+                content: retry.nudge.clone(),
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
@@ -354,12 +363,38 @@ pub(crate) async fn run_subagent_worker(
         let seen_interrupt = *interrupt_rx.borrow();
         let filtered_sub_tools = sub_loop_guard.filter_tools(&sub_tools);
         let active_sub_tools: &[Value] = filtered_sub_tools.as_deref().unwrap_or(&sub_tools);
+        let step_thinking = active_empty_retry
+            .as_ref()
+            .and_then(|d| d.thinking_override)
+            .unwrap_or(ctx.active_thinking);
+        let mut step_opts = opts.clone();
+        if let Some(ref retry) = active_empty_retry {
+            if let Some(t) = retry.temperature_override {
+                step_opts.temperature = Some(t);
+            }
+            if retry.disable_tir {
+                step_opts.disable_tir = true;
+            }
+        }
+        let strip_prior_reasoning = active_empty_retry
+            .as_ref()
+            .is_some_and(|d| d.strip_prior_reasoning);
+        let stripped_buf: Option<Vec<ChatMessage>> = if strip_prior_reasoning {
+            let mut cloned = messages.clone();
+            for msg in cloned.iter_mut() {
+                msg.reasoning_content = None;
+            }
+            Some(cloned)
+        } else {
+            None
+        };
+        let step_messages: &[ChatMessage] = stripped_buf.as_deref().unwrap_or(&messages);
         let stream_fut = ctx.basalt.stream_chat_with_options(
             &ctx.active_model,
-            ctx.active_thinking,
-            &messages,
+            step_thinking,
+            step_messages,
             active_sub_tools,
-            &opts,
+            &step_opts,
             sub_tx,
         );
 
@@ -404,9 +439,19 @@ pub(crate) async fn run_subagent_worker(
         let _ = fwd_handle.await;
 
         let comp = match outcome {
-            StreamOutcome::Completed(Ok(c)) => c,
+            StreamOutcome::Completed(Ok(c)) => {
+                overflow_compacted_this_step = false;
+                c
+            }
             StreamOutcome::Completed(Err(e)) => {
                 messages.truncate(base_len);
+                if is_context_overflow_error(&e) && !overflow_compacted_this_step {
+                    overflow_compacted_this_step = true;
+                    let saved = compact_messages_on_overflow(&mut messages, 200_000);
+                    if saved > 0 {
+                        continue;
+                    }
+                }
                 let err_msg =
                     scrub_with_rwlock(&ctx.redactor, &format!("subagent request failed: {e}"));
                 return (
@@ -475,13 +520,25 @@ pub(crate) async fn run_subagent_worker(
         total_tir_hops += comp.tir_hops.len();
 
         let empty_reply = comp.tool_calls.is_empty() && comp.content.trim().is_empty();
-        if empty_reply && empty_continuations < 2 && step_idx + 1 < steps {
-            empty_continuations += 1;
-            pending_nudge = Some(
-                "[Harness note: your previous step ended without a visible reply or tool call (e.g. a reasoning cutoff or loop). Do not repeat stalled inline reads; either call a standard outer tool now or write your final summary directly.]".to_string(),
-            );
-            step_idx += 1;
-            continue;
+        if empty_reply {
+            let had_reasoning = !comp.reasoning.trim().is_empty();
+            let after_tool_result = messages.last().is_some_and(|m| m.role == "tool");
+            let sub_profile = ctx.basalt.model_profile(&ctx.active_model);
+            if let Some(directive) = empty_retries.next_directive(
+                step_idx + 1 < steps,
+                had_reasoning,
+                after_tool_result,
+                &ctx.active_model,
+                ctx.active_thinking,
+                opts.temperature,
+                sub_profile.is_tir,
+            ) {
+                pending_empty_retry = Some(directive);
+                step_idx += 1;
+                continue;
+            }
+        } else {
+            empty_retries.reset_consecutive();
         }
         if !comp.content.trim().is_empty() {
             final_content = comp.content.clone();

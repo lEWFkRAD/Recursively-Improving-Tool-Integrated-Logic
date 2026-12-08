@@ -250,6 +250,137 @@ pub(crate) fn build_empty_retry_directive(
     }
 }
 
+/// Shared empty-completion retry tracker used by both main turns (`run_rounds`) and subagent workers.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct EmptyRetryTracker {
+    pub(crate) consecutive: u32,
+    pub(crate) total: u32,
+}
+
+impl EmptyRetryTracker {
+    pub(crate) fn reset_consecutive(&mut self) {
+        self.consecutive = 0;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn next_directive(
+        &mut self,
+        has_more_rounds: bool,
+        had_reasoning: bool,
+        after_tool_result: bool,
+        active_model: &str,
+        base_thinking: ThinkingLevel,
+        base_temp: Option<f32>,
+        is_tir: bool,
+    ) -> Option<EmptyRetryDirective> {
+        if !has_more_rounds
+            || self.consecutive >= MAX_CONSECUTIVE_EMPTY_RETRIES
+            || self.total >= MAX_TOTAL_EMPTY_RETRIES_PER_TURN
+        {
+            return None;
+        }
+        self.consecutive += 1;
+        self.total += 1;
+        let is_qwen = active_model.to_ascii_lowercase().contains("qwen");
+        Some(build_empty_retry_directive(
+            self.consecutive,
+            had_reasoning,
+            after_tool_result,
+            base_thinking,
+            base_temp,
+            is_qwen,
+            is_tir,
+        ))
+    }
+}
+
+/// Rough token estimate (~4 chars/token) across message content, reasoning, and tool calls.
+pub(crate) fn estimate_messages_tokens(msgs: &[ChatMessage]) -> usize {
+    msgs.iter()
+        .map(|m| {
+            (m.content.len()
+                + m.reasoning_content.as_deref().map_or(0, str::len)
+                + m.tool_calls.as_ref().map_or(0, |v| v.to_string().len()))
+                / 4
+        })
+        .sum()
+}
+
+/// Compact earlier tool outputs and long messages in-place while preserving the system prompt
+/// (index 0) and the last `keep_tail` messages verbatim. Returns approximate characters saved.
+pub(crate) fn compact_intra_turn_messages(msgs: &mut [ChatMessage], keep_tail: usize) -> usize {
+    let cutoff = msgs.len().saturating_sub(keep_tail);
+    let mut saved_chars = 0usize;
+    for msg in msgs.iter_mut().take(cutoff).skip(1) {
+        if let Some(r) = msg.reasoning_content.take() {
+            saved_chars += r.len();
+        }
+        if msg.role == "tool" && msg.content.len() > 800 {
+            let old_len = msg.content.len();
+            let head_end = msg.content.floor_char_boundary(360.min(old_len));
+            let tail_start = msg.content.ceil_char_boundary(old_len.saturating_sub(240));
+            let head = &msg.content[..head_end];
+            let tail = &msg.content[tail_start..];
+            let compacted = format!(
+                "{head}\n... [compacted {old_len} chars from earlier round to stay within context window] ...\n{tail}"
+            );
+            saved_chars += old_len.saturating_sub(compacted.len());
+            msg.content = compacted;
+        }
+        // Long conversation messages (not just tool output) are what actually fill a multi-hour
+        // session. Trim those too, keeping head + tail so decisions and conclusions survive.
+        if msg.role != "tool" && msg.content.len() > 2400 {
+            let old_len = msg.content.len();
+            let head_end = msg.content.floor_char_boundary(800.min(old_len));
+            let tail_start = msg.content.ceil_char_boundary(old_len.saturating_sub(400));
+            let head = &msg.content[..head_end];
+            let tail = &msg.content[tail_start..];
+            let compacted = format!(
+                "{head}\n... [compacted {old_len} chars from earlier message to stay within context window] ...\n{tail}"
+            );
+            saved_chars += old_len.saturating_sub(compacted.len());
+            msg.content = compacted;
+        }
+    }
+    saved_chars
+}
+
+/// Emergency context-overflow compaction shared between main turns and subagents:
+/// first trims earlier messages in-place, and if the history still exceeds `drop_threshold_tokens`
+/// drops the oldest non-system messages while preserving the last 4 messages verbatim.
+pub(crate) fn compact_messages_on_overflow(
+    msgs: &mut Vec<ChatMessage>,
+    drop_threshold_tokens: usize,
+) -> usize {
+    let mut saved = compact_intra_turn_messages(msgs, 4);
+    if estimate_messages_tokens(msgs) > drop_threshold_tokens && msgs.len() > 6 {
+        let drop_end = msgs.len().saturating_sub(4);
+        if drop_end > 1 {
+            let dropped_chars: usize = msgs[1..drop_end].iter().map(|m| m.content.len()).sum();
+            let dropped_count = drop_end - 1;
+            msgs.drain(1..drop_end);
+            msgs.insert(
+                1,
+                ChatMessage {
+                    role: "user".to_string(),
+                    content: format!(
+                        "[Harness: context overflow — dropped {dropped_count} oldest messages (~{} est. tokens) to fit the context window. Recent messages are preserved verbatim; earlier detail was in those dropped messages.]",
+                        dropped_chars / 4
+                    ),
+                    reasoning_content: None,
+                    tool_call_id: None,
+                    name: None,
+                    tool_calls: None,
+                    images: None,
+                    tir_hops: None,
+                },
+            );
+            saved += dropped_chars;
+        }
+    }
+    saved
+}
+
 /// Same as `fold_completed_turns_history_with_todos`, returning `(folded_messages, est_tokens_saved)`
 /// so outer harness KV folding is accurately reflected in RSI telemetry.
 pub fn fold_completed_turns_history_with_stats(

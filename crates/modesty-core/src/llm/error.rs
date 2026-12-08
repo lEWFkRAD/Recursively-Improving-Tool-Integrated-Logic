@@ -1,0 +1,122 @@
+//! Typed error classification for LLM transport and provider HTTP responses.
+
+use thiserror::Error;
+
+/// Structured errors returned by LLM providers and transport layers.
+#[derive(Debug, Error)]
+pub enum LlmError {
+    /// Provider rejected the request because the prompt/history exceeded context window limits.
+    #[error("{provider} returned HTTP {status} (context overflow): {body}")]
+    ContextOverflow {
+        provider: String,
+        status: u16,
+        body: String,
+    },
+
+    /// Provider did not respond with headers or stream chunks within the allowed timeout.
+    #[error("{provider} timed out waiting {secs}s for response headers")]
+    Timeout { provider: String, secs: u64 },
+
+    /// Required API credentials or proxy configuration are missing for the selected route.
+    #[error("{detail}")]
+    MissingCredentials { provider: String, detail: String },
+
+    /// Provider returned a non-2xx HTTP status (other than context overflow).
+    #[error("{provider} returned HTTP {status}{}", if .body.is_empty() { String::new() } else { format!(": {}", .body) })]
+    HttpStatus {
+        provider: String,
+        status: u16,
+        body: String,
+    },
+
+    /// Low-level HTTP/network transport error.
+    #[error("{provider} request failed: {message}")]
+    Transport { provider: String, message: String },
+
+    /// Request was cancelled before completion.
+    #[error("LLM request cancelled")]
+    Cancelled,
+}
+
+impl LlmError {
+    /// Classify a non-success HTTP status + body snippet into a typed [`LlmError`].
+    pub fn classify_http_status(
+        provider: impl Into<String>,
+        status: u16,
+        body: impl Into<String>,
+    ) -> Self {
+        let provider = provider.into();
+        let body = body.into();
+        if is_context_overflow_text(&body) {
+            Self::ContextOverflow {
+                provider,
+                status,
+                body,
+            }
+        } else {
+            Self::HttpStatus {
+                provider,
+                status,
+                body,
+            }
+        }
+    }
+
+    pub fn is_context_overflow(&self) -> bool {
+        matches!(self, Self::ContextOverflow { .. })
+    }
+}
+
+/// Detect provider context-window overflow messages from HTTP error bodies.
+pub fn is_context_overflow_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("max_context_tokens")
+        || lower.contains("context_length")
+        || lower.contains("context length")
+        || lower.contains("prompt length")
+        || lower.contains("maximum context")
+        || lower.contains("too many tokens")
+        // Barbatos / Qwen4SlotStateGpu wording:
+        // "context overflow in prefill: pos=327220 + rows=512 > max_ctx=327680"
+        || lower.contains("context overflow")
+        || lower.contains("max_ctx")
+        || lower.contains("overflow in prefill")
+}
+
+/// Check whether an [`anyhow::Error`] represents a context-window overflow.
+///
+/// Prefers the typed [`LlmError::ContextOverflow`] variant and falls back to
+/// inspecting wrapped error messages if a transport returned an untyped error.
+pub fn is_context_overflow_error(err: &anyhow::Error) -> bool {
+    if let Some(llm_err) = err.downcast_ref::<LlmError>() {
+        return llm_err.is_context_overflow();
+    }
+    is_context_overflow_text(&err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_http_status_identifies_context_overflow_variants() {
+        let e1 = LlmError::classify_http_status(
+            "basalt",
+            400,
+            "context overflow in prefill: pos=327220 + rows=512 > max_ctx=327680",
+        );
+        assert!(matches!(e1, LlmError::ContextOverflow { status: 400, .. }));
+        assert!(is_context_overflow_error(&anyhow::Error::new(e1)));
+
+        let e2 = LlmError::classify_http_status(
+            "openrouter",
+            400,
+            "This model's maximum context length is 128000 tokens",
+        );
+        assert!(matches!(e2, LlmError::ContextOverflow { .. }));
+
+        let e3 = LlmError::classify_http_status("gemini", 429, "Resource has been exhausted");
+        assert!(matches!(e3, LlmError::HttpStatus { status: 429, .. }));
+        assert!(!is_context_overflow_error(&anyhow::Error::new(e3)));
+    }
+}

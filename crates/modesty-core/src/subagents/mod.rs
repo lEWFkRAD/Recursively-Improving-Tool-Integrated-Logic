@@ -28,7 +28,6 @@ use crate::scopes::ScopeDefinition;
 use crate::store::{ChatMessage, SessionStore};
 use worker::scrub_with_rwlock;
 
-pub(crate) use tools::{read_file_lines_bounded, run_search_files_cross_platform};
 pub(crate) use worker::run_subagent_worker;
 
 // ---------------------------------------------------------------------------

@@ -1645,7 +1645,7 @@ async fn session_store_fts5_delete_integrity_and_foreign_keys() {
 
     // Run SQLite's built-in FTS5 integrity-check command
     {
-        let conn = store.conn.lock().await;
+        let conn = store.conn.lock().unwrap();
         conn.execute(
             "INSERT INTO messages_fts(messages_fts) VALUES('integrity-check')",
             [],

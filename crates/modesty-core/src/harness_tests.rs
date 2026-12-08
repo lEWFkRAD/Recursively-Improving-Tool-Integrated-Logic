@@ -94,7 +94,7 @@ async fn sentinel_upsert_updates_open_case_in_place_past_cooldown() {
     assert!(created1);
     // Backdate updated_at by 1 hour (> 900s cooldown)
     {
-        let conn = store.conn.lock().await;
+        let conn = store.conn.lock().unwrap();
         conn.execute(
             "UPDATE sentinel_cases SET updated_at = '2020-01-01T00:00:00+00:00' WHERE id = ?1",
             params![&c1.id],

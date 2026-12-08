@@ -324,56 +324,86 @@ impl VersionPin {
     }
 }
 
-/// Synchronously probe a local Kiln/Basalt `/v1/status` endpoint (pure std
-/// socket, short timeout — safe on the synchronous `modesty jobs` path without
-/// spinning up a Tokio runtime).
-pub fn probe_status_pin(base_or_status_url: &str, engine_build: &str) -> Result<VersionPin> {
-    let trimmed = base_or_status_url.trim().trim_end_matches('/');
-    let rest = trimmed.strip_prefix("http://").ok_or_else(|| {
-        anyhow!("probe_status_pin only supports http:// endpoints (got '{trimmed}')")
-    })?;
+const MAX_SYNC_HTTP_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Reject CR/LF/NUL characters that could inject extra HTTP headers or split requests.
+fn validate_http_token(label: &str, value: &str, allow_spaces: bool) -> Result<()> {
+    let invalid = value
+        .chars()
+        .any(|c| c == '\r' || c == '\n' || c == '\0' || (!allow_spaces && c.is_ascii_whitespace()));
+    if invalid {
+        anyhow::bail!("invalid whitespace/CRLF in HTTP {label}");
+    }
+    Ok(())
+}
+
+/// Shared synchronous HTTP/1.1 helper for local Kiln/Basalt control calls without spinning up a
+/// Tokio runtime. Enforces CRLF injection guards on host/path/headers and a bounded response cap.
+fn sync_http_request(
+    base_url: &str,
+    method: &str,
+    path_builder: impl FnOnce(&str) -> String,
+    extra_headers: &[(&str, &str)],
+    body: Option<&str>,
+    timeout: Duration,
+) -> Result<(String, String)> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let rest = trimmed
+        .strip_prefix("http://")
+        .ok_or_else(|| anyhow!("only http:// endpoints are supported (got '{trimmed}')"))?;
     let (host_port, base_path) = match rest.find('/') {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, ""),
     };
-    let req_path = if base_path.ends_with("/status") {
-        base_path.to_string()
-    } else if base_path.ends_with("/v1") {
-        format!("{base_path}/status")
-    } else {
-        format!("{base_path}/v1/status")
-    };
-    if host_port.contains(['\r', '\n', ' ']) || req_path.contains(['\r', '\n', ' ']) {
-        anyhow::bail!("invalid whitespace/CRLF in status endpoint URL");
+    let req_path = path_builder(base_path);
+    validate_http_token("method", method, false)?;
+    validate_http_token("host", host_port, false)?;
+    validate_http_token("path", &req_path, false)?;
+    for (k, v) in extra_headers {
+        validate_http_token("header name", k, false)?;
+        validate_http_token("header value", v, true)?;
     }
+
     let addr = host_port
         .to_socket_addrs()
-        .with_context(|| format!("failed to resolve status host '{host_port}'"))?
+        .with_context(|| format!("failed to resolve endpoint host '{host_port}'"))?
         .next()
         .ok_or_else(|| anyhow!("no socket address resolved for '{host_port}'"))?;
-    let timeout = Duration::from_millis(500);
     let mut stream = TcpStream::connect_timeout(&addr, timeout)
-        .with_context(|| format!("failed to connect to status endpoint {addr}"))?;
+        .with_context(|| format!("failed to connect to endpoint {addr}"))?;
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
-    write!(
-        stream,
-        "GET {req_path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\nAccept: application/json\r\n\r\n"
-    )?;
-    const MAX_STATUS_BYTES: u64 = 2 * 1024 * 1024;
+
+    let mut req = format!(
+        "{method} {req_path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\nAccept: application/json\r\n"
+    );
+    if let Some(b) = body {
+        req.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            b.len()
+        ));
+    }
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    if let Some(b) = body {
+        req.push_str(b);
+    }
+    stream.write_all(req.as_bytes())?;
+
     let mut buf = Vec::new();
-    stream.take(MAX_STATUS_BYTES).read_to_end(&mut buf)?;
+    stream
+        .take(MAX_SYNC_HTTP_RESPONSE_BYTES)
+        .read_to_end(&mut buf)?;
     let header_end = buf
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .ok_or_else(|| anyhow!("malformed HTTP response from {req_path}"))?;
     let head = String::from_utf8_lossy(&buf[..header_end]);
     let body_bytes = &buf[header_end + 4..];
-    let status_line = head.lines().next().unwrap_or("");
-    if !status_line.contains(" 200 ") {
-        anyhow::bail!("status endpoint returned non-200: {status_line}");
-    }
-    let body_trimmed = if head
+    let status_line = head.lines().next().unwrap_or("").to_string();
+    let body_text = if head
         .to_ascii_lowercase()
         .contains("transfer-encoding: chunked")
     {
@@ -381,8 +411,34 @@ pub fn probe_status_pin(base_or_status_url: &str, engine_build: &str) -> Result<
     } else {
         String::from_utf8_lossy(body_bytes).trim().to_string()
     };
+    Ok((status_line, body_text))
+}
+
+/// Synchronously probe a local Kiln/Basalt `/v1/status` endpoint (pure std
+/// socket, short timeout — safe on the synchronous `modesty jobs` path without
+/// spinning up a Tokio runtime).
+pub fn probe_status_pin(base_or_status_url: &str, engine_build: &str) -> Result<VersionPin> {
+    let (status_line, body_trimmed) = sync_http_request(
+        base_or_status_url,
+        "GET",
+        |base_path| {
+            if base_path.ends_with("/status") {
+                base_path.to_string()
+            } else if base_path.ends_with("/v1") {
+                format!("{base_path}/status")
+            } else {
+                format!("{base_path}/v1/status")
+            }
+        },
+        &[],
+        None,
+        Duration::from_millis(500),
+    )?;
+    if !status_line.contains(" 200 ") {
+        anyhow::bail!("status endpoint returned non-200: {status_line}");
+    }
     let parsed: Value = serde_json::from_str(&body_trimmed)
-        .with_context(|| format!("invalid JSON from {req_path}"))?;
+        .with_context(|| "invalid JSON from status endpoint".to_string())?;
     VersionPin::from_status_json(engine_build, &parsed)
 }
 
@@ -3514,44 +3570,27 @@ pub fn kiln_overlay_pin_op(
     pin: bool,
     kernel_token: Option<&str>,
 ) -> Result<()> {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    let rest = trimmed
-        .strip_prefix("http://")
-        .ok_or_else(|| anyhow!("kiln_overlay_pin_op only supports http:// endpoints"))?;
-    let (host_port, base_path) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, ""),
-    };
-    let prefix = if base_path.ends_with("/v1") {
-        base_path.to_string()
-    } else {
-        format!("{base_path}/v1")
-    };
-    let path = format!("{prefix}/rsi/overlays/{overlay_id}/pin");
     let method = if pin { "POST" } else { "DELETE" };
     let body = json!({ "holder": holder }).to_string();
-    let addr = host_port
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| anyhow!("no socket addr for '{host_port}'"))?;
-    let timeout = Duration::from_millis(500);
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-    let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
-        body.len()
-    );
+    let mut headers: Vec<(&str, &str)> = Vec::new();
     if let Some(tok) = kernel_token.map(str::trim).filter(|s| !s.is_empty()) {
-        req.push_str(&format!("X-Basalt-Kernel-Token: {tok}\r\n"));
+        headers.push(("X-Basalt-Kernel-Token", tok));
     }
-    req.push_str("\r\n");
-    req.push_str(&body);
-    stream.write_all(req.as_bytes())?;
-    let mut resp = Vec::new();
-    stream.read_to_end(&mut resp)?;
-    let text = String::from_utf8_lossy(&resp);
-    let status_line = text.lines().next().unwrap_or("");
+    let (status_line, _) = sync_http_request(
+        base_url,
+        method,
+        |base_path| {
+            let prefix = if base_path.ends_with("/v1") {
+                base_path.to_string()
+            } else {
+                format!("{base_path}/v1")
+            };
+            format!("{prefix}/rsi/overlays/{overlay_id}/pin")
+        },
+        &headers,
+        Some(&body),
+        Duration::from_millis(500),
+    )?;
     if !status_line.contains(" 200 ") {
         anyhow::bail!("kiln overlay pin op failed: {status_line}");
     }
@@ -5737,5 +5776,18 @@ mod tests {
         let human = Actor::new("op", ActorRole::Human);
         assert!(deny_step(&store, &jid, "s1", &human).is_err());
         assert_eq!(store.get_state(&jid).unwrap().status, JobStatus::Completed);
+    }
+
+    #[test]
+    fn sync_http_helper_rejects_crlf_injection_in_url_and_token() {
+        assert!(probe_status_pin("http://127.0.0.1:8010/v1\r\nX-Injected: 1", "b1").is_err());
+        assert!(kiln_overlay_pin_op(
+            "http://127.0.0.1:8010/v1",
+            1,
+            "job:1",
+            true,
+            Some("tok\r\nX-Evil: 1"),
+        )
+        .is_err());
     }
 }

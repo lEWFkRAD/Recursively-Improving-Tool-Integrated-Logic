@@ -1,9 +1,12 @@
+pub mod error;
+pub(crate) mod request;
 pub(crate) mod sse;
+pub mod transport;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -18,9 +21,11 @@ use crate::history::{detect_stream_repetition_loop, extract_live_html_draft};
 use crate::store::ChatMessage;
 use crate::tool_adapt::{self, ModelProfile, ProviderKind};
 
+pub use error::{is_context_overflow_error, is_context_overflow_text, LlmError};
 pub(crate) use sse::{
     accumulate_tool_call_delta, ChatCompletionPayload, SseChunk, StreamOptionsPayload,
 };
+pub use transport::{BoxFuture, LlmTransport};
 
 // ---------------------------------------------------------------------------
 // Tool calls / turn completion
@@ -100,6 +105,7 @@ pub struct BasaltClient {
     external_http: reqwest::Client,
     router_keys: Arc<std::sync::RwLock<RouterApiKeys>>,
     local_api_key: Arc<std::sync::RwLock<Option<String>>>,
+    transport_override: Arc<std::sync::RwLock<Option<Arc<dyn LlmTransport>>>>,
     status_url: String,
     models_url: String,
     chat_url: String,
@@ -114,6 +120,7 @@ impl Clone for BasaltClient {
             external_http: self.external_http.clone(),
             router_keys: self.router_keys.clone(),
             local_api_key: self.local_api_key.clone(),
+            transport_override: self.transport_override.clone(),
             status_url: self.status_url.clone(),
             models_url: self.models_url.clone(),
             chat_url: self.chat_url.clone(),
@@ -167,8 +174,27 @@ impl BasaltClient {
             external_http,
             router_keys: Arc::new(std::sync::RwLock::new(RouterApiKeys::default())),
             local_api_key: Arc::new(std::sync::RwLock::new(initial_local_key)),
+            transport_override: Arc::new(std::sync::RwLock::new(None)),
             status_cache: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Construct a `BasaltClient` backed by an injected [`LlmTransport`] (e.g. an in-memory double).
+    pub fn with_transport(config: &ModestyConfig, transport: Arc<dyn LlmTransport>) -> Self {
+        let client = Self::new(config);
+        client.set_transport_override(Some(transport));
+        client
+    }
+
+    /// Install or clear an injected [`LlmTransport`] override shared across clones of this client.
+    pub fn set_transport_override(&self, transport: Option<Arc<dyn LlmTransport>>) {
+        if let Ok(mut guard) = self.transport_override.write() {
+            *guard = transport;
+        }
+    }
+
+    fn active_transport_override(&self) -> Option<Arc<dyn LlmTransport>> {
+        self.transport_override.read().ok().and_then(|g| g.clone())
     }
 
     /// Update the resolved Bearer token for local/gateway requests (never accepts raw `secret://` handles).
@@ -251,6 +277,7 @@ impl BasaltClient {
             external_http: self.external_http.clone(),
             router_keys: Arc::clone(&self.router_keys),
             local_api_key: Arc::clone(&self.local_api_key),
+            transport_override: Arc::clone(&self.transport_override),
             status_url: self.status_url.clone(),
             models_url: self.models_url.clone(),
             chat_url: self.chat_url.clone(),
@@ -259,6 +286,9 @@ impl BasaltClient {
     }
 
     pub async fn fetch_models(&self, fallback_model: &str) -> Vec<ModelInfo> {
+        if let Some(transport) = self.active_transport_override() {
+            return transport.fetch_models(fallback_model).await;
+        }
         let status = self.fetch_status().await;
         let loaded_id = if status.loaded {
             Some(status.model.as_str())
@@ -536,6 +566,9 @@ impl BasaltClient {
     }
 
     pub async fn fetch_status(&self) -> BasaltStatus {
+        if let Some(transport) = self.active_transport_override() {
+            return transport.fetch_status().await;
+        }
         const STATUS_TTL: Duration = Duration::from_millis(1500);
         {
             let guard = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -745,6 +778,11 @@ impl BasaltClient {
         opts: &BasaltRequestOptions,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnCompletion> {
+        if let Some(transport) = self.active_transport_override() {
+            return transport
+                .stream_chat_with_options(model, thinking_level, messages, tools, opts, tx)
+                .await;
+        }
         let t_start = Instant::now();
         let trimmed_model = model.trim();
         let profile =
@@ -757,49 +795,25 @@ impl BasaltClient {
 
         let (provider_label, resp) = match profile.provider {
             ProviderKind::OpenRouter => {
-                let remote_model = trimmed_model
-                    .strip_prefix("openrouter/")
-                    .or_else(|| trimmed_model.strip_prefix("OPENROUTER/"))
-                    .unwrap_or(&trimmed_model[11.min(trimmed_model.len())..]);
                 let Some(api_key) = keys.openrouter.as_deref() else {
-                    let msg = "OpenRouter API key not configured. Add secret 'openrouter' under scope 'routers' in Vault (or set OPENROUTER_API_KEY).".to_string();
+                    let err = LlmError::MissingCredentials {
+                        provider: "openrouter".to_string(),
+                        detail: "OpenRouter API key not configured. Add secret 'openrouter' under scope 'routers' in Vault (or set OPENROUTER_API_KEY).".to_string(),
+                    };
                     let _ = tx.send(StreamEvent::Error {
-                        message: msg.clone(),
+                        message: err.to_string(),
                     });
-                    return Err(anyhow::anyhow!(msg));
+                    return Err(err.into());
                 };
-                let mut adapted_messages =
-                    tool_adapt::adapt_messages_for_profile(messages, &profile);
-                if profile.family == tool_adapt::ModelFamily::Gemini
-                    && tool_adapt::apply_thought_signature_sentinel(&mut adapted_messages)
-                {
-                    tracing::warn!(
-                        model = %remote_model,
-                        "injected Gemini thought_signature bypass sentinel on openrouter-routed Gemini turn"
-                    );
-                }
-                let adapted_tools = tool_adapt::adapt_tools_for_profile(tools, &profile, false);
-                let mut body = json!({
-                    "model": remote_model,
-                    "messages": adapted_messages,
-                    "stream": true,
-                    "stream_options": { "include_usage": true },
-                });
-                if !adapted_tools.is_empty() {
-                    body["tools"] = json!(adapted_tools);
-                }
-                let eff_max_tokens = opts
-                    .max_tokens_override
-                    .or_else(|| (self.config.max_tokens > 0).then_some(self.config.max_tokens));
-                if let Some(mt) = eff_max_tokens {
-                    body["max_tokens"] = json!(mt);
-                }
-                if let Some(t) = opts.temperature {
-                    body["temperature"] = json!(t);
-                }
-                if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
-                    body["reasoning"] = json!({ "effort": effort });
-                }
+                let body = request::build_openai_body(
+                    &self.config,
+                    trimmed_model,
+                    &profile,
+                    thinking_level,
+                    messages,
+                    tools,
+                    opts,
+                );
                 let r = match tokio::time::timeout(
                     Duration::from_secs(120),
                     self.external_http
@@ -812,53 +826,47 @@ impl BasaltClient {
                 )
                 .await
                 {
-                    Ok(res) => res.context("openrouter request failed")?,
+                    Ok(Ok(res)) => res,
+                    Ok(Err(e)) => {
+                        return Err(LlmError::Transport {
+                            provider: "openrouter".to_string(),
+                            message: e.to_string(),
+                        }
+                        .into());
+                    }
                     Err(_) => {
-                        let msg =
-                            "openrouter timed out waiting 120s for response headers".to_string();
+                        let err = LlmError::Timeout {
+                            provider: "openrouter".to_string(),
+                            secs: 120,
+                        };
                         let _ = tx.send(StreamEvent::Error {
-                            message: msg.clone(),
+                            message: err.to_string(),
                         });
-                        return Err(anyhow::anyhow!(msg));
+                        return Err(err.into());
                     }
                 };
                 ("openrouter", r)
             }
             ProviderKind::Nous => {
-                let remote_model = trimmed_model
-                    .strip_prefix("nous/")
-                    .or_else(|| trimmed_model.strip_prefix("NOUS/"))
-                    .unwrap_or(&trimmed_model[5.min(trimmed_model.len())..]);
                 let Some((nous_base, nous_token)) = keys.nous_endpoint_and_token() else {
-                    let msg = "Nous Portal / API not configured. Start hermes-nous-proxy (NOUS_PROXY_URL) or add secret 'nous' under scope 'routers' in Vault.".to_string();
+                    let err = LlmError::MissingCredentials {
+                        provider: "nous".to_string(),
+                        detail: "Nous Portal / API not configured. Start hermes-nous-proxy (NOUS_PROXY_URL) or add secret 'nous' under scope 'routers' in Vault.".to_string(),
+                    };
                     let _ = tx.send(StreamEvent::Error {
-                        message: msg.clone(),
+                        message: err.to_string(),
                     });
-                    return Err(anyhow::anyhow!(msg));
+                    return Err(err.into());
                 };
-                let adapted_messages = tool_adapt::adapt_messages_for_profile(messages, &profile);
-                let adapted_tools = tool_adapt::adapt_tools_for_profile(tools, &profile, false);
-                let mut body = json!({
-                    "model": remote_model,
-                    "messages": adapted_messages,
-                    "stream": true,
-                    "stream_options": { "include_usage": true },
-                });
-                if !adapted_tools.is_empty() {
-                    body["tools"] = json!(adapted_tools);
-                }
-                let eff_max_tokens = opts
-                    .max_tokens_override
-                    .or_else(|| (self.config.max_tokens > 0).then_some(self.config.max_tokens));
-                if let Some(mt) = eff_max_tokens {
-                    body["max_tokens"] = json!(mt);
-                }
-                if let Some(t) = opts.temperature {
-                    body["temperature"] = json!(t);
-                }
-                if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
-                    body["reasoning"] = json!({ "effort": effort });
-                }
+                let body = request::build_openai_body(
+                    &self.config,
+                    trimmed_model,
+                    &profile,
+                    thinking_level,
+                    messages,
+                    tools,
+                    opts,
+                );
                 let r = match tokio::time::timeout(
                     Duration::from_secs(120),
                     self.external_http
@@ -872,29 +880,41 @@ impl BasaltClient {
                 )
                 .await
                 {
-                    Ok(res) => res.context("nous portal/api request failed")?,
+                    Ok(Ok(res)) => res,
+                    Ok(Err(e)) => {
+                        return Err(LlmError::Transport {
+                            provider: "nous portal/api".to_string(),
+                            message: e.to_string(),
+                        }
+                        .into());
+                    }
                     Err(_) => {
-                        let msg = "nous portal/api timed out waiting 120s for response headers"
-                            .to_string();
+                        let err = LlmError::Timeout {
+                            provider: "nous portal/api".to_string(),
+                            secs: 120,
+                        };
                         let _ = tx.send(StreamEvent::Error {
-                            message: msg.clone(),
+                            message: err.to_string(),
                         });
-                        return Err(anyhow::anyhow!(msg));
+                        return Err(err.into());
                     }
                 };
                 ("nous", r)
             }
             ProviderKind::Gemini => {
-                let remote_model = &trimmed_model[7.min(trimmed_model.len())..];
                 let Some(api_key) = keys.gemini.as_deref() else {
-                    let msg = "Google Gemini API key not configured. Add secret 'gemini' under scope 'routers' in Vault (or set GEMINI_API_KEY).".to_string();
+                    let err = LlmError::MissingCredentials {
+                        provider: "gemini".to_string(),
+                        detail: "Google Gemini API key not configured. Add secret 'gemini' under scope 'routers' in Vault (or set GEMINI_API_KEY).".to_string(),
+                    };
                     let _ = tx.send(StreamEvent::Error {
-                        message: msg.clone(),
+                        message: err.to_string(),
                     });
-                    return Err(anyhow::anyhow!(msg));
+                    return Err(err.into());
                 };
-                let body = self.build_gemini_request_body(
-                    remote_model,
+                let body = request::build_openai_body(
+                    &self.config,
+                    trimmed_model,
                     &profile,
                     thinking_level,
                     messages,
@@ -918,52 +938,37 @@ impl BasaltClient {
                 )
                 .await
                 {
-                    Ok(res) => res.context("gemini request failed")?,
+                    Ok(Ok(res)) => res,
+                    Ok(Err(e)) => {
+                        return Err(LlmError::Transport {
+                            provider: "gemini".to_string(),
+                            message: e.to_string(),
+                        }
+                        .into());
+                    }
                     Err(_) => {
-                        let msg =
-                            "gemini timed out waiting 120s for response headers".to_string();
+                        let err = LlmError::Timeout {
+                            provider: "gemini".to_string(),
+                            secs: 120,
+                        };
                         let _ = tx.send(StreamEvent::Error {
-                            message: msg.clone(),
+                            message: err.to_string(),
                         });
-                        return Err(anyhow::anyhow!(msg));
+                        return Err(err.into());
                     }
                 };
                 ("gemini", r)
             }
             ProviderKind::LocalOpenAi => {
-                let adapted_messages = tool_adapt::adapt_messages_for_profile(messages, &profile);
-                let adapted_tools = tool_adapt::adapt_tools_for_profile(tools, &profile, false);
-                let mut body = json!({
-                    "model": trimmed_model,
-                    "messages": adapted_messages,
-                    "stream": true,
-                    "stream_options": { "include_usage": true },
-                });
-                if !adapted_tools.is_empty() {
-                    body["tools"] = json!(adapted_tools);
-                }
-                let eff_max_tokens = opts
-                    .max_tokens_override
-                    .or_else(|| (self.config.max_tokens > 0).then_some(self.config.max_tokens));
-                if let Some(mt) = eff_max_tokens {
-                    body["max_tokens"] = json!(mt);
-                }
-                let is_qwen_model = trimmed_model.to_ascii_lowercase().contains("qwen");
-                let eff_temp = opts.temperature.or_else(|| is_qwen_model.then_some(0.7));
-                if let Some(t) = eff_temp {
-                    body["temperature"] = json!(t);
-                }
-                if is_qwen_model {
-                    body["top_p"] = json!(0.95);
-                    body["top_k"] = json!(20);
-                    body["min_p"] = json!(0.0);
-                    if eff_temp.unwrap_or(0.0) > 0.0 {
-                        body["presence_penalty"] = json!(1.0);
-                    }
-                }
-                if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
-                    body["reasoning_effort"] = json!(effort);
-                }
+                let body = request::build_openai_body(
+                    &self.config,
+                    trimmed_model,
+                    &profile,
+                    thinking_level,
+                    messages,
+                    tools,
+                    opts,
+                );
                 let mut req = self
                     .apply_local_auth(self.http.post(&self.chat_url))
                     .header("X-Basalt-TIR", "off")
@@ -985,14 +990,23 @@ impl BasaltClient {
                     req = req.header("X-Basalt-Session", sid);
                 }
                 let r = match tokio::time::timeout(Duration::from_secs(240), req.send()).await {
-                    Ok(res) => res.context("local openai request failed")?,
+                    Ok(Ok(res)) => res,
+                    Ok(Err(e)) => {
+                        return Err(LlmError::Transport {
+                            provider: "local openai".to_string(),
+                            message: e.to_string(),
+                        }
+                        .into());
+                    }
                     Err(_) => {
-                        let msg =
-                            "local openai timed out waiting 240s for response headers".to_string();
+                        let err = LlmError::Timeout {
+                            provider: "local openai".to_string(),
+                            secs: 240,
+                        };
                         let _ = tx.send(StreamEvent::Error {
-                            message: msg.clone(),
+                            message: err.to_string(),
                         });
-                        return Err(anyhow::anyhow!(msg));
+                        return Err(err.into());
                     }
                 };
                 ("local-openai", r)
@@ -1089,14 +1103,23 @@ impl BasaltClient {
                         .header("X-Barbatos-Tir-Policy", tp);
                 }
                 let r = match tokio::time::timeout(Duration::from_secs(240), req.send()).await {
-                    Ok(res) => res.context("basalt/kiln request failed")?,
+                    Ok(Ok(res)) => res,
+                    Ok(Err(e)) => {
+                        return Err(LlmError::Transport {
+                            provider: "basalt/kiln".to_string(),
+                            message: e.to_string(),
+                        }
+                        .into());
+                    }
                     Err(_) => {
-                        let msg =
-                            "basalt/kiln timed out waiting 240s for response headers".to_string();
+                        let err = LlmError::Timeout {
+                            provider: "basalt/kiln".to_string(),
+                            secs: 240,
+                        };
                         let _ = tx.send(StreamEvent::Error {
-                            message: msg.clone(),
+                            message: err.to_string(),
                         });
-                        return Err(anyhow::anyhow!(msg));
+                        return Err(err.into());
                     }
                 };
                 ("basalt", r)
@@ -1107,15 +1130,11 @@ impl BasaltClient {
             let status = resp.status();
             let err_body = resp.text().await.unwrap_or_default();
             let snippet = err_body.trim().chars().take(280).collect::<String>();
-            let msg = if snippet.is_empty() {
-                format!("{provider_label} returned {status}")
-            } else {
-                format!("{provider_label} returned {status}: {snippet}")
-            };
+            let err = LlmError::classify_http_status(provider_label, status.as_u16(), snippet);
             let _ = tx.send(StreamEvent::Error {
-                message: msg.clone(),
+                message: err.to_string(),
             });
-            return Err(anyhow::anyhow!(msg));
+            return Err(err.into());
         }
 
         let mut stream = resp.bytes_stream();
@@ -1534,6 +1553,7 @@ impl BasaltClient {
         let _ = tx.send(ev);
     }
 
+    #[cfg(test)]
     pub(crate) fn build_gemini_request_body(
         &self,
         remote_model: &str,
@@ -1543,44 +1563,53 @@ impl BasaltClient {
         tools: &[Value],
         opts: &BasaltRequestOptions,
     ) -> Value {
-        let mut adapted_messages = tool_adapt::adapt_messages_for_profile(messages, profile);
-        // Correction 7: if a thought_signature was lost on replay (compaction, imported
-        // history, cache eviction), inject Google's documented bypass sentinel on the
-        // first unsigned function call of the turn and log a warn, rather than letting
-        // Gemini hard-fail with HTTP 400 INVALID_ARGUMENT.
-        if tool_adapt::apply_thought_signature_sentinel(&mut adapted_messages) {
-            tracing::warn!(
-                model = %remote_model,
-                "gemini: thought_signature missing on replay; injected bypass sentinel (skip_thought_signature_validator)"
-            );
-        }
-        let adapted_tools = tool_adapt::adapt_tools_for_profile(tools, profile, false);
-        let mut body = json!({
-            "model": remote_model,
-            "messages": adapted_messages,
-            "stream": true,
-            "stream_options": { "include_usage": true },
-        });
-        if !adapted_tools.is_empty() {
-            body["tools"] = json!(adapted_tools);
-        }
-        let eff_max_tokens = opts
-            .max_tokens_override
-            .or_else(|| (self.config.max_tokens > 0).then_some(self.config.max_tokens));
-        if let Some(mt) = eff_max_tokens {
-            body["max_tokens"] = json!(mt);
-        }
-        if let Some(t) = opts.temperature {
-            body["temperature"] = json!(t);
-        }
-        if let Some(effort) = tool_adapt::map_gemini_reasoning_effort(
-            remote_model,
-            thinking_level.reasoning_effort(),
-            self.config.clamp_unsupported_thinking,
-        ) {
-            body["reasoning_effort"] = json!(effort);
-        }
-        body
+        let full = format!("gemini/{remote_model}");
+        request::build_openai_body(
+            &self.config,
+            &full,
+            profile,
+            thinking_level,
+            messages,
+            tools,
+            opts,
+        )
+    }
+}
+
+impl LlmTransport for BasaltClient {
+    fn stream_chat_with_options<'a>(
+        &'a self,
+        model: &'a str,
+        thinking_level: ThinkingLevel,
+        messages: &'a [ChatMessage],
+        tools: &'a [Value],
+        opts: &'a BasaltRequestOptions,
+        tx: UnboundedSender<StreamEvent>,
+    ) -> BoxFuture<'a, Result<TurnCompletion>> {
+        Box::pin(async move {
+            BasaltClient::stream_chat_with_options(
+                self,
+                model,
+                thinking_level,
+                messages,
+                tools,
+                opts,
+                tx,
+            )
+            .await
+        })
+    }
+
+    fn fetch_models<'a>(&'a self, fallback_model: &'a str) -> BoxFuture<'a, Vec<ModelInfo>> {
+        Box::pin(async move { BasaltClient::fetch_models(self, fallback_model).await })
+    }
+
+    fn fetch_status<'a>(&'a self) -> BoxFuture<'a, BasaltStatus> {
+        Box::pin(async move { BasaltClient::fetch_status(self).await })
+    }
+
+    fn model_profile(&self, model: &str) -> ModelProfile {
+        BasaltClient::model_profile(self, model)
     }
 }
 

@@ -8,27 +8,43 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
 use modesty_effects::{EffectDecision, EffectOutcome, EffectRequest};
-use modesty_plugins::PluginRegistry;
 
 use crate::config::{ModestyConfig, ThinkingLevel};
 use crate::events::{GoalLogEntry, PlanState, PlanStep, StreamEvent};
 use crate::jobs;
 use crate::llm::ToolCall;
-use crate::memory::{format_loaded_skill, SkillRegistry};
 use crate::scopes::{
-    enforce_scope_for_effect, enforce_scope_path_for_def, enforce_scope_plugin_for_def,
-    enforce_scope_read_path_for_def, resolve_tool_path, ScopeDefinition,
+    enforce_scope_for_effect, enforce_scope_path_for_def, resolve_tool_path, ScopeDefinition,
 };
 use crate::subagents::{
-    read_file_lines_bounded, run_search_files_cross_platform, subagent_is_active_status,
-    subagent_is_read_only, SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS,
+    subagent_is_active_status, subagent_is_read_only, SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS,
 };
-use crate::tool_adapt;
+use crate::tools_builtin::{BuiltinToolExecutor, ToolExecutionContext};
 
 use super::milestone::RuntimeMilestoneEffector;
 use super::{plan_steps_to_todos, ModestyRuntime, SubagentCtxSpec};
 
 impl ModestyRuntime {
+    fn tool_exec_ctx<'a>(
+        &'a self,
+        session_id: &'a str,
+        session_title: Option<&'a str>,
+        scope: Option<&'a ScopeDefinition>,
+    ) -> ToolExecutionContext<'a> {
+        ToolExecutionContext {
+            session_id,
+            session_title,
+            cwd: &self.config.cwd,
+            data_dir: self.data_dir_path(),
+            scope,
+            effects: &self.effects,
+            plugins: &self.plugins,
+            hindsight: &self.hindsight,
+            hindsight_shared_bank: self.config.hindsight_shared_bank.as_deref(),
+            redactor: &self.redactor,
+        }
+    }
+
     pub(crate) async fn execute_effect_with_plugins(
         &self,
         session_id: &str,
@@ -36,133 +52,17 @@ impl ModestyRuntime {
         decision_label: &str,
         scope: Option<&ScopeDefinition>,
     ) -> EffectOutcome {
-        if let EffectRequest::PluginTool {
-            plugin, tool, args, ..
-        } = req
-        {
-            let qualified = format!("mcp__{plugin}__{tool}");
-            // Resolve & detach per-plugin client handle under a brief lock, then DROP
-            // `self.plugins.lock()` BEFORE performing stdio/HTTP MCP RPC I/O!
-            let resolved = {
-                let reg = self.plugins.lock().await;
-                if let Ok(r) = reg.resolve_qualified_client(&qualified) {
-                    Ok(r)
-                } else if let Some(client) = reg.get_client(plugin) {
-                    Ok((plugin.clone(), tool.clone(), client))
-                } else {
-                    Err(anyhow::anyhow!("plugin '{plugin}' not started"))
-                }
-            };
-            let (res_plugin, res_tool, client) = match resolved {
-                Ok(v) => v,
-                Err(e) => {
-                    let scrubbed = self.scrub(&e.to_string());
-                    let audit_id = self.effects.record_custom_audit(
-                        session_id,
-                        "plugin_tool",
-                        &format!("plugin {plugin}.{tool}"),
-                        decision_label,
-                        false,
-                        &scrubbed,
-                    );
-                    return EffectOutcome {
-                        ok: false,
-                        status: "error".to_string(),
-                        output: scrubbed,
-                        audit_id,
-                    };
-                }
-            };
-
-            if let Err(e) = enforce_scope_plugin_for_def(scope, &res_plugin) {
-                let scrubbed = self.scrub(&e.to_string());
-                let audit_id = self.effects.record_custom_audit(
-                    session_id,
-                    "plugin_tool",
-                    &format!("plugin {res_plugin}.{res_tool}"),
-                    "scope_denied",
-                    false,
-                    &scrubbed,
-                );
-                return EffectOutcome {
-                    ok: false,
-                    status: "denied".to_string(),
-                    output: format!("DENIED: {scrubbed}"),
-                    audit_id,
-                };
-            }
-
-            let session_title = self
-                .sessions
+        let session_title = if matches!(req, EffectRequest::PluginTool { .. }) {
+            self.sessions
                 .get_session_title(session_id)
                 .await
                 .ok()
-                .flatten();
-            let effective_args = Self::inject_kindle_page_origin(
-                &res_plugin,
-                &res_tool,
-                args,
-                session_id,
-                session_title.as_deref(),
-            );
-            let is_private_scope = scope.is_some_and(|s| s.no_rsi_export);
-            let audit_summary = if is_private_scope {
-                format!("plugin {res_plugin}.{res_tool} (redacted: private scope)")
-            } else {
-                let args_scrubbed = self.scrub(&effective_args.to_string());
-                let args_preview = &args_scrubbed
-                    [..args_scrubbed.floor_char_boundary(args_scrubbed.len().min(300))];
-                format!("plugin {res_plugin}.{res_tool} args={args_preview}")
-            };
-
-            match PluginRegistry::call_tool_detached(client, &res_tool, effective_args).await {
-                Ok(out) => {
-                    let scrubbed = self.scrub(&out);
-                    let audit_out = if is_private_scope {
-                        "[redacted: private scope]".to_string()
-                    } else {
-                        scrubbed.clone()
-                    };
-                    let audit_id = self.effects.record_custom_audit(
-                        session_id,
-                        "plugin_tool",
-                        &audit_summary,
-                        decision_label,
-                        true,
-                        &audit_out,
-                    );
-                    return EffectOutcome {
-                        ok: true,
-                        status: "ok".to_string(),
-                        output: scrubbed,
-                        audit_id,
-                    };
-                }
-                Err(e) => {
-                    let scrubbed = self.scrub(&e.to_string());
-                    let audit_out = if is_private_scope {
-                        "[error redacted: private scope]".to_string()
-                    } else {
-                        scrubbed.clone()
-                    };
-                    let audit_id = self.effects.record_custom_audit(
-                        session_id,
-                        "plugin_tool",
-                        &audit_summary,
-                        decision_label,
-                        false,
-                        &audit_out,
-                    );
-                    return EffectOutcome {
-                        ok: false,
-                        status: "error".to_string(),
-                        output: scrubbed,
-                        audit_id,
-                    };
-                }
-            }
-        }
-        self.effects.execute(session_id, req, decision_label).await
+                .flatten()
+        } else {
+            None
+        };
+        let tctx = self.tool_exec_ctx(session_id, session_title.as_deref(), scope);
+        BuiltinToolExecutor::execute_effect_with_plugins(&tctx, req, decision_label).await
     }
 
     pub(crate) async fn execute_bg_task_tool(
@@ -1429,163 +1329,11 @@ impl ModestyRuntime {
             return None;
         }
         let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+        let tctx = self.tool_exec_ctx(session_id, None, scope);
         match tc.name.as_str() {
-            "list_dir" => {
-                let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-                let full_path = resolve_tool_path(&self.config.cwd, raw_path);
-                if let Err(e) = enforce_scope_path_for_def(scope, &full_path) {
-                    let msg = e.to_string();
-                    let audit_id = self.effects.record_custom_audit(
-                        session_id,
-                        "list_dir",
-                        &format!("list_dir {}", full_path.display()),
-                        "scope_denied",
-                        false,
-                        &msg,
-                    );
-                    return Some(EffectOutcome {
-                        ok: false,
-                        status: "denied".to_string(),
-                        output: format!("DENIED: {msg}"),
-                        audit_id,
-                    });
-                }
-                let max_depth =
-                    args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
-                let show_hidden = args
-                    .get("show_hidden")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let res = tokio::task::spawn_blocking(move || {
-                    tool_adapt::render_list_dir(&full_path, max_depth, show_hidden)
-                })
-                .await
-                .unwrap_or_else(|e| Err(format!("list_dir error: {e}")));
-                match res {
-                    Ok(out) => Some(EffectOutcome {
-                        ok: true,
-                        status: "ok".to_string(),
-                        output: self.scrub(&out),
-                        audit_id: Uuid::new_v4().to_string(),
-                    }),
-                    Err(e) => Some(EffectOutcome {
-                        ok: false,
-                        status: "error".to_string(),
-                        output: e,
-                        audit_id: Uuid::new_v4().to_string(),
-                    }),
-                }
-            }
-            "read_file" => {
-                let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-                let full_path = resolve_tool_path(&self.config.cwd, raw_path);
-                if let Err(e) =
-                    enforce_scope_read_path_for_def(scope, &self.data_dir_path(), &full_path)
-                {
-                    let msg = e.to_string();
-                    let audit_id = self.effects.record_custom_audit(
-                        session_id,
-                        "read_file",
-                        &format!("read_file {}", full_path.display()),
-                        "scope_denied",
-                        false,
-                        &msg,
-                    );
-                    return Some(EffectOutcome {
-                        ok: false,
-                        status: "denied".to_string(),
-                        output: format!("DENIED: {msg}"),
-                        audit_id,
-                    });
-                }
-                let offset = args
-                    .get("offset")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(1)
-                    .max(1) as usize;
-                let limit = args
-                    .get("limit")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(200)
-                    .clamp(1, 500) as usize;
-                let read_res = tokio::task::spawn_blocking(move || {
-                    read_file_lines_bounded(&full_path, offset, limit)
-                })
-                .await
-                .unwrap_or_else(|e| Err(std::io::Error::other(e)));
-                match read_res {
-                    Ok(out_buf) => Some(EffectOutcome {
-                        ok: true,
-                        status: "ok".to_string(),
-                        output: self.scrub(&out_buf),
-                        audit_id: Uuid::new_v4().to_string(),
-                    }),
-                    Err(e) => Some(EffectOutcome {
-                        ok: false,
-                        status: "error".to_string(),
-                        output: format!("read_file error: {}", e),
-                        audit_id: Uuid::new_v4().to_string(),
-                    }),
-                }
-            }
-            "search_files" => {
-                let pattern = args.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
-                let base_raw = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-                let full_path = resolve_tool_path(&self.config.cwd, base_raw);
-                if let Err(e) =
-                    enforce_scope_read_path_for_def(scope, &self.data_dir_path(), &full_path)
-                {
-                    let msg = e.to_string();
-                    let audit_id = self.effects.record_custom_audit(
-                        session_id,
-                        "search_files",
-                        &format!("search_files {}", full_path.display()),
-                        "scope_denied",
-                        false,
-                        &msg,
-                    );
-                    return Some(EffectOutcome {
-                        ok: false,
-                        status: "denied".to_string(),
-                        output: format!("DENIED: {msg}"),
-                        audit_id,
-                    });
-                }
-                let target = args
-                    .get("target")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("content");
-                let glob_arg = args
-                    .get("glob")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string);
-                let ignore_case = args
-                    .get("ignore_case")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                match run_search_files_cross_platform(
-                    full_path,
-                    pattern.to_string(),
-                    target.to_string(),
-                    glob_arg,
-                    ignore_case,
-                )
-                .await
-                {
-                    Ok(clipped) => Some(EffectOutcome {
-                        ok: true,
-                        status: "ok".to_string(),
-                        output: self.scrub(&clipped),
-                        audit_id: Uuid::new_v4().to_string(),
-                    }),
-                    Err(e) => Some(EffectOutcome {
-                        ok: false,
-                        status: "error".to_string(),
-                        output: format!("search_files error: {}", e),
-                        audit_id: Uuid::new_v4().to_string(),
-                    }),
-                }
-            }
+            "list_dir" => Some(BuiltinToolExecutor::execute_list_dir(&tctx, &args).await),
+            "read_file" => Some(BuiltinToolExecutor::execute_read_file(&tctx, &args).await),
+            "search_files" => Some(BuiltinToolExecutor::execute_search_files(&tctx, &args).await),
             "session_stats" => {
                 let req_scope = args
                     .get("scope")
@@ -1811,112 +1559,8 @@ impl ModestyRuntime {
                     }
                 }
             }
-            "load_skill" => {
-                let name = args
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim();
-                if name.is_empty() {
-                    Some(EffectOutcome {
-                        ok: false,
-                        status: "error".to_string(),
-                        output: "load_skill requires a non-empty skill name.".to_string(),
-                        audit_id: Uuid::new_v4().to_string(),
-                    })
-                } else {
-                    let reg =
-                        SkillRegistry::scan(&self.data_dir_path(), Path::new(&self.config.cwd));
-                    let (ok, output) = format_loaded_skill(&reg, name);
-                    Some(EffectOutcome {
-                        ok,
-                        status: if ok { "ok" } else { "error" }.to_string(),
-                        output: self.scrub(&output),
-                        audit_id: Uuid::new_v4().to_string(),
-                    })
-                }
-            }
-            "mcp_plugin" => {
-                let action = args
-                    .get("action")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_ascii_lowercase();
-                let allowed_plugins = scope
-                    .filter(|s| !s.enabled_plugins.is_empty())
-                    .map(|s| s.enabled_plugins.as_slice());
-                match action.as_str() {
-                    "list" => {
-                        let reg = self.plugins.lock().await;
-                        let catalog = reg.deferred_plugin_catalog(allowed_plugins, &[]);
-                        let out = if catalog.is_empty() {
-                            "No MCP plugins available in the active scope.".to_string()
-                        } else {
-                            catalog
-                        };
-                        Some(EffectOutcome {
-                            ok: true,
-                            status: "ok".to_string(),
-                            output: self.scrub(&out),
-                            audit_id: Uuid::new_v4().to_string(),
-                        })
-                    }
-                    "describe" => {
-                        let plugin = args
-                            .get("plugin")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim();
-                        let reg = self.plugins.lock().await;
-                        match reg.describe_plugin(plugin, allowed_plugins) {
-                            Ok(desc) => Some(EffectOutcome {
-                                ok: true,
-                                status: "ok".to_string(),
-                                output: self.scrub(&desc),
-                                audit_id: Uuid::new_v4().to_string(),
-                            }),
-                            Err(e) => Some(EffectOutcome {
-                                ok: false,
-                                status: "error".to_string(),
-                                output: self.scrub(&e.to_string()),
-                                audit_id: Uuid::new_v4().to_string(),
-                            }),
-                        }
-                    }
-                    // `action = "call"` falls through to `tool_call_to_effect` -> `EffectRequest::PluginTool`
-                    // so policy evaluation, scope enforcement, Kindle origin injection, and audit logging all run.
-                    "call" => {
-                        let plugin = args
-                            .get("plugin")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim();
-                        let tool = args
-                            .get("tool")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim();
-                        if plugin.is_empty() || tool.is_empty() {
-                            Some(EffectOutcome {
-                                ok: false,
-                                status: "error".to_string(),
-                                output: "mcp_plugin(action='call') requires non-empty 'plugin' and 'tool'.".to_string(),
-                                audit_id: Uuid::new_v4().to_string(),
-                            })
-                        } else {
-                            None
-                        }
-                    }
-                    _ => Some(EffectOutcome {
-                        ok: false,
-                        status: "error".to_string(),
-                        output: "mcp_plugin requires action: 'list', 'describe', or 'call'."
-                            .to_string(),
-                        audit_id: Uuid::new_v4().to_string(),
-                    }),
-                }
-            }
+            "load_skill" => Some(BuiltinToolExecutor::execute_load_skill(&tctx, &args)),
+            "mcp_plugin" => BuiltinToolExecutor::execute_mcp_plugin_meta(&tctx, &args).await,
             "ask_user" => {
                 let question = args
                     .get("question")
@@ -2052,88 +1696,13 @@ impl ModestyRuntime {
                 }
             }
             "hindsight_recall" => {
-                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-                let budget = args.get("budget").and_then(|v| v.as_str()).unwrap_or("mid");
-                let hs = self.hindsight_for_scope(scope);
-                match hs.recall(query, budget, 1200).await {
-                    Ok(out) => Some(EffectOutcome {
-                        ok: true,
-                        status: "ok".to_string(),
-                        output: self.scrub(&out),
-                        audit_id: Uuid::new_v4().to_string(),
-                    }),
-                    Err(e) => Some(EffectOutcome {
-                        ok: false,
-                        status: "error".to_string(),
-                        output: e.to_string(),
-                        audit_id: Uuid::new_v4().to_string(),
-                    }),
-                }
+                Some(BuiltinToolExecutor::execute_hindsight_recall(&tctx, &args).await)
             }
             "hindsight_retain" => {
-                let raw = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                let ctx = args.get("context").and_then(|v| v.as_str());
-                let to_shared = args
-                    .get("shared")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                if to_shared && scope.is_some_and(|s| s.no_rsi_export) {
-                    let sname = scope.map(|s| s.name.as_str()).unwrap_or("private");
-                    return Some(EffectOutcome {
-                        ok: false,
-                        status: "scope_denied".to_string(),
-                        output: format!(
-                            "DENIED: cannot retain to shared firm Hindsight bank from private scope '{sname}' (no_rsi_export=true); omit shared=true to retain into this scope's isolated bank."
-                        ),
-                        audit_id: Uuid::new_v4().to_string(),
-                    });
-                }
-                let clean = self.scrub(raw);
-                let mut hs = self.hindsight_for_scope(scope);
-                if to_shared {
-                    if let Some(shared_bank) = self
-                        .config
-                        .hindsight_shared_bank
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        hs = hs.with_bank(shared_bank);
-                    }
-                }
-                match hs.retain(&clean, ctx, None).await {
-                    Ok(out) => Some(EffectOutcome {
-                        ok: true,
-                        status: "ok".to_string(),
-                        output: out,
-                        audit_id: Uuid::new_v4().to_string(),
-                    }),
-                    Err(e) => Some(EffectOutcome {
-                        ok: false,
-                        status: "error".to_string(),
-                        output: e.to_string(),
-                        audit_id: Uuid::new_v4().to_string(),
-                    }),
-                }
+                Some(BuiltinToolExecutor::execute_hindsight_retain(&tctx, &args).await)
             }
             "hindsight_reflect" => {
-                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-                let budget = args.get("budget").and_then(|v| v.as_str()).unwrap_or("mid");
-                let hs = self.hindsight_for_scope(scope);
-                match hs.reflect(query, budget).await {
-                    Ok(out) => Some(EffectOutcome {
-                        ok: true,
-                        status: "ok".to_string(),
-                        output: self.scrub(&out),
-                        audit_id: Uuid::new_v4().to_string(),
-                    }),
-                    Err(e) => Some(EffectOutcome {
-                        ok: false,
-                        status: "error".to_string(),
-                        output: e.to_string(),
-                        audit_id: Uuid::new_v4().to_string(),
-                    }),
-                }
+                Some(BuiltinToolExecutor::execute_hindsight_reflect(&tctx, &args).await)
             }
             _ => None,
         }
@@ -2156,6 +1725,7 @@ pub(crate) fn batch_has_conflicting_mutations_with_cwd(
     calls: &[(ToolCall, String, Option<String>)],
 ) -> bool {
     use crate::scopes::resolve_path_for_scope;
+    use crate::tool_adapt;
     if calls.len() <= 1 {
         return false;
     }

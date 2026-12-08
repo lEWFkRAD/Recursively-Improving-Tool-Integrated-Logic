@@ -16,11 +16,12 @@ use crate::checkpoints::CheckpointInfo;
 use crate::config::{ModestyConfig, ThinkingLevel};
 use crate::events::StreamEvent;
 use crate::history::{
-    build_empty_retry_directive, clean_generated_session_title,
-    fold_completed_turns_history_with_stats, sanitize_tool_call_history, EmptyRetryDirective,
-    ToolLoopGuard, MAX_CONSECUTIVE_EMPTY_RETRIES, MAX_TOTAL_EMPTY_RETRIES_PER_TURN,
+    clean_generated_session_title, compact_intra_turn_messages, compact_messages_on_overflow,
+    estimate_messages_tokens, fold_completed_turns_history_with_stats, sanitize_tool_call_history,
+    EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard, MAX_CONSECUTIVE_EMPTY_RETRIES,
+    MAX_TOTAL_EMPTY_RETRIES_PER_TURN,
 };
-use crate::llm::{BasaltRequestOptions, ToolCall};
+use crate::llm::{is_context_overflow_error, BasaltRequestOptions, ToolCall};
 use crate::memory::offload_large_tool_output;
 use crate::parallel_tools::{self, BatchCallDescriptor, CallSlotOutcome, ToolMutability};
 use crate::scopes::{
@@ -361,59 +362,10 @@ impl ModestyRuntime {
         let mut hit_loop_guard = false;
         let mut cancelled = false;
         let mut tir_continuations = 0u32;
-        let mut empty_continuations = 0u32;
-        let mut total_empty_retries = 0u32;
+        let mut empty_retries = EmptyRetryTracker::default();
         let mut pending_tir_nudge: Option<String> = None;
         let mut pending_empty_retry: Option<EmptyRetryDirective> = None;
         let mut loop_guard = ToolLoopGuard::default();
-
-        let estimate_msg_tokens = |msgs: &[ChatMessage]| -> usize {
-            msgs.iter()
-                .map(|m| {
-                    (m.content.len()
-                        + m.reasoning_content.as_deref().map_or(0, str::len)
-                        + m.tool_calls.as_ref().map_or(0, |v| v.to_string().len()))
-                        / 4
-                })
-                .sum()
-        };
-        let compact_intra_turn = |msgs: &mut [ChatMessage], keep_tail: usize| -> usize {
-            let cutoff = msgs.len().saturating_sub(keep_tail);
-            let mut saved_chars = 0usize;
-            for msg in msgs.iter_mut().take(cutoff).skip(1) {
-                if let Some(r) = msg.reasoning_content.take() {
-                    saved_chars += r.len();
-                }
-                if msg.role == "tool" && msg.content.len() > 800 {
-                    let old_len = msg.content.len();
-                    let head_end = msg.content.floor_char_boundary(360.min(old_len));
-                    let tail_start = msg.content.ceil_char_boundary(old_len.saturating_sub(240));
-                    let head = &msg.content[..head_end];
-                    let tail = &msg.content[tail_start..];
-                    let compacted = format!(
-                        "{head}\n... [compacted {old_len} chars from earlier round to stay within context window] ...\n{tail}"
-                    );
-                    saved_chars += old_len.saturating_sub(compacted.len());
-                    msg.content = compacted;
-                }
-                // Long conversation messages (not just tool output) are what
-                // actually fill a multi-hour session. Trim those too, keeping
-                // head + tail so decisions and conclusions survive.
-                if msg.role != "tool" && msg.content.len() > 2400 {
-                    let old_len = msg.content.len();
-                    let head_end = msg.content.floor_char_boundary(800.min(old_len));
-                    let tail_start = msg.content.ceil_char_boundary(old_len.saturating_sub(400));
-                    let head = &msg.content[..head_end];
-                    let tail = &msg.content[tail_start..];
-                    let compacted = format!(
-                        "{head}\n... [compacted {old_len} chars from earlier message to stay within context window] ...\n{tail}"
-                    );
-                    saved_chars += old_len.saturating_sub(compacted.len());
-                    msg.content = compacted;
-                }
-            }
-            saved_chars
-        };
 
         for round in 0..max_rounds {
             if *cancel_rx.borrow() {
@@ -424,8 +376,8 @@ impl ModestyRuntime {
             // Runs on round 0 as well: a new turn can load a history that is
             // already at the ceiling (e.g. "continue" on a long session), and
             // skipping round 0 sends that history straight into an overflow.
-            if estimate_msg_tokens(&messages) > 180_000 {
-                let saved = compact_intra_turn(&mut messages, 6);
+            if estimate_messages_tokens(&messages) > 180_000 {
+                let saved = compact_intra_turn_messages(&mut messages, 6);
                 if saved > 0 {
                     let _ = tx.send(StreamEvent::ReasoningDelta {
                         text: format!(
@@ -525,50 +477,9 @@ impl ModestyRuntime {
                 match res {
                     Ok(c) => break Some(c),
                     Err(e) => {
-                        let err_lower = e.to_string().to_ascii_lowercase();
-                        let is_context_overflow = err_lower.contains("max_context_tokens")
-                            || err_lower.contains("context_length")
-                            || err_lower.contains("context length")
-                            || err_lower.contains("prompt length")
-                            || err_lower.contains("maximum context")
-                            || err_lower.contains("too many tokens")
-                            // Barbatos / Qwen4SlotStateGpu wording (live failure
-                            // 2026-12-07: "context overflow in prefill:
-                            // pos=327220 + rows=512 > max_ctx=327680")
-                            || err_lower.contains("context overflow")
-                            || err_lower.contains("max_ctx")
-                            || err_lower.contains("overflow in prefill");
-                        if is_context_overflow && !overflow_compaction_attempted {
+                        if is_context_overflow_error(&e) && !overflow_compaction_attempted {
                             overflow_compaction_attempted = true;
-                            let mut saved = compact_intra_turn(&mut messages, 4);
-                            // Trimming alone cannot rescue a session whose
-                            // history itself is at the ceiling. As a last
-                            // resort drop the oldest messages (keeping the
-                            // system prompt and the last 4) and leave a
-                            // marker saying what was dropped.
-                            if estimate_msg_tokens(&messages) > 200_000 && messages.len() > 6 {
-                                let drop_end = messages.len().saturating_sub(4);
-                                if drop_end > 1 {
-                                    let dropped_chars: usize =
-                                        messages[1..drop_end].iter().map(|m| m.content.len()).sum();
-                                    let dropped_count = drop_end - 1;
-                                    messages.drain(1..drop_end);
-                                    messages.insert(1, ChatMessage {
-                                        role: "user".to_string(),
-                                        content: format!(
-                                            "[Harness: context overflow — dropped {dropped_count} oldest messages (~{} est. tokens) to fit the context window. Recent messages are preserved verbatim; earlier detail was in those dropped messages.]",
-                                            dropped_chars / 4
-                                        ),
-                                        reasoning_content: None,
-                                        tool_call_id: None,
-                                        name: None,
-                                        tool_calls: None,
-                                        images: None,
-                                        tir_hops: None,
-                                    });
-                                    saved += dropped_chars;
-                                }
-                            }
+                            let saved = compact_messages_on_overflow(&mut messages, 200_000);
                             if saved > 0 {
                                 let _ = tx.send(StreamEvent::ReasoningDelta {
                                     text: format!(
@@ -658,28 +569,21 @@ impl ModestyRuntime {
                 let had_reasoning = !completion.reasoning.trim().is_empty();
                 let after_tool_result = messages.last().is_some_and(|m| m.role == "tool");
                 let fr = completion.finish_reason.as_deref().unwrap_or("none");
-                if empty_continuations < MAX_CONSECUTIVE_EMPTY_RETRIES
-                    && total_empty_retries < MAX_TOTAL_EMPTY_RETRIES_PER_TURN
-                    && round + 1 < max_rounds
-                {
-                    empty_continuations += 1;
-                    total_empty_retries += 1;
-                    let is_qwen = active_model.to_ascii_lowercase().contains("qwen");
-                    let directive = build_empty_retry_directive(
-                        empty_continuations,
-                        had_reasoning,
-                        after_tool_result,
-                        active_thinking,
-                        basalt_opts.temperature,
-                        is_qwen,
-                        model_profile.is_tir,
-                    );
+                if let Some(directive) = empty_retries.next_directive(
+                    round + 1 < max_rounds,
+                    had_reasoning,
+                    after_tool_result,
+                    &active_model,
+                    active_thinking,
+                    basalt_opts.temperature,
+                    model_profile.is_tir,
+                ) {
                     let next_thinking = directive.thinking_override.unwrap_or(active_thinking);
                     let summary = format!(
                         "empty_completion retry {}/{} (total {}/{}, round {}, model {}, reasoning_chars={}, finish_reason={}, post_tool={}, strip_prior_reasoning={}, thinking={}->{}, temp={}, disable_tir={})",
-                        empty_continuations,
+                        empty_retries.consecutive,
                         MAX_CONSECUTIVE_EMPTY_RETRIES,
-                        total_empty_retries,
+                        empty_retries.total,
                         MAX_TOTAL_EMPTY_RETRIES_PER_TURN,
                         round,
                         active_model,
@@ -710,7 +614,7 @@ impl ModestyRuntime {
                     let _ = tx.send(StreamEvent::ReasoningDelta {
                         text: format!(
                             "\n[Harness: model stopped after thinking without a reply or tool call — retrying automatically (pass {}/{}) — effort={}, prior reasoning {}]\n",
-                            empty_continuations,
+                            empty_retries.consecutive,
                             MAX_CONSECUTIVE_EMPTY_RETRIES,
                             next_thinking.as_str(),
                             if directive.strip_prior_reasoning {
@@ -725,8 +629,8 @@ impl ModestyRuntime {
                 }
                 let stop_summary = format!(
                     "empty_completion stop after {} consecutive retries ({} total, round {}, model {}, reasoning_chars={}, finish_reason={}, post_tool={})",
-                    empty_continuations,
-                    total_empty_retries,
+                    empty_retries.consecutive,
+                    empty_retries.total,
                     round,
                     active_model,
                     completion.reasoning.len(),
@@ -776,7 +680,7 @@ impl ModestyRuntime {
                 messages.push(assistant);
                 break;
             }
-            empty_continuations = 0;
+            empty_retries.reset_consecutive();
 
             let assistant = ChatMessage {
                 role: "assistant".to_string(),
@@ -1752,92 +1656,121 @@ impl ModestyRuntime {
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-            let title_model = if matches!(
-                tool_adapt::ModelProfile::from_model_and_tir_mode(
-                    &self.config.model,
-                    &self.config.tir_mode,
-                )
-                .provider,
-                tool_adapt::ProviderKind::BasaltTir | tool_adapt::ProviderKind::LocalOpenAi
-            ) {
-                self.config.model.clone()
-            } else {
-                trace.model.clone()
-            };
-            let clipped_user: String = redactor_snap
-                .scrub(prompt_label)
-                .chars()
-                .take(420)
-                .collect();
-            let clipped_asst: String = redactor_snap
-                .scrub(&final_content)
-                .chars()
-                .take(420)
-                .collect();
-            let basalt_cl = self.basalt.clone();
-            let sessions_cl = Arc::clone(&self.sessions);
-            let sid_cl = session_id.to_string();
-            tokio::spawn(async move {
-                let title_msgs = vec![
-                    ChatMessage {
-                        role: "system".to_string(),
-                        content: "Generate a concise, natural 3 to 6 word title for this conversation thread. Reply with ONLY the title text — no quotes, no prefixes, no markdown, and no trailing period.".to_string(),
-                        reasoning_content: None,
-                        tool_call_id: None,
-                        name: None,
-                        tool_calls: None,
-                        images: None,
-                        tir_hops: None,
-                    },
-                    ChatMessage {
-                        role: "user".to_string(),
-                        content: format!(
-                            "User message:\n{clipped_user}\n\nAssistant reply:\n{clipped_asst}"
-                        ),
-                        reasoning_content: None,
-                        tool_call_id: None,
-                        name: None,
-                        tool_calls: None,
-                        images: None,
-                        tir_hops: None,
-                    },
-                ];
-                let title_opts = BasaltRequestOptions {
-                    session_header: Some(format!(
-                        "title_{}",
-                        &sid_cl[..sid_cl.floor_char_boundary(8.min(sid_cl.len()))]
-                    )),
-                    temperature: Some(0.2),
-                    kiln_priority: Some("background".to_string()),
-                    max_tokens_override: Some(32),
-                    disable_tir: true,
-                    ..BasaltRequestOptions::default()
-                };
-                let (noop_tx, _noop_rx) = tokio::sync::mpsc::unbounded_channel();
-                if let Ok(Ok(comp)) = tokio::time::timeout(
-                    std::time::Duration::from_secs(12),
-                    basalt_cl.stream_chat_with_options(
-                        &title_model,
-                        ThinkingLevel::Off,
-                        &title_msgs,
-                        &[],
-                        &title_opts,
-                        noop_tx,
-                    ),
-                )
-                .await
-                {
-                    if let Some(clean_title) = clean_generated_session_title(&comp.content) {
-                        let _ = sessions_cl
-                            .rename_session_if_unchanged(
-                                &sid_cl,
-                                &expected_placeholder,
-                                &clean_title,
-                            )
-                            .await;
+            // Only invoke the background LLM title generator when the session still carries an
+            // auto-generated placeholder ("", "New session", or the 44-char prompt prefix written
+            // by `append_message`), never clobbering explicitly named sessions.
+            let auto_prefix = {
+                let mut cleaned = String::with_capacity(48);
+                let mut chars_taken = 0usize;
+                for word in prompt_label.split_whitespace() {
+                    if chars_taken >= 44 {
+                        break;
+                    }
+                    if !cleaned.is_empty() {
+                        cleaned.push(' ');
+                        chars_taken += 1;
+                    }
+                    for ch in word.chars() {
+                        if chars_taken >= 44 {
+                            break;
+                        }
+                        cleaned.push(ch);
+                        chars_taken += 1;
                     }
                 }
-            });
+                cleaned
+            };
+            let is_auto_placeholder = expected_placeholder.is_empty()
+                || expected_placeholder == "New session"
+                || expected_placeholder == auto_prefix;
+            if is_auto_placeholder {
+                let title_model = if matches!(
+                    tool_adapt::ModelProfile::from_model_and_tir_mode(
+                        &self.config.model,
+                        &self.config.tir_mode,
+                    )
+                    .provider,
+                    tool_adapt::ProviderKind::BasaltTir | tool_adapt::ProviderKind::LocalOpenAi
+                ) {
+                    self.config.model.clone()
+                } else {
+                    trace.model.clone()
+                };
+                let clipped_user: String = redactor_snap
+                    .scrub(prompt_label)
+                    .chars()
+                    .take(420)
+                    .collect();
+                let clipped_asst: String = redactor_snap
+                    .scrub(&final_content)
+                    .chars()
+                    .take(420)
+                    .collect();
+                let basalt_cl = self.basalt.clone();
+                let sessions_cl = Arc::clone(&self.sessions);
+                let sid_cl = session_id.to_string();
+                tokio::spawn(async move {
+                    let title_msgs = vec![
+                        ChatMessage {
+                            role: "system".to_string(),
+                            content: "Generate a concise, natural 3 to 6 word title for this conversation thread. Reply with ONLY the title text — no quotes, no prefixes, no markdown, and no trailing period.".to_string(),
+                            reasoning_content: None,
+                            tool_call_id: None,
+                            name: None,
+                            tool_calls: None,
+                            images: None,
+                            tir_hops: None,
+                        },
+                        ChatMessage {
+                            role: "user".to_string(),
+                            content: format!(
+                                "User message:\n{clipped_user}\n\nAssistant reply:\n{clipped_asst}"
+                            ),
+                            reasoning_content: None,
+                            tool_call_id: None,
+                            name: None,
+                            tool_calls: None,
+                            images: None,
+                            tir_hops: None,
+                        },
+                    ];
+                    let title_opts = BasaltRequestOptions {
+                        session_header: Some(format!(
+                            "title_{}",
+                            &sid_cl[..sid_cl.floor_char_boundary(8.min(sid_cl.len()))]
+                        )),
+                        temperature: Some(0.2),
+                        kiln_priority: Some("background".to_string()),
+                        max_tokens_override: Some(32),
+                        disable_tir: true,
+                        ..BasaltRequestOptions::default()
+                    };
+                    let (noop_tx, _noop_rx) = tokio::sync::mpsc::unbounded_channel();
+                    if let Ok(Ok(comp)) = tokio::time::timeout(
+                        std::time::Duration::from_secs(12),
+                        basalt_cl.stream_chat_with_options(
+                            &title_model,
+                            ThinkingLevel::Off,
+                            &title_msgs,
+                            &[],
+                            &title_opts,
+                            noop_tx,
+                        ),
+                    )
+                    .await
+                    {
+                        if let Some(clean_title) = clean_generated_session_title(&comp.content) {
+                            let _ = sessions_cl
+                                .rename_session_if_unchanged(
+                                    &sid_cl,
+                                    &expected_placeholder,
+                                    &clean_title,
+                                )
+                                .await;
+                        }
+                    }
+                });
+            }
         }
         // Module 5: Stop lifecycle hook on turn completion
         let _ = self
@@ -2023,5 +1956,234 @@ impl ModestyRuntime {
             });
         }
         Ok((pending.session_id, outcome))
+    }
+}
+
+#[cfg(test)]
+mod turn_loop_transport_tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::Mutex as StdMutex;
+
+    use modesty_secrets::SecretVault;
+
+    use crate::config::ModelInfo;
+    use crate::events::BasaltStatus;
+    use crate::llm::{BoxFuture, LlmError, LlmTransport, TurnCompletion};
+    use crate::tool_adapt::ModelProfile;
+
+    struct ScriptedCall {
+        messages_len: usize,
+        thinking: ThinkingLevel,
+        temperature: Option<f32>,
+    }
+
+    enum ScriptedResponse {
+        Ok(TurnCompletion),
+        Err(LlmError),
+    }
+
+    struct InMemoryTransport {
+        responses: StdMutex<VecDeque<ScriptedResponse>>,
+        recorded: StdMutex<Vec<ScriptedCall>>,
+    }
+
+    impl InMemoryTransport {
+        fn new(responses: Vec<ScriptedResponse>) -> Self {
+            Self {
+                responses: StdMutex::new(responses.into()),
+                recorded: StdMutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl LlmTransport for InMemoryTransport {
+        fn stream_chat_with_options<'a>(
+            &'a self,
+            _model: &'a str,
+            thinking_level: ThinkingLevel,
+            messages: &'a [ChatMessage],
+            _tools: &'a [Value],
+            opts: &'a BasaltRequestOptions,
+            tx: UnboundedSender<StreamEvent>,
+        ) -> BoxFuture<'a, Result<TurnCompletion>> {
+            if opts
+                .session_header
+                .as_deref()
+                .is_some_and(|h| h.starts_with("title_"))
+            {
+                return Box::pin(async move { Ok(text_completion("Generated Title", "")) });
+            }
+            self.recorded.lock().unwrap().push(ScriptedCall {
+                messages_len: messages.len(),
+                thinking: thinking_level,
+                temperature: opts.temperature,
+            });
+            let next = self
+                .responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(ScriptedResponse::Err(LlmError::Cancelled));
+            Box::pin(async move {
+                match next {
+                    ScriptedResponse::Ok(comp) => {
+                        if !comp.content.is_empty() {
+                            let _ = tx.send(StreamEvent::ContentDelta {
+                                text: comp.content.clone(),
+                            });
+                        }
+                        Ok(comp)
+                    }
+                    ScriptedResponse::Err(err) => Err(err.into()),
+                }
+            })
+        }
+
+        fn fetch_models<'a>(&'a self, _fallback_model: &'a str) -> BoxFuture<'a, Vec<ModelInfo>> {
+            Box::pin(async move { Vec::new() })
+        }
+
+        fn fetch_status<'a>(&'a self) -> BoxFuture<'a, BasaltStatus> {
+            Box::pin(async move { BasaltStatus::default() })
+        }
+
+        fn model_profile(&self, model: &str) -> ModelProfile {
+            ModelProfile::from_model_and_tir_mode(model, "off")
+        }
+    }
+
+    fn text_completion(text: &str, reasoning: &str) -> TurnCompletion {
+        TurnCompletion {
+            content: text.to_string(),
+            reasoning: reasoning.to_string(),
+            tool_calls: Vec::new(),
+            tir_hops: Vec::new(),
+            kv_rollbacks: 0,
+            kv_tokens_reclaimed: 0,
+            kv_folds: 0,
+            kv_tokens_saved: 0,
+            prompt_tokens: 100,
+            completion_tokens: 10,
+            cached_prompt_tokens: 0,
+            reasoning_tokens: 0,
+            decode_tok_s: 50.0,
+            decode_elapsed_s: 0.2,
+            kiln_loop_passes: 0,
+            kiln_overlay_id: None,
+            kiln_loop_mode: None,
+            finish_reason: Some("stop".to_string()),
+        }
+    }
+
+    #[tokio::test]
+    async fn turn_loop_compacts_and_retries_on_typed_context_overflow_without_sockets() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ModestyConfig {
+            data_dir: dir.path().to_string_lossy().to_string(),
+            cwd: dir.path().to_string_lossy().to_string(),
+            tir_mode: "off".to_string(),
+            model: "qwen4-35b-a3b".to_string(),
+            ..ModestyConfig::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            ScriptedResponse::Err(LlmError::ContextOverflow {
+                provider: "basalt".to_string(),
+                status: 400,
+                body: "context overflow in prefill: pos=327220 + rows=512 > max_ctx=327680"
+                    .to_string(),
+            }),
+            ScriptedResponse::Ok(text_completion("Compaction recovery succeeded.", "")),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+
+        let sid = rt.create_session().await;
+        // Seed long earlier history so compaction saves characters before retrying.
+        let big_payload = "X".repeat(6000);
+        for _ in 0..6 {
+            rt.sessions
+                .append_message(
+                    &sid,
+                    &ChatMessage {
+                        role: "user".to_string(),
+                        content: big_payload.clone(),
+                        reasoning_content: None,
+                        tool_call_id: None,
+                        name: None,
+                        tool_calls: None,
+                        images: None,
+                        tir_hops: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "Summarize now", tx).await.unwrap();
+
+        assert_eq!(
+            transport.recorded.lock().unwrap().len(),
+            2,
+            "expected overflow retry after compaction"
+        );
+        let mut saw_compaction_notice = false;
+        let mut saw_final_reply = false;
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                StreamEvent::ReasoningDelta { text } if text.contains("context limit hit") => {
+                    saw_compaction_notice = true;
+                }
+                StreamEvent::ContentDelta { text }
+                    if text.contains("Compaction recovery succeeded.") =>
+                {
+                    saw_final_reply = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_compaction_notice, "expected compaction notice event");
+        assert!(saw_final_reply, "expected recovered assistant reply");
+    }
+
+    #[tokio::test]
+    async fn turn_loop_escalates_empty_completion_retry_without_sockets() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ModestyConfig {
+            data_dir: dir.path().to_string_lossy().to_string(),
+            cwd: dir.path().to_string_lossy().to_string(),
+            tir_mode: "off".to_string(),
+            model: "qwen4-35b-a3b".to_string(),
+            thinking_level: ThinkingLevel::High,
+            ..ModestyConfig::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            ScriptedResponse::Ok(text_completion("", "thinking endlessly without output")),
+            ScriptedResponse::Ok(text_completion("Recovered after empty retry.", "")),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+
+        let sid = rt.create_session().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "Give answer", tx).await.unwrap();
+
+        let calls = transport.recorded.lock().unwrap();
+        assert_eq!(calls.len(), 2, "expected 1 empty retry pass");
+        assert_eq!(calls[0].thinking, ThinkingLevel::High);
+        assert_eq!(
+            calls[1].thinking,
+            ThinkingLevel::Low,
+            "empty retry pass 1 after reasoning should step thinking down from High -> Low"
+        );
+        assert!(
+            calls[1].temperature.is_some(),
+            "empty retry pass 1 should adjust temperature"
+        );
+        assert!(
+            calls[1].messages_len > calls[0].messages_len,
+            "empty retry should append ephemeral nudge message"
+        );
     }
 }
