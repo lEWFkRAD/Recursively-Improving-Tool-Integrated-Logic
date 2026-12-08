@@ -57,7 +57,7 @@ fn thinking_level_parsing_and_budgets() {
     assert_eq!(ThinkingLevel::Off.reasoning_effort(), "none");
     assert_eq!(ThinkingLevel::Off.reasoning_budget_flag(), Some(0));
     assert_eq!(ThinkingLevel::Off.budget_tokens(12288), None);
-    assert_eq!(ThinkingLevel::Low.budget_tokens(12288), Some(2048));
+    assert_eq!(ThinkingLevel::Low.budget_tokens(12288), Some(512));
     assert_eq!(ThinkingLevel::Medium.budget_tokens(12288), Some(6144));
     assert_eq!(ThinkingLevel::High.budget_tokens(12288), Some(12288));
     assert_eq!(ThinkingLevel::Max.reasoning_budget_flag(), Some(-1));

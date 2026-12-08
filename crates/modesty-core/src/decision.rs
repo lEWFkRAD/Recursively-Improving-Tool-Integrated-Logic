@@ -470,23 +470,29 @@ impl DecisionClient {
         history_len: usize,
         session_id: &str,
     ) -> Option<(TurnRouteVerdict, String)> {
-        if !self.is_enabled() || has_images {
+        if !self.is_enabled() {
             return None;
         }
         let trimmed = user_prompt.trim();
-        if trimmed.is_empty() || trimmed.len() > 800 {
+        if trimmed.len() > 800 || (trimmed.is_empty() && !has_images) {
             // Long/dense prompts default straight to full reasoning without extra latency.
             return None;
         }
+        let attachment_note = if has_images {
+            "Attached media: user included image(s). Direct visual identification, description, OCR, or simple questions about the image belong in fast_direct; debugging code/logs or repo tasks from a screenshot belong in normal_tir.\n"
+        } else {
+            ""
+        };
         let prompt = format!(
             "Route this user message to the right inference tier for a local coding & ops assistant.\n\
              Categories:\n\
-             - fast_direct: trivial factual question, quick greeting, simple explanation, or one-line conversion needing no repo inspection or multi-step reasoning.\n\
+             - fast_direct: trivial factual question, quick greeting, simple explanation, one-line conversion, or direct image inspection/description/OCR needing no repo inspection or multi-step reasoning.\n\
              - normal_tir: standard coding, debugging, file inspection, tool use, or multi-step task.\n\
              - deep_loop: complex architecture design, tricky math/proof, subtle concurrency/systems bug, or high-stakes review.\n\n\
+             {attachment_note}\
              Conversation prior messages: {history_len}\n\
              User message:\n{}",
-            trunc(trimmed, 800),
+            if trimmed.is_empty() { "[image only]".to_string() } else { trunc(trimmed, 800) },
         );
         let refs = vec![format!("modesty:route:session:{session_id}")];
         let rec = self

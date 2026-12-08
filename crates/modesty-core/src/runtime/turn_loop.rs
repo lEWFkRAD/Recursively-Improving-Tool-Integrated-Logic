@@ -232,29 +232,40 @@ impl ModestyRuntime {
             Some(lvl) => lvl,
             None => self.active_thinking_level().await,
         };
-        // Consumer 4: Optional calibrated fast-path Qwen4 turn router.
-        // Only runs when explicitly enabled, no explicit model/thinking override was passed,
-        // and the active model is `qwen4-35b-a3b`. Any abstention fails safe upward (unchanged).
-        if self.config.decision_routing_enabled
-            && self.decision.is_enabled()
-            && model_override.is_none()
+        // Consumer 4: Vision-inspect fast path + optional calibrated Qwen4 turn router.
+        // Direct vision inspection prompts (e.g. "What's this?", "Describe this", or bare photo)
+        // turn thinking off immediately so iOS/desktop get snappy answers without multi-second
+        // `<think>` blocks; other short text/image prompts consult the decision router and fail
+        // safe upward on abstention.
+        let has_images = images.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
+        if model_override.is_none()
             && thinking_override.is_none()
             && active_model.eq_ignore_ascii_case("qwen4-35b-a3b")
-            && images.as_ref().map(|v| v.is_empty()).unwrap_or(true)
             && prompt_label != "[continued after approval]"
         {
-            if let Some((TurnRouteVerdict::FastDirect, decision_id)) = self
-                .decision
-                .route_turn(prompt_label, false, 0, session_id)
-                .await
-            {
+            let clean_prompt = strip_attached_image_markers(prompt_label);
+            if has_images && is_direct_vision_inspect_prompt(&clean_prompt) {
                 tracing::info!(
                     session_id,
-                    decision_id = %decision_id,
-                    "decision router selected fast_direct -> qwen4-35b-a3b-fast (thinking=none)"
+                    "vision inspect fast path -> qwen4-35b-a3b-fast (thinking=none)"
                 );
                 active_model = "qwen4-35b-a3b-fast".to_string();
                 active_thinking = ThinkingLevel::Off;
+            } else if self.config.decision_routing_enabled && self.decision.is_enabled() {
+                if let Some((TurnRouteVerdict::FastDirect, decision_id)) = self
+                    .decision
+                    .route_turn(&clean_prompt, has_images, 0, session_id)
+                    .await
+                {
+                    tracing::info!(
+                        session_id,
+                        decision_id = %decision_id,
+                        has_images,
+                        "decision router selected fast_direct -> qwen4-35b-a3b-fast (thinking=none)"
+                    );
+                    active_model = "qwen4-35b-a3b-fast".to_string();
+                    active_thinking = ThinkingLevel::Off;
+                }
             }
         }
         let model_profile = self.basalt.model_profile(&active_model);
@@ -2039,6 +2050,86 @@ impl ModestyRuntime {
     }
 }
 
+
+/// Strip Modesty's `[Attached image #...]` metadata suffix from a prompt label so
+/// vision-inspect heuristics and the decision router see only the user's text.
+fn strip_attached_image_markers(prompt: &str) -> String {
+    let base = match prompt.find("[Attached image") {
+        Some(idx) => &prompt[..idx],
+        None => prompt,
+    };
+    base.trim().to_string()
+}
+
+/// True when an image-bearing prompt is a straightforward visual inspection request
+/// (bare photo, "what's this?", "describe/read/identify this", etc.) that should
+/// answer directly with thinking disabled rather than burning seconds in `<think>`.
+fn is_direct_vision_inspect_prompt(clean_prompt: &str) -> bool {
+    let trimmed = clean_prompt.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.chars().count() > 160 {
+        return false;
+    }
+    let norm = trimmed
+        .to_ascii_lowercase()
+        .replace('\u{2019}', "'")
+        .replace('\u{2018}', "'");
+    // Multi-step coding / repo / tool / ops requests stay on normal reasoning.
+    const DEEP_KEYWORDS: &[&str] = &[
+        "fix", "debug", "refactor", "implement", "edit", "patch", "deploy", "commit",
+        "push", "build", "compile", "test", "run ", "execute", "delete", "remove",
+        "search", "grep", "repo", "codebase", "server", "service", "systemd", "config",
+        "compare with", "check disk", "check git", "why is it failing", "stack trace",
+        "traceback", "error log", "write a script", "write code",
+    ];
+    if DEEP_KEYWORDS.iter().any(|k| norm.contains(k)) {
+        return false;
+    }
+    const INSPECT_PHRASES: &[&str] = &[
+        "what is this",
+        "what's this",
+        "whats this",
+        "what is that",
+        "what's that",
+        "whats that",
+        "what is in",
+        "what's in",
+        "what do you see",
+        "what does this say",
+        "what does it say",
+        "what color",
+        "what shape",
+        "what number",
+        "what brand",
+        "what model",
+        "what kind of",
+        "what type of",
+        "describe",
+        "identify",
+        "recognize",
+        "read this",
+        "read the",
+        "transcribe",
+        "translate",
+        "caption",
+        "summarize this",
+        "ocr",
+        "who is this",
+        "who's this",
+        "where is this",
+        "look at this",
+        "tell me about this",
+        "explain this image",
+        "explain this photo",
+        "explain this picture",
+        "explain this screenshot",
+        "is this",
+    ];
+    INSPECT_PHRASES.iter().any(|p| norm.contains(p))
+}
+
 #[cfg(test)]
 mod turn_loop_transport_tests {
     use super::*;
@@ -2265,5 +2356,24 @@ mod turn_loop_transport_tests {
             calls[1].messages_len > calls[0].messages_len,
             "empty retry should append ephemeral nudge message"
         );
+    }
+
+    #[test]
+    fn vision_inspect_prompt_detection() {
+        assert!(is_direct_vision_inspect_prompt(""));
+        assert!(is_direct_vision_inspect_prompt("What\u{2019}s this"));
+        assert!(is_direct_vision_inspect_prompt("What is this?"));
+        assert!(is_direct_vision_inspect_prompt("Describe this photo briefly"));
+        assert!(is_direct_vision_inspect_prompt("Read this label for me"));
+        assert_eq!(
+            strip_attached_image_markers("What\u{2019}s this  [Attached image #1: foo.jpg]"),
+            "What\u{2019}s this"
+        );
+        assert!(!is_direct_vision_inspect_prompt(
+            "Fix this stack trace in server.rs and commit"
+        ));
+        assert!(!is_direct_vision_inspect_prompt(
+            "What is this error in our systemd service config?"
+        ));
     }
 }
