@@ -6,6 +6,7 @@
 pub mod bg_tasks;
 pub mod checkpoints;
 pub mod config;
+pub mod decision;
 pub mod desk;
 pub use modesty_llm::events;
 pub mod history;
@@ -35,6 +36,10 @@ pub use checkpoints::{CheckpointInfo, CheckpointManager, CheckpointRestoreResult
 pub use config::{
     extract_router_keys_from_vault, extract_search_keys_from_vault, resolve_secret_handle,
     ModelInfo, ModestyConfig, RouterApiKeys, ThinkingLevel,
+};
+pub use decision::{
+    DecisionCandidate, DecisionClient, DecisionOutcome, DecisionPriority, DecisionRecord,
+    SentinelTriageVerdict, TurnRouteVerdict,
 };
 pub use desk::{
     extract_unified_diff, load_morning_desk, score_speculate_lane, toggle_frontier_queue_item,

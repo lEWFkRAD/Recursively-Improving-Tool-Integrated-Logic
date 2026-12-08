@@ -139,6 +139,15 @@ pub struct ModestyConfig {
     /// stall a parallel batch.
     #[serde(default = "default_tool_call_timeout_secs")]
     pub tool_call_timeout_secs: u64,
+    /// Optional URL of the local Jev-style Qwen4 Decision Adapter (e.g. `http://127.0.0.1:8015`).
+    /// Overridable via `MODESTY_DECISION_ADAPTER_URL`. When unset, all decision-harness
+    /// hooks fail closed and fall back to deterministic behavior with zero network overhead.
+    #[serde(default)]
+    pub decision_adapter_url: Option<String>,
+    /// Enable calibrated fast-path turn routing (`qwen4-35b-a3b-fast` on trivial queries)
+    /// via the decision adapter. Always fails safe upward to full reasoning on abstention.
+    #[serde(default)]
+    pub decision_routing_enabled: bool,
 }
 
 impl Default for ModestyConfig {
@@ -173,6 +182,8 @@ impl Default for ModestyConfig {
             clamp_unsupported_thinking: true,
             max_parallel_tool_calls: default_max_parallel_tool_calls(),
             tool_call_timeout_secs: default_tool_call_timeout_secs(),
+            decision_adapter_url: None,
+            decision_routing_enabled: false,
         }
     }
 }

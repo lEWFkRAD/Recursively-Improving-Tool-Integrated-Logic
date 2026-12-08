@@ -28,6 +28,7 @@ use crate::config::{
     extract_router_keys_from_vault, extract_search_keys_from_vault, resolve_secret_handle,
     ModelInfo, ModestyConfig, ThinkingLevel,
 };
+use crate::decision::{DecisionClient, SentinelTriageVerdict};
 use crate::desk::{
     extract_unified_diff, is_verification_tir_hop, load_morning_desk, score_speculate_lane,
     toggle_frontier_queue_item, FrontierQueueItem, MorningDeskSnapshot, NewSentinelCase,
@@ -377,6 +378,7 @@ pub struct ModestyRuntime {
     pub sentinel_tx: broadcast::Sender<SentinelCase>,
     pub basalt: BasaltClient,
     pub hindsight: HindsightClient,
+    pub decision: DecisionClient,
     pub sessions: Arc<SessionStore>,
     pub effects: Arc<EffectEngine>,
     pub rsi: Arc<RsiStore>,
@@ -444,6 +446,7 @@ impl ModestyRuntime {
         let initial_model = config.model.clone();
         let initial_thinking = config.thinking_level;
         let hindsight = HindsightClient::new(&config);
+        let decision = DecisionClient::new(&config);
         let (sentinel_tx, _) = broadcast::channel(64);
         let initial_vault_mtime = std::fs::metadata(data_dir.join("vault.enc"))
             .ok()
@@ -496,6 +499,7 @@ impl ModestyRuntime {
         let runtime = Arc::new(Self {
             basalt,
             hindsight,
+            decision,
             live_system_prompt: RwLock::new(initial_prompt),
             live_model: RwLock::new(initial_model),
             live_thinking_level: RwLock::new(initial_thinking),
@@ -1129,8 +1133,37 @@ impl ModestyRuntime {
     /// HARD INVARIANT: never mutates host files or auto-applies diffs on ingest.
     pub async fn ingest_sentinel_case(
         &self,
-        input: NewSentinelCase,
+        mut input: NewSentinelCase,
     ) -> Result<(SentinelCase, bool)> {
+        if self.decision.is_enabled() {
+            if let Some((verdict, decision_id)) = self.decision.triage_sentinel_case(&input).await {
+                let current_sev = input
+                    .severity
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("warn")
+                    .to_ascii_lowercase();
+                match verdict {
+                    SentinelTriageVerdict::UrgentAlert => {
+                        input.severity = Some("critical".to_string());
+                        tracing::info!(
+                            decision_id = %decision_id,
+                            title = %input.title,
+                            "sentinel triage escalated case severity to critical"
+                        );
+                    }
+                    SentinelTriageVerdict::IgnoreNoise if current_sev != "critical" => {
+                        input.severity = Some("info".to_string());
+                        tracing::info!(
+                            decision_id = %decision_id,
+                            title = %input.title,
+                            "sentinel triage downgraded noisy case severity to info"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
         let (case, created) = self.sessions.upsert_sentinel_case(input).await?;
         if created || case.status == "open" {
             let _ = self.sentinel_tx.send(case.clone());
@@ -1520,7 +1553,7 @@ impl ModestyRuntime {
             anyhow::bail!("speculative tournament produced no lane results");
         }
 
-        let winner_idx = lanes
+        let mut winner_idx = lanes
             .iter()
             .enumerate()
             .max_by(|(_, a), (_, b)| {
@@ -1530,6 +1563,39 @@ impl ModestyRuntime {
             })
             .map(|(i, _)| i)
             .unwrap_or(0);
+
+        // Consumer 3: When >= 2 non-error lanes share the top verification tier and sit
+        // within a close heuristic band (<= 0.15), consult the calibrated decision adapter
+        // to break the tie. On abstention or adapter unavailability, keep the heuristic winner.
+        if self.decision.is_enabled() && lanes.len() >= 2 {
+            let best_score = lanes[winner_idx].score;
+            let best_verified = lanes[winner_idx].verified_pass;
+            let tied_indices: Vec<usize> = lanes
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| {
+                    l.status != "error"
+                        && l.verified_pass == best_verified
+                        && (best_score - l.score).abs() <= 0.15
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if tied_indices.len() >= 2 {
+                let tied_refs: Vec<&SpeculateLaneResult> =
+                    tied_indices.iter().map(|&i| &lanes[i]).collect();
+                if let Some((picked_pos, decision_id)) =
+                    self.decision.break_speculate_tie(prompt, &tied_refs).await
+                {
+                    if let Some(&picked_idx) = tied_indices.get(picked_pos) {
+                        winner_idx = picked_idx;
+                        lanes[winner_idx].reason = format!(
+                            "{} (decision-harness tie-break: {})",
+                            lanes[winner_idx].reason, decision_id
+                        );
+                    }
+                }
+            }
+        }
 
         for (i, lane) in lanes.iter_mut().enumerate() {
             if i == winner_idx {

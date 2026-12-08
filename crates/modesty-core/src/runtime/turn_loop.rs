@@ -14,6 +14,7 @@ use modesty_secrets::SecretRedactor;
 
 use crate::checkpoints::CheckpointInfo;
 use crate::config::{ModestyConfig, ThinkingLevel};
+use crate::decision::TurnRouteVerdict;
 use crate::events::StreamEvent;
 use crate::history::{
     clean_generated_session_title, compact_intra_turn_messages, compact_messages_on_overflow,
@@ -223,14 +224,39 @@ impl ModestyRuntime {
         }
         let active_scope = self.resolve_scope(Some(session_id)).await?;
         let scope_name = active_scope.as_ref().map(|s| s.name.clone());
-        let active_model = match model_override {
+        let mut active_model = match model_override.as_ref() {
             Some(m) if !m.trim().is_empty() => m.trim().to_string(),
             _ => self.active_model().await,
         };
-        let active_thinking = match thinking_override {
+        let mut active_thinking = match thinking_override {
             Some(lvl) => lvl,
             None => self.active_thinking_level().await,
         };
+        // Consumer 4: Optional calibrated fast-path Qwen4 turn router.
+        // Only runs when explicitly enabled, no explicit model/thinking override was passed,
+        // and the active model is `qwen4-35b-a3b`. Any abstention fails safe upward (unchanged).
+        if self.config.decision_routing_enabled
+            && self.decision.is_enabled()
+            && model_override.is_none()
+            && thinking_override.is_none()
+            && active_model.eq_ignore_ascii_case("qwen4-35b-a3b")
+            && images.as_ref().map(|v| v.is_empty()).unwrap_or(true)
+            && prompt_label != "[continued after approval]"
+        {
+            if let Some((TurnRouteVerdict::FastDirect, decision_id)) = self
+                .decision
+                .route_turn(prompt_label, false, 0, session_id)
+                .await
+            {
+                tracing::info!(
+                    session_id,
+                    decision_id = %decision_id,
+                    "decision router selected fast_direct -> qwen4-35b-a3b-fast (thinking=none)"
+                );
+                active_model = "qwen4-35b-a3b-fast".to_string();
+                active_thinking = ThinkingLevel::Off;
+            }
+        }
         let model_profile = self.basalt.model_profile(&active_model);
         let base_tools = self
             .all_tool_specs_cow_for_scope(active_scope.as_ref())
@@ -317,9 +343,35 @@ impl ModestyRuntime {
         let turn_started_at = std::time::Instant::now();
         if prompt_label != "[continued after approval]"
             && should_record_rsi_for_scope(active_scope.as_ref())
-            && modesty_rsi::detect_user_correction(prompt_label)
         {
-            let _ = self.rsi.mark_previous_turn_corrected(session_id);
+            if modesty_rsi::detect_user_correction(prompt_label) {
+                let _ = self.rsi.mark_previous_turn_corrected(session_id);
+            } else if self.decision.is_enabled()
+                && !prompt_label.trim().is_empty()
+                && prompt_label.len() <= 600
+            {
+                // Consumer 2: Non-blocking background semantic user-correction backstop
+                // (catches implicit corrections missed by the leading-phrase regex, zero turn latency).
+                if let Some(prev_assistant) = messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == "assistant" && !m.content.trim().is_empty())
+                    .map(|m| m.content.clone())
+                {
+                    let decision = self.decision.clone();
+                    let rsi = Arc::clone(&self.rsi);
+                    let sid = session_id.to_string();
+                    let followup = prompt_label.to_string();
+                    tokio::spawn(async move {
+                        if decision
+                            .detect_semantic_user_correction(&prev_assistant, &followup, &sid)
+                            .await
+                        {
+                            let _ = rsi.mark_previous_turn_corrected(&sid);
+                        }
+                    });
+                }
+            }
         }
         let mut all_tir_hops: Vec<TirHopRecord> = Vec::new();
         let mut total_prompt_tokens = 0u64;

@@ -22,3 +22,7 @@ deny_command_patterns = [
 
 # Optional built-in persona (modesty, coder, researcher, security-reviewer, accountant)
 # persona = "modesty"
+
+# Optional Jev-style Qwen4 Decision Adapter (fail-closed; also settable via MODESTY_DECISION_ADAPTER_URL)
+# decision_adapter_url = "http://127.0.0.1:8015"
+# decision_routing_enabled = false
