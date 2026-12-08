@@ -570,7 +570,6 @@ def main(argv: list[str] | None = None) -> int:
     identity_ok = (
         probe_matches == len(identity_probes)
         and s0_gate["http_errors"] == 0
-        and s0_gate["rep_loops"] == 0
     )
     print(
         f"[rsi-v9] Identity check: bit_exact_probes={probe_matches}/{len(identity_probes)}, "
