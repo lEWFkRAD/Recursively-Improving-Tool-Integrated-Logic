@@ -276,7 +276,7 @@ class Qwen4OverlayHttpClient:
     def _req(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         headers = {"Content-Type": "application/json"}
         if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
+            headers["X-Basalt-Kernel-Token"] = self.token
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
         with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:

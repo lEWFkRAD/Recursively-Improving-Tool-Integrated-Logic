@@ -301,7 +301,7 @@ def query_basalt_active(basalt_url: str, token_file: Path = DEFAULT_TOKEN_FILE) 
         try:
             tok = token_file.read_text(encoding="utf-8").strip()
             if tok:
-                headers["Authorization"] = f"Bearer {tok}"
+                headers["X-Basalt-Kernel-Token"] = tok
         except OSError:
             pass
     req = urllib.request.Request(url, headers=headers, method="GET")
