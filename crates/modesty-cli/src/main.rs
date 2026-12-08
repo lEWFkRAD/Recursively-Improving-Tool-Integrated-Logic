@@ -345,6 +345,9 @@ enum RsiAction {
         out_path: PathBuf,
         #[arg(long, default_value_t = 1000)]
         limit: usize,
+        /// Join against sessions.db to export scrubbed full multi-turn trajectories (messages + reasoning + tool calls)
+        #[arg(long)]
+        full: bool,
     },
     Train {
         /// Actually run training (default is dry-run since live Basalt is paused during training)
@@ -361,6 +364,24 @@ enum RsiAction {
         /// Optional input JSONL trace export path
         #[arg(long)]
         input: Option<PathBuf>,
+    },
+    /// Synthesize a zero-PII replayable eval suite (~/.modesty/rsi_eval_suite.jsonl) from frontier failures
+    Synth {
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        full_export: Option<PathBuf>,
+    },
+    /// Run the RSI v2 Fast Loop (propose -> gate -> stage verified skill/harness bundles)
+    FastLoop {
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        live_eval: bool,
+        #[arg(long, default_value = "http://127.0.0.1:8012")]
+        base_url: String,
+        #[arg(long, default_value = "qwen4-35b-a3b")]
+        model: String,
     },
 }
 
@@ -1301,9 +1322,27 @@ fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
             let sc = store.scorecard(last)?;
             print!("{}", RsiStore::format_scorecard(&sc));
         }
-        RsiAction::Export { out_path, limit } => {
-            let n = store.export_jsonl(&out_path, limit)?;
-            println!("exported {n} zero-PII traces -> {}", out_path.display());
+        RsiAction::Export {
+            out_path,
+            limit,
+            full,
+        } => {
+            if full {
+                let redactor = modesty_secrets::SecretRedactor::default_patterns();
+                let (total, full_n) = store.export_full_trajectories_jsonl(
+                    dir.join("sessions.db"),
+                    &out_path,
+                    limit,
+                    &redactor,
+                )?;
+                println!(
+                    "exported {total} zero-PII trajectories ({full_n} with full messages) -> {}",
+                    out_path.display()
+                );
+            } else {
+                let n = store.export_jsonl(&out_path, limit)?;
+                println!("exported {n} zero-PII traces -> {}", out_path.display());
+            }
         }
         RsiAction::Train { execute, out_dir } => {
             let mut tcfg = RsiTrainConfig::default();
@@ -1339,6 +1378,54 @@ fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
                 .with_context(|| format!("failed to run {}", script.display()))?;
             if !status.success() {
                 anyhow::bail!("coevolution_router.py exited with {}", status);
+            }
+        }
+        RsiAction::Synth {
+            dry_run,
+            full_export,
+        } => {
+            let rel = Path::new("scripts").join("rsi_eval_synth.py");
+            let Some(script) = find_in_repo(&rel) else {
+                anyhow::bail!("{} not found", rel.display());
+            };
+            let mut cmd = std::process::Command::new(modesty_gateways::resolve_python_binary());
+            cmd.arg(&script);
+            if dry_run {
+                cmd.arg("--dry-run");
+            }
+            if let Some(fe) = full_export {
+                cmd.arg("--full-export").arg(fe);
+            }
+            let status = cmd.status()?;
+            if !status.success() {
+                anyhow::bail!("rsi_eval_synth.py exited with {}", status);
+            }
+        }
+        RsiAction::FastLoop {
+            dry_run,
+            live_eval,
+            base_url,
+            model,
+        } => {
+            let rel = Path::new("scripts").join("rsi_fast_loop.py");
+            let Some(script) = find_in_repo(&rel) else {
+                anyhow::bail!("{} not found", rel.display());
+            };
+            let mut cmd = std::process::Command::new(modesty_gateways::resolve_python_binary());
+            cmd.arg(&script)
+                .arg("--base-url")
+                .arg(base_url)
+                .arg("--model")
+                .arg(model);
+            if dry_run {
+                cmd.arg("--dry-run");
+            }
+            if live_eval {
+                cmd.arg("--live-eval");
+            }
+            let status = cmd.status()?;
+            if !status.success() {
+                anyhow::bail!("rsi_fast_loop.py exited with {}", status);
             }
         }
     }

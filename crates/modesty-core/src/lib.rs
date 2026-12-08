@@ -14708,6 +14708,8 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                 verified_diff_applied: false,
                 user_feedback: None,
                 anomaly_tags: Vec::new(),
+                outcome_status: "success".to_string(),
+                ..Default::default()
             };
             let _ = tx.send(StreamEvent::Done {
                 trace: trace.clone(),
@@ -14807,6 +14809,13 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             }
         }
 
+        let turn_started_at = std::time::Instant::now();
+        if prompt_label != "[continued after approval]"
+            && should_record_rsi_for_scope(active_scope.as_ref())
+            && modesty_rsi::detect_user_correction(prompt_label)
+        {
+            let _ = self.rsi.mark_previous_turn_corrected(session_id);
+        }
         let mut all_tir_hops: Vec<TirHopRecord> = Vec::new();
         let mut total_prompt_tokens = 0u64;
         let mut total_completion_tokens = 0u64;
@@ -14824,6 +14833,12 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
         let mut last_decode_tok_s = 0.0f64;
         let mut final_content = String::new();
         let mut verified_diff_applied = false;
+        let mut any_mutation_applied = false;
+        let mut saw_verify_cmd = false;
+        let mut outer_tool_error_count = 0u32;
+        let mut outer_tool_recovery_count = 0u32;
+        let mut failed_tool_names: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         // Runtime-verified test/check state for this turn: NEVER trusted from LLM args.
         let mut last_verify_passed = false;
 
@@ -15822,10 +15837,29 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                                 if let Some(v) = verify_state_update {
                                     if !v {
                                         round_had_mutation = true;
+                                        any_mutation_applied = true;
                                         last_verify_passed = false;
-                                    } else if !round_had_mutation {
-                                        last_verify_passed = true;
+                                    } else {
+                                        saw_verify_cmd = true;
+                                        if !round_had_mutation {
+                                            last_verify_passed = true;
+                                        }
                                     }
+                                }
+                                if outcome.ok
+                                    && matches!(
+                                        tc.name.as_str(),
+                                        "edit_file" | "write_file" | "apply_verified_diff"
+                                    )
+                                {
+                                    any_mutation_applied = true;
+                                }
+                                if !outcome.ok {
+                                    outer_tool_error_count = outer_tool_error_count.saturating_add(1);
+                                    failed_tool_names.insert(tc.name.clone());
+                                } else if failed_tool_names.remove(&tc.name) {
+                                    outer_tool_recovery_count =
+                                        outer_tool_recovery_count.saturating_add(1);
                                 }
                                 if verified_diff {
                                     verified_diff_applied = true;
@@ -16089,6 +16123,46 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
         } else {
             last_decode_tok_s
         };
+        let tir_err_count = all_tir_hops.iter().filter(|h| !h.ok).count() as u32;
+        let tir_ok_after_err = all_tir_hops
+            .windows(2)
+            .filter(|w| !w[0].ok && w[1].ok)
+            .count() as u32;
+        let tir_sandbox_test_passed = all_tir_hops
+            .iter()
+            .rev()
+            .find(|h| h.tool == "sandbox_test")
+            .map(|h| h.ok);
+        if let Some(passed) = tir_sandbox_test_passed {
+            saw_verify_cmd = true;
+            if passed && !last_verify_passed {
+                last_verify_passed = true;
+            }
+        }
+        if any_mutation_applied && saw_verify_cmd && last_verify_passed {
+            verified_diff_applied = true;
+        }
+        let tool_error_count = outer_tool_error_count.saturating_add(tir_err_count);
+        let tool_recovery_count = outer_tool_recovery_count.saturating_add(tir_ok_after_err);
+        let verify_cmd_passed = if saw_verify_cmd {
+            Some(last_verify_passed)
+        } else {
+            None
+        };
+        let outcome_status = if cancelled {
+            "cancelled"
+        } else if final_content.trim().is_empty()
+            || verify_cmd_passed == Some(false)
+            || (tool_error_count > 0 && tool_recovery_count == 0 && !failed_tool_names.is_empty())
+        {
+            "failed"
+        } else if tool_error_count > 0 {
+            "recovered"
+        } else {
+            "success"
+        }
+        .to_string();
+        let turn_wall_ms = turn_started_at.elapsed().as_millis() as u64;
         let mut trace = TurnTrace {
             id: Uuid::new_v4().to_string(),
             ts: Utc::now().to_rfc3339(),
@@ -16112,6 +16186,12 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             verified_diff_applied,
             user_feedback: None,
             anomaly_tags: Vec::new(),
+            outcome_status,
+            tool_error_count,
+            tool_recovery_count,
+            verify_cmd_passed,
+            user_corrected_next: false,
+            turn_wall_ms,
         };
         trace.anomaly_tags = modesty_rsi::classify_anomalies(&trace);
 
@@ -21918,6 +21998,7 @@ no_rsi_export = true
                     verified_diff_applied: false,
                     user_feedback: None,
                     anomaly_tags: Vec::new(),
+                    ..Default::default()
                 },
                 &red,
             )
@@ -21976,6 +22057,7 @@ no_rsi_export = true
                         verified_diff_applied: false,
                         user_feedback: None,
                         anomaly_tags: Vec::new(),
+                        ..Default::default()
                     },
                     &red,
                 )

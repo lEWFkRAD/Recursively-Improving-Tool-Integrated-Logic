@@ -65,12 +65,82 @@ SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 LOW_DECODE_THRESHOLD_TOK_S = 120.0
+QWEN4_LOW_DECODE_THRESHOLD_TOK_S = 80.0
+MIN_DECODE_TPS_COMPLETION_TOKENS = 100
 DRAFTER_AVG_TOK_S_THRESHOLD = 140.0
 DRAFTER_MIN_LOW_TURNS = 5
 DRAFTER_LOW_RATIO_THRESHOLD = 0.15
 DRAFTER_WINDOW_DAYS = 7
 DRAFTER_WINDOW_MAX_TURNS = 200
 DRAFTER_EWMA_ALPHA = 0.25
+
+
+def is_non_tir_or_cloud_model(model: str) -> bool:
+    """Mirror modesty-rsi::is_non_tir_model so cloud/non-TIR models never poison local drafter telemetry."""
+    lower = (model or "").strip().lower()
+    if not lower:
+        return False
+    if (
+        lower.startswith("openrouter/")
+        or lower.startswith("nous/")
+        or lower.startswith("gemini/")
+        or lower in ("slash-command", "dual-motor", "barbatos", "cosd-collab")
+    ):
+        return True
+    if "qwen4" in lower:
+        return False
+    return any(
+        tok in lower
+        for tok in (
+            "qwen",
+            "llama",
+            "glm",
+            "deepseek",
+            "gemma",
+            "mistral",
+            "claude",
+            "gpt-",
+            "gemini",
+        )
+    )
+
+
+def low_decode_tps_threshold(model: str) -> float:
+    lower = (model or "").strip().lower()
+    if "qwen4" in lower:
+        return QWEN4_LOW_DECODE_THRESHOLD_TOK_S
+    return LOW_DECODE_THRESHOLD_TOK_S
+
+
+def is_actionable_harness_audit_failure(kind: str, decision: str, summary: str, output_preview: str) -> bool:
+    """Filter out normal user-workspace command failures & empty web searches from harness proposals."""
+    k = (kind or "").strip().lower()
+    d = (decision or "").strip().lower()
+    out_l = (output_preview or "").lower()
+    if d == "denied":
+        return True
+    if k == "web_search":
+        # Empty 0-result searches are normal; keep actual timeouts/crashes/exceptions.
+        if "returned no results" in out_l and "timeout" not in out_l and "error:" not in out_l:
+            return False
+        return True
+    if k == "exec_command":
+        # User script exit-1 tracebacks are normal coding iteration, not harness bugs.
+        harness_markers = (
+            "timed out",
+            "timeout",
+            "bwrap",
+            "sandbox",
+            "permission denied",
+            "panicked",
+            "internal error",
+            "failed to spawn",
+            "broken pipe",
+            "denied by",
+        )
+        return any(m in out_l for m in harness_markers)
+    # plugin_tool RPC/schema errors, write_file/apply_verified_diff failures, etc. are actionable.
+    return True
 
 
 def _parse_iso_ts(raw: str | None) -> float | None:
@@ -334,7 +404,9 @@ def iter_jsonl_traces(path: Path, policy: dict[str, Any] | None = None) -> Itera
             if "metadata" not in merged and isinstance(obj.get("metadata"), dict):
                 merged["metadata"] = obj["metadata"]
             if "messages" in obj and isinstance(obj["messages"], list):
-                merged["_has_full_trajectory"] = bool(obj.get("has_full_trajectory") or len(obj["messages"]) > 0)
+                has_full = bool(obj.get("has_full_trajectory") or len(obj["messages"]) > 0)
+                merged["_has_full_trajectory"] = has_full
+                merged["has_full_trajectory"] = has_full
                 if not merged.get("prompt_preview"):
                     for m in obj["messages"]:
                         if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str):
@@ -363,12 +435,23 @@ def iter_rsi_db_traces(rsi_db: Path) -> Iterable[dict[str, Any]]:
     try:
         cols = {row[1] for row in conn.execute("PRAGMA table_info(turns)").fetchall()}
         has_scope = "scope" in cols
-        select_scope = ", scope" if has_scope else ""
+        has_outcome = "outcome_status" in cols
+        has_corrected = "user_corrected_next" in cols
+        has_bypass = "tir_bypass_candidates" in cols
+        extra_cols = ""
+        if has_scope:
+            extra_cols += ", scope"
+        if has_outcome:
+            extra_cols += ", outcome_status"
+        if has_corrected:
+            extra_cols += ", user_corrected_next"
+        if has_bypass:
+            extra_cols += ", tir_bypass_candidates"
         sql = (
             "SELECT id, ts, session_id, model, prompt_preview, response_preview, "
             "prompt_tokens, completion_tokens, decode_tok_s, tir_hops, kv_rollbacks, "
             "kv_tokens_reclaimed, kv_folds, kv_tokens_saved, client_tool_calls, "
-            f"verified_diff_applied, feedback, anomaly_tags{select_scope} "
+            f"verified_diff_applied, feedback, anomaly_tags{extra_cols} "
             "FROM turns ORDER BY ts DESC"
         )
         for row in conn.execute(sql):
@@ -384,6 +467,7 @@ def iter_rsi_db_traces(rsi_db: Path) -> Iterable[dict[str, Any]]:
                     anomaly_tags = []
             except json.JSONDecodeError:
                 anomaly_tags = []
+            raw_bypass = int(row["tir_bypass_candidates"]) if has_bypass and row["tir_bypass_candidates"] is not None else -1
             yield {
                 "id": row["id"],
                 "ts": row["ts"],
@@ -400,10 +484,13 @@ def iter_rsi_db_traces(rsi_db: Path) -> Iterable[dict[str, Any]]:
                 "kv_folds": int(row["kv_folds"] or 0),
                 "kv_tokens_saved": int(row["kv_tokens_saved"] or 0),
                 "client_tool_calls": int(row["client_tool_calls"] or 0),
+                "tir_bypass_candidates": raw_bypass if raw_bypass >= 0 else None,
                 "verified_diff_applied": bool(row["verified_diff_applied"]),
                 "user_feedback": row["feedback"],
                 "anomaly_tags": anomaly_tags,
                 "scope": row["scope"] if has_scope else None,
+                "outcome_status": (row["outcome_status"] or "") if has_outcome else "",
+                "user_corrected_next": bool(row["user_corrected_next"]) if has_corrected else False,
                 "_source": "rsi.db",
             }
     except sqlite3.Error:
@@ -722,25 +809,40 @@ def route_coevolution(
             decode_tok_s = 0.0
         kv_rollbacks = int(trace.get("kv_rollbacks") or 0)
         client_tools = int(trace.get("client_tool_calls") or 0)
+        raw_bypass = trace.get("tir_bypass_candidates")
+        bypass_candidates = int(raw_bypass) if raw_bypass is not None else client_tools
+        completion_tokens = int(trace.get("completion_tokens") or 0)
         verified_diff = bool(trace.get("verified_diff_applied"))
+        outcome_status = str(trace.get("outcome_status") or "").strip().lower()
+        user_corrected = bool(trace.get("user_corrected_next")) or outcome_status == "corrected"
         ts_str = str(trace.get("ts") or "")
         obs_ts = _parse_iso_ts(ts_str) or now_epoch
         model_name = str(trace.get("model") or "unknown").strip() or "unknown"
+        is_cloud_or_non_tir = is_non_tir_or_cloud_model(model_name)
+        model_tps_floor = low_decode_tps_threshold(model_name)
 
         # Recompute standard tags defensively if absent
         if not tags:
-            if not tir_hops and client_tools >= 8:
+            if not is_cloud_or_non_tir and not tir_hops and bypass_candidates >= 8:
                 tags.append("tir_bypass_burst")
             if sum(1 for h in tir_hops if isinstance(h, dict) and not h.get("ok", True)) >= 2:
                 tags.append("tir_error_retry")
-            if 0.0 < decode_tok_s < LOW_DECODE_THRESHOLD_TOK_S:
+            if (
+                not is_cloud_or_non_tir
+                and (completion_tokens == 0 or completion_tokens >= MIN_DECODE_TPS_COMPLETION_TOKENS)
+                and 0.0 < decode_tok_s < model_tps_floor
+            ):
                 tags.append("low_decode_tps")
             if kv_rollbacks >= 2:
                 tags.append("kv_rollback_spike")
 
-        # --- Queue 3: Speculative Drafter throughput telemetry (rolling window) ---
-        if decode_tok_s > 0.0:
-            is_low = decode_tok_s < LOW_DECODE_THRESHOLD_TOK_S or "low_decode_tps" in tags
+        # --- Queue 3: Speculative Drafter throughput telemetry (local models only, rolling window) ---
+        if (
+            decode_tok_s > 0.0
+            and not is_cloud_or_non_tir
+            and (completion_tokens == 0 or completion_tokens >= MIN_DECODE_TPS_COMPLETION_TOKENS)
+        ):
+            is_low = decode_tok_s < model_tps_floor
             decode_records.append((obs_ts, decode_tok_s, model_name, tid, prompt, is_low, ts_str))
 
         # --- Queue 1: Harness / TIR Mechanical anomalies ---
@@ -820,6 +922,12 @@ def route_coevolution(
         if feedback in ("bad", "down", "negative", "thumbs_down", "0"):
             frontier_signal = "feedback_bad"
             priority = 5
+        elif user_corrected:
+            frontier_signal = "user_corrected"
+            priority = 5
+        elif outcome_status == "failed":
+            frontier_signal = "turn_failed"
+            priority = 4
         elif has_args_bleed:
             frontier_signal = "schema_bleed"
             priority = 4
@@ -839,18 +947,26 @@ def route_coevolution(
         if frontier_signal is not None:
             domain = "bfcl_schema" if frontier_signal == "schema_bleed" else infer_domain(prompt, response, tir_hops)
             row_id = f"fr_{hashlib.sha256(tid.encode('utf-8')).hexdigest()[:12]}"
-            frontier_rows[row_id] = {
+            frontier_entry: dict[str, Any] = {
                 "id": row_id,
                 "trace_id": tid,
+                "session_id": str(trace.get("session_id") or ""),
+                "model": model_name,
                 "domain": domain,
                 "signal": frontier_signal,
+                "outcome_status": outcome_status,
                 "prompt_preview": scrub_text(prompt, 240),
+                "response_preview": scrub_text(response, 240),
+                "has_full_trajectory": bool(trace.get("has_full_trajectory")),
                 "included": True,
                 "anomaly_tags": tags,
                 "decode_tok_s": round(decode_tok_s, 2),
                 "priority_score": priority,
                 "ts": str(trace.get("ts") or ""),
             }
+            if isinstance(trace.get("messages"), list) and trace["messages"]:
+                frontier_entry["messages"] = trace["messages"]
+            frontier_rows[row_id] = frontier_entry
 
     # 1. Ingest --input JSONL (if provided) and rsi.db
     if input_jsonl is not None:
@@ -870,6 +986,8 @@ def route_coevolution(
             continue
         kind = str(rec.get("kind") or "unknown")
         decision = str(rec.get("decision") or "")
+        if not is_actionable_harness_audit_failure(kind, decision, summary, output_preview):
+            continue
         layer = "tool_policy" if decision == "denied" else "modesty_harness"
         sig = normalize_error_signature(f"audit:{kind}:{decision}:{output_preview or summary}")
         record_proposal(
@@ -1005,7 +1123,7 @@ def route_coevolution(
         reason = "No turns with measured decode_tok_s available yet."
     else:
         if low_speed_turns >= DRAFTER_MIN_LOW_TURNS:
-            reasons.append(f"{low_speed_turns} recent turns fell below {LOW_DECODE_THRESHOLD_TOK_S:.0f} tok/s")
+            reasons.append(f"{low_speed_turns} recent local turns fell below model TPS floor")
         if low_speed_ratio >= DRAFTER_LOW_RATIO_THRESHOLD and low_speed_turns >= 2:
             reasons.append(f"{low_speed_ratio * 100:.1f}% of recent turns are low-speed")
         if total_scored >= 3 and avg_tok_s < DRAFTER_AVG_TOK_S_THRESHOLD:

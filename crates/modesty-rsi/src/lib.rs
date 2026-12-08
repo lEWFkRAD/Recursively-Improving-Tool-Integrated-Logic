@@ -1,5 +1,6 @@
-//! Zero-PII RSI trajectory store, interactive feedback, scorecard vs pre-TIR baseline,
-//! JSONL exporter, and closed-loop `run_rsi_v7_tir_kernel.py` trainer orchestrator.
+//! Zero-PII RSI trajectory store, implicit outcome capture, interactive feedback,
+//! scorecard vs pre-TIR baseline, full-trajectory JSONL exporter, and closed-loop
+//! Barbatos/Qwen4 trainer orchestrator.
 
 use anyhow::{Context, Result};
 #[cfg(test)]
@@ -33,7 +34,7 @@ pub struct TirHopRecord {
     pub output_preview: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TurnTrace {
     pub id: String,
     pub ts: String,
@@ -62,6 +63,116 @@ pub struct TurnTrace {
     pub user_feedback: Option<String>,
     #[serde(default)]
     pub anomaly_tags: Vec<String>,
+    /// Implicit turn outcome: "success" | "recovered" | "failed" | "cancelled" | "corrected" | ""
+    #[serde(default)]
+    pub outcome_status: String,
+    #[serde(default)]
+    pub tool_error_count: u32,
+    #[serde(default)]
+    pub tool_recovery_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_cmd_passed: Option<bool>,
+    #[serde(default)]
+    pub user_corrected_next: bool,
+    #[serde(default)]
+    pub turn_wall_ms: u64,
+}
+
+/// Scrubbed full-trajectory message entry exported when joining `rsi.db` with `sessions.db`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedMessage {
+    pub role: String,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+}
+
+/// Full zero-PII trajectory row for offline eval synthesis and Qwen4 RLVR training.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FullTrajectoryRecord {
+    pub trace: TurnTrace,
+    pub has_full_trajectory: bool,
+    pub messages: Vec<ExportedMessage>,
+}
+
+/// Deterministic zero-LLM heuristic detecting when a follow-up user message corrects,
+/// rejects, or asks to revert/retry the immediately preceding assistant turn.
+pub fn detect_user_correction(prompt: &str) -> bool {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() || trimmed.len() > 600 || trimmed.starts_with('/') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    // Strong leading-phrase correction markers (must appear near the start of the reply).
+    const LEADING_MARKERS: &[&str] = &[
+        "no,",
+        "no ",
+        "nope",
+        "wrong",
+        "that's wrong",
+        "thats wrong",
+        "that is wrong",
+        "not what i",
+        "you broke",
+        "still broken",
+        "still failing",
+        "still doesn't work",
+        "still doesnt work",
+        "didn't work",
+        "didnt work",
+        "doesn't work",
+        "doesnt work",
+        "undo that",
+        "revert that",
+        "rollback",
+        "roll back",
+        "don't do that",
+        "dont do that",
+        "stop, ",
+        "wait, no",
+        "wait no",
+        "actually, no",
+        "actually no",
+    ];
+    for pat in LEADING_MARKERS {
+        if lower.starts_with(pat) {
+            // Avoid matching "no problem" / "no worries" / "no thanks" / "no need".
+            if *pat == "no "
+                && (lower.starts_with("no problem")
+                    || lower.starts_with("no worries")
+                    || lower.starts_with("no thanks")
+                    || lower.starts_with("no need")
+                    || lower.starts_with("no rush"))
+            {
+                return false;
+            }
+            return true;
+        }
+    }
+    const CONTAINED_MARKERS: &[&str] = &[
+        "that's wrong",
+        "thats wrong",
+        "wrong file",
+        "wrong path",
+        "wrong repo",
+        "you broke ",
+        "still broken",
+        "still failing",
+        "didn't fix",
+        "didnt fix",
+        "not what i asked",
+        "please revert",
+        "undo your",
+    ];
+    CONTAINED_MARKERS.iter().any(|m| lower.contains(m))
 }
 
 /// Minimum completion tokens required before `low_decode_tps` fires, preventing tiny
@@ -92,7 +203,7 @@ pub fn is_tir_bypass_candidate_tool(tool_name: &str) -> bool {
     )
 }
 
-fn is_non_tir_model(model: &str) -> bool {
+pub fn is_non_tir_model(model: &str) -> bool {
     let lower = model.trim().to_ascii_lowercase();
     if lower.starts_with("openrouter/")
         || lower.starts_with("nous/")
@@ -179,6 +290,14 @@ pub struct RsiScorecard {
     pub verified_diffs_applied: usize,
     pub feedback_good: usize,
     pub feedback_bad: usize,
+    #[serde(default)]
+    pub outcome_success: usize,
+    #[serde(default)]
+    pub outcome_recovered: usize,
+    #[serde(default)]
+    pub outcome_failed: usize,
+    #[serde(default)]
+    pub outcome_corrected: usize,
     pub top_tir_tools: Vec<(String, usize)>,
     pub tir_efficiency_pct: f64,
     pub total_cached_prompt_tokens: u64,
@@ -199,8 +318,7 @@ impl Default for RsiTrainConfig {
     fn default() -> Self {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
         Self {
-            script_path: PathBuf::from(home)
-                .join("recursive-self-improving-loopers/scripts/run_rsi_v7_tir_kernel.py"),
+            script_path: PathBuf::from(home).join("basalt-tir-rsi/rsi/run_rsi_v9_qwen4.py"),
             python_bin: PathBuf::from("python3"),
             out_dir: PathBuf::from("./rsi_out"),
             extra_args: Vec::new(),
@@ -419,7 +537,13 @@ impl RsiStore {
                 feedback TEXT,
                 anomaly_tags TEXT NOT NULL DEFAULT '[]',
                 scope TEXT NOT NULL DEFAULT '',
-                exportable INTEGER NOT NULL DEFAULT 1
+                exportable INTEGER NOT NULL DEFAULT 1,
+                outcome_status TEXT NOT NULL DEFAULT '',
+                tool_error_count INTEGER NOT NULL DEFAULT 0,
+                tool_recovery_count INTEGER NOT NULL DEFAULT 0,
+                verify_cmd_passed INTEGER NOT NULL DEFAULT -1,
+                user_corrected_next INTEGER NOT NULL DEFAULT 0,
+                turn_wall_ms INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id, ts);
             CREATE INDEX IF NOT EXISTS idx_turns_ts ON turns(ts DESC);",
@@ -466,6 +590,30 @@ impl RsiStore {
             "ALTER TABLE turns ADD COLUMN tir_bypass_candidates INTEGER NOT NULL DEFAULT -1",
             [],
         );
+        let _ = conn.execute(
+            "ALTER TABLE turns ADD COLUMN outcome_status TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE turns ADD COLUMN tool_error_count INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE turns ADD COLUMN tool_recovery_count INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE turns ADD COLUMN verify_cmd_passed INTEGER NOT NULL DEFAULT -1",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE turns ADD COLUMN user_corrected_next INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE turns ADD COLUMN turn_wall_ms INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -493,13 +641,19 @@ impl RsiStore {
         let hops_json = serde_json::to_string(&t.tir_hops)?;
         let tags_json = serde_json::to_string(&t.anomaly_tags)?;
         let bypass_col: i64 = t.tir_bypass_candidates.map(|v| v as i64).unwrap_or(-1);
+        let verify_col: i64 = match t.verify_cmd_passed {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => -1,
+        };
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare_cached(
             "INSERT INTO turns (id, ts, session_id, model, prompt_preview, response_preview,
                 prompt_tokens, completion_tokens, cached_prompt_tokens, cache_tracked, reasoning_tokens, decode_tok_s,
                 tir_hops, kv_rollbacks, kv_tokens_reclaimed, kv_folds, kv_tokens_saved, outer_kv_tokens_saved,
-                client_tool_calls, tir_bypass_candidates, verified_diff_applied, feedback, anomaly_tags, scope, exportable)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,1,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)
+                client_tool_calls, tir_bypass_candidates, verified_diff_applied, feedback, anomaly_tags, scope, exportable,
+                outcome_status, tool_error_count, tool_recovery_count, verify_cmd_passed, user_corrected_next, turn_wall_ms)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,1,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30)
              ON CONFLICT(id) DO UPDATE SET
                 ts=excluded.ts, session_id=excluded.session_id, model=excluded.model,
                 prompt_preview=excluded.prompt_preview, response_preview=excluded.response_preview,
@@ -516,7 +670,13 @@ impl RsiStore {
                 feedback=COALESCE(excluded.feedback, turns.feedback),
                 anomaly_tags=excluded.anomaly_tags,
                 scope=excluded.scope,
-                exportable=excluded.exportable",
+                exportable=excluded.exportable,
+                outcome_status=CASE WHEN turns.user_corrected_next = 1 THEN 'corrected' ELSE excluded.outcome_status END,
+                tool_error_count=excluded.tool_error_count,
+                tool_recovery_count=excluded.tool_recovery_count,
+                verify_cmd_passed=excluded.verify_cmd_passed,
+                user_corrected_next=MAX(turns.user_corrected_next, excluded.user_corrected_next),
+                turn_wall_ms=excluded.turn_wall_ms",
         )?;
         stmt.execute(params![
             t.id,
@@ -546,9 +706,39 @@ impl RsiStore {
             t.user_feedback,
             tags_json,
             scope,
-            exportable as i64
+            exportable as i64,
+            t.outcome_status,
+            t.tool_error_count as i64,
+            t.tool_recovery_count as i64,
+            verify_col,
+            t.user_corrected_next as i64,
+            t.turn_wall_ms as i64
         ])?;
         Ok(())
+    }
+
+    /// Retroactively mark the latest turn in `session_id` as corrected by the user's next turn.
+    pub fn mark_previous_turn_corrected(&self, session_id: &str) -> Result<Option<String>> {
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let row: Option<String> = tx
+            .query_row(
+                "SELECT id FROM turns WHERE session_id = ?1 ORDER BY ts DESC, rowid DESC LIMIT 1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = row {
+            tx.execute(
+                "UPDATE turns SET user_corrected_next = 1, outcome_status = 'corrected' WHERE id = ?1",
+                params![id],
+            )?;
+            tx.commit()?;
+            Ok(Some(id))
+        } else {
+            tx.commit()?;
+            Ok(None)
+        }
     }
 
     pub fn set_feedback(&self, trace_id: &str, feedback: &str) -> Result<bool> {
@@ -600,7 +790,9 @@ impl RsiStore {
                     completion_tokens, cached_prompt_tokens, reasoning_tokens, decode_tok_s,
                     tir_hops, kv_rollbacks, kv_tokens_reclaimed, kv_folds, kv_tokens_saved,
                     client_tool_calls, verified_diff_applied, feedback, anomaly_tags, cache_tracked,
-                    outer_kv_tokens_saved, tir_bypass_candidates
+                    outer_kv_tokens_saved, tir_bypass_candidates,
+                    outcome_status, tool_error_count, tool_recovery_count, verify_cmd_passed,
+                    user_corrected_next, turn_wall_ms
              FROM turns ORDER BY ts DESC, rowid DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |r| {
@@ -614,6 +806,17 @@ impl RsiStore {
             let outer_kv_tokens_saved = r.get::<_, i64>(21).unwrap_or(0).max(0) as u64;
             let raw_bypass: i64 = r.get::<_, i64>(22).unwrap_or(-1);
             let tir_bypass_candidates = (raw_bypass >= 0).then_some(raw_bypass as u32);
+            let outcome_status: String = r.get::<_, Option<String>>(23).unwrap_or(None).unwrap_or_default();
+            let tool_error_count = r.get::<_, i64>(24).unwrap_or(0).max(0) as u32;
+            let tool_recovery_count = r.get::<_, i64>(25).unwrap_or(0).max(0) as u32;
+            let raw_verify: i64 = r.get::<_, i64>(26).unwrap_or(-1);
+            let verify_cmd_passed = match raw_verify {
+                1 => Some(true),
+                0 => Some(false),
+                _ => None,
+            };
+            let user_corrected_next = r.get::<_, i64>(27).unwrap_or(0) != 0;
+            let turn_wall_ms = r.get::<_, i64>(28).unwrap_or(0).max(0) as u64;
             let mut anomaly_tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
             let mut trace = TurnTrace {
                 id: r.get(0)?,
@@ -638,6 +841,12 @@ impl RsiStore {
                 verified_diff_applied: verified != 0,
                 user_feedback: r.get(18)?,
                 anomaly_tags: Vec::new(),
+                outcome_status,
+                tool_error_count,
+                tool_recovery_count,
+                verify_cmd_passed,
+                user_corrected_next,
+                turn_wall_ms,
             };
             if anomaly_tags.is_empty() {
                 anomaly_tags = classify_anomalies(&trace);
@@ -682,6 +891,17 @@ impl RsiStore {
             let outer_kv_tokens_saved = r.get::<_, i64>(20).unwrap_or(0).max(0) as u64;
             let raw_bypass: i64 = r.get::<_, i64>(21).unwrap_or(-1);
             let tir_bypass_candidates = (raw_bypass >= 0).then_some(raw_bypass as u32);
+            let outcome_status: String = r.get::<_, Option<String>>(22).unwrap_or(None).unwrap_or_default();
+            let tool_error_count = r.get::<_, i64>(23).unwrap_or(0).max(0) as u32;
+            let tool_recovery_count = r.get::<_, i64>(24).unwrap_or(0).max(0) as u32;
+            let raw_verify: i64 = r.get::<_, i64>(25).unwrap_or(-1);
+            let verify_cmd_passed = match raw_verify {
+                1 => Some(true),
+                0 => Some(false),
+                _ => None,
+            };
+            let user_corrected_next = r.get::<_, i64>(26).unwrap_or(0) != 0;
+            let turn_wall_ms = r.get::<_, i64>(27).unwrap_or(0).max(0) as u64;
             let mut anomaly_tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
             let mut trace = TurnTrace {
                 id: r.get(0)?,
@@ -706,6 +926,12 @@ impl RsiStore {
                 verified_diff_applied: verified != 0,
                 user_feedback: r.get(18)?,
                 anomaly_tags: Vec::new(),
+                outcome_status,
+                tool_error_count,
+                tool_recovery_count,
+                verify_cmd_passed,
+                user_corrected_next,
+                turn_wall_ms,
             };
             if anomaly_tags.is_empty() {
                 anomaly_tags = classify_anomalies(&trace);
@@ -719,7 +945,9 @@ impl RsiStore {
                     completion_tokens, cached_prompt_tokens, reasoning_tokens, decode_tok_s,
                     tir_hops, kv_rollbacks, kv_tokens_reclaimed, kv_folds, kv_tokens_saved,
                     client_tool_calls, verified_diff_applied, feedback, anomaly_tags,
-                    outer_kv_tokens_saved, tir_bypass_candidates
+                    outer_kv_tokens_saved, tir_bypass_candidates,
+                    outcome_status, tool_error_count, tool_recovery_count, verify_cmd_passed,
+                    user_corrected_next, turn_wall_ms
              FROM turns WHERE session_id = ?1 ORDER BY ts DESC, rowid DESC LIMIT ?2",
         )?;
         let mut out: Vec<TurnTrace> = stmt
@@ -733,7 +961,9 @@ impl RsiStore {
                         completion_tokens, cached_prompt_tokens, reasoning_tokens, decode_tok_s,
                         tir_hops, kv_rollbacks, kv_tokens_reclaimed, kv_folds, kv_tokens_saved,
                         client_tool_calls, verified_diff_applied, feedback, anomaly_tags,
-                        outer_kv_tokens_saved, tir_bypass_candidates
+                        outer_kv_tokens_saved, tir_bypass_candidates,
+                        outcome_status, tool_error_count, tool_recovery_count, verify_cmd_passed,
+                        user_corrected_next, turn_wall_ms
                  FROM turns WHERE session_id LIKE ?1 ESCAPE '\\' ORDER BY ts DESC, rowid DESC LIMIT ?2",
             )?;
             out = p_stmt
@@ -819,6 +1049,16 @@ impl RsiStore {
                 Some("bad") => sc.feedback_bad += 1,
                 _ => {}
             }
+            if t.user_corrected_next || t.outcome_status == "corrected" {
+                sc.outcome_corrected += 1;
+            } else {
+                match t.outcome_status.as_str() {
+                    "success" => sc.outcome_success += 1,
+                    "recovered" => sc.outcome_recovered += 1,
+                    "failed" => sc.outcome_failed += 1,
+                    _ => {}
+                }
+            }
             tools_per_turn.push(t.client_tool_calls as usize);
             if t.decode_tok_s.is_finite() && t.decode_tok_s > 0.0 {
                 decodes.push(t.decode_tok_s);
@@ -874,69 +1114,94 @@ impl RsiStore {
         Ok(sc)
     }
 
+    /// Load prioritized exportable traces (shared by compact and full-trajectory exporters).
+    fn load_exportable_traces(&self, limit: usize) -> Result<Vec<TurnTrace>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, ts, session_id, model, prompt_preview, response_preview, prompt_tokens,
+                    completion_tokens, cached_prompt_tokens, reasoning_tokens, decode_tok_s,
+                    tir_hops, kv_rollbacks, kv_tokens_reclaimed, kv_folds, kv_tokens_saved,
+                    client_tool_calls, verified_diff_applied, feedback, anomaly_tags,
+                    outer_kv_tokens_saved, tir_bypass_candidates,
+                    outcome_status, tool_error_count, tool_recovery_count, verify_cmd_passed,
+                    user_corrected_next, turn_wall_ms
+             FROM turns
+             WHERE exportable = 1
+               AND lower(scope) NOT IN ('accounting', 'personal')
+             ORDER BY
+                (CASE WHEN feedback = 'bad' THEN 5 ELSE 0 END)
+                + (CASE WHEN user_corrected_next = 1 OR outcome_status = 'corrected' THEN 4 ELSE 0 END)
+                + (CASE WHEN outcome_status = 'failed' THEN 3 ELSE 0 END)
+                + (CASE WHEN anomaly_tags IS NOT NULL AND anomaly_tags != '[]' AND anomaly_tags != '' THEN 2 ELSE 0 END)
+                + (CASE WHEN verified_diff_applied = 1 OR feedback = 'good' THEN 1 ELSE 0 END) DESC,
+                ts DESC,
+                rowid DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            let hops_raw: String = r.get(11)?;
+            let hops: Vec<TirHopRecord> = serde_json::from_str(&hops_raw).unwrap_or_default();
+            let verified: i64 = r.get(17)?;
+            let tags_raw: String = r
+                .get::<_, Option<String>>(19)?
+                .unwrap_or_else(|| "[]".to_string());
+            let anomaly_tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
+            let outer_kv_tokens_saved = r.get::<_, i64>(20).unwrap_or(0).max(0) as u64;
+            let raw_bypass: i64 = r.get::<_, i64>(21).unwrap_or(-1);
+            let tir_bypass_candidates = (raw_bypass >= 0).then_some(raw_bypass as u32);
+            let outcome_status: String = r.get::<_, Option<String>>(22).unwrap_or(None).unwrap_or_default();
+            let tool_error_count = r.get::<_, i64>(23).unwrap_or(0).max(0) as u32;
+            let tool_recovery_count = r.get::<_, i64>(24).unwrap_or(0).max(0) as u32;
+            let raw_verify: i64 = r.get::<_, i64>(25).unwrap_or(-1);
+            let verify_cmd_passed = match raw_verify {
+                1 => Some(true),
+                0 => Some(false),
+                _ => None,
+            };
+            let user_corrected_next = r.get::<_, i64>(26).unwrap_or(0) != 0;
+            let turn_wall_ms = r.get::<_, i64>(27).unwrap_or(0).max(0) as u64;
+            Ok(TurnTrace {
+                id: r.get(0)?,
+                ts: r.get(1)?,
+                session_id: r.get(2)?,
+                model: r.get(3)?,
+                prompt_preview: r.get(4)?,
+                response_preview: r.get(5)?,
+                prompt_tokens: r.get::<_, i64>(6)?.max(0) as u64,
+                completion_tokens: r.get::<_, i64>(7)?.max(0) as u64,
+                cached_prompt_tokens: r.get::<_, i64>(8)?.max(0) as u64,
+                reasoning_tokens: r.get::<_, i64>(9)?.max(0) as u64,
+                decode_tok_s: r.get(10)?,
+                tir_hops: hops,
+                kv_rollbacks: r.get::<_, i64>(12)?.max(0) as u32,
+                kv_tokens_reclaimed: r.get::<_, i64>(13)?.max(0) as u64,
+                kv_folds: r.get::<_, i64>(14)?.max(0) as u32,
+                kv_tokens_saved: r.get::<_, i64>(15)?.max(0) as u64,
+                outer_kv_tokens_saved,
+                client_tool_calls: r.get::<_, i64>(16)?.max(0) as u32,
+                tir_bypass_candidates,
+                verified_diff_applied: verified != 0,
+                user_feedback: r.get(18)?,
+                anomaly_tags,
+                outcome_status,
+                tool_error_count,
+                tool_recovery_count,
+                verify_cmd_passed,
+                user_corrected_next,
+                turn_wall_ms,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     /// Export exportable traces to JSONL, computing priority in SQL BEFORE `LIMIT` so older
-    /// negative-feedback and anomalous turns are never truncated away by clean recent turns.
+    /// negative-feedback, corrected, failed, and anomalous turns are never truncated away.
     pub fn export_jsonl(&self, out_path: impl AsRef<Path>, limit: usize) -> Result<usize> {
-        let traces: Vec<TurnTrace> = {
-            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-            let mut stmt = conn.prepare_cached(
-                "SELECT id, ts, session_id, model, prompt_preview, response_preview, prompt_tokens,
-                        completion_tokens, cached_prompt_tokens, reasoning_tokens, decode_tok_s,
-                        tir_hops, kv_rollbacks, kv_tokens_reclaimed, kv_folds, kv_tokens_saved,
-                        client_tool_calls, verified_diff_applied, feedback, anomaly_tags,
-                        outer_kv_tokens_saved, tir_bypass_candidates
-                 FROM turns
-                 WHERE exportable = 1
-                 ORDER BY
-                    (CASE WHEN feedback = 'bad' THEN 4 ELSE 0 END)
-                    + (CASE WHEN anomaly_tags IS NOT NULL AND anomaly_tags != '[]' AND anomaly_tags != '' THEN 2 ELSE 0 END)
-                    + (CASE WHEN feedback = 'good' THEN 1 ELSE 0 END) DESC,
-                    ts DESC,
-                    rowid DESC
-                 LIMIT ?1",
-            )?;
-            let rows = stmt.query_map(params![limit as i64], |r| {
-                let hops_raw: String = r.get(11)?;
-                let hops: Vec<TirHopRecord> = serde_json::from_str(&hops_raw).unwrap_or_default();
-                let verified: i64 = r.get(17)?;
-                let tags_raw: String = r
-                    .get::<_, Option<String>>(19)?
-                    .unwrap_or_else(|| "[]".to_string());
-                let anomaly_tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
-                let outer_kv_tokens_saved = r.get::<_, i64>(20).unwrap_or(0).max(0) as u64;
-                let raw_bypass: i64 = r.get::<_, i64>(21).unwrap_or(-1);
-                let tir_bypass_candidates = (raw_bypass >= 0).then_some(raw_bypass as u32);
-                Ok(TurnTrace {
-                    id: r.get(0)?,
-                    ts: r.get(1)?,
-                    session_id: r.get(2)?,
-                    model: r.get(3)?,
-                    prompt_preview: r.get(4)?,
-                    response_preview: r.get(5)?,
-                    prompt_tokens: r.get::<_, i64>(6)?.max(0) as u64,
-                    completion_tokens: r.get::<_, i64>(7)?.max(0) as u64,
-                    cached_prompt_tokens: r.get::<_, i64>(8)?.max(0) as u64,
-                    reasoning_tokens: r.get::<_, i64>(9)?.max(0) as u64,
-                    decode_tok_s: r.get(10)?,
-                    tir_hops: hops,
-                    kv_rollbacks: r.get::<_, i64>(12)?.max(0) as u32,
-                    kv_tokens_reclaimed: r.get::<_, i64>(13)?.max(0) as u64,
-                    kv_folds: r.get::<_, i64>(14)?.max(0) as u32,
-                    kv_tokens_saved: r.get::<_, i64>(15)?.max(0) as u64,
-                    outer_kv_tokens_saved,
-                    client_tool_calls: r.get::<_, i64>(16)?.max(0) as u32,
-                    tir_bypass_candidates,
-                    verified_diff_applied: verified != 0,
-                    user_feedback: r.get(18)?,
-                    anomaly_tags,
-                })
-            })?;
-            let mut out = Vec::new();
-            for r in rows {
-                out.push(r?);
-            }
-            out
-        };
+        let traces = self.load_exportable_traces(limit)?;
         use std::io::{BufWriter, Write};
         let out_ref = out_path.as_ref();
         let parent = out_ref
@@ -962,6 +1227,193 @@ impl RsiStore {
         drop(file);
         std::fs::rename(&tmp_path, out_ref)?;
         Ok(traces.len())
+    }
+
+    /// Export full zero-PII trajectories by joining prioritized exportable `rsi.db` traces
+    /// against `sessions.db` (read-only). Enforces scope isolation (`accounting`/`personal`
+    /// never exported) and scrubs every message, reasoning trace, and tool call payload.
+    pub fn export_full_trajectories_jsonl(
+        &self,
+        sessions_db_path: impl AsRef<Path>,
+        out_path: impl AsRef<Path>,
+        limit: usize,
+        redactor: &modesty_secrets::SecretRedactor,
+    ) -> Result<(usize, usize)> {
+        let traces = self.load_exportable_traces(limit)?;
+        let sessions_path = sessions_db_path.as_ref();
+        let sess_conn = if sessions_path.exists() {
+            Connection::open_with_flags(
+                sessions_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .ok()
+        } else {
+            None
+        };
+
+        // Cache per-session privacy check and chronologically ordered messages to avoid repeated queries.
+        let mut session_allowed: std::collections::HashMap<String, bool> =
+            std::collections::HashMap::new();
+        let mut session_msgs: std::collections::HashMap<String, Vec<ExportedMessage>> =
+            std::collections::HashMap::new();
+
+        let mut records: Vec<FullTrajectoryRecord> = Vec::with_capacity(traces.len());
+        let mut full_count = 0usize;
+
+        for trace in traces {
+            let sid = trace.session_id.clone();
+            let allowed = *session_allowed.entry(sid.clone()).or_insert_with(|| {
+                let Some(ref sc) = sess_conn else {
+                    return true;
+                };
+                let scope_opt: Option<String> = sc
+                    .query_row(
+                        "SELECT scope FROM sessions WHERE id = ?1",
+                        params![&sid],
+                        |r| r.get::<_, Option<String>>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .flatten();
+                !matches!(
+                    scope_opt.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+                    Some("accounting") | Some("personal")
+                )
+            });
+            if !allowed {
+                continue;
+            }
+
+            let mut turn_messages: Vec<ExportedMessage> = Vec::new();
+            if let Some(ref sc) = sess_conn {
+                let all_msgs = session_msgs.entry(sid.clone()).or_insert_with(|| {
+                    let mut out = Vec::new();
+                    if let Ok(mut stmt) = sc.prepare(
+                        "SELECT role, content, reasoning_content, name, tool_call_id, tool_calls, created_at
+                         FROM messages
+                         WHERE session_id = ?1
+                         ORDER BY id ASC",
+                    ) {
+                        if let Ok(rows) = stmt.query_map(params![&sid], |r| {
+                            Ok(ExportedMessage {
+                                role: r.get::<_, String>(0)?,
+                                content: r.get::<_, String>(1).unwrap_or_default(),
+                                reasoning_content: r.get::<_, Option<String>>(2).unwrap_or(None),
+                                name: r.get::<_, Option<String>>(3).unwrap_or(None),
+                                tool_call_id: r.get::<_, Option<String>>(4).unwrap_or(None),
+                                tool_calls: r.get::<_, Option<String>>(5).unwrap_or(None),
+                                created_at: r.get::<_, Option<String>>(6).unwrap_or(None),
+                            })
+                        }) {
+                            for row in rows.flatten() {
+                                out.push(row);
+                            }
+                        }
+                    }
+                    out
+                });
+
+                // Extract the slice of messages up to this turn's timestamp (bounded to last 24 msgs
+                // ending at the assistant reply closest to `trace.ts`, starting from the triggering user turn).
+                let cutoff_idx = all_msgs
+                    .iter()
+                    .rposition(|m| {
+                        m.created_at
+                            .as_deref()
+                            .map(|c| c <= trace.ts.as_str())
+                            .unwrap_or(true)
+                    })
+                    .map(|idx| idx + 1)
+                    .unwrap_or(all_msgs.len());
+                let slice = &all_msgs[..cutoff_idx];
+                if !slice.is_empty() {
+                    let prompt_prefix: String = trace.prompt_preview.chars().take(60).collect();
+                    // Prefer matching the exact triggering user message; otherwise last user message.
+                    let start_idx = slice
+                        .iter()
+                        .rposition(|m| {
+                            m.role == "user"
+                                && !prompt_prefix.is_empty()
+                                && scrub_pii_and_secrets(&m.content, redactor)
+                                    .starts_with(&prompt_prefix)
+                        })
+                        .or_else(|| slice.iter().rposition(|m| m.role == "user"))
+                        .unwrap_or_else(|| slice.len().saturating_sub(12));
+                    let bounded_start = start_idx.max(slice.len().saturating_sub(32));
+                    for m in &slice[bounded_start..] {
+                        let content = scrub_pii_and_secrets(&m.content, redactor);
+                        let reasoning = m
+                            .reasoning_content
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .map(|s| scrub_pii_and_secrets(s, redactor));
+                        let tool_calls = m
+                            .tool_calls
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .map(|s| scrub_pii_and_secrets(s, redactor));
+                        // Cap extreme tool outputs to 16 KB so a single massive file dump doesn't bloat JSONL.
+                        let clipped_content = if content.len() > 16_384 {
+                            let mut end = 16_384;
+                            while !content.is_char_boundary(end) && end > 0 {
+                                end -= 1;
+                            }
+                            format!("{}...[truncated]", &content[..end])
+                        } else {
+                            content
+                        };
+                        turn_messages.push(ExportedMessage {
+                            role: m.role.clone(),
+                            content: clipped_content,
+                            reasoning_content: reasoning,
+                            name: m.name.clone(),
+                            tool_call_id: m.tool_call_id.clone(),
+                            tool_calls,
+                            created_at: m.created_at.clone(),
+                        });
+                    }
+                }
+            }
+
+            let has_full = turn_messages.iter().any(|m| m.role == "user")
+                && turn_messages.iter().any(|m| m.role == "assistant");
+            if has_full {
+                full_count += 1;
+            }
+            records.push(FullTrajectoryRecord {
+                trace: scrub_trace(&trace, redactor),
+                has_full_trajectory: has_full,
+                messages: turn_messages,
+            });
+        }
+
+        use std::io::{BufWriter, Write};
+        let out_ref = out_path.as_ref();
+        let parent = out_ref
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let base = out_ref
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("rsi-full.jsonl");
+        static FULL_EXPORT_SEQ: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let seq = FULL_EXPORT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path = parent.join(format!(".{base}.{}.{seq}.tmp", std::process::id()));
+        let file = std::fs::File::create(&tmp_path)?;
+        let mut writer = BufWriter::new(file);
+        for rec in &records {
+            serde_json::to_writer(&mut writer, rec)?;
+            writer.write_all(b"\n")?;
+        }
+        writer.flush()?;
+        let file = writer.into_inner().map_err(|e| e.into_error())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp_path, out_ref)?;
+        Ok((records.len(), full_count))
     }
 
     pub fn format_scorecard(sc: &RsiScorecard) -> String {
@@ -996,8 +1448,14 @@ pub fn format_scorecard(sc: &RsiScorecard) -> String {
         sc.median_decode_tok_s, sc.anomalous_turns
     ));
     out.push_str(&format!(
-        "  Verified diffs: {} | feedback good {} / bad {}\n",
-        sc.verified_diffs_applied, sc.feedback_good, sc.feedback_bad
+        "  Verified diffs: {} | feedback good {} / bad {} | outcomes ok {} / recov {} / fail {} / corr {}\n",
+        sc.verified_diffs_applied,
+        sc.feedback_good,
+        sc.feedback_bad,
+        sc.outcome_success,
+        sc.outcome_recovered,
+        sc.outcome_failed,
+        sc.outcome_corrected
     ));
     if !sc.top_tir_tools.is_empty() {
         out.push_str("  Top TIR tools:\n");
@@ -1021,7 +1479,7 @@ fn build_command(cfg: &RsiTrainConfig) -> String {
 
 pub fn run_train(cfg: &RsiTrainConfig, dry_run: bool) -> Result<RsiTrainResult> {
     let command = build_command(cfg);
-    let report_path = cfg.out_dir.join("rsi_v7_tir_kernel_train_report.json");
+    let report_path = cfg.out_dir.join("rsi_v9_qwen4_train_report.json");
     if dry_run {
         return Ok(RsiTrainResult {
             dry_run: true,
@@ -1104,6 +1562,12 @@ mod tests {
             verified_diff_applied: true,
             user_feedback: None,
             anomaly_tags: Vec::new(),
+            outcome_status: "success".to_string(),
+            tool_error_count: 0,
+            tool_recovery_count: 0,
+            verify_cmd_passed: None,
+            user_corrected_next: false,
+            turn_wall_ms: 1200,
         }
     }
 
@@ -1383,6 +1847,7 @@ mod tests {
             verified_diff_applied: false,
             user_feedback: None,
             anomaly_tags: Vec::new(),
+            ..Default::default()
         };
 
         store
@@ -1530,5 +1995,104 @@ mod tests {
                 .contains("alice@example.com"),
             "output_preview must be PII-scrubbed in rsi.db"
         );
+    }
+
+    #[test]
+    fn detect_user_correction_flags_real_corrections_without_false_positives() {
+        assert!(detect_user_correction("No, that's the wrong file"));
+        assert!(detect_user_correction("wrong path, check barbatos instead"));
+        assert!(detect_user_correction("That didn't fix it, still failing"));
+        assert!(detect_user_correction("Please revert that change"));
+        assert!(!detect_user_correction("No problem, thanks!"));
+        assert!(!detect_user_correction("No worries, go ahead"));
+        assert!(!detect_user_correction("/status"));
+        assert!(!detect_user_correction("Can you also add unit tests?"));
+    }
+
+    #[test]
+    fn implicit_outcomes_correction_and_full_trajectory_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RsiStore::in_memory().unwrap();
+        let r = redactor();
+
+        let mut t1 = sample_trace("t1", "sess-code", 2);
+        t1.ts = "2026-12-07T10:00:05Z".to_string();
+        t1.prompt_preview = "Fix bug for alice@example.com".to_string();
+        t1.outcome_status = "recovered".to_string();
+        t1.tool_error_count = 1;
+        t1.tool_recovery_count = 1;
+        t1.verify_cmd_passed = Some(true);
+        t1.turn_wall_ms = 2400;
+        store.record_turn_scoped(&t1, &r, "code", true).unwrap();
+
+        let marked = store.mark_previous_turn_corrected("sess-code").unwrap();
+        assert_eq!(marked.as_deref(), Some("t1"));
+
+        let mut priv_t = sample_trace("t-priv", "sess-priv", 1);
+        priv_t.ts = "2026-12-07T10:05:00Z".to_string();
+        store.record_turn_scoped(&priv_t, &r, "personal", true).unwrap();
+
+        let sc = store.scorecard(10).unwrap();
+        assert_eq!(sc.outcome_corrected, 1);
+
+        // Create a matching mock sessions.db
+        let sess_db = dir.path().join("sessions.db");
+        {
+            let conn = Connection::open(&sess_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, created_at TEXT, updated_at TEXT, scope TEXT, persona TEXT);
+                 CREATE TABLE messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    tool_call_id TEXT,
+                    name TEXT,
+                    tool_calls TEXT,
+                    created_at TEXT NOT NULL,
+                    reasoning_content TEXT,
+                    images TEXT,
+                    tir_hops TEXT
+                 );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sessions VALUES ('sess-code','Code','2026-12-07T10:00:00Z','2026-12-07T10:00:05Z','code',NULL)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sessions VALUES ('sess-priv','Private','2026-12-07T10:04:00Z','2026-12-07T10:05:00Z','personal',NULL)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages (session_id, role, content, created_at) VALUES ('sess-code','user','Fix bug for alice@example.com with sk-secret1234567890abcdef','2026-12-07T10:00:01Z')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages (session_id, role, content, reasoning_content, created_at) VALUES ('sess-code','assistant','Done!','Checked /home/bob/repo','2026-12-07T10:00:04Z')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let out = dir.path().join("full.jsonl");
+        let (total, full) = store
+            .export_full_trajectories_jsonl(&sess_db, &out, 10, &r)
+            .unwrap();
+        assert_eq!(total, 1, "personal scope must be excluded");
+        assert_eq!(full, 1);
+
+        let raw = std::fs::read_to_string(&out).unwrap();
+        assert!(!raw.contains("alice@example.com"));
+        assert!(!raw.contains("sk-secret1234567890abcdef"));
+        assert!(!raw.contains("/home/bob"));
+        let rec: FullTrajectoryRecord = serde_json::from_str(raw.trim()).unwrap();
+        assert!(rec.has_full_trajectory);
+        assert_eq!(rec.messages.len(), 2);
+        assert!(rec.trace.user_corrected_next);
+        assert_eq!(rec.trace.outcome_status, "corrected");
     }
 }

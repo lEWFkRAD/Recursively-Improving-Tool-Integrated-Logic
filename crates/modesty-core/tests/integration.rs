@@ -49,6 +49,7 @@ async fn end_to_end_secrets_redaction_and_rsi() {
         verified_diff_applied: true,
         user_feedback: None,
         anomaly_tags: Vec::new(),
+        ..Default::default()
     };
 
     let redactor = rt.vault.read().await.redactor();
