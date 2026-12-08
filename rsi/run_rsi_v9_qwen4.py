@@ -419,7 +419,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--scales", type=str, default="0.0,0.25,0.5,0.75,1.0")
     ap.add_argument("--max-eval-cases", type=int, default=48)
     ap.add_argument("--bfcl-n", type=int, default=16)
-    ap.add_argument("--concurrency", type=int, default=4)
+    ap.add_argument("--concurrency", type=int, default=1)
+    ap.add_argument("--reasoning-effort", default="off", choices=["off", "low", "medium", "high"])
     ap.add_argument("--seed", type=int, default=9001)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--execute", action="store_true")
@@ -476,10 +477,14 @@ def main(argv: list[str] | None = None) -> int:
             float(np.sqrt(np.mean(d * d))),
         )
 
-    # 3. Baseline eval on live Barbatos (`base` overlay)
-    print(f"[rsi-v9] Stage 1/4: Baseline eval on {args.base_url} ({args.model}) | train={len(train_cases)} gate={len(gate_cases)}", flush=True)
+    # 3. Baseline eval on live Barbatos (`base` overlay, single-lane parity with overlay path)
+    print(f"[rsi-v9] Stage 1/4: Baseline eval on {args.base_url} ({args.model}, effort={args.reasoning_effort}) | train={len(train_cases)} gate={len(gate_cases)}", flush=True)
     base_gate = evaluate_suite_against_endpoint(
-        gate_cases, base_url=args.base_url, model=args.model, concurrency=args.concurrency
+        gate_cases,
+        base_url=args.base_url,
+        model=args.model,
+        concurrency=1,
+        reasoning_effort=args.reasoning_effort,
     )
     if base_gate["http_errors"] > 0:
         print(f"ERROR: Barbatos baseline had {base_gate['http_errors']} HTTP errors", file=sys.stderr)
@@ -503,7 +508,12 @@ def main(argv: list[str] | None = None) -> int:
     ov_s0 = client.load_overlay(s0_path)
     try:
         s0_gate = evaluate_suite_against_endpoint(
-            gate_cases, base_url=args.base_url, model=args.model, overlay=ov_s0["tag"], concurrency=args.concurrency
+            gate_cases,
+            base_url=args.base_url,
+            model=args.model,
+            overlay=ov_s0["tag"],
+            concurrency=1,
+            reasoning_effort=args.reasoning_effort,
         )
     finally:
         client.unload_overlay(int(ov_s0["id"]))
@@ -559,7 +569,12 @@ def main(argv: list[str] | None = None) -> int:
             ov = client.load_overlay(p_path)
             try:
                 res = evaluate_suite_against_endpoint(
-                    train_cases, base_url=args.base_url, model=args.model, overlay=ov["tag"], concurrency=args.concurrency
+                    train_cases,
+                    base_url=args.base_url,
+                    model=args.model,
+                    overlay=ov["tag"],
+                    concurrency=args.concurrency,
+                    reasoning_effort=args.reasoning_effort,
                 )
                 scores_pm.append(composite_gate_score(res))
             finally:
@@ -603,7 +618,12 @@ def main(argv: list[str] | None = None) -> int:
         ov = client.load_overlay(cand_path)
         try:
             gate_res = evaluate_suite_against_endpoint(
-                gate_cases, base_url=args.base_url, model=args.model, overlay=ov["tag"], concurrency=args.concurrency
+                gate_cases,
+                base_url=args.base_url,
+                model=args.model,
+                overlay=ov["tag"],
+                concurrency=1,
+                reasoning_effort=args.reasoning_effort,
             )
         finally:
             client.unload_overlay(int(ov["id"]))
