@@ -17,6 +17,15 @@ impl ModestyRuntime {
         std::fs::read_to_string(path).unwrap_or_default()
     }
 
+    /// The gateway owner's first name, parsed from USER.md (a "- Name:"
+    /// line, or the "# User Profile (Name)" title). Goal/plan prompt
+    /// sections address the owner by this name; a gateway provisioned for
+    /// someone else must never call them by the first owner's name.
+    /// Returns None when USER.md names nobody.
+    pub(crate) fn owner_first_name(&self) -> Option<String> {
+        parse_owner_first_name(&self.read_memory_file("USER.md"))
+    }
+
     pub fn write_memory_file(&self, filename: &str, content: &str) -> Result<PathBuf> {
         let allowed = matches!(filename, "SOUL.md" | "MEMORY.md" | "USER.md");
         if !allowed {
@@ -359,11 +368,17 @@ impl ModestyRuntime {
         is_tir_model: bool,
     ) -> Option<String> {
         let mut sections: Vec<String> = Vec::new();
+        // Owner name for the goal/plan surfaces below: read from USER.md,
+        // never hardcoded — a gateway provisioned for someone else is not
+        // the first owner's, and its prompt must not say so.
+        let owner = self.owner_first_name();
+        let owner_subject = owner.as_deref().unwrap_or("The user");
+        let owner_object = owner.as_deref().unwrap_or("the user");
         if let Some(g) = self.load_goal() {
             if g.status == "active" {
                 let mut note = format!(
-                    "## Active Goal\n{}\n\nThis is Jeff's standing goal. Advance it whenever the work naturally connects, and log meaningful progress with the goal_update tool (brief notes). Only Jeff closes a goal; never mark it done yourself.",
-                    g.text
+                    "## Active Goal\n{}\n\nThis is {}'s standing goal. Advance it whenever the work naturally connects, and log meaningful progress with the goal_update tool (brief notes). Only {} closes a goal; never mark it done yourself.",
+                    g.text, owner_object, owner_object
                 );
                 if !g.log.is_empty() {
                     note.push_str("\n\nRecent progress:");
@@ -378,12 +393,13 @@ impl ModestyRuntime {
         if let Some(p) = self.load_plan(session_id) {
             if p.mode == "drafting" {
                 sections.push(format!(
-                    "## Plan Mode: Drafting\nJeff asked for a plan for: {}\nCall plan_set with the concrete steps (short imperative steps, in order), then present the plan as a markdown task list and tell Jeff to say /plan go to execute it. Do NOT start executing in this turn, and do not call any other tools.",
-                    p.task
+                    "## Plan Mode: Drafting\n{} asked for a plan for: {}\nCall plan_set with the concrete steps (short imperative steps, in order), then present the plan as a markdown task list and tell {} to say /plan go to execute it. Do NOT start executing in this turn, and do not call any other tools.",
+                    owner_subject, p.task, owner_object
                 ));
             } else if p.mode == "executing" {
                 sections.push(format!(
-                    "## Active Plan (approved by Jeff \u{2014} execute it)\nTask: {}\n\n{}\n\nWork the steps in order. Call plan_step when you start a step (status active) and when you finish it (done). If a step cannot be done, mark it skipped and explain why in your reply. When every step is done or skipped, summarize the outcome.",
+                    "## Active Plan (approved by {} \u{2014} execute it)\nTask: {}\n\n{}\n\nWork the steps in order. Call plan_step when you start a step (status active) and when you finish it (done). If a step cannot be done, mark it skipped and explain why in your reply. When every step is done or skipped, summarize the outcome.",
+                    owner_object,
                     p.task,
                     Self::render_plan_checklist(&p)
                 ));
@@ -518,5 +534,61 @@ impl ModestyRuntime {
             }
         }
         Some(out)
+    }
+}
+
+/// Parse the gateway owner's first name out of USER.md content.
+/// Accepts a "- Name: <name> ..." line (the shape Darbey's gateway
+/// carries) or the "# User Profile (<name>)" title (Jeff's gateway).
+/// Returns None when the file names nobody.
+fn parse_owner_first_name(user_md: &str) -> Option<String> {
+    for line in user_md.lines() {
+        let t = line.trim();
+        if t.starts_with('#') {
+            if let (Some(open), Some(close)) = (t.rfind('('), t.rfind(')')) {
+                if close > open + 1 {
+                    if let Some(first) = t[open + 1..close].split_whitespace().next() {
+                        return Some(first.to_string());
+                    }
+                }
+            }
+            continue;
+        }
+        let t = t.trim_start_matches('-').trim();
+        let t = t.strip_prefix("**").unwrap_or(t).trim();
+        if let Some(rest) = t.strip_prefix("Name:") {
+            let rest = rest.trim_start_matches('*').trim();
+            if let Some(first) = rest.split_whitespace().next() {
+                let first =
+                    first.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'');
+                if !first.is_empty() {
+                    return Some(first.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod owner_name_tests {
+    use super::parse_owner_first_name;
+
+    #[test]
+    fn parses_dash_name_line() {
+        let md = "# User Profile\n\n- Name: Darbey (she/her) — confirmed directly by her, 2026-12-08\n";
+        assert_eq!(parse_owner_first_name(md).as_deref(), Some("Darbey"));
+    }
+
+    #[test]
+    fn parses_title_paren() {
+        let md = "# User Profile (Jeff)\n\n- Role: Commander and owner\n";
+        assert_eq!(parse_owner_first_name(md).as_deref(), Some("Jeff"));
+    }
+
+    #[test]
+    fn nameless_is_none() {
+        assert_eq!(parse_owner_first_name(""), None);
+        assert_eq!(parse_owner_first_name("# User Profile\n\n- Role: Someone\n"), None);
     }
 }
