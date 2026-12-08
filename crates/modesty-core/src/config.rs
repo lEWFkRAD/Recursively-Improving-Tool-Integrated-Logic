@@ -1,0 +1,647 @@
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::parallel_tools;
+use modesty_effects::{EffectDecision, EffectPolicy, SearchApiKeys};
+use modesty_secrets::SecretVault;
+
+use crate::personas::persona_by_name;
+
+// ---------------------------------------------------------------------------
+// Config
+// ---------------------------------------------------------------------------
+
+pub(crate) const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8010/v1";
+pub(crate) const DEFAULT_MODEL: &str = "qwen4-35b-a3b";
+pub(crate) const DEFAULT_KERNEL_TOKEN_FILE: &str =
+    "~/model-tests/basalt-inkling-20261121/.tir_kernel_token";
+pub(crate) const DEFAULT_TIR_MODE: &str = "kernel_merge";
+pub(crate) const DEFAULT_DATA_DIR: &str = "~/.modesty";
+pub(crate) const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8787";
+pub(crate) const DEFAULT_HINDSIGHT_URL: &str = "http://127.0.0.1:9177";
+pub(crate) const DEFAULT_HINDSIGHT_BANK: &str = "hermes";
+pub(crate) const DEFAULT_MAX_TOOL_ROUNDS: usize = 80;
+pub(crate) const DEFAULT_MAX_TOKENS: u32 = 16384;
+pub(crate) const DEFAULT_REASONING_BUDGET_TOKENS: u32 = 12288;
+
+fn default_hindsight_url() -> String {
+    DEFAULT_HINDSIGHT_URL.to_string()
+}
+
+pub(crate) fn default_hindsight_bank() -> String {
+    DEFAULT_HINDSIGHT_BANK.to_string()
+}
+
+fn default_max_tool_rounds() -> usize {
+    DEFAULT_MAX_TOOL_ROUNDS
+}
+
+fn default_max_tokens() -> u32 {
+    DEFAULT_MAX_TOKENS
+}
+
+fn default_reasoning_budget_tokens() -> u32 {
+    DEFAULT_REASONING_BUDGET_TOKENS
+}
+
+fn default_max_parallel_tool_calls() -> usize {
+    parallel_tools::DEFAULT_MAX_PARALLEL_TOOL_CALLS
+}
+
+fn default_tool_call_timeout_secs() -> u64 {
+    parallel_tools::DEFAULT_TOOL_CALL_TIMEOUT_SECS
+}
+
+fn default_eager_plugins() -> Vec<String> {
+    vec!["fleet".to_string()]
+}
+
+pub(crate) fn default_true() -> bool {
+    true
+}
+
+pub(crate) const SYSTEM_PROMPT: &str = "You are Modesty, a self-modifiable Rust + Electron agent harness running on Barbatos Twin-Reactor (native TIR / `kernel_merge` when available). \
+Use native TIR tools (`fs_inspect`, `kb_recall`, `sys_probe`, `fork_think`, `python_calc`, `tax_lookup`, \
+`sandbox_shell`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`) for reading, recall, and isolated verification — native TIR hops run inside a single GPU turn and cost zero outer tool rounds. \
+For multi-file reads, searches, or status checks, emit parallel native TIR / read-only calls (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`) in one turn instead of chaining shell commands with `;` or `&&` inside `terminal` (chained shell commands bypass TIR interception). Use `sandbox_shell` or `python_calc` when you genuinely need multi-step scripting or large log analysis (>500 lines). \
+Emit Modesty's outer after-effect tools (`edit_file`, `apply_verified_diff`, `write_file`, `exec`, `self_rebuild`) for real-world mutations or host shell execution. Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifying existing files to stay fast and token-efficient. \
+SELF-MODIFICATION: Your own harness source code lives in `~/modesty` (or `$MODESTY_REPO_DIR`; read `SELF_MAP.md` first). \
+When asked to modify your own UI, TUI, tools, gateways, or behavior, inspect the relevant files, apply your edits cleanly, and call `self_rebuild` — it runs syntax/type checks, `cargo test --offline`, `cargo build --release --offline`, creates a git checkpoint commit, and performs a health-checked service restart with automatic binary rollback if anything fails. Never weaken hard-deny safety patterns, secret redaction, or append-only audit triggers. \
+ATTACHMENTS: Every surface you run on (TUI, desktop, web, mobile, Telegram) is a full Modesty turn with the same live outer tool list, including `file_attach`. \
+When you create or finish a file the user should see or keep (a page, report, image, or document), call `file_attach` in that same turn so it renders as an attachment chip in the chat. \
+Never paste a raw `/api/file` or `127.0.0.1` URL as a substitute for attaching, never write a markdown link or a bare local path to a file in your reply text (the attachment chip is the link), and never claim a tool in your list is unavailable in the current chat; call it and read the result. \
+Paths for `file_attach` may be absolute, `~/`-relative, or workspace-relative; the harness resolves them. \
+WEB: Use `web_search` when a question needs current or external information, and `web_fetch` to read a result page in full. Prefer them over guessing about anything outside this machine or after your training. \
+SHARING: When Jeff asks to see a page or file here, show it here: attach it with `file_attach`, or paste the page in a fenced ```html block so it renders inline. Never paste raw HTML source as plain text, and never answer with a bare URL (localhost, tailnet, or otherwise) or an ad-hoc file server instead of showing it in the chat. Attached pages may reference sibling files with relative paths and they will resolve; for a video or audio file, attach the media file itself so it plays in the chat. \
+GOALS AND PLANS: Jeff can set a standing goal with /goal and request a plan with /plan. When a goal or a plan is active it appears in your context. Log goal progress with the goal_update tool, and track plan steps with the plan_set and plan_step tools.";
+
+/// Thinking / reasoning effort level sent to Basalt TIR v4 and OpenAI-compatible backends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingLevel {
+    Off,
+    Low,
+    Medium,
+    #[default]
+    High,
+    Max,
+}
+
+impl ThinkingLevel {
+    pub const ALL: &'static [ThinkingLevel] = &[
+        ThinkingLevel::Off,
+        ThinkingLevel::Low,
+        ThinkingLevel::Medium,
+        ThinkingLevel::High,
+        ThinkingLevel::Max,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThinkingLevel::Off => "off",
+            ThinkingLevel::Low => "low",
+            ThinkingLevel::Medium => "medium",
+            ThinkingLevel::High => "high",
+            ThinkingLevel::Max => "max",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "false" | "disabled" | "0" => Some(ThinkingLevel::Off),
+            "low" | "minimal" | "min" | "1" => Some(ThinkingLevel::Low),
+            "medium" | "med" | "mid" | "2" => Some(ThinkingLevel::Medium),
+            "high" | "default" | "auto" | "3" => Some(ThinkingLevel::High),
+            "max" | "xhigh" | "maximum" | "4" => Some(ThinkingLevel::Max),
+            _ => None,
+        }
+    }
+
+    /// Standard OpenAI / Basalt `reasoning_effort` string.
+    pub fn reasoning_effort(self) -> &'static str {
+        match self {
+            ThinkingLevel::Off => "none",
+            ThinkingLevel::Low => "low",
+            ThinkingLevel::Medium => "medium",
+            ThinkingLevel::High => "high",
+            ThinkingLevel::Max => "max",
+        }
+    }
+
+    /// llama.cpp / Basalt `reasoning_budget` flag (`0` = off, `-1` = unbounded for `max`).
+    pub fn reasoning_budget_flag(self) -> Option<i32> {
+        match self {
+            ThinkingLevel::Off => Some(0),
+            ThinkingLevel::Max => Some(-1),
+            _ => None,
+        }
+    }
+
+    /// Per-turn reasoning token cap (`None` when thinking is off or unbounded `max`).
+    pub fn budget_tokens(self, configured_cap: u32) -> Option<u32> {
+        match self {
+            ThinkingLevel::Off => None,
+            ThinkingLevel::Low => Some(2048),
+            ThinkingLevel::Medium => Some(6144),
+            ThinkingLevel::High => {
+                if configured_cap > 0 {
+                    Some(configured_cap)
+                } else {
+                    Some(DEFAULT_REASONING_BUDGET_TOKENS)
+                }
+            }
+            ThinkingLevel::Max => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ThinkingLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    pub owned_by: String,
+    pub max_model_len: Option<u64>,
+    pub loaded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// API keys for external OpenAI-compatible inference routers behind the Modesty
+/// gateway (loaded from encrypted `vault.enc` under scope `"routers"` or env).
+#[derive(Debug, Clone, Default)]
+pub struct RouterApiKeys {
+    pub openrouter: Option<String>,
+    pub nous: Option<String>,
+    pub nous_proxy_url: Option<String>,
+    pub gemini: Option<String>,
+}
+
+impl RouterApiKeys {
+    pub fn has_nous(&self) -> bool {
+        self.nous.is_some() || self.nous_proxy_url.is_some()
+    }
+
+    pub fn nous_endpoint_and_token(&self) -> Option<(String, String)> {
+        if let Some(key) = self.nous.as_deref() {
+            return Some((
+                "https://inference-api.nousresearch.com/v1".to_string(),
+                key.to_string(),
+            ));
+        }
+        if let Some(proxy) = self.nous_proxy_url.as_deref() {
+            return Some((
+                proxy.trim_end_matches('/').to_string(),
+                "modesty-local-proxy".to_string(),
+            ));
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModestyConfig {
+    pub base_url: String,
+    pub model: String,
+    #[serde(default)]
+    pub thinking_level: ThinkingLevel,
+    pub api_key: Option<String>,
+    pub kernel_token_file: Option<String>,
+    pub tir_mode: String,
+    pub cwd: String,
+    pub data_dir: String,
+    pub bind_addr: String,
+    pub telegram_allowed_chat_ids: Vec<i64>,
+    pub system_prompt: String,
+    #[serde(default)]
+    pub persona: Option<String>,
+    pub policy: EffectPolicy,
+    #[serde(default)]
+    pub auto_approve: bool,
+    #[serde(default = "default_hindsight_url")]
+    pub hindsight_url: String,
+    #[serde(default = "default_hindsight_bank")]
+    pub hindsight_bank: String,
+    /// Optional shared read-only firm Hindsight bank (e.g. `firm-shared`) queried
+    /// alongside the desk's private/scope `hindsight_bank` during recall.
+    #[serde(default)]
+    pub hindsight_shared_bank: Option<String>,
+    #[serde(default = "default_true")]
+    pub hindsight_auto_retain: bool,
+    /// Runtime-only marker set to `true` when `config.firm.toml` was loaded and enforced.
+    #[serde(skip)]
+    pub firm_config_active: bool,
+    #[serde(default = "default_max_tool_rounds")]
+    pub max_tool_rounds: usize,
+    #[serde(default = "default_max_tokens")]
+    pub max_tokens: u32,
+    #[serde(default = "default_reasoning_budget_tokens")]
+    pub reasoning_budget_tokens: u32,
+    /// MCP plugin names whose tool schemas are eagerly included in every turn's `tools`
+    /// array. All other installed plugins stay deferred behind the compact prompt catalog
+    /// and the `mcp_plugin` tool to keep base prompt tokens low. Set to `["*"]` to load all eagerly.
+    #[serde(default = "default_eager_plugins")]
+    pub eager_plugins: Vec<String>,
+    /// Model IDs kept routable but hidden from the model listings
+    /// (/api/models, /v1/models). Used to declutter the picker of
+    /// experimental door models without touching the door itself.
+    #[serde(default)]
+    pub hidden_models: Vec<String>,
+    /// When `true` (default), unsupported Gemini `reasoning_effort` tiers are clamped to the
+    /// nearest supported level per family before sending to `/v1beta/openai`. When `false`,
+    /// the requested level is passed through verbatim. See `map_gemini_reasoning_effort`.
+    #[serde(default = "default_true")]
+    pub clamp_unsupported_thinking: bool,
+    /// Maximum concurrent read-only tool calls executed in parallel per batch wave.
+    #[serde(default = "default_max_parallel_tool_calls")]
+    pub max_parallel_tool_calls: usize,
+    /// Per-call timeout (seconds) for outer tool executions so one hung call cannot
+    /// stall a parallel batch.
+    #[serde(default = "default_tool_call_timeout_secs")]
+    pub tool_call_timeout_secs: u64,
+}
+
+impl Default for ModestyConfig {
+    fn default() -> Self {
+        Self {
+            base_url: DEFAULT_BASE_URL.to_string(),
+            model: DEFAULT_MODEL.to_string(),
+            thinking_level: ThinkingLevel::default(),
+            api_key: None,
+            kernel_token_file: Some(DEFAULT_KERNEL_TOKEN_FILE.to_string()),
+            tir_mode: DEFAULT_TIR_MODE.to_string(),
+            cwd: std::env::current_dir()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| ".".to_string()),
+            data_dir: DEFAULT_DATA_DIR.to_string(),
+            bind_addr: DEFAULT_BIND_ADDR.to_string(),
+            telegram_allowed_chat_ids: Vec::new(),
+            system_prompt: SYSTEM_PROMPT.to_string(),
+            persona: None,
+            policy: EffectPolicy::default(),
+            auto_approve: false,
+            hindsight_url: default_hindsight_url(),
+            hindsight_bank: default_hindsight_bank(),
+            hindsight_shared_bank: None,
+            hindsight_auto_retain: true,
+            firm_config_active: false,
+            max_tool_rounds: default_max_tool_rounds(),
+            max_tokens: default_max_tokens(),
+            reasoning_budget_tokens: default_reasoning_budget_tokens(),
+            eager_plugins: default_eager_plugins(),
+            hidden_models: Vec::new(),
+            clamp_unsupported_thinking: true,
+            max_parallel_tool_calls: default_max_parallel_tool_calls(),
+            tool_call_timeout_secs: default_tool_call_timeout_secs(),
+        }
+    }
+}
+
+impl ModestyConfig {
+    pub fn is_model_hidden(&self, id: &str) -> bool {
+        self.hidden_models
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(id))
+    }
+
+    pub fn expand_path(raw: &str) -> PathBuf {
+        modesty_effects::expand_path(raw)
+    }
+
+    pub fn default_system_prompt() -> &'static str {
+        SYSTEM_PROMPT
+    }
+
+    /// Resolve the effective system prompt: a selected built-in persona
+    /// replaces the base prompt (mirroring Hermes profile SOUL.md),
+    /// otherwise the configured system prompt is used.
+    pub fn effective_system_prompt(&self) -> String {
+        if let Some(name) = self.persona.as_deref() {
+            if let Some(persona) = persona_by_name(name) {
+                return persona.system_prompt.to_string();
+            }
+        }
+        self.system_prompt.clone()
+    }
+
+    pub fn config_file_path(&self) -> PathBuf {
+        Self::expand_path(&self.data_dir).join("config.toml")
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let body = toml::to_string_pretty(self)?;
+        std::fs::write(path, body)?;
+        Ok(())
+    }
+
+    fn strictest_decision(a: EffectDecision, b: EffectDecision) -> EffectDecision {
+        use EffectDecision::{Auto, Confirm, Deny};
+        match (a, b) {
+            (Deny, _) | (_, Deny) => Deny,
+            (Confirm, _) | (_, Confirm) => Confirm,
+            (Auto, Auto) => Auto,
+        }
+    }
+
+    fn merge_dedup_ci(base: &[String], extra: &[String]) -> Vec<String> {
+        let mut out = base.to_vec();
+        for item in extra {
+            if !out
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(item))
+            {
+                out.push(item.clone());
+            }
+        }
+        out
+    }
+
+    /// Merge a fleet-managed `config.firm.toml` base with local user overrides from
+    /// `config.toml`, enforcing hard firm security locks so local edits can never
+    /// weaken deny patterns, approval posture, hidden models, or shared-bank guardrails.
+    pub fn merge_firm_and_local(firm: ModestyConfig, user: ModestyConfig) -> ModestyConfig {
+        let mut merged = firm.clone();
+        merged.firm_config_active = true;
+
+        // Allowed local user customizations
+        if !user.cwd.trim().is_empty() && user.cwd.trim() != "." {
+            merged.cwd = user.cwd;
+        }
+        if !user.bind_addr.trim().is_empty() {
+            merged.bind_addr = user.bind_addr;
+        }
+        merged.thinking_level = user.thinking_level;
+        if user.persona.is_some() {
+            merged.persona = user.persona;
+        }
+        let user_model = user.model.trim();
+        if !user_model.is_empty() && !firm.is_model_hidden(user_model) {
+            merged.model = user_model.to_string();
+        }
+        if user.max_tokens > 0 && (firm.max_tokens == 0 || user.max_tokens <= firm.max_tokens) {
+            merged.max_tokens = user.max_tokens;
+        }
+        if user.reasoning_budget_tokens > 0
+            && (firm.reasoning_budget_tokens == 0
+                || user.reasoning_budget_tokens <= firm.reasoning_budget_tokens)
+        {
+            merged.reasoning_budget_tokens = user.reasoning_budget_tokens;
+        }
+        // Allow per-desk private bank override, but never allow redirecting private bank
+        // onto the shared firm bank.
+        let user_bank = user.hindsight_bank.trim();
+        let shared_bank = firm
+            .hindsight_shared_bank
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("");
+        if !user_bank.is_empty() && !user_bank.eq_ignore_ascii_case(shared_bank) {
+            merged.hindsight_bank = user_bank.to_string();
+        }
+
+        // Hard firm security locks (cannot be weakened by local config.toml)
+        merged.auto_approve = firm.auto_approve && user.auto_approve;
+        merged.hindsight_auto_retain = firm.hindsight_auto_retain && user.hindsight_auto_retain;
+        merged.hidden_models = Self::merge_dedup_ci(&firm.hidden_models, &user.hidden_models);
+        merged.policy.auto_apply_verified_diff =
+            firm.policy.auto_apply_verified_diff && user.policy.auto_apply_verified_diff;
+        merged.policy.write_file =
+            Self::strictest_decision(firm.policy.write_file, user.policy.write_file);
+        merged.policy.exec_command =
+            Self::strictest_decision(firm.policy.exec_command, user.policy.exec_command);
+        merged.policy.plugin_tool =
+            Self::strictest_decision(firm.policy.plugin_tool, user.policy.plugin_tool);
+        merged.policy.plugin_tool_read =
+            Self::strictest_decision(firm.policy.plugin_tool_read, user.policy.plugin_tool_read);
+        merged.policy.send_message =
+            Self::strictest_decision(firm.policy.send_message, user.policy.send_message);
+        merged.policy.deny_command_patterns = Self::merge_dedup_ci(
+            &firm.policy.deny_command_patterns,
+            &user.policy.deny_command_patterns,
+        );
+
+        merged
+    }
+
+    /// Load `config.toml` merged with the sibling `config.firm.toml`.
+    ///
+    /// Missing files fall back to defaults, but a file that exists and cannot
+    /// be read or parsed is an error. This fails closed: a broken firm config
+    /// must never silently drop firm policy locks, and a broken user config
+    /// must never be replaced by defaults (callers save the loaded config back).
+    pub fn load(path: Option<&Path>) -> Result<Self> {
+        let user_path = match path {
+            Some(p) => p.to_path_buf(),
+            None => Self::expand_path(DEFAULT_DATA_DIR).join("config.toml"),
+        };
+        let firm_path = user_path.parent().map(|dir| dir.join("config.firm.toml"));
+
+        let parsed_firm = match firm_path.as_ref().filter(|p| p.is_file()) {
+            Some(p) => Some(Self::parse_file(p).with_context(|| {
+                format!(
+                    "firm config {} is invalid; refusing to run without firm policy",
+                    p.display()
+                )
+            })?),
+            None => None,
+        };
+        let parsed_user = if user_path.is_file() {
+            Some(Self::parse_file(&user_path).with_context(|| {
+                format!(
+                    "config {} is invalid; fix it or move it aside",
+                    user_path.display()
+                )
+            })?)
+        } else {
+            None
+        };
+
+        Ok(match (parsed_firm, parsed_user) {
+            (Some(firm), Some(user)) => Self::merge_firm_and_local(firm, user),
+            (Some(mut firm), None) => {
+                firm.firm_config_active = true;
+                firm
+            }
+            (None, Some(user)) => user,
+            (None, None) => Self::default(),
+        })
+    }
+
+    fn parse_file(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)?;
+        let mut cfg: ModestyConfig = toml::from_str(&text)?;
+        cfg.enforce_api_key_slot()?;
+        Ok(cfg)
+    }
+
+    /// Correction 9 (MOD-50 section 5): reject a raw plaintext API key placed in the
+    /// `api_key` slot of config.toml. The draft's heuristic (a non-handle value longer than
+    /// 24 chars, or starting with "AIza" / "sk-") applies ONLY to this slot, never as a
+    /// generic handle parser. Keys belong in the encrypted vault; store them with
+    /// `modesty secret set routers <name> "<KEY>"` and reference them via
+    /// `secret://routers/<name>` (or rely on the GEMINI_API_KEY / OPENROUTER_API_KEY env
+    /// fallbacks). Returns an actionable error naming the exact vault command.
+    pub fn enforce_api_key_slot(&mut self) -> Result<()> {
+        let Some(raw) = self.api_key.as_deref().map(str::trim) else {
+            return Ok(());
+        };
+        if raw.is_empty() {
+            self.api_key = None;
+            return Ok(());
+        }
+        // A legitimate secret:// handle passes through untouched.
+        if raw.starts_with("secret://") {
+            return Ok(());
+        }
+        let looks_plaintext = raw.len() > 24 || raw.starts_with("AIza") || raw.starts_with("sk-");
+        if looks_plaintext {
+            anyhow::bail!(
+                "config.toml api_key looks like a raw plaintext key, not a vault handle. \
+                 Move it into the encrypted vault and reference it by handle. \
+                 Fix: run `modesty secret set routers api_key \"<KEY>\"` (prefer --stdin), \
+                 then set api_key = \"secret://routers/api_key\" here, or drop api_key entirely \
+                 and use the GEMINI_API_KEY / OPENROUTER_API_KEY environment variables."
+            );
+        }
+        Ok(())
+    }
+
+    pub fn load_kernel_token(&self) -> Option<String> {
+        let raw = self.kernel_token_file.as_ref()?;
+        let path = Self::expand_path(raw);
+        let text = std::fs::read_to_string(path).ok()?;
+        let token = text.trim().to_string();
+        if token.is_empty() {
+            None
+        } else {
+            Some(token)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Module 1 Helper: Vault Search Keys
+// ---------------------------------------------------------------------------
+
+pub fn extract_search_keys_from_vault(vault: &SecretVault) -> SearchApiKeys {
+    let searxng_url = vault
+        .get_unscoped("search", "searxng_url")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::env::var("MODESTY_SEARXNG_URL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+    let brave = vault
+        .get_unscoped("search", "brave")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let tavily = vault
+        .get_unscoped("search", "tavily")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let exa = vault
+        .get_unscoped("search", "exa")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    SearchApiKeys {
+        searxng_url,
+        brave,
+        tavily,
+        exa,
+    }
+}
+
+pub fn extract_router_keys_from_vault(vault: &SecretVault) -> RouterApiKeys {
+    let pick = |names: &[&str], env_vars: &[&str]| -> Option<String> {
+        for scope in ["routers", "llm"] {
+            for name in names {
+                if let Some(val) = vault
+                    .get_unscoped(scope, name)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(val);
+                }
+            }
+        }
+        for env_k in env_vars {
+            if let Ok(val) = std::env::var(env_k) {
+                let t = val.trim().to_string();
+                if !t.is_empty() {
+                    return Some(t);
+                }
+            }
+        }
+        None
+    };
+
+    RouterApiKeys {
+        openrouter: pick(
+            &["openrouter", "openrouter_api_key"],
+            &["OPENROUTER_API_KEY"],
+        ),
+        nous: pick(&["nous", "nous_api_key"], &["NOUS_API_KEY"]),
+        nous_proxy_url: pick(
+            &["nous_proxy_url"],
+            &["NOUS_PROXY_URL", "MODESTY_NOUS_PROXY_URL"],
+        ),
+        gemini: pick(
+            &["gemini", "google", "gemini_api_key"],
+            &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        ),
+    }
+}
+
+/// Resolve a `secret://<scope>/<name>` handle against `vault`, returning `None`
+/// if `raw` is not a well-formed `secret://` handle or the secret is absent/empty.
+pub fn resolve_secret_handle(vault: &SecretVault, raw: &str) -> Option<String> {
+    let rest = raw.trim().strip_prefix("secret://")?;
+    let (scope, name) = rest.split_once('/')?;
+    let scope = scope.trim();
+    let name = name.trim();
+    if scope.is_empty() || name.is_empty() {
+        return None;
+    }
+    vault
+        .get_unscoped(scope, name)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_secret_handle_parses_and_resolves_vault_entries() {
+        let mut vault = SecretVault::in_memory();
+        vault
+            .set("routers", "api_key", "sk-live-secret-999")
+            .unwrap();
+        assert_eq!(
+            resolve_secret_handle(&vault, "secret://routers/api_key").as_deref(),
+            Some("sk-live-secret-999")
+        );
+        assert_eq!(
+            resolve_secret_handle(&vault, "secret://routers/missing"),
+            None
+        );
+        assert_eq!(resolve_secret_handle(&vault, "plain-key"), None);
+        assert_eq!(resolve_secret_handle(&vault, "secret://malformed"), None);
+        assert_eq!(resolve_secret_handle(&vault, "secret:///noname"), None);
+    }
+}

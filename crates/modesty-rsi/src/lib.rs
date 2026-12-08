@@ -806,7 +806,10 @@ impl RsiStore {
             let outer_kv_tokens_saved = r.get::<_, i64>(21).unwrap_or(0).max(0) as u64;
             let raw_bypass: i64 = r.get::<_, i64>(22).unwrap_or(-1);
             let tir_bypass_candidates = (raw_bypass >= 0).then_some(raw_bypass as u32);
-            let outcome_status: String = r.get::<_, Option<String>>(23).unwrap_or(None).unwrap_or_default();
+            let outcome_status: String = r
+                .get::<_, Option<String>>(23)
+                .unwrap_or(None)
+                .unwrap_or_default();
             let tool_error_count = r.get::<_, i64>(24).unwrap_or(0).max(0) as u32;
             let tool_recovery_count = r.get::<_, i64>(25).unwrap_or(0).max(0) as u32;
             let raw_verify: i64 = r.get::<_, i64>(26).unwrap_or(-1);
@@ -891,7 +894,10 @@ impl RsiStore {
             let outer_kv_tokens_saved = r.get::<_, i64>(20).unwrap_or(0).max(0) as u64;
             let raw_bypass: i64 = r.get::<_, i64>(21).unwrap_or(-1);
             let tir_bypass_candidates = (raw_bypass >= 0).then_some(raw_bypass as u32);
-            let outcome_status: String = r.get::<_, Option<String>>(22).unwrap_or(None).unwrap_or_default();
+            let outcome_status: String = r
+                .get::<_, Option<String>>(22)
+                .unwrap_or(None)
+                .unwrap_or_default();
             let tool_error_count = r.get::<_, i64>(23).unwrap_or(0).max(0) as u32;
             let tool_recovery_count = r.get::<_, i64>(24).unwrap_or(0).max(0) as u32;
             let raw_verify: i64 = r.get::<_, i64>(25).unwrap_or(-1);
@@ -1026,8 +1032,7 @@ impl RsiStore {
                 .total_outer_kv_tokens_saved
                 .saturating_add(t.outer_kv_tokens_saved);
             if t.prompt_tokens > 0 {
-                kv_savings_prompt_tokens =
-                    kv_savings_prompt_tokens.saturating_add(t.prompt_tokens);
+                kv_savings_prompt_tokens = kv_savings_prompt_tokens.saturating_add(t.prompt_tokens);
             }
             sc.verified_diffs_applied += t.verified_diff_applied as usize;
             if *cache_tracked && t.prompt_tokens > 0 {
@@ -1149,7 +1154,10 @@ impl RsiStore {
             let outer_kv_tokens_saved = r.get::<_, i64>(20).unwrap_or(0).max(0) as u64;
             let raw_bypass: i64 = r.get::<_, i64>(21).unwrap_or(-1);
             let tir_bypass_candidates = (raw_bypass >= 0).then_some(raw_bypass as u32);
-            let outcome_status: String = r.get::<_, Option<String>>(22).unwrap_or(None).unwrap_or_default();
+            let outcome_status: String = r
+                .get::<_, Option<String>>(22)
+                .unwrap_or(None)
+                .unwrap_or_default();
             let tool_error_count = r.get::<_, i64>(23).unwrap_or(0).max(0) as u32;
             let tool_recovery_count = r.get::<_, i64>(24).unwrap_or(0).max(0) as u32;
             let raw_verify: i64 = r.get::<_, i64>(25).unwrap_or(-1);
@@ -1244,7 +1252,8 @@ impl RsiStore {
         let sess_conn = if sessions_path.exists() {
             Connection::open_with_flags(
                 sessions_path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
             .ok()
         } else {
@@ -1277,7 +1286,10 @@ impl RsiStore {
                     .flatten()
                     .flatten();
                 !matches!(
-                    scope_opt.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+                    scope_opt
+                        .as_deref()
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .as_deref(),
                     Some("accounting") | Some("personal")
                 )
             });
@@ -1398,8 +1410,7 @@ impl RsiStore {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("rsi-full.jsonl");
-        static FULL_EXPORT_SEQ: std::sync::atomic::AtomicU64 =
-            std::sync::atomic::AtomicU64::new(0);
+        static FULL_EXPORT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = FULL_EXPORT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp_path = parent.join(format!(".{base}.{}.{seq}.tmp", std::process::id()));
         let file = std::fs::File::create(&tmp_path)?;
@@ -2030,7 +2041,9 @@ mod tests {
 
         let mut priv_t = sample_trace("t-priv", "sess-priv", 1);
         priv_t.ts = "2026-12-07T10:05:00Z".to_string();
-        store.record_turn_scoped(&priv_t, &r, "personal", true).unwrap();
+        store
+            .record_turn_scoped(&priv_t, &r, "personal", true)
+            .unwrap();
 
         let sc = store.scorecard(10).unwrap();
         assert_eq!(sc.outcome_corrected, 1);

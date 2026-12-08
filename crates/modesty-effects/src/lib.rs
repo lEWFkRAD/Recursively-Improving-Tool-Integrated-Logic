@@ -70,6 +70,32 @@ pub fn build_sync_shell_command(command: &str) -> std::process::Command {
     }
 }
 
+/// Send a POSIX signal to the entire process group rooted at `pid`.
+#[cfg(unix)]
+pub fn signal_process_group(pid: u32, sig: i32) {
+    if pid > 0 && pid <= i32::MAX as u32 {
+        // SAFETY: POSIX kill(-pgid, sig) signals the entire process group created with process_group(0).
+        unsafe {
+            libc::kill(-(pid as i32), sig);
+        }
+    }
+}
+
+/// Request graceful termination (`SIGTERM`) of a process group on Unix.
+pub fn terminate_process_group(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        signal_process_group(pid, libc::SIGTERM);
+    }
+    #[cfg(windows)]
+    {
+        kill_process_tree(pid);
+    }
+}
+
 /// Terminate a spawned process and its descendants cleanly across platforms.
 pub fn kill_process_tree(pid: u32) {
     if pid == 0 {
@@ -77,11 +103,7 @@ pub fn kill_process_tree(pid: u32) {
     }
     #[cfg(unix)]
     {
-        if pid <= i32::MAX as u32 {
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
-        }
+        signal_process_group(pid, libc::SIGKILL);
     }
     #[cfg(windows)]
     {
@@ -94,6 +116,21 @@ pub fn kill_process_tree(pid: u32) {
             .stderr(Stdio::null())
             .status();
     }
+}
+
+/// Expand leading `~` or `~/` to the user's home directory when available.
+pub fn expand_path(raw: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    if raw == "~" {
+        if let Some(home) = dirs::home_dir() {
+            return home;
+        }
+    }
+    PathBuf::from(raw)
 }
 
 // ---------------------------------------------------------------------------
@@ -313,17 +350,28 @@ impl Default for EffectPolicy {
     }
 }
 
-fn normalize_lexical(path: &Path) -> PathBuf {
+/// Lexically normalize `.` and `..` path components without requiring the path to exist on disk.
+pub fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
     let mut out = PathBuf::new();
     for comp in path.components() {
         match comp {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if !out.pop() {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {
+                    // At root, ignore extra `..`.
+                }
+                _ => {
+                    // Preserve leading `..` on relative paths.
                     out.push(comp.as_os_str());
                 }
-            }
-            other => out.push(other.as_os_str()),
+            },
+            Component::Normal(seg) => out.push(seg),
         }
     }
     out

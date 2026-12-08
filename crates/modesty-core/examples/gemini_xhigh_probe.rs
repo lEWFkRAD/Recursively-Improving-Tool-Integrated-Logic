@@ -1,7 +1,7 @@
 //! Live probe for MOD-50 Correction 3: which Gemini model families accept
 //! `reasoning_effort` tiers on Google's `/v1beta/openai` endpoint.
 //!
-//! Usage: `cargo run --offline -p modesty-core --bin gemini_xhigh_probe`
+//! Usage: `cargo run --offline -p modesty-core --example gemini_xhigh_probe`
 //! Resolves the Gemini key from the encrypted vault (secret://routers/gemini),
 //! never printing it. Prints one line per (model, effort) probe: PASS/FAIL +
 //! the API error message when the tier is rejected.

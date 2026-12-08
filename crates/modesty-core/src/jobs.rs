@@ -24,7 +24,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -2032,22 +2032,6 @@ pub trait Effector: Send + Sync {
     fn effect_present(&self, step: &StepSpec, ctx: &EffectCtx) -> bool;
 }
 
-/// Lexically normalize `.` and `..` components without requiring the path to
-/// exist on disk.
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
 /// Canonicalize the deepest existing ancestor of `path` and re-attach the
 /// normalized non-existent suffix, preventing symlink and `..` bypasses.
 fn canonicalize_best_effort(path: &Path) -> PathBuf {
@@ -2058,7 +2042,7 @@ fn canonicalize_best_effort(path: &Path) -> PathBuf {
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(path)
     };
-    let norm = normalize_lexical(&abs);
+    let norm = modesty_effects::normalize_lexical(&abs);
     if let Ok(c) = std::fs::canonicalize(&norm) {
         return c;
     }
@@ -3609,15 +3593,6 @@ pub fn effective_pin(store: &JobStore, job_id: &str) -> Result<VersionPin> {
     Ok(pin)
 }
 
-fn expand_home(raw: &str) -> PathBuf {
-    if let Some(rest) = raw.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
-            return home.join(rest);
-        }
-    }
-    PathBuf::from(raw)
-}
-
 /// Scope revalidation (brief gap 10): permissions are what scopes.toml says
 /// NOW, not what it said when the job started.
 pub fn revalidate_scope(plan: &JobPlan, data_dir: &Path, workdir_root: &Path) -> Result<()> {
@@ -3630,7 +3605,7 @@ pub fn revalidate_scope(plan: &JobPlan, data_dir: &Path, workdir_root: &Path) ->
     if !def.allowed_roots.is_empty() {
         let wd = canonicalize_best_effort(&job_workdir(plan, workdir_root));
         let ok = def.allowed_roots.iter().any(|r| {
-            let root = canonicalize_best_effort(&expand_home(r));
+            let root = canonicalize_best_effort(&modesty_effects::expand_path(r));
             wd.starts_with(&root)
         });
         if !ok {
