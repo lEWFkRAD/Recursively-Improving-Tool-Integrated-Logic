@@ -5230,7 +5230,7 @@ impl BasaltClient {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    req = req.header("X-Kiln-Overlay", ov);
+                    req = req.header("X-Kiln-Overlay", ov).header("X-Barbatos-Overlay", ov);
                 }
                 if let Some(lm) = opts
                     .kiln_loop_mode
@@ -5238,7 +5238,7 @@ impl BasaltClient {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    req = req.header("X-Kiln-Loop-Mode", lm);
+                    req = req.header("X-Kiln-Loop-Mode", lm).header("X-Barbatos-Loop-Mode", lm);
                 }
                 if let Some(pr) = opts
                     .kiln_priority
@@ -5246,7 +5246,7 @@ impl BasaltClient {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    req = req.header("X-Kiln-Priority", pr);
+                    req = req.header("X-Kiln-Priority", pr).header("X-Barbatos-Priority", pr);
                 }
                 if let Some(tp) = opts
                     .kiln_tir_policy
@@ -5254,7 +5254,7 @@ impl BasaltClient {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    req = req.header("X-Kiln-Tir-Policy", tp);
+                    req = req.header("X-Kiln-Tir-Policy", tp).header("X-Barbatos-Tir-Policy", tp);
                 }
                 let r = match tokio::time::timeout(Duration::from_secs(240), req.send()).await {
                     Ok(res) => res.context("basalt/kiln request failed")?,
@@ -9305,6 +9305,7 @@ async fn run_subagent_worker(
         scope: scope_name.clone(),
         session_header: Some(format!("sub_{id}")),
         temperature: None,
+        kiln_priority: Some("background".to_string()),
         kiln_tir_policy: read_only.then(|| "readonly".to_string()),
         ..BasaltRequestOptions::default()
     };
