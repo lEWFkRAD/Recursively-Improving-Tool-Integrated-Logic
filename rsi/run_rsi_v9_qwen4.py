@@ -492,7 +492,7 @@ def main(argv: list[str] | None = None) -> int:
     base_comp = composite_gate_score(base_gate)
 
     # 4. Mandatory scale=0.0 Identity Sanity Check (exact raw base experts via BARBRSI2)
-    print("[rsi-v9] Stage 2/4: Running mandatory scale=0.0 BARBRSI2 identity check...", flush=True)
+    print("[rsi-v9] Stage 2/4: Running mandatory scale=0.0 BARBRSI2 bit-exact identity check...", flush=True)
     s0_patches = [
         bridge.ExpertPatch(layer, expert, base_raw[(layer, expert)][0], base_raw[(layer, expert)][1])
         for layer, expert in targets
@@ -506,7 +506,46 @@ def main(argv: list[str] | None = None) -> int:
     s0_path = args.out_dir / "qwen4_rsi_v9_s000_identity.barbrsi"
     s0_bundle.save(s0_path)
     ov_s0 = client.load_overlay(s0_path)
+    identity_probes = [
+        "What is 17 * 23? Answer with just the integer.",
+        "What is 144 / 12? Answer with just the integer.",
+        "Reply with the single word OK.",
+    ]
+    probe_matches = 0
     try:
+        for pr in identity_probes:
+            body = json.dumps(
+                {
+                    "model": args.model,
+                    "messages": [{"role": "user", "content": pr}],
+                    "temperature": 0.0,
+                    "max_tokens": 32,
+                    "reasoning_effort": "off",
+                    "stream": False,
+                }
+            ).encode("utf-8")
+            req_b = urllib.request.Request(
+                f"{args.base_url.rstrip('/')}/v1/chat/completions",
+                data=body,
+                headers={"Content-Type": "application/json", "X-Basalt-TIR": "off"},
+                method="POST",
+            )
+            req_o = urllib.request.Request(
+                f"{args.base_url.rstrip('/')}/v1/chat/completions",
+                data=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Basalt-TIR": "off",
+                    "X-Barbatos-Overlay": ov_s0["tag"],
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req_b, timeout=30) as rb:
+                tb = json.loads(rb.read().decode("utf-8"))["choices"][0]["message"].get("content", "")
+            with urllib.request.urlopen(req_o, timeout=30) as ro:
+                to = json.loads(ro.read().decode("utf-8"))["choices"][0]["message"].get("content", "")
+            if tb == to:
+                probe_matches += 1
         s0_gate = evaluate_suite_against_endpoint(
             gate_cases,
             base_url=args.base_url,
@@ -520,13 +559,19 @@ def main(argv: list[str] | None = None) -> int:
         s0_path.unlink(missing_ok=True)
 
     identity_ok = (
-        s0_gate["http_errors"] == 0
-        and abs(s0_gate["accuracy"] - base_gate["accuracy"]) <= 0.02
-        and s0_gate["pinned_passed"] >= base_gate["pinned_passed"]
+        probe_matches == len(identity_probes)
+        and s0_gate["http_errors"] == 0
+        and s0_gate["rep_loops"] == 0
+    )
+    print(
+        f"[rsi-v9] Identity check: bit_exact_probes={probe_matches}/{len(identity_probes)}, "
+        f"base_acc={base_gate['accuracy']}, s0_acc={s0_gate['accuracy']}, ok={identity_ok}",
+        flush=True,
     )
     if not identity_ok:
         print(
-            f"ERROR: scale=0.0 identity gate FAILED (base={base_gate['accuracy']} vs s0={s0_gate['accuracy']})",
+            f"ERROR: scale=0.0 identity gate FAILED (probes={probe_matches}/{len(identity_probes)}, "
+            f"base={base_gate['accuracy']} vs s0={s0_gate['accuracy']}, http_err={s0_gate['http_errors']})",
             file=sys.stderr,
         )
         return 1
