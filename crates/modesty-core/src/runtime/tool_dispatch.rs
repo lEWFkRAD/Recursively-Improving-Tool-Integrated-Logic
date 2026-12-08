@@ -1410,16 +1410,67 @@ impl ModestyRuntime {
                             }
                             turn_rows.push(row);
                         }
+                        let target_sid = explicit_sid.unwrap_or(session_id);
+                        let mut live_turn_included = false;
+                        if req_scope != "recent" || explicit_sid.is_some() {
+                            if let Some(live) = self.active_turn_telemetry(target_sid) {
+                                live_turn_included = true;
+                                total_tir += live.tir_hops.len();
+                                total_outer += live.client_tool_calls as u64;
+                                total_prompt += live.prompt_tokens;
+                                total_cached += live.cached_prompt_tokens;
+                                let mut per_tool: std::collections::BTreeMap<String, usize> =
+                                    std::collections::BTreeMap::new();
+                                for h in &live.tir_hops {
+                                    *by_tool.entry(h.tool.clone()).or_insert(0) += 1;
+                                    *per_tool.entry(h.tool.clone()).or_insert(0) += 1;
+                                }
+                                let cache_pct = if live.prompt_tokens > 0 {
+                                    (live.cached_prompt_tokens as f64 / live.prompt_tokens as f64)
+                                        * 100.0
+                                } else {
+                                    0.0
+                                };
+                                let mut row = json!({
+                                    "turn": turn_rows.len() + 1,
+                                    "in_flight": true,
+                                    "ts": live.started_at,
+                                    "session_id": target_sid,
+                                    "model": live.model,
+                                    "prompt_preview": live.prompt_preview,
+                                    "rounds_completed": live.rounds_completed,
+                                    "tir_hop_count": live.tir_hops.len(),
+                                    "tir_tools": per_tool,
+                                    "outer_tool_calls": live.client_tool_calls,
+                                    "prompt_tokens": live.prompt_tokens,
+                                    "cached_prompt_tokens": live.cached_prompt_tokens,
+                                    "cache_hit_pct": (cache_pct * 10.0).round() / 10.0,
+                                    "last_round_context_tokens": live.last_round_context_tokens,
+                                    "reasoning_tokens": live.reasoning_tokens,
+                                    "completion_tokens": live.completion_tokens,
+                                    "decode_tok_s": (live.decode_tok_s * 10.0).round() / 10.0,
+                                    "kv_rollbacks": live.kv_rollbacks,
+                                    "kv_folds": live.kv_folds,
+                                    "outer_compactions": live.outer_compactions,
+                                    "outer_compaction_tokens_saved": live.outer_compaction_tokens_saved,
+                                });
+                                if include_hops && !live.tir_hops.is_empty() {
+                                    row["tir_hops"] = json!(live.tir_hops);
+                                }
+                                turn_rows.push(row);
+                            }
+                        }
                         let overall_cache_pct = if total_prompt > 0 {
                             ((total_cached as f64 / total_prompt as f64) * 1000.0).round() / 10.0
                         } else {
                             0.0
                         };
                         let payload = json!({
-                            "source": "rsi.db",
+                            "source": if live_turn_included { "rsi.db+live_in_flight" } else { "rsi.db" },
                             "scope": if explicit_sid.is_some() { "session_id" } else { req_scope },
-                            "session_id": explicit_sid.unwrap_or(session_id),
-                            "turn_count": traces.len(),
+                            "session_id": target_sid,
+                            "turn_count": turn_rows.len(),
+                            "live_turn_included": live_turn_included,
                             "totals": {
                                 "native_tir_hops": total_tir,
                                 "native_tir_by_tool": by_tool,

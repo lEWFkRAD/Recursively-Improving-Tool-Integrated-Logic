@@ -13,9 +13,14 @@ pub enum LlmError {
         body: String,
     },
 
-    /// Provider did not respond with headers or stream chunks within the allowed timeout.
+    /// Provider did not respond with headers within the allowed timeout.
     #[error("{provider} timed out waiting {secs}s for response headers")]
     Timeout { provider: String, secs: u64 },
+
+    /// Provider SSE stream stalled without delivering any `data:` payload frames
+    /// (including streams that only emit comment keepalives such as `: OPENROUTER PROCESSING`).
+    #[error("{provider} SSE stream stalled for {secs}s with no data payload")]
+    StreamStalled { provider: String, secs: u64 },
 
     /// Required API credentials or proxy configuration are missing for the selected route.
     #[error("{detail}")]
@@ -65,6 +70,27 @@ impl LlmError {
     pub fn is_context_overflow(&self) -> bool {
         matches!(self, Self::ContextOverflow { .. })
     }
+
+    /// True when the error represents a transient network/upstream stall or gateway failure
+    /// that is safe to retry automatically with backoff.
+    pub fn is_retryable_transient(&self) -> bool {
+        match self {
+            Self::Timeout { .. } | Self::StreamStalled { .. } | Self::Transport { .. } => true,
+            Self::HttpStatus { status, .. } => {
+                matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+            }
+            Self::ContextOverflow { .. } | Self::MissingCredentials { .. } | Self::Cancelled => {
+                false
+            }
+        }
+    }
+}
+
+/// Check whether an [`anyhow::Error`] is a transient transport/stall/gateway error that
+/// can be retried automatically.
+pub fn is_retryable_transient_error(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<LlmError>()
+        .is_some_and(LlmError::is_retryable_transient)
 }
 
 /// Detect provider context-window overflow messages from HTTP error bodies.
@@ -118,5 +144,41 @@ mod tests {
         let e3 = LlmError::classify_http_status("gemini", 429, "Resource has been exhausted");
         assert!(matches!(e3, LlmError::HttpStatus { status: 429, .. }));
         assert!(!is_context_overflow_error(&anyhow::Error::new(e3)));
+    }
+
+    #[test]
+    fn transient_retry_classification_covers_stalls_timeouts_and_5xx() {
+        assert!(is_retryable_transient_error(&anyhow::Error::new(
+            LlmError::StreamStalled {
+                provider: "nous".into(),
+                secs: 90,
+            }
+        )));
+        assert!(is_retryable_transient_error(&anyhow::Error::new(
+            LlmError::Timeout {
+                provider: "nous portal/api".into(),
+                secs: 90,
+            }
+        )));
+        assert!(is_retryable_transient_error(&anyhow::Error::new(
+            LlmError::Transport {
+                provider: "nous portal/api".into(),
+                message: "connection reset".into(),
+            }
+        )));
+        for code in [408, 429, 500, 502, 503, 504] {
+            let e = LlmError::classify_http_status("nous", code, "temporary");
+            assert!(
+                is_retryable_transient_error(&anyhow::Error::new(e)),
+                "HTTP {code} should be retryable"
+            );
+        }
+        for code in [400, 401, 403, 404, 422] {
+            let e = LlmError::classify_http_status("nous", code, "bad request");
+            assert!(
+                !is_retryable_transient_error(&anyhow::Error::new(e)),
+                "HTTP {code} must not be retried"
+            );
+        }
     }
 }

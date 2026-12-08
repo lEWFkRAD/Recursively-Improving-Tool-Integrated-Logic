@@ -178,7 +178,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "plan_set",
-                        "description": "Save the steps of this session's plan (created with /plan). Steps are short imperative strings in execution order. Replaces any existing steps. In plan drafting, call this first and present the steps; do not execute them until Jeff approves with /plan go.",
+                        "description": "Save the steps of this session's plan (created with /plan). Steps are short imperative strings in execution order. Replaces any existing steps. In plan drafting, call this first and present the steps; do not execute them until the user approves with /plan go.",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -207,7 +207,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "goal_update",
-                        "description": "Append a brief progress note to Jeff's active goal (set with /goal). Use when work meaningfully advances the goal. Only Jeff closes a goal.",
+                        "description": "Append a brief progress note to the user's active goal (set with /goal). Use when work meaningfully advances the goal. Only the user closes a goal.",
                         "parameters": {
                             "type": "object",
                             "properties": {

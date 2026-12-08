@@ -22,7 +22,9 @@ use crate::history::{
     EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard, MAX_CONSECUTIVE_EMPTY_RETRIES,
     MAX_TOTAL_EMPTY_RETRIES_PER_TURN,
 };
-use crate::llm::{is_context_overflow_error, BasaltRequestOptions, ToolCall};
+use crate::llm::{
+    is_context_overflow_error, is_retryable_transient_error, BasaltRequestOptions, ToolCall,
+};
 use crate::memory::offload_large_tool_output;
 use crate::parallel_tools::{self, BatchCallDescriptor, CallSlotOutcome, ToolMutability};
 use crate::scopes::{
@@ -404,6 +406,7 @@ impl ModestyRuntime {
                 }
             }
         }
+        let turn_started_iso = Utc::now().to_rfc3339();
         let mut all_tir_hops: Vec<TirHopRecord> = Vec::new();
         let mut total_prompt_tokens = 0u64;
         let mut total_completion_tokens = 0u64;
@@ -414,6 +417,8 @@ impl ModestyRuntime {
         let mut total_kv_reclaimed = 0u64;
         let mut total_kv_folds = 0u32;
         let mut total_kv_saved = 0u64;
+        let mut total_outer_compactions = 0u32;
+        let mut total_outer_compaction_saved = 0u64;
         let mut total_client_tools = 0u32;
         let mut total_tir_bypass_candidates = 0u32;
         let mut tir_bypass_nudge_sent = false;
@@ -456,13 +461,21 @@ impl ModestyRuntime {
                 cancelled = true;
                 break;
             }
-            // Proactive intra-turn compaction before hitting model context ceiling (~180K est. tokens).
-            // Runs on round 0 as well: a new turn can load a history that is
-            // already at the ceiling (e.g. "continue" on a long session), and
-            // skipping round 0 sends that history straight into an overflow.
-            if estimate_messages_tokens(&messages) > 180_000 {
+            // Proactive intra-turn compaction before hitting model context ceiling (default ~180K
+            // est. tokens; configurable via MODESTY_INTRA_TURN_COMPACT_TOKENS, clamped to 8K..1M).
+            // Runs on round 0 as well: a new turn can load a history that is already at the ceiling
+            // (e.g. "continue" on a long session), and skipping round 0 sends it into an overflow.
+            let compact_threshold: usize = std::env::var("MODESTY_INTRA_TURN_COMPACT_TOKENS")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .map(|n| n.clamp(8_000, 1_000_000))
+                .unwrap_or(180_000);
+            if estimate_messages_tokens(&messages) > compact_threshold {
                 let saved = compact_intra_turn_messages(&mut messages, 6);
                 if saved > 0 {
+                    total_outer_compactions = total_outer_compactions.saturating_add(1);
+                    total_outer_compaction_saved =
+                        total_outer_compaction_saved.saturating_add((saved / 4) as u64);
                     let _ = tx.send(StreamEvent::ReasoningDelta {
                         text: format!(
                             "\n[Harness: compacted ~{} tokens from earlier tool rounds to prevent context overflow]\n",
@@ -530,6 +543,8 @@ impl ModestyRuntime {
 
             let mut image_fallback_attempted = false;
             let mut overflow_compaction_attempted = false;
+            const MAX_TRANSIENT_LLM_RETRIES: u32 = 2;
+            let mut transient_retries = 0u32;
             let completion = loop {
                 let stripped_buf: Option<Vec<ChatMessage>> = if strip_prior_reasoning {
                     let mut cloned = messages.clone();
@@ -603,6 +618,42 @@ impl ModestyRuntime {
                             });
                             continue;
                         }
+                        if is_retryable_transient_error(&e)
+                            && transient_retries < MAX_TRANSIENT_LLM_RETRIES
+                        {
+                            transient_retries += 1;
+                            let err_short: String =
+                                self.scrub(&e.to_string()).chars().take(180).collect();
+                            tracing::warn!(
+                                session_id = %session_id,
+                                model = %active_model,
+                                round,
+                                attempt = transient_retries,
+                                max_attempts = MAX_TRANSIENT_LLM_RETRIES,
+                                error = %err_short,
+                                "transient LLM stall/error; retrying round automatically"
+                            );
+                            let _ = tx.send(StreamEvent::ReasoningDelta {
+                                text: format!(
+                                    "\n[Harness: upstream request stalled or failed transiently ({err_short}) — retrying automatically ({transient_retries}/{MAX_TRANSIENT_LLM_RETRIES})]\n"
+                                ),
+                            });
+                            let delay_ms = if cfg!(test) {
+                                50
+                            } else {
+                                1500 * (transient_retries as u64)
+                            };
+                            let cancelled_during_backoff = tokio::select! {
+                                biased;
+                                _ = wait_turn_cancelled(&mut cancel_rx) => true,
+                                _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => false,
+                            };
+                            if cancelled_during_backoff {
+                                cancelled = true;
+                                break None;
+                            }
+                            continue;
+                        }
                         return Err(e);
                     }
                 }
@@ -638,6 +689,33 @@ impl ModestyRuntime {
             if !completion.content.is_empty() {
                 final_content = completion.content.clone();
             }
+            let live_decode_tok_s = if total_decode_elapsed_s > 0.0 && total_decode_tokens > 0 {
+                total_decode_tokens as f64 / total_decode_elapsed_s
+            } else {
+                last_decode_tok_s
+            };
+            self.update_active_turn_telemetry(
+                session_id,
+                super::ActiveTurnTelemetry {
+                    started_at: turn_started_iso.clone(),
+                    model: active_model.clone(),
+                    prompt_preview: prompt_label.chars().take(100).collect(),
+                    rounds_completed: (round as u32).saturating_add(1),
+                    prompt_tokens: total_prompt_tokens,
+                    cached_prompt_tokens: total_cached_prompt_tokens,
+                    completion_tokens: total_completion_tokens,
+                    reasoning_tokens: total_reasoning_tokens,
+                    last_round_context_tokens,
+                    decode_tok_s: live_decode_tok_s,
+                    kv_rollbacks: total_kv_rollbacks,
+                    kv_folds: total_kv_folds,
+                    outer_compactions: total_outer_compactions,
+                    outer_compaction_tokens_saved: total_outer_compaction_saved,
+                    client_tool_calls: total_client_tools
+                        .saturating_add(completion.tool_calls.len() as u32),
+                    tir_hops: all_tir_hops.clone(),
+                },
+            );
 
             let empty_reply =
                 completion.tool_calls.is_empty() && completion.content.trim().is_empty();

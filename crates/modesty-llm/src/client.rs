@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,22 @@ pub(crate) fn bearer_auth_header(token: &str) -> reqwest::header::HeaderValue {
     hv
 }
 
+fn cloud_header_timeout_secs() -> u64 {
+    std::env::var("MODESTY_CLOUD_HEADER_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|s| s.clamp(15, 300))
+        .unwrap_or(90)
+}
+
+fn cloud_sse_stall_secs() -> u64 {
+    std::env::var("MODESTY_CLOUD_SSE_STALL_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|s| s.clamp(15, 300))
+        .unwrap_or(90)
+}
+
 pub struct BasaltClient {
     config: LlmClientConfig,
     http: reqwest::Client,
@@ -37,6 +54,7 @@ pub struct BasaltClient {
     router_keys: Arc<std::sync::RwLock<RouterApiKeys>>,
     local_api_key: Arc<std::sync::RwLock<Option<String>>>,
     transport_override: Arc<std::sync::RwLock<Option<Arc<dyn LlmTransport>>>>,
+    cloud_sse_stall_ms: Arc<AtomicU64>,
     status_url: String,
     models_url: String,
     chat_url: String,
@@ -52,6 +70,7 @@ impl Clone for BasaltClient {
             router_keys: self.router_keys.clone(),
             local_api_key: self.local_api_key.clone(),
             transport_override: self.transport_override.clone(),
+            cloud_sse_stall_ms: self.cloud_sse_stall_ms.clone(),
             status_url: self.status_url.clone(),
             models_url: self.models_url.clone(),
             chat_url: self.chat_url.clone(),
@@ -107,6 +126,7 @@ impl BasaltClient {
             router_keys: Arc::new(std::sync::RwLock::new(RouterApiKeys::default())),
             local_api_key: Arc::new(std::sync::RwLock::new(initial_local_key)),
             transport_override: Arc::new(std::sync::RwLock::new(None)),
+            cloud_sse_stall_ms: Arc::new(AtomicU64::new(cloud_sse_stall_secs() * 1000)),
             status_cache: std::sync::Mutex::new(None),
         }
     }
@@ -204,6 +224,12 @@ impl BasaltClient {
         tool_adapt::ModelProfile::from_model_and_tir_mode(model, &self.config.tir_mode)
     }
 
+    /// Override the cloud SSE payload-idle stall timeout (primarily for tests).
+    pub fn set_cloud_sse_stall_timeout(&self, timeout: Duration) {
+        let ms = timeout.as_millis().clamp(50, 300_000) as u64;
+        self.cloud_sse_stall_ms.store(ms, Ordering::Relaxed);
+    }
+
     /// Cheaply clone the HTTP client + endpoints for concurrent subagent workers.
     pub fn clone_handle(&self) -> Self {
         Self {
@@ -213,6 +239,7 @@ impl BasaltClient {
             router_keys: Arc::clone(&self.router_keys),
             local_api_key: Arc::clone(&self.local_api_key),
             transport_override: Arc::clone(&self.transport_override),
+            cloud_sse_stall_ms: Arc::clone(&self.cloud_sse_stall_ms),
             status_url: self.status_url.clone(),
             models_url: self.models_url.clone(),
             chat_url: self.chat_url.clone(),
@@ -473,6 +500,11 @@ impl BasaltClient {
 
         if keys.gemini.is_some() {
             for (id, ctx, note) in [
+                (
+                    "gemini/gemini-4-neon",
+                    1_000_000u64,
+                    "Google Gemini · 4 Neon (direct)",
+                ),
                 (
                     "gemini/gemini-2.5-pro",
                     1_000_000u64,
@@ -749,8 +781,9 @@ impl BasaltClient {
                     tools,
                     opts,
                 );
+                let cloud_hdr_secs = cloud_header_timeout_secs();
                 let r = match tokio::time::timeout(
-                    Duration::from_secs(120),
+                    Duration::from_secs(cloud_hdr_secs),
                     self.external_http
                         .post("https://openrouter.ai/api/v1/chat/completions")
                         .header(reqwest::header::AUTHORIZATION, bearer_auth_header(api_key))
@@ -770,14 +803,11 @@ impl BasaltClient {
                         .into());
                     }
                     Err(_) => {
-                        let err = LlmError::Timeout {
+                        return Err(LlmError::Timeout {
                             provider: "openrouter".to_string(),
-                            secs: 120,
-                        };
-                        let _ = tx.send(StreamEvent::Error {
-                            message: err.to_string(),
-                        });
-                        return Err(err.into());
+                            secs: cloud_hdr_secs,
+                        }
+                        .into());
                     }
                 };
                 ("openrouter", r)
@@ -802,8 +832,9 @@ impl BasaltClient {
                     tools,
                     opts,
                 );
+                let cloud_hdr_secs = cloud_header_timeout_secs();
                 let r = match tokio::time::timeout(
-                    Duration::from_secs(120),
+                    Duration::from_secs(cloud_hdr_secs),
                     self.external_http
                         .post(format!("{nous_base}/chat/completions"))
                         .header(
@@ -824,14 +855,11 @@ impl BasaltClient {
                         .into());
                     }
                     Err(_) => {
-                        let err = LlmError::Timeout {
+                        return Err(LlmError::Timeout {
                             provider: "nous portal/api".to_string(),
-                            secs: 120,
-                        };
-                        let _ = tx.send(StreamEvent::Error {
-                            message: err.to_string(),
-                        });
-                        return Err(err.into());
+                            secs: cloud_hdr_secs,
+                        }
+                        .into());
                     }
                 };
                 ("nous", r)
@@ -856,8 +884,9 @@ impl BasaltClient {
                     tools,
                     opts,
                 );
+                let cloud_hdr_secs = cloud_header_timeout_secs();
                 let r = match tokio::time::timeout(
-                    Duration::from_secs(120),
+                    Duration::from_secs(cloud_hdr_secs),
                     self.external_http
                         .post(
                             "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
@@ -882,14 +911,11 @@ impl BasaltClient {
                         .into());
                     }
                     Err(_) => {
-                        let err = LlmError::Timeout {
+                        return Err(LlmError::Timeout {
                             provider: "gemini".to_string(),
-                            secs: 120,
-                        };
-                        let _ = tx.send(StreamEvent::Error {
-                            message: err.to_string(),
-                        });
-                        return Err(err.into());
+                            secs: cloud_hdr_secs,
+                        }
+                        .into());
                     }
                 };
                 ("gemini", r)
@@ -1066,9 +1092,14 @@ impl BasaltClient {
             let err_body = resp.text().await.unwrap_or_default();
             let snippet = err_body.trim().chars().take(280).collect::<String>();
             let err = LlmError::classify_http_status(provider_label, status.as_u16(), snippet);
-            let _ = tx.send(StreamEvent::Error {
-                message: err.to_string(),
-            });
+            // Do not emit premature StreamEvent::Error for transient retryable statuses
+            // (408/429/500/502/503/504); turn_loop retries them automatically and gateways
+            // emit StreamEvent::Error if the turn ultimately fails.
+            if !err.is_retryable_transient() {
+                let _ = tx.send(StreamEvent::Error {
+                    message: err.to_string(),
+                });
+            }
             return Err(err.into());
         }
 
@@ -1107,19 +1138,30 @@ impl BasaltClient {
         // UTF-8 sequences (em-dashes, emoji, CJK) are never corrupted with U+FFFD.
         const MAX_SSE_LINE_BYTES: usize = 8 * 1024 * 1024;
         const SSE_CHUNK_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+        // Cloud proxies (Nous Portal / OpenRouter) periodically drip `: OPENROUTER PROCESSING`
+        // SSE comments even when the upstream model backend has stalled. Track actual `data:`
+        // payload progress separately so comment-only loops cannot defeat the idle timeout.
+        let payload_idle_timeout = if profile.is_cloud {
+            Duration::from_millis(self.cloud_sse_stall_ms.load(Ordering::Relaxed).max(50))
+        } else {
+            SSE_CHUNK_IDLE_TIMEOUT
+        };
         let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
         let mut last_content_loop_check = 0usize;
         let mut last_reasoning_loop_check = 0usize;
 
-        let mut process_line = |raw_line_bytes: &[u8]| -> bool {
+        let mut process_line = |raw_line_bytes: &[u8]| -> (bool, bool) {
             let line_cow = String::from_utf8_lossy(raw_line_bytes);
             let line = line_cow.trim();
             let Some(rest) = line.strip_prefix("data:") else {
-                return false;
+                return (false, false);
             };
             let data = rest.trim();
-            if data.is_empty() || data == "[DONE]" {
-                return false;
+            if data.is_empty() {
+                return (false, false);
+            }
+            if data == "[DONE]" {
+                return (false, true);
             }
             if let Ok(parsed) = serde_json::from_str::<SseChunk<'_>>(data) {
                 if let Some(u) = parsed.usage {
@@ -1277,7 +1319,7 @@ impl BasaltClient {
                             "\n[Harness: detected repetitive output loop — aborted stream early]\n"
                                 .to_string(),
                     });
-                    return true;
+                    return (true, true);
                 }
             }
             if reasoning.len().saturating_sub(last_reasoning_loop_check) >= 256 {
@@ -1288,23 +1330,42 @@ impl BasaltClient {
                     let _ = tx.send(StreamEvent::ReasoningDelta {
                         text: "\n[Harness: detected repetitive reasoning loop — aborted stream early]\n".to_string(),
                     });
-                    return true;
+                    return (true, true);
                 }
             }
-            false
+            (false, true)
         };
 
         let mut stream_loop_aborted = false;
+        let mut last_payload_at = Instant::now();
         loop {
-            let next_chunk = match tokio::time::timeout(SSE_CHUNK_IDLE_TIMEOUT, stream.next()).await
-            {
-                Ok(Some(res)) => res?,
+            let remaining_payload = payload_idle_timeout
+                .checked_sub(last_payload_at.elapsed())
+                .unwrap_or(Duration::ZERO);
+            if remaining_payload.is_zero() {
+                return Err(LlmError::StreamStalled {
+                    provider: provider_label.to_string(),
+                    secs: payload_idle_timeout.as_secs(),
+                }
+                .into());
+            }
+            let step_timeout = SSE_CHUNK_IDLE_TIMEOUT.min(remaining_payload);
+            let next_chunk = match tokio::time::timeout(step_timeout, stream.next()).await {
+                Ok(Some(Ok(bytes))) => bytes,
+                Ok(Some(Err(e))) => {
+                    return Err(LlmError::Transport {
+                        provider: provider_label.to_string(),
+                        message: e.to_string(),
+                    }
+                    .into());
+                }
                 Ok(None) => break,
                 Err(_) => {
-                    return Err(anyhow::anyhow!(
-                        "inference SSE stream timed out after {}s with no data",
-                        SSE_CHUNK_IDLE_TIMEOUT.as_secs()
-                    ));
+                    return Err(LlmError::StreamStalled {
+                        provider: provider_label.to_string(),
+                        secs: payload_idle_timeout.as_secs(),
+                    }
+                    .into());
                 }
             };
             if raw_buf.len().saturating_add(next_chunk.len()) > MAX_SSE_LINE_BYTES {
@@ -1316,7 +1377,11 @@ impl BasaltClient {
             raw_buf.extend_from_slice(&next_chunk);
             let mut start = 0usize;
             while let Some(rel) = raw_buf[start..].iter().position(|&b| b == b'\n') {
-                if process_line(&raw_buf[start..start + rel]) {
+                let (aborted, saw_payload) = process_line(&raw_buf[start..start + rel]);
+                if saw_payload {
+                    last_payload_at = Instant::now();
+                }
+                if aborted {
                     stream_loop_aborted = true;
                     break;
                 }

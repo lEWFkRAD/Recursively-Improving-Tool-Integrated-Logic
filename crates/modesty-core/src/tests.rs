@@ -1043,6 +1043,72 @@ fn offload_large_tool_output_writes_scratch_and_keeps_small_inline() {
             & 0o777;
         assert_eq!(mode, 0o600);
     }
+
+    // Subagent reports and bounded read_file outputs stay inline up to their higher caps
+    // so parent turns do not churn paging through scratch files.
+    let subagent_report: String = (1..=350)
+        .map(|i| format!("finding-{i:03}: {}", "detail_text_".repeat(5)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(subagent_report.len() > 20_000 && subagent_report.len() < 65_536);
+    let kept_sub =
+        offload_large_tool_output(tmp.path(), "sess-12345678", "subagent", &subagent_report);
+    assert_eq!(kept_sub, subagent_report);
+
+    let read_chunk: String = (1..=200)
+        .map(|i| format!("{i:>4}| {}", "source_line_".repeat(5)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(read_chunk.len() > 6144 && read_chunk.len() < 24_576);
+    let kept_read =
+        offload_large_tool_output(tmp.path(), "sess-12345678", "read_file", &read_chunk);
+    assert_eq!(kept_read, read_chunk);
+}
+
+#[tokio::test]
+async fn save_subagent_run_rejects_stale_out_of_order_running_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(&tmp.path().join("sessions.db")).unwrap();
+    let done_info = SubagentInfo {
+        id: "sub-race-1".to_string(),
+        parent_session_id: "sess-1".to_string(),
+        scope: None,
+        role: "auditor".to_string(),
+        persona: "auditor".to_string(),
+        model: "qwen4-35b-a3b".to_string(),
+        thinking_level: "off".to_string(),
+        read_only: true,
+        status: "done".to_string(),
+        step: 5,
+        max_steps: 8,
+        elapsed_ms: 1200,
+        tir_hops: 0,
+        tool_calls: 4,
+        last_activity: "completed".to_string(),
+        prompt: "audit".to_string(),
+        prompt_preview: "audit".to_string(),
+        summary: "final report".to_string(),
+        steering_count: 0,
+        created_at: "2026-12-08T21:00:00.000000+00:00".to_string(),
+        updated_at: "2026-12-08T21:00:10.000000+00:00".to_string(),
+    };
+    let stale_running = SubagentInfo {
+        status: "running".to_string(),
+        last_activity: "Step 5/8 · thinking…".to_string(),
+        updated_at: "2026-12-08T21:00:09.999000+00:00".to_string(),
+        ..done_info.clone()
+    };
+
+    store.save_subagent_run(&done_info, &[], &[]).await.unwrap();
+    // Simulate a late sync_messages write from an earlier timestamp arriving after finish()
+    store
+        .save_subagent_run(&stale_running, &[], &[])
+        .await
+        .unwrap();
+
+    let loaded = store.load_subagent_run("sub-race-1").await.unwrap().unwrap();
+    assert_eq!(loaded.info.status, "done");
+    assert_eq!(loaded.info.last_activity, "completed");
 }
 
 #[test]
@@ -3207,6 +3273,59 @@ async fn session_telemetry_tail_and_session_stats_tool_report_exact_tir_and_oute
     assert_eq!(parsed["totals"]["native_tir_by_tool"]["fork_think"], 1);
     assert_eq!(parsed["turns"][0]["tir_hops"].as_array().unwrap().len(), 2);
 
+    // Live in-flight turn telemetry (e.g., Turn 1 calling session_stats before rsi.db commit)
+    // must be merged into session_stats for the current session and cleared when the guard drops.
+    let sid_live = "sess-live-inflight";
+    let (_lock, active_guard, _cancel_rx) = rt.acquire_session_turn(sid_live).await;
+    rt.update_active_turn_telemetry(
+        sid_live,
+        crate::runtime::ActiveTurnTelemetry {
+            started_at: "2026-12-08T21:30:00Z".into(),
+            model: "qwen4-35b-a3b".into(),
+            prompt_preview: "Deep audit".into(),
+            rounds_completed: 2,
+            prompt_tokens: 40_000,
+            cached_prompt_tokens: 32_000,
+            completion_tokens: 1_500,
+            reasoning_tokens: 400,
+            last_round_context_tokens: 22_000,
+            decode_tok_s: 112.4,
+            kv_rollbacks: 0,
+            kv_folds: 0,
+            outer_compactions: 1,
+            outer_compaction_tokens_saved: 4_200,
+            client_tool_calls: 3,
+            tir_hops: vec![TirHopRecord {
+                tool: "read_file".into(),
+                summary: "read_file(MEMORY.md)".into(),
+                ok: true,
+                latency_ms: 2.1,
+                batch_id: Some("b1".into()),
+                batch_index: Some(0),
+                call_id: Some("b1-0".into()),
+                execution_mode: Some("parallel".into()),
+                batch_wall_ms: Some(4.5),
+                output_preview: None,
+            }],
+        },
+    );
+    let out_live = rt
+        .try_execute_memory_tool(sid_live, &tc, None, &tx)
+        .await
+        .unwrap();
+    assert!(out_live.ok);
+    let parsed_live: Value = serde_json::from_str(&out_live.output).unwrap();
+    assert_eq!(parsed_live["source"], "rsi.db+live_in_flight");
+    assert_eq!(parsed_live["live_turn_included"], true);
+    assert_eq!(parsed_live["turn_count"], 1);
+    assert_eq!(parsed_live["totals"]["native_tir_hops"], 1);
+    assert_eq!(parsed_live["totals"]["outer_harness_tool_calls"], 3);
+    assert_eq!(parsed_live["totals"]["cache_hit_pct"], 80.0);
+    assert_eq!(parsed_live["turns"][0]["in_flight"], true);
+    assert_eq!(parsed_live["turns"][0]["outer_compactions"], 1);
+    drop(active_guard);
+    assert!(rt.active_turn_telemetry(sid_live).is_none());
+
     // Recording 2 tir_bypass_burst turns in the session escalates to a live TIR Routing Directive
     // for TIR-capable models while staying silent for non-TIR/cloud models.
     for i in 2..=3 {
@@ -3471,5 +3590,87 @@ async fn prefix_cache_stability_keeps_prior_tools_immutable_and_pins_tail_notes(
     assert_eq!(
         n3,
         vec![(2, "plan v1".to_string()), (6, "plan v2".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn cloud_comment_only_sse_stall_triggers_timeout_and_automatic_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        // Attempt 1: drip `: OPENROUTER PROCESSING` comments every 80ms with NO `data:` frames.
+        // Before the fix this reset SSE_CHUNK_IDLE_TIMEOUT forever; now it must time out and retry.
+        let (mut s0, _) = listener.accept().await.unwrap();
+        let (_h0, b0) = read_mock_http_request(&mut s0).await;
+        let req0: Value = serde_json::from_str(&b0).unwrap();
+        assert_eq!(req0["model"], "google/gemini-4-neon");
+        assert_eq!(req0["reasoning"]["effort"], "low");
+        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+        let _ = s0.write_all(hdr.as_bytes()).await;
+        let comment = ": OPENROUTER PROCESSING\n\n";
+        let chunk = format!("{:x}\r\n{}\r\n", comment.len(), comment);
+        for _ in 0..10 {
+            if s0.write_all(chunk.as_bytes()).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        drop(s0);
+
+        // Attempt 2 (automatic retry): return a clean SSE completion.
+        let (mut s1, _) = listener.accept().await.unwrap();
+        let (_h1, _b1) = read_mock_http_request(&mut s1).await;
+        let sse1 =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Recovered after stall!\"}}]}\n\ndata: [DONE]\n\n";
+        let resp1 = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            sse1.len(),
+            sse1
+        );
+        s1.write_all(resp1.as_bytes()).await.unwrap();
+    });
+
+    let mut vault = SecretVault::in_memory();
+    vault
+        .set("routers", "nous_proxy_url", &format!("http://{addr}/v1"))
+        .unwrap();
+    let cfg = ModestyConfig {
+        data_dir: data_dir.to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        model: "nous/google/gemini-4-neon".to_string(),
+        thinking_level: ThinkingLevel::Off,
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, vault).unwrap();
+    rt.basalt
+        .set_cloud_sse_stall_timeout(Duration::from_millis(300));
+    let sid = rt.create_session().await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let trace = tokio::time::timeout(
+        Duration::from_secs(10),
+        rt.run_turn(&sid, "hello neon", tx),
+    )
+    .await
+    .expect("turn must not hang on comment-only SSE stall")
+    .unwrap();
+    server.await.unwrap();
+    assert_eq!(trace.response_preview, "Recovered after stall!");
+
+    let mut saw_retry_notice = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let StreamEvent::ReasoningDelta { text } = ev {
+            if text.contains("retrying automatically") {
+                saw_retry_notice = true;
+            }
+        }
+    }
+    assert!(
+        saw_retry_notice,
+        "expected visible automatic retry notice in stream events"
     );
 }
