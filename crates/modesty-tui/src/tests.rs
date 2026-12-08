@@ -24,7 +24,7 @@ use modesty_core::{
 #[allow(unused_imports)]
 use modesty_effects::{AuditVerifyReport, PendingApproval};
 #[allow(unused_imports)]
-use modesty_rsi::RsiStore;
+use modesty_rsi::{RsiStore, TurnTrace};
 #[allow(unused_imports)]
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 #[allow(unused_imports)]
@@ -88,6 +88,34 @@ fn kv_rollback_decrements_kv() {
     });
     assert_eq!(s.rollbacks, 1);
     assert_eq!(s.kv_used, 770);
+}
+
+#[test]
+fn done_event_uses_context_tokens_over_cumulative_turn_sum() {
+    let mut s = AppState::default();
+    s.apply_event(&StreamEvent::Done {
+        trace: TurnTrace {
+            prompt_tokens: 988_661,
+            completion_tokens: 19_922,
+            context_tokens: 48_500,
+            ..Default::default()
+        },
+    });
+    assert_eq!(
+        s.kv_used, 48_500,
+        "KV meter must reflect final-round live context occupancy, not cumulative multi-round sum"
+    );
+
+    // Fallback when older server/trace does not populate context_tokens (0)
+    s.apply_event(&StreamEvent::Done {
+        trace: TurnTrace {
+            prompt_tokens: 21_000,
+            completion_tokens: 500,
+            context_tokens: 0,
+            ..Default::default()
+        },
+    });
+    assert_eq!(s.kv_used, 21_500);
 }
 
 #[test]

@@ -35,7 +35,7 @@ use crate::desk::{
     SentinelCase, SpeculateApplyResult, SpeculateEvent, SpeculateLaneResult, SpeculateOptions,
 };
 use crate::events::{AskUserResponse, PlanStep, StreamEvent, TodoItem};
-use crate::history::{fold_completed_turns_history, sanitize_tool_call_history};
+use crate::history::{sanitize_tool_call_history, strip_completed_turns_ephemera};
 use crate::jobs;
 use crate::llm::{BasaltClient, BasaltRequestOptions, ToolCall, TurnCompletion};
 use crate::memory::HindsightClient;
@@ -295,6 +295,10 @@ pub(crate) struct FrozenSessionPrompt {
     pub(crate) base_prompt: String,
     pub(crate) model_mode_key: String,
     pub(crate) last_used_seq: u64,
+    /// Prefix-pinned `(history_idx, note_content)` tail updates previously injected
+    /// into this session. Keeping them pinned at their original history indices prevents
+    /// vanishing/moving ephemeral messages from invalidating Barbatos `conv_snap` caches.
+    pub(crate) injected_tail_notes: Vec<(usize, String)>,
 }
 
 pub(crate) struct PendingAskEntry {
@@ -1339,7 +1343,7 @@ impl ModestyRuntime {
         if let Some(sid) = session_id {
             if let Ok(mut history) = self.sessions.get_messages(sid).await {
                 let _ = sanitize_tool_call_history(&mut history);
-                fold_completed_turns_history(&mut history);
+                let _ = strip_completed_turns_ephemera(&mut history);
                 base_messages.extend(history);
             }
         }

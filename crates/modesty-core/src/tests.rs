@@ -3178,11 +3178,15 @@ async fn session_telemetry_tail_and_session_stats_tool_report_exact_tir_and_oute
         )
         .unwrap();
 
-    let tail = rt.build_dynamic_tail_context(&sid, None).unwrap();
-    assert!(tail.contains("2 native TIR hop(s) (fork_think:1, fs_inspect:1)"));
-    assert!(tail.contains("4 outer harness tool call(s)"));
-    assert!(tail.contains("folds:1"));
-    assert!(!tail.contains("TIR Routing"));
+    // Routine turns without tir_bypass_burst do NOT inject an ephemeral tail message
+    // (preserving Barbatos conv_snap prefix caching); detailed telemetry remains available
+    // via `format_session_telemetry_tail` and the `session_stats` tool.
+    assert!(rt.build_dynamic_tail_context(&sid, None).is_none());
+    let telemetry = rt.format_session_telemetry_tail(&sid, true).unwrap();
+    assert!(telemetry.contains("2 native TIR hop(s) (fork_think:1, fs_inspect:1)"));
+    assert!(telemetry.contains("4 outer harness tool call(s)"));
+    assert!(telemetry.contains("folds:1"));
+    assert!(!telemetry.contains("TIR Routing"));
 
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let tc = ToolCall {
@@ -3242,10 +3246,11 @@ async fn session_telemetry_tail_and_session_stats_tool_report_exact_tir_and_oute
         .unwrap();
     assert!(tir_tail.contains("TIR Routing Directive (MANDATORY)"));
     assert!(tir_tail.contains("2 `tir_bypass_burst`"));
-    let cloud_tail = rt
-        .build_dynamic_tail_context_for_profile(&sid, None, false)
-        .unwrap();
-    assert!(!cloud_tail.contains("TIR Routing"));
+    assert!(
+        rt.build_dynamic_tail_context_for_profile(&sid, None, false)
+            .is_none(),
+        "cloud/non-TIR models should receive no ephemeral telemetry tail"
+    );
 }
 
 #[test]
@@ -3368,4 +3373,103 @@ fn adapt_tools_rewrites_descriptions_adds_list_dir_and_sanitizes_gemini_schemas(
     assert!(job["function"]["parameters"]["properties"]["steps"]
         .get("items")
         .is_some());
+}
+
+#[tokio::test]
+async fn prefix_cache_stability_keeps_prior_tools_immutable_and_pins_tail_notes() {
+    let big_tool = "line_data_".repeat(1200); // > 10 KB (> FOLD_THRESHOLD_BYTES)
+    let mut history = vec![
+        ChatMessage {
+            role: "user".into(),
+            content: "turn 1".into(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+            tir_hops: None,
+        },
+        ChatMessage {
+            role: "assistant".into(),
+            content: "".into(),
+            reasoning_content: Some("old private thought".into()),
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+            tir_hops: None,
+        },
+        ChatMessage {
+            role: "tool".into(),
+            content: big_tool.clone(),
+            reasoning_content: None,
+            tool_call_id: Some("c1".into()),
+            name: Some("terminal".into()),
+            tool_calls: None,
+            images: None,
+            tir_hops: None,
+        },
+        ChatMessage {
+            role: "user".into(),
+            content: "turn 2".into(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+            tir_hops: None,
+        },
+        ChatMessage {
+            role: "user".into(),
+            content: "turn 3".into(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+            tir_hops: None,
+        },
+        ChatMessage {
+            role: "user".into(),
+            content: "turn 4".into(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+            tir_hops: None,
+        },
+    ];
+    let saved = strip_completed_turns_ephemera(&mut history);
+    assert!(saved > 0);
+    assert!(history[1].reasoning_content.is_none());
+    assert_eq!(
+        history[2].content, big_tool,
+        "prior tool content must stay byte-for-byte immutable for conv_snap prefix caching"
+    );
+
+    // Pinned tail notes stay at their original history index and suppress unchanged duplicates
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().join("data").to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+    let sid = rt.create_session().await;
+    let _ = rt.session_system_prompt_and_memory_delta(&sid, None).await;
+
+    let n1 = rt.resolve_pinned_tail_notes(&sid, 3, 2, Some("plan v1".into()));
+    assert_eq!(n1, vec![(2, "plan v1".to_string())]);
+
+    // Next turn with unchanged plan: stays pinned at index 2, no duplicate at index 4
+    let n2 = rt.resolve_pinned_tail_notes(&sid, 5, 4, Some("plan v1".into()));
+    assert_eq!(n2, vec![(2, "plan v1".to_string())]);
+
+    // Next turn with updated plan: keeps v1 at index 2, appends v2 at index 6
+    let n3 = rt.resolve_pinned_tail_notes(&sid, 7, 6, Some("plan v2".into()));
+    assert_eq!(
+        n3,
+        vec![(2, "plan v1".to_string()), (6, "plan v2".to_string())]
+    );
 }

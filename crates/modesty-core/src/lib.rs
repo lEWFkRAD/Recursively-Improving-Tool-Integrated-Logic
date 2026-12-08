@@ -53,7 +53,7 @@ pub use events::{
 pub use history::{
     clean_generated_session_title, extract_live_html_draft, fold_completed_turns_history,
     fold_completed_turns_history_with_stats, fold_completed_turns_history_with_todos,
-    sanitize_tool_call_history,
+    sanitize_tool_call_history, strip_completed_turns_ephemera,
 };
 pub use llm::{
     is_context_overflow_error, is_context_overflow_text, BasaltClient, BasaltRequestOptions,

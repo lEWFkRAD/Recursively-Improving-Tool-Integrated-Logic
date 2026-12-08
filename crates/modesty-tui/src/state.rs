@@ -1050,8 +1050,13 @@ impl AppState {
                 self.active_turn = None;
                 self.done_flash_at = Some(Instant::now());
                 self.last_tok_s = trace.decode_tok_s;
-                if trace.prompt_tokens + trace.completion_tokens > 0 {
-                    self.kv_used = trace.prompt_tokens + trace.completion_tokens;
+                let ctx_tokens = if trace.context_tokens > 0 {
+                    trace.context_tokens
+                } else {
+                    trace.prompt_tokens.saturating_add(trace.completion_tokens)
+                };
+                if ctx_tokens > 0 {
+                    self.kv_used = ctx_tokens;
                 }
                 let instant_reveal = !self.smooth_reveal || !self.motion_enabled;
                 if let Some(last) = self

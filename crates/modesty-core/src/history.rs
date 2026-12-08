@@ -381,6 +381,31 @@ pub(crate) fn compact_messages_on_overflow(
     saved
 }
 
+/// Prefix-cache-safe completed-turn cleanup: strips prior turns' `reasoning_content`
+/// and inline `images` (which inference chat templates already omit for completed turns),
+/// while leaving all prior `tool` and `assistant`/`user` message content byte-for-byte
+/// immutable so Barbatos/Qwen4 `conv_snap` prefix caches stay hot across turns.
+/// Returns estimated tokens saved from stripped reasoning blocks.
+pub fn strip_completed_turns_ephemera(history: &mut [ChatMessage]) -> u64 {
+    let Some(last_user_idx) = history.iter().rposition(|m| m.role == "user") else {
+        return 0;
+    };
+    let mut bytes_saved: u64 = 0;
+    for msg in history[..last_user_idx].iter_mut() {
+        if let Some(rc) = msg.reasoning_content.take() {
+            if !rc.is_empty() {
+                bytes_saved = bytes_saved.saturating_add(rc.len() as u64);
+            }
+        }
+        if let Some(imgs) = msg.images.take() {
+            if !imgs.is_empty() && msg.content.trim().is_empty() {
+                msg.content = "[attached image omitted from prior turn]".to_string();
+            }
+        }
+    }
+    bytes_saved / 4
+}
+
 /// Same as `fold_completed_turns_history_with_todos`, returning `(folded_messages, est_tokens_saved)`
 /// so outer harness KV folding is accurately reflected in RSI telemetry.
 pub fn fold_completed_turns_history_with_stats(

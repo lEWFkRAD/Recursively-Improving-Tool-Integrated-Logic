@@ -234,6 +234,7 @@ impl DecisionClient {
         self.post_decide(payload, priority).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn decide_score(
         &self,
         decision_type: &str,
@@ -528,7 +529,9 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    async fn spawn_mock_adapter(response_json: serde_json::Value) -> (String, tokio::task::JoinHandle<String>) {
+    async fn spawn_mock_adapter(
+        response_json: serde_json::Value,
+    ) -> (String, tokio::task::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let body = response_json.to_string();
@@ -556,9 +559,11 @@ mod tests {
             .route_turn("what is 2+2?", false, 0, "s1")
             .await
             .is_none());
-        assert!(!client
-            .detect_semantic_user_correction("done", "actually that broke", "s1")
-            .await);
+        assert!(
+            !client
+                .detect_semantic_user_correction("done", "actually that broke", "s1")
+                .await
+        );
     }
 
     #[tokio::test]
@@ -584,7 +589,9 @@ mod tests {
         assert_eq!(verdict, SentinelTriageVerdict::UrgentAlert);
         assert_eq!(id, "dec_sent_1");
         let raw_req = handle.await.unwrap();
-        assert!(raw_req.to_ascii_lowercase().contains("x-barbatos-priority: background"));
+        assert!(raw_req
+            .to_ascii_lowercase()
+            .contains("x-barbatos-priority: background"));
     }
 
     #[tokio::test]
@@ -616,9 +623,11 @@ mod tests {
         }))
         .await;
         let client2 = DecisionClient::from_base_url(Some(url2));
-        assert!(!client2
-            .detect_semantic_user_correction("I updated foo.rs", "actually check bar.rs", "s1")
-            .await);
+        assert!(
+            !client2
+                .detect_semantic_user_correction("I updated foo.rs", "actually check bar.rs", "s1")
+                .await
+        );
     }
 
     #[tokio::test]

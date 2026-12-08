@@ -18,7 +18,7 @@ use crate::decision::TurnRouteVerdict;
 use crate::events::StreamEvent;
 use crate::history::{
     clean_generated_session_title, compact_intra_turn_messages, compact_messages_on_overflow,
-    estimate_messages_tokens, fold_completed_turns_history_with_stats, sanitize_tool_call_history,
+    estimate_messages_tokens, sanitize_tool_call_history, strip_completed_turns_ephemera,
     EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard, MAX_CONSECUTIVE_EMPTY_RETRIES,
     MAX_TOTAL_EMPTY_RETRIES_PER_TURN,
 };
@@ -294,14 +294,20 @@ impl ModestyRuntime {
         );
         let mut history = self.sessions.get_messages(session_id).await?;
         let _ = sanitize_tool_call_history(&mut history);
-        let session_todos = self
-            .sessions
-            .get_session_todos(session_id)
-            .await
-            .unwrap_or_default();
-        let (_outer_kv_folds, outer_kv_tokens_saved) =
-            fold_completed_turns_history_with_stats(&mut history, &session_todos);
-        let mut messages = Vec::with_capacity(history.len() + 16);
+        let outer_kv_tokens_saved = strip_completed_turns_ephemera(&mut history);
+        let insert_idx =
+            if !history.is_empty() && history.last().map(|m| m.role.as_str()) == Some("user") {
+                history.len() - 1
+            } else {
+                history.len()
+            };
+        let pinned_tail_notes = self.resolve_pinned_tail_notes(
+            session_id,
+            history.len(),
+            insert_idx,
+            dynamic_tail_note,
+        );
+        let mut messages = Vec::with_capacity(history.len() + pinned_tail_notes.len() + 16);
         messages.push(ChatMessage {
             role: "system".to_string(),
             content: frozen_sys_prompt,
@@ -312,9 +318,29 @@ impl ModestyRuntime {
             images: None,
             tir_hops: None,
         });
-        messages.extend(history);
-        if let Some(tail_ctx) = dynamic_tail_note {
-            let ctx_msg = ChatMessage {
+        let mut note_iter = pinned_tail_notes.into_iter().peekable();
+        for (idx, msg) in history.into_iter().enumerate() {
+            while let Some((n_idx, _)) = note_iter.peek() {
+                if *n_idx <= idx {
+                    let (_, tail_ctx) = note_iter.next().unwrap();
+                    messages.push(ChatMessage {
+                        role: "user".to_string(),
+                        content: tail_ctx,
+                        reasoning_content: None,
+                        tool_call_id: None,
+                        name: None,
+                        tool_calls: None,
+                        images: None,
+                        tir_hops: None,
+                    });
+                } else {
+                    break;
+                }
+            }
+            messages.push(msg);
+        }
+        for (_, tail_ctx) in note_iter {
+            messages.push(ChatMessage {
                 role: "user".to_string(),
                 content: tail_ctx,
                 reasoning_content: None,
@@ -323,13 +349,7 @@ impl ModestyRuntime {
                 tool_calls: None,
                 images: None,
                 tir_hops: None,
-            };
-            if messages.len() > 1 && messages.last().map(|m| m.role.as_str()) == Some("user") {
-                let insert_at = messages.len() - 1;
-                messages.insert(insert_at, ctx_msg);
-            } else {
-                messages.push(ctx_msg);
-            }
+            });
         }
         // Attach this turn's image attachments to the last user message. The image
         // is not persisted in the messages table, so it must be re-attached here
@@ -376,6 +396,7 @@ impl ModestyRuntime {
         let mut all_tir_hops: Vec<TirHopRecord> = Vec::new();
         let mut total_prompt_tokens = 0u64;
         let mut total_completion_tokens = 0u64;
+        let mut last_round_context_tokens = 0u64;
         let mut total_cached_prompt_tokens = 0u64;
         let mut total_reasoning_tokens = 0u64;
         let mut total_kv_rollbacks = 0u32;
@@ -583,6 +604,12 @@ impl ModestyRuntime {
 
             total_prompt_tokens += completion.prompt_tokens;
             total_completion_tokens += completion.completion_tokens;
+            let round_ctx_tokens = completion
+                .prompt_tokens
+                .saturating_add(completion.completion_tokens);
+            if round_ctx_tokens > 0 {
+                last_round_context_tokens = round_ctx_tokens;
+            }
             total_cached_prompt_tokens += completion.cached_prompt_tokens;
             total_reasoning_tokens += completion.reasoning_tokens;
             total_kv_rollbacks += completion.kv_rollbacks;
@@ -1631,6 +1658,7 @@ impl ModestyRuntime {
             response_preview: final_content.chars().take(240).collect(),
             prompt_tokens: total_prompt_tokens,
             completion_tokens: total_completion_tokens,
+            context_tokens: last_round_context_tokens,
             cached_prompt_tokens: total_cached_prompt_tokens,
             reasoning_tokens: total_reasoning_tokens,
             decode_tok_s: turn_decode_tok_s,

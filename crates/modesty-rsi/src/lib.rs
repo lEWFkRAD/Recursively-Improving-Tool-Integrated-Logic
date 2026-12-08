@@ -44,6 +44,10 @@ pub struct TurnTrace {
     pub response_preview: String,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
+    /// Actual live context occupancy (final LLM round's prompt_tokens + completion_tokens)
+    /// rather than cumulative tokens summed across all tool rounds of the turn.
+    #[serde(default)]
+    pub context_tokens: u64,
     #[serde(default)]
     pub cached_prompt_tokens: u64,
     #[serde(default)]
@@ -830,6 +834,7 @@ impl RsiStore {
                 response_preview: r.get(5)?,
                 prompt_tokens: r.get::<_, i64>(6)?.max(0) as u64,
                 completion_tokens: r.get::<_, i64>(7)?.max(0) as u64,
+                context_tokens: 0,
                 cached_prompt_tokens: r.get::<_, i64>(8)?.max(0) as u64,
                 reasoning_tokens: r.get::<_, i64>(9)?.max(0) as u64,
                 decode_tok_s: r.get(10)?,
@@ -918,6 +923,7 @@ impl RsiStore {
                 response_preview: r.get(5)?,
                 prompt_tokens: r.get::<_, i64>(6)?.max(0) as u64,
                 completion_tokens: r.get::<_, i64>(7)?.max(0) as u64,
+                context_tokens: 0,
                 cached_prompt_tokens: r.get::<_, i64>(8)?.max(0) as u64,
                 reasoning_tokens: r.get::<_, i64>(9)?.max(0) as u64,
                 decode_tok_s: r.get(10)?,
@@ -1177,6 +1183,7 @@ impl RsiStore {
                 response_preview: r.get(5)?,
                 prompt_tokens: r.get::<_, i64>(6)?.max(0) as u64,
                 completion_tokens: r.get::<_, i64>(7)?.max(0) as u64,
+                context_tokens: 0,
                 cached_prompt_tokens: r.get::<_, i64>(8)?.max(0) as u64,
                 reasoning_tokens: r.get::<_, i64>(9)?.max(0) as u64,
                 decode_tok_s: r.get(10)?,
@@ -1553,6 +1560,7 @@ mod tests {
             response_preview: "world".to_string(),
             prompt_tokens: 100,
             completion_tokens: 200,
+            context_tokens: 300,
             cached_prompt_tokens: 50,
             reasoning_tokens: 8,
             decode_tok_s: 42.0,

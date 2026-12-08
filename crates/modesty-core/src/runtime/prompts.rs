@@ -284,6 +284,7 @@ impl ModestyRuntime {
                     base_prompt,
                     model_mode_key: mode_key,
                     last_used_seq: seq,
+                    injected_tail_notes: Vec::new(),
                 },
             );
             if map.len() > MAX_COMPLETED_RECORDS {
@@ -299,8 +300,49 @@ impl ModestyRuntime {
         (sys_prompt, None)
     }
 
-    /// Build compact dynamic tail context (Active Goal, Active Plan, mid-session MEMORY.md delta)
-    /// injected near the tail of the message list rather than mutating message 0.
+    /// Pin any *new* dynamic tail context note at `insert_idx` in `session_prompt_cache`
+    /// and return all pinned `(history_idx, content)` notes for this session in order.
+    ///
+    /// Why: injecting an ephemeral note before the current user turn and dropping it on the
+    /// next turn shifts every subsequent token and invalidates Barbatos's recurrent `conv_snap`
+    /// prefix cache. Pinning previously injected notes at their original history index and
+    /// suppressing duplicate unchanged notes keeps the prompt strictly append-only across turns.
+    pub(crate) fn resolve_pinned_tail_notes(
+        &self,
+        session_id: &str,
+        history_len: usize,
+        insert_idx: usize,
+        candidate_note: Option<String>,
+    ) -> Vec<(usize, String)> {
+        let mut map = self
+            .session_prompt_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = map.get_mut(session_id) else {
+            return candidate_note
+                .map(|note| vec![(insert_idx, note)])
+                .unwrap_or_default();
+        };
+        // If history was rewound/truncated (e.g. undo checkpoint), discard out-of-range pins.
+        entry
+            .injected_tail_notes
+            .retain(|(idx, _)| *idx <= history_len);
+        if let Some(note) = candidate_note {
+            let unchanged = entry
+                .injected_tail_notes
+                .last()
+                .is_some_and(|(_, prev)| prev == &note);
+            if !unchanged {
+                entry.injected_tail_notes.push((insert_idx, note));
+            }
+        }
+        entry.injected_tail_notes.clone()
+    }
+
+    /// Build compact dynamic tail context (Active Goal, Active Plan, mid-session MEMORY.md delta,
+    /// and actionable TIR bypass warnings) injected near the tail of the message list rather than
+    /// mutating message 0. Routine turn-by-turn tool telemetry is NOT injected here because
+    /// mutating it every turn breaks prefix KV caching (models use `session_stats` on demand).
     #[cfg(test)]
     pub(crate) fn build_dynamic_tail_context(
         &self,
@@ -347,8 +389,10 @@ impl ModestyRuntime {
                 ));
             }
         }
-        if let Some(telemetry) = self.format_session_telemetry_tail(session_id, is_tir_model) {
-            sections.push(telemetry);
+        if is_tir_model {
+            if let Some(tir_warning) = self.format_tir_bypass_warning_tail(session_id) {
+                sections.push(tir_warning);
+            }
         }
         if let Some(delta) = memory_delta {
             if !delta.trim().is_empty() {
@@ -365,9 +409,32 @@ impl ModestyRuntime {
         }
     }
 
+    /// Emit a compact TIR routing warning only when the session has recorded one or more
+    /// `tir_bypass_burst` turns (8+ outer calls with 0 native TIR hops). Normal turns emit `None`
+    /// so no synthetic tail message churns the KV prefix cache.
+    pub(crate) fn format_tir_bypass_warning_tail(&self, session_id: &str) -> Option<String> {
+        let turns = self.rsi.session_turns(session_id, 20).ok()?;
+        let bypass_bursts = turns
+            .iter()
+            .filter(|t| t.anomaly_tags.iter().any(|tag| tag == "tir_bypass_burst"))
+            .count();
+        if bypass_bursts >= 2 {
+            Some(format!(
+                "## TIR Routing Directive (MANDATORY)\nThis session has recorded {bypass_bursts} `tir_bypass_burst` turn(s) where 8+ outer tool calls bypassed native TIR. For all read-only file inspection, search, git/service checks, and recall, emit native TIR calls (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`) — in parallel when inspecting multiple items — rather than chaining `;`/`&&` shell commands in `terminal`. Reserve outer `terminal` strictly for mutations or external commands."
+            ))
+        } else if bypass_bursts == 1 {
+            Some(
+                "## TIR Routing Note\nA recent turn in this session hit `tir_bypass_burst` (8+ outer calls with 0 TIR hops). Prefer native TIR / read-only tools (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`) — or parallel read-only calls — instead of chained `terminal` commands."
+                    .to_string(),
+            )
+        } else {
+            None
+        }
+    }
+
     /// Format a compact, verified summary of completed prior turns' native TIR hops vs outer
-    /// harness tool calls from `rsi.db`. Injected at the prompt tail so earlier turns stay
-    /// KV-cache-immutable even though prior `reasoning_content` is folded away.
+    /// harness tool calls from `rsi.db`. Kept available for on-demand telemetry / unit tests.
+    #[allow(dead_code)]
     pub(crate) fn format_session_telemetry_tail(
         &self,
         session_id: &str,

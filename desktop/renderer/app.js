@@ -3324,10 +3324,11 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       triggerHairlineDone();
       const trPrompt = Number(ev.trace.prompt_tokens || 0);
       const trComp = Number(ev.trace.completion_tokens || 0);
+      const trCtx = Number(ev.trace.context_tokens || 0) || (trPrompt + trComp);
       const trCached = Number(ev.trace.cached_prompt_tokens || 0);
-      if (trPrompt + trComp > 0) {
+      if (trCtx > 0) {
         updateKvMeter({
-          tokens: trPrompt + trComp,
+          tokens: trCtx,
           hitPct: trPrompt > 0 ? (trCached / trPrompt) * 100 : undefined,
         });
       }
