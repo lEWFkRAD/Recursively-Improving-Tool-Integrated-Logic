@@ -11,7 +11,9 @@ pub mod transport;
 pub mod types;
 
 pub use client::BasaltClient;
-pub use error::{is_context_overflow_error, is_context_overflow_text, LlmError};
+pub use error::{
+    is_context_overflow_error, is_context_overflow_text, is_retryable_transient_error, LlmError,
+};
 pub use events::{
     AskUserResponse, BasaltStatus, GoalLogEntry, GoalState, PlanState, PlanStep, StreamEvent,
     TirEventParser, TodoItem,

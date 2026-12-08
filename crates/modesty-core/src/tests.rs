@@ -3592,3 +3592,85 @@ async fn prefix_cache_stability_keeps_prior_tools_immutable_and_pins_tail_notes(
         vec![(2, "plan v1".to_string()), (6, "plan v2".to_string())]
     );
 }
+
+#[tokio::test]
+async fn cloud_comment_only_sse_stall_triggers_timeout_and_automatic_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        // Attempt 1: drip `: OPENROUTER PROCESSING` comments every 80ms with NO `data:` frames.
+        // Before the fix this reset SSE_CHUNK_IDLE_TIMEOUT forever; now it must time out and retry.
+        let (mut s0, _) = listener.accept().await.unwrap();
+        let (_h0, b0) = read_mock_http_request(&mut s0).await;
+        let req0: Value = serde_json::from_str(&b0).unwrap();
+        assert_eq!(req0["model"], "google/gemini-4-neon");
+        assert_eq!(req0["reasoning"]["effort"], "low");
+        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+        let _ = s0.write_all(hdr.as_bytes()).await;
+        let comment = ": OPENROUTER PROCESSING\n\n";
+        let chunk = format!("{:x}\r\n{}\r\n", comment.len(), comment);
+        for _ in 0..10 {
+            if s0.write_all(chunk.as_bytes()).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        drop(s0);
+
+        // Attempt 2 (automatic retry): return a clean SSE completion.
+        let (mut s1, _) = listener.accept().await.unwrap();
+        let (_h1, _b1) = read_mock_http_request(&mut s1).await;
+        let sse1 =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Recovered after stall!\"}}]}\n\ndata: [DONE]\n\n";
+        let resp1 = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            sse1.len(),
+            sse1
+        );
+        s1.write_all(resp1.as_bytes()).await.unwrap();
+    });
+
+    let mut vault = SecretVault::in_memory();
+    vault
+        .set("routers", "nous_proxy_url", &format!("http://{addr}/v1"))
+        .unwrap();
+    let cfg = ModestyConfig {
+        data_dir: data_dir.to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        model: "nous/google/gemini-4-neon".to_string(),
+        thinking_level: ThinkingLevel::Off,
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, vault).unwrap();
+    rt.basalt
+        .set_cloud_sse_stall_timeout(Duration::from_millis(300));
+    let sid = rt.create_session().await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let trace = tokio::time::timeout(
+        Duration::from_secs(10),
+        rt.run_turn(&sid, "hello neon", tx),
+    )
+    .await
+    .expect("turn must not hang on comment-only SSE stall")
+    .unwrap();
+    server.await.unwrap();
+    assert_eq!(trace.response_preview, "Recovered after stall!");
+
+    let mut saw_retry_notice = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let StreamEvent::ReasoningDelta { text } = ev {
+            if text.contains("retrying automatically") {
+                saw_retry_notice = true;
+            }
+        }
+    }
+    assert!(
+        saw_retry_notice,
+        "expected visible automatic retry notice in stream events"
+    );
+}

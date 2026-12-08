@@ -22,7 +22,9 @@ use crate::history::{
     EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard, MAX_CONSECUTIVE_EMPTY_RETRIES,
     MAX_TOTAL_EMPTY_RETRIES_PER_TURN,
 };
-use crate::llm::{is_context_overflow_error, BasaltRequestOptions, ToolCall};
+use crate::llm::{
+    is_context_overflow_error, is_retryable_transient_error, BasaltRequestOptions, ToolCall,
+};
 use crate::memory::offload_large_tool_output;
 use crate::parallel_tools::{self, BatchCallDescriptor, CallSlotOutcome, ToolMutability};
 use crate::scopes::{
@@ -541,6 +543,8 @@ impl ModestyRuntime {
 
             let mut image_fallback_attempted = false;
             let mut overflow_compaction_attempted = false;
+            const MAX_TRANSIENT_LLM_RETRIES: u32 = 2;
+            let mut transient_retries = 0u32;
             let completion = loop {
                 let stripped_buf: Option<Vec<ChatMessage>> = if strip_prior_reasoning {
                     let mut cloned = messages.clone();
@@ -612,6 +616,42 @@ impl ModestyRuntime {
                                 images: None,
                                 tir_hops: None,
                             });
+                            continue;
+                        }
+                        if is_retryable_transient_error(&e)
+                            && transient_retries < MAX_TRANSIENT_LLM_RETRIES
+                        {
+                            transient_retries += 1;
+                            let err_short: String =
+                                self.scrub(&e.to_string()).chars().take(180).collect();
+                            tracing::warn!(
+                                session_id = %session_id,
+                                model = %active_model,
+                                round,
+                                attempt = transient_retries,
+                                max_attempts = MAX_TRANSIENT_LLM_RETRIES,
+                                error = %err_short,
+                                "transient LLM stall/error; retrying round automatically"
+                            );
+                            let _ = tx.send(StreamEvent::ReasoningDelta {
+                                text: format!(
+                                    "\n[Harness: upstream request stalled or failed transiently ({err_short}) — retrying automatically ({transient_retries}/{MAX_TRANSIENT_LLM_RETRIES})]\n"
+                                ),
+                            });
+                            let delay_ms = if cfg!(test) {
+                                50
+                            } else {
+                                1500 * (transient_retries as u64)
+                            };
+                            let cancelled_during_backoff = tokio::select! {
+                                biased;
+                                _ = wait_turn_cancelled(&mut cancel_rx) => true,
+                                _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => false,
+                            };
+                            if cancelled_during_backoff {
+                                cancelled = true;
+                                break None;
+                            }
                             continue;
                         }
                         return Err(e);
