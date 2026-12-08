@@ -60,8 +60,10 @@ MELANGE_DIR = MODESTY_DIR / "melange"
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RSI_VENV_PY = REPO_ROOT / ".venv" / "bin" / "python"
+RSI_V9_SCRIPT = REPO_ROOT / "rsi" / "run_rsi_v9_qwen4.py"
 RSI_V8_SCRIPT = REPO_ROOT / "rsi" / "run_rsi_v8_tir_kernel.py"
 COEVOLUTION_SCRIPT = HOME / "modesty" / "scripts" / "coevolution_router.py"
+FAST_LOOP_SCRIPT = HOME / "modesty" / "scripts" / "rsi_fast_loop.py"
 MELANGE_SRC_DIR = HOME / "melange" / "src"
 
 BASALT_ROOT = HOME / "model-tests" / "basalt-inkling-20261121"
@@ -82,7 +84,7 @@ def select_ml_python() -> str:
             return str(cand)
     return sys.executable
 
-DEFAULT_BASALT_URL = "http://127.0.0.1:8010"
+DEFAULT_BASALT_URL = "http://127.0.0.1:8012"
 DEFAULT_MODESTY_URL = "http://127.0.0.1:8790"
 
 HARD_NO_EXPORT_SCOPES = frozenset({"accounting", "personal"})
@@ -325,11 +327,19 @@ def query_basalt_active(basalt_url: str, token_file: Path = DEFAULT_TOKEN_FILE) 
                     active = max(active, int(live["queued"]))
             if payload.get("busy") is True:
                 active = max(active, 1)
+            q4 = payload.get("qwen4")
+            if isinstance(q4, dict) and isinstance(q4.get("qwen4_active_turns"), int):
+                active = max(active, int(q4["qwen4_active_turns"]))
         return {
             "ok": active == 0,
             "reachable": True,
             "active": active,
-            "reason": "idle" if active == 0 else f"Basalt has {active} active/in-flight request(s)",
+            "dflash2_mean_accept_len": (
+                (payload.get("qwen4") or {}).get("qwen4_dflash2_mean_accept_len")
+                if isinstance(payload, dict)
+                else None
+            ),
+            "reason": "idle" if active == 0 else f"Barbatos has {active} active/in-flight request(s)",
         }
     except urllib.error.URLError as exc:
         return {
@@ -507,17 +517,26 @@ def export_modesty_trajectories(
             "rows": exported_rows,
         }
 
-    # Live run: invoke `modesty rsi export` into staging temp file, then strictly filter
+    # Live run: invoke `modesty rsi export --full` into staging temp file (fallback to compact export if older bin)
     if modesty_bin:
-        source_used = f"{modesty_bin} rsi export"
+        source_used = f"{modesty_bin} rsi export --full"
         try:
             res = subprocess.run(
-                [modesty_bin, "rsi", "export", str(raw_export_path), "--limit", str(limit)],
+                [modesty_bin, "rsi", "export", "--full", str(raw_export_path), "--limit", str(limit)],
                 capture_output=True,
                 text=True,
                 timeout=120,
                 check=False,
             )
+            if res.returncode != 0 or not raw_export_path.exists():
+                source_used = f"{modesty_bin} rsi export"
+                res = subprocess.run(
+                    [modesty_bin, "rsi", "export", str(raw_export_path), "--limit", str(limit)],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
+                )
             if res.returncode != 0 or not raw_export_path.exists():
                 source_used = f"fallback (modesty rsi export rc={res.returncode})"
         except subprocess.TimeoutExpired:
@@ -1009,18 +1028,66 @@ def _compute_tir_pass_pct(tir_summary: Any) -> float | None:
     return None
 
 
+def run_fast_loop_pass(*, barbatos_url: str, dry_run: bool, live_eval: bool) -> dict[str, Any]:
+    """Run Phase 2 Fast Loop (frontier eval synthesis + verified skill/harness bundle staging)."""
+    if not FAST_LOOP_SCRIPT.exists():
+        return {"ok": False, "skipped": True, "reason": f"missing {FAST_LOOP_SCRIPT}"}
+    cmd = [sys.executable, str(FAST_LOOP_SCRIPT), "--base-url", barbatos_url, "--json"]
+    if dry_run:
+        cmd.append("--dry-run")
+    if live_eval and not dry_run:
+        cmd.append("--live-eval")
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False)
+        if proc.returncode == 0 and proc.stdout.strip():
+            return {"ok": True, "report": json.loads(proc.stdout)}
+        return {"ok": False, "returncode": proc.returncode, "stderr_tail": proc.stderr[-300:]}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def check_qwen4_drafter_health(idle_guard: dict[str, Any]) -> dict[str, Any]:
+    """Inspect Qwen4 DFlash2 acceptance telemetry and local-only drafter_queue.json (retires dead Inkling .bng)."""
+    accept_len = (idle_guard.get("basalt") or {}).get("dflash2_mean_accept_len")
+    local_avg = None
+    needs_attention = False
+    if DRAFTER_QUEUE_JSON.exists():
+        try:
+            dq = json.loads(DRAFTER_QUEUE_JSON.read_text(encoding="utf-8"))
+            if isinstance(dq, dict):
+                ewma = dq.get("per_model_ewma_tok_s") or {}
+                local_avg = ewma.get("qwen4-35b-a3b") or dq.get("avg_tok_s")
+                needs_attention = bool(dq.get("needs_bng_refresh"))
+        except Exception:
+            pass
+    status = "healthy" if not needs_attention else "monitor_dflash2_decode"
+    return {
+        "status": status,
+        "swapped": False,
+        "engine": "barbatos_qwen4_dflash2",
+        "dflash2_mean_accept_len": accept_len,
+        "qwen4_ewma_tok_s": local_avg,
+        "needs_attention": needs_attention,
+    }
+
+
 def stage_winning_pack(
     train_report: dict[str, Any],
     report_path: Path,
     *,
     auto_promote: bool,
+    barbatos_url: str = DEFAULT_BASALT_URL,
 ) -> dict[str, Any]:
-    """Stage winning .basalt pack into ~/.modesty/staged_pack.json (never auto-swap live Basalt unless --auto-promote)."""
+    """Stage winning Qwen4 BARBRSI2 overlay (or legacy .basalt pack) into ~/.modesty/staged_pack.json."""
     winner = train_report.get("winner")
     if not isinstance(winner, dict) or not winner.get("accepted"):
-        return {"staged": False, "reason": "no accepted winner in RSI-v8 train report"}
+        return {
+            "staged": False,
+            "reason": str(train_report.get("summary") or "no accepted winner in RSI-v9 train report"),
+        }
 
-    pack_path = Path(str(winner.get("cand_basalt") or ""))
+    is_overlay = bool(winner.get("cand_overlay"))
+    pack_path = Path(str(winner.get("cand_overlay") or winner.get("cand_basalt") or ""))
     pack_sha256 = None
     pack_size = None
     if pack_path.exists():
@@ -1031,23 +1098,35 @@ def stage_winning_pack(
                 h.update(chunk)
         pack_sha256 = h.hexdigest()
 
+    gate_summary = winner.get("gate_summary") if isinstance(winner.get("gate_summary"), dict) else {}
     tir_summary = winner.get("tir_summary") if isinstance(winner.get("tir_summary"), dict) else {}
     bfcl_summary = winner.get("bfcl_summary") if isinstance(winner.get("bfcl_summary"), dict) else {}
     baseline_tir = train_report.get("baseline_tir") if isinstance(train_report.get("baseline_tir"), dict) else {}
 
-    bfcl_600 = _to_pct(winner.get("bfcl_600") if winner.get("bfcl_600") is not None else bfcl_summary.get("accuracy"))
-    tir_blind = tir_summary.get("blind") if isinstance(tir_summary.get("blind"), dict) else {}
-    blind192 = _to_pct(winner.get("blind192") if winner.get("blind192") is not None else tir_blind.get("accuracy"))
-    blind192_rep = winner.get("blind192_rep")
-    if blind192_rep is None and isinstance(tir_blind.get("rep_loops"), (int, float)):
-        blind_total = int(tir_blind.get("total") or 0)
-        blind192_rep = round(100.0 * float(tir_blind["rep_loops"]) / max(blind_total, 1), 2)
-    tir_pass = _to_pct(winner.get("tir_pass")) if winner.get("tir_pass") is not None else _compute_tir_pass_pct(tir_summary)
-    tir_baseline = (
-        _to_pct(train_report.get("tir_baseline"))
-        if train_report.get("tir_baseline") is not None
-        else _compute_tir_pass_pct(baseline_tir)
-    )
+    if is_overlay:
+        by_cat = gate_summary.get("by_category") or {}
+        bfcl_600 = _to_pct((by_cat.get("tool_schema") or {}).get("accuracy", gate_summary.get("accuracy")))
+        blind192 = _to_pct(gate_summary.get("accuracy"))
+        blind192_rep = round(
+            100.0 * float(gate_summary.get("rep_loops") or 0) / max(int(gate_summary.get("total") or 1), 1), 2
+        )
+        tir_pass = _to_pct((by_cat.get("tir_routing") or {}).get("accuracy", gate_summary.get("accuracy")))
+        base_g = train_report.get("baseline_gate") or {}
+        tir_baseline = _to_pct(((base_g.get("by_category") or {}).get("tir_routing") or {}).get("accuracy", base_g.get("accuracy")))
+    else:
+        bfcl_600 = _to_pct(winner.get("bfcl_600") if winner.get("bfcl_600") is not None else bfcl_summary.get("accuracy"))
+        tir_blind = tir_summary.get("blind") if isinstance(tir_summary.get("blind"), dict) else {}
+        blind192 = _to_pct(winner.get("blind192") if winner.get("blind192") is not None else tir_blind.get("accuracy"))
+        blind192_rep = winner.get("blind192_rep")
+        if blind192_rep is None and isinstance(tir_blind.get("rep_loops"), (int, float)):
+            blind_total = int(tir_blind.get("total") or 0)
+            blind192_rep = round(100.0 * float(tir_blind["rep_loops"]) / max(blind_total, 1), 2)
+        tir_pass = _to_pct(winner.get("tir_pass")) if winner.get("tir_pass") is not None else _compute_tir_pass_pct(tir_summary)
+        tir_baseline = (
+            _to_pct(train_report.get("tir_baseline"))
+            if train_report.get("tir_baseline") is not None
+            else _compute_tir_pass_pct(baseline_tir)
+        )
 
     draft_tok_s = winner.get("draft_tok_s")
     if draft_tok_s is None and DRAFTER_QUEUE_JSON.exists():
@@ -1060,15 +1139,20 @@ def stage_winning_pack(
 
     staged_meta = {
         "staged_at": utc_now_iso(),
+        "kind": "barbrsi2_overlay" if is_overlay else "basalt_pack",
+        "model": train_report.get("model") or "qwen4-35b-a3b",
         "status": "promoted" if auto_promote else "staged_pending_approval",
         "auto_promoted": bool(auto_promote),
         "name": pack_path.name,
         "pack_path": str(pack_path),
+        "overlay_path": str(pack_path) if is_overlay else None,
+        "promote_url": f"{barbatos_url.rstrip('/')}/v1/rsi/overlays/load" if is_overlay else None,
         "pack_name": pack_path.name,
         "pack_size_bytes": pack_size,
         "pack_sha256": pack_sha256,
         "scale": winner.get("scale"),
         "composite_score": winner.get("composite_score"),
+        "delta_composite": winner.get("delta_composite"),
         "accepted": bool(winner.get("accepted")),
         "bfcl_600": bfcl_600,
         "blind192": blind192,
@@ -1081,7 +1165,9 @@ def stage_winning_pack(
             "bfcl_600": bfcl_600,
             "blind192": blind192,
             "draft_tok_s": draft_tok_s,
+            "identity_ok": (train_report.get("identity_check") or {}).get("ok"),
         },
+        "gate_summary": gate_summary if is_overlay else None,
         "tir_summary": winner.get("tir_summary"),
         "bfcl_summary": winner.get("bfcl_summary"),
         "baseline_tir": train_report.get("baseline_tir"),
@@ -1091,26 +1177,13 @@ def stage_winning_pack(
     }
     atomic_write_text(STAGED_PACK_JSON, json.dumps(staged_meta, indent=2) + "\n")
 
-    promoted_target = None
-    if auto_promote and pack_path.exists():
-        # Update non-destructive `latest_promoted.basalt` symlink in models dir;
-        # still does not forcibly kill running Basalt processes.
-        models_dir = BASALT_ROOT / "models"
-        if models_dir.exists():
-            link_path = models_dir / "Inkling-2-Mini-RSI-Latest-Promoted.basalt"
-            tmp_link = models_dir / f".tmp_promote_{os.getpid()}.basalt"
-            tmp_link.unlink(missing_ok=True)
-            os.symlink(str(pack_path), str(tmp_link))
-            os.replace(tmp_link, link_path)
-            promoted_target = str(link_path)
-
     return {
         "staged": True,
+        "kind": staged_meta["kind"],
         "staged_pack_json": str(STAGED_PACK_JSON),
         "pack_path": str(pack_path),
         "composite_score": winner.get("composite_score"),
         "auto_promoted": bool(auto_promote),
-        "promoted_symlink": promoted_target,
     }
 
 
@@ -1218,9 +1291,16 @@ def format_journal_entry(report: dict[str, Any]) -> str:
         f"(new={mel.get('new_count', len(mel.get('new_ids', [])))}, "
         f"skipped_encrypted={mel['skipped_encrypted']}, skipped_pii={mel['skipped_pii']})",
         f"- **Decision**: total_new_rows={report['total_new_rows']} vs threshold={report['threshold']} -> `{mode}`",
-        f"- **N-Gram `.bng` Refresh**: status=`{bng.get('status')}`, swapped={bng.get('swapped')}",
-        f"- **Staged Pack**: staged={staged.get('staged')} ({staged.get('pack_path') or staged.get('reason', 'none')})",
+        f"- **Qwen4 DFlash2 Drafter**: status=`{bng.get('status')}`, accept_len={bng.get('dflash2_mean_accept_len')}, ewma_tok_s={bng.get('qwen4_ewma_tok_s')}",
+        f"- **Staged Overlay/Pack**: staged={staged.get('staged')} ({staged.get('pack_path') or staged.get('reason', 'none')})",
     ]
+    fl = report.get("fast_loop")
+    if isinstance(fl, dict) and fl.get("ok") and isinstance(fl.get("report"), dict):
+        fg = fl["report"].get("gate") or {}
+        lines.append(
+            f"- **Fast Loop (Harness/Skill)**: eval_cases={fg.get('eval_cases', 0)}, "
+            f"has_patch={fl['report'].get('has_candidate_patch')}, accepted={fg.get('accepted')} ({fg.get('reason')})"
+        )
     if not staged.get("staged") and staged.get("stderr_tail"):
         tail_oneline = " ".join(str(staged["stderr_tail"]).split())[:280]
         lines.append(f"- **Staged Pack Error Tail**: `{tail_oneline}`")
@@ -1311,7 +1391,7 @@ def main(argv: list[str] | None = None) -> int:
         new_ids = list(dict.fromkeys([*exp["new_frontier_ids"], *mel["new_ids"]]))
         total_new_rows = len(new_ids)
         would_full_train = total_new_rows >= args.threshold
-        mode = "full_rsi_v8" if would_full_train else "lightweight_consolidation"
+        mode = "full_rsi_v9_qwen4" if would_full_train else "fast_loop_consolidation"
 
         # Write merged zero-PII JSONL only in live mode
         merged_rows_written = 0
@@ -1325,56 +1405,63 @@ def main(argv: list[str] | None = None) -> int:
                 atomic_write_text(merged_dataset, "\n".join(lines) + "\n")
                 merged_rows_written = len(lines)
 
-        # Always run Co-Evolution Router triage
+        # Always run Co-Evolution Router triage + Phase 2 Fast Loop (harness/skill/prompt evals)
         coev = run_coevolution_triage(
             merged_dataset if (not args.dry_run and merged_dataset.exists()) else None,
             dry_run=args.dry_run,
         )
+        fast_loop_result = run_fast_loop_pass(
+            barbatos_url=args.basalt_url,
+            dry_run=args.dry_run,
+            live_eval=bool((idle_guard.get("basalt") or {}).get("reachable")),
+        )
 
-        rsi_v8_result: dict[str, Any] = {"executed": False}
-        staging_result: dict[str, Any] = {"staged": False, "reason": "lightweight_consolidation"}
+        rsi_v9_result: dict[str, Any] = {"executed": False}
+        staging_result: dict[str, Any] = {"staged": False, "reason": "fast_loop_consolidation"}
 
         if would_full_train:
             py_exec = select_ml_python()
             if args.dry_run:
-                rsi_v8_result = {
+                rsi_v9_result = {
                     "executed": False,
                     "dry_run_command": [
                         py_exec,
-                        str(RSI_V8_SCRIPT),
+                        str(RSI_V9_SCRIPT),
                         "--dataset", str(merged_dataset),
+                        "--base-url", args.basalt_url,
                         "--out-dir", str(nightly_dir),
                         "--execute",
                     ],
-                    "script_exists": RSI_V8_SCRIPT.exists(),
+                    "script_exists": RSI_V9_SCRIPT.exists(),
                 }
                 staging_result = {
                     "staged": False,
-                    "reason": "dry_run (would stage winning .basalt pack into ~/.modesty/staged_pack.json)",
+                    "reason": "dry_run (would stage winning Qwen4 BARBRSI2 overlay into ~/.modesty/staged_pack.json)",
                 }
-            elif not RSI_V8_SCRIPT.exists():
-                rsi_v8_result = {
+            elif not RSI_V9_SCRIPT.exists():
+                rsi_v9_result = {
                     "executed": False,
                     "returncode": -2,
-                    "script_path": str(RSI_V8_SCRIPT),
+                    "script_path": str(RSI_V9_SCRIPT),
                 }
                 staging_result = {
                     "staged": False,
-                    "reason": f"RSI-v8 script missing at {RSI_V8_SCRIPT}",
+                    "reason": f"RSI-v9 Qwen4 script missing at {RSI_V9_SCRIPT}",
                 }
             else:
                 cmd = [
                     py_exec,
-                    str(RSI_V8_SCRIPT),
+                    str(RSI_V9_SCRIPT),
                     "--dataset", str(merged_dataset),
+                    "--base-url", args.basalt_url,
                     "--out-dir", str(nightly_dir),
                     "--execute",
                 ]
-                report_path = nightly_dir / "rsi_v8_tir_kernel_train_report.json"
+                report_path = nightly_dir / "rsi_v9_qwen4_train_report.json"
                 try:
                     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=6600, check=False)
                 except subprocess.TimeoutExpired:
-                    rsi_v8_result = {
+                    rsi_v9_result = {
                         "executed": True,
                         "returncode": -1,
                         "timed_out": True,
@@ -1383,10 +1470,10 @@ def main(argv: list[str] | None = None) -> int:
                     }
                     staging_result = {
                         "staged": False,
-                        "reason": "RSI-v8 timed out after 6600s",
+                        "reason": "RSI-v9 Qwen4 timed out after 6600s",
                     }
                 else:
-                    rsi_v8_result = {
+                    rsi_v9_result = {
                         "executed": True,
                         "returncode": proc.returncode,
                         "out_dir": str(nightly_dir),
@@ -1399,22 +1486,19 @@ def main(argv: list[str] | None = None) -> int:
                                 train_report,
                                 report_path,
                                 auto_promote=args.auto_promote,
+                                barbatos_url=args.basalt_url,
                             )
                         except Exception as exc:
-                            staging_result = {"staged": False, "reason": f"failed to parse train report: {exc}"}
+                            staging_result = {"staged": False, "reason": f"failed to parse RSI-v9 train report: {exc}"}
                     else:
                         staging_result = {
                             "staged": False,
-                            "reason": f"RSI-v8 exited rc={proc.returncode}",
+                            "reason": f"RSI-v9 Qwen4 exited rc={proc.returncode}",
                             "stderr_tail": proc.stderr[-400:],
                         }
 
-        # Refresh .bng corpus n-gram table (both modes can refresh when stale/recommended)
-        ngram_result = refresh_ngram_table(
-            merged_jsonl=merged_dataset if (not args.dry_run and merged_dataset.exists()) else None,
-            dry_run=args.dry_run,
-            force_refresh=False,
-        )
+        # Check Qwen4 DFlash2 drafter health (retires broken Inkling .bng refresh)
+        ngram_result = check_qwen4_drafter_health(idle_guard)
 
         # Clean up ephemeral merged dataset file if lightweight mode, and retain at most 3 merged files
         if not args.dry_run:
@@ -1448,7 +1532,8 @@ def main(argv: list[str] | None = None) -> int:
             },
             "merged_rows_written": merged_rows_written,
             "coevolution": coev,
-            "rsi_v8": rsi_v8_result,
+            "fast_loop": fast_loop_result,
+            "rsi_v9_qwen4": rsi_v9_result,
             "staging": staging_result,
             "ngram_refresh": ngram_result,
             "webhook": {"sent": False},
