@@ -1043,6 +1043,72 @@ fn offload_large_tool_output_writes_scratch_and_keeps_small_inline() {
             & 0o777;
         assert_eq!(mode, 0o600);
     }
+
+    // Subagent reports and bounded read_file outputs stay inline up to their higher caps
+    // so parent turns do not churn paging through scratch files.
+    let subagent_report: String = (1..=350)
+        .map(|i| format!("finding-{i:03}: {}", "detail_text_".repeat(5)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(subagent_report.len() > 20_000 && subagent_report.len() < 65_536);
+    let kept_sub =
+        offload_large_tool_output(tmp.path(), "sess-12345678", "subagent", &subagent_report);
+    assert_eq!(kept_sub, subagent_report);
+
+    let read_chunk: String = (1..=200)
+        .map(|i| format!("{i:>4}| {}", "source_line_".repeat(5)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(read_chunk.len() > 6144 && read_chunk.len() < 24_576);
+    let kept_read =
+        offload_large_tool_output(tmp.path(), "sess-12345678", "read_file", &read_chunk);
+    assert_eq!(kept_read, read_chunk);
+}
+
+#[tokio::test]
+async fn save_subagent_run_rejects_stale_out_of_order_running_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(&tmp.path().join("sessions.db")).unwrap();
+    let done_info = SubagentInfo {
+        id: "sub-race-1".to_string(),
+        parent_session_id: "sess-1".to_string(),
+        scope: None,
+        role: "auditor".to_string(),
+        persona: "auditor".to_string(),
+        model: "qwen4-35b-a3b".to_string(),
+        thinking_level: "off".to_string(),
+        read_only: true,
+        status: "done".to_string(),
+        step: 5,
+        max_steps: 8,
+        elapsed_ms: 1200,
+        tir_hops: 0,
+        tool_calls: 4,
+        last_activity: "completed".to_string(),
+        prompt: "audit".to_string(),
+        prompt_preview: "audit".to_string(),
+        summary: "final report".to_string(),
+        steering_count: 0,
+        created_at: "2026-12-08T21:00:00.000000+00:00".to_string(),
+        updated_at: "2026-12-08T21:00:10.000000+00:00".to_string(),
+    };
+    let stale_running = SubagentInfo {
+        status: "running".to_string(),
+        last_activity: "Step 5/8 · thinking…".to_string(),
+        updated_at: "2026-12-08T21:00:09.999000+00:00".to_string(),
+        ..done_info.clone()
+    };
+
+    store.save_subagent_run(&done_info, &[], &[]).await.unwrap();
+    // Simulate a late sync_messages write from an earlier timestamp arriving after finish()
+    store
+        .save_subagent_run(&stale_running, &[], &[])
+        .await
+        .unwrap();
+
+    let loaded = store.load_subagent_run("sub-race-1").await.unwrap().unwrap();
+    assert_eq!(loaded.info.status, "done");
+    assert_eq!(loaded.info.last_activity, "completed");
 }
 
 #[test]

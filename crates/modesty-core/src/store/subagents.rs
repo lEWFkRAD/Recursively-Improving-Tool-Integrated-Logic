@@ -15,7 +15,11 @@ impl SessionStore {
         events: &[SubagentTraceEvent],
         messages: &[ChatMessage],
     ) -> Result<()> {
-        let now = Utc::now().to_rfc3339();
+        let now = if info.updated_at.is_empty() {
+            Utc::now().to_rfc3339()
+        } else {
+            info.updated_at.clone()
+        };
         let info_json = serde_json::to_string(info)?;
         let events_json = serde_json::to_string(events)?;
         let messages_json = serde_json::to_string(messages)?;
@@ -23,6 +27,9 @@ impl SessionStore {
         let parent_session_id = info.parent_session_id.clone();
         let scope = info.scope.clone();
         self.with_conn(move |conn| {
+            // Guard against out-of-order async tokio::spawn persists (e.g., an earlier
+            // sync_messages snapshot with status="running" landing after finish() already
+            // wrote status="done" with a newer updated_at timestamp).
             conn.execute(
                 "INSERT INTO subagent_runs(id, parent_session_id, scope, info_json, events_json, messages_json, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -32,7 +39,8 @@ impl SessionStore {
                    info_json = excluded.info_json,
                    events_json = excluded.events_json,
                    messages_json = excluded.messages_json,
-                   updated_at = excluded.updated_at",
+                   updated_at = excluded.updated_at
+                 WHERE excluded.updated_at >= subagent_runs.updated_at",
                 params![
                     id,
                     parent_session_id,

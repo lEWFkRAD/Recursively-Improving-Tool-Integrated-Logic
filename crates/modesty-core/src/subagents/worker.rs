@@ -567,11 +567,26 @@ pub(crate) async fn run_subagent_worker(
         });
 
         let preview_summary = scrub_with_rwlock(&ctx.redactor, &final_content);
-        SubagentManager::sync_messages(&entries, &sessions, id, &messages, Some(&preview_summary));
+        if !comp.tool_calls.is_empty() {
+            SubagentManager::sync_messages(
+                &entries,
+                &sessions,
+                id,
+                &messages,
+                Some(&preview_summary),
+            );
+        }
 
         if comp.tool_calls.is_empty() {
             // If steering arrived right as we finished, keep going for another step!
             if let Ok(smsg) = steer_rx.try_recv() {
+                SubagentManager::sync_messages(
+                    &entries,
+                    &sessions,
+                    id,
+                    &messages,
+                    Some(&preview_summary),
+                );
                 let scrubbed = scrub_with_rwlock(&ctx.redactor, &smsg.text);
                 messages.push(ChatMessage {
                     role: "user".to_string(),

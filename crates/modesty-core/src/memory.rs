@@ -517,14 +517,31 @@ impl SkillRegistry {
 }
 
 // ---------------------------------------------------------------------------
-// Module 8: Smart Output Offloading (> 6 KB or > 120 lines)
+// Module 8: Smart Output Offloading (> 6 KB or > 120 lines; higher caps for
+// distilled subagent reports and explicit read_file chunks)
 // ---------------------------------------------------------------------------
 
 const OFFLOAD_MAX_BYTES: usize = 6144;
 const OFFLOAD_MAX_LINES: usize = 120;
+const OFFLOAD_SUBAGENT_MAX_BYTES: usize = 65536;
+const OFFLOAD_SUBAGENT_MAX_LINES: usize = 1600;
+const OFFLOAD_READ_FILE_MAX_BYTES: usize = 24576;
+const OFFLOAD_READ_FILE_MAX_LINES: usize = 500;
 const OFFLOAD_HEAD_LINES: usize = 45;
 const OFFLOAD_TAIL_LINES: usize = 20;
 const SCRATCH_RETENTION_SECS: u64 = 7 * 24 * 60 * 60;
+
+fn offload_thresholds_for_tool(tool_name: &str) -> (usize, usize) {
+    match tool_name {
+        // Subagent wait/spawn/inspect outputs are already distilled specialist reports;
+        // offloading them at 6 KB forces the parent to waste extra rounds paging scratch files.
+        "subagent" => (OFFLOAD_SUBAGENT_MAX_BYTES, OFFLOAD_SUBAGENT_MAX_LINES),
+        // read_file already takes an explicit bounded line slice (limit <= 500);
+        // keep typical bounded reads inline so reading a file or scratch chunk never re-offloads.
+        "read_file" => (OFFLOAD_READ_FILE_MAX_BYTES, OFFLOAD_READ_FILE_MAX_LINES),
+        _ => (OFFLOAD_MAX_BYTES, OFFLOAD_MAX_LINES),
+    }
+}
 
 fn sanitize_filename_token(raw: &str, max_len: usize) -> String {
     let mut out = String::with_capacity(raw.len().min(max_len));
@@ -564,7 +581,8 @@ pub fn offload_large_tool_output(
     let total_bytes = scrubbed_output.len();
     let lines: Vec<&str> = scrubbed_output.lines().collect();
     let total_lines = lines.len();
-    if total_bytes <= OFFLOAD_MAX_BYTES && total_lines <= OFFLOAD_MAX_LINES {
+    let (max_bytes, max_lines) = offload_thresholds_for_tool(tool_name);
+    if total_bytes <= max_bytes && total_lines <= max_lines {
         return scrubbed_output.to_string();
     }
 
