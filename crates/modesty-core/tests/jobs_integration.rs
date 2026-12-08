@@ -41,6 +41,14 @@ fn step(id: &str, class: &str, idem: &str, action: Value) -> Value {
     })
 }
 
+/// A shell step action that succeeds under both job shells: `sh -c` on Unix
+/// and `powershell.exe -Command` on Windows (see build_sync_shell_command).
+/// `true` only exists on Unix; PowerShell has no `true` binary and would exit
+/// non-zero, so `exit 0` is the portable no-op success.
+fn shell_ok() -> Value {
+    json!({ "kind": "shell", "command": "exit 0" })
+}
+
 struct Harness {
     dir: tempfile::TempDir,
 }
@@ -355,12 +363,7 @@ fn soak_mixed_30_steps_with_crashes_gates_and_verification() {
         "done_marker",
         json!({"kind": "write_file", "path": "f2.txt", "content": "content-2"}),
     ));
-    steps.push(step(
-        "sh1",
-        "plain",
-        "unsafe",
-        json!({"kind": "shell", "command": "true"}),
-    ));
+    steps.push(step("sh1", "plain", "unsafe", shell_ok()));
     steps.push(rec("r3", "row-3"));
     steps.push(raw("raw3", "raw-3"));
     steps.push(step("n2", "plain", "unsafe", json!({"kind": "noop"})));
@@ -387,12 +390,7 @@ fn soak_mixed_30_steps_with_crashes_gates_and_verification() {
     ));
     steps.push(rec("r6", "row-6"));
     steps.push(raw("raw5", "raw-5"));
-    steps.push(step(
-        "sh2",
-        "plain",
-        "unsafe",
-        json!({"kind": "shell", "command": "true"}),
-    ));
+    steps.push(step("sh2", "plain", "unsafe", shell_ok()));
     steps.push(rec("r7", "row-7"));
     steps.push(step("n4", "plain", "unsafe", json!({"kind": "noop"})));
     steps.push(rec("r8", "row-8"));
