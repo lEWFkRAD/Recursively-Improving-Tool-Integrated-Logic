@@ -278,9 +278,18 @@ class Qwen4OverlayHttpClient:
         if self.token:
             headers["X-Basalt-Kernel-Token"] = self.token
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
-        with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        last_exc: Exception | None = None
+        for attempt in range(12):
+            try:
+                req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
+                with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except (urllib.error.URLError, ConnectionError, TimeoutError) as exc:
+                last_exc = exc
+                if attempt < 11:
+                    time.sleep(3.0)
+        assert last_exc is not None
+        raise last_exc
 
     def load_overlay(self, bundle_path: Path) -> dict[str, Any]:
         res = self._req("POST", "/v1/rsi/overlays/load", {"path": str(bundle_path.resolve()), "model": DEFAULT_MODEL_ID})
