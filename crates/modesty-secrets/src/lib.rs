@@ -677,6 +677,23 @@ impl SecretRedactor {
         }
     }
 
+    /// Register an additional secret literal for scrubbing (MOD-50 section 5). Used to
+    /// register resolved router API keys (e.g. Gemini env fallbacks) immediately on
+    /// resolution, before any request is built, so no error or debug trace can leak them.
+    pub fn add_literal(&mut self, literal: &str) {
+        if literal.len() < 6 {
+            return;
+        }
+        let lit = literal.to_string();
+        if self.literals.iter().any(|l| l == &lit) {
+            return;
+        }
+        self.literals.push(lit);
+        // Re-sort longest-first so shorter substring secrets never break longer matches.
+        self.literals
+            .sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    }
+
     pub fn scrub(&self, text: &str) -> String {
         self.scrub_cow(text).into_owned()
     }
@@ -1086,6 +1103,22 @@ mod tests {
         let map = v.resolve_env_map(&refs, &allowed).unwrap();
         assert_eq!(map.get("A").unwrap(), "value-a-123");
         assert_eq!(map.get("B").unwrap(), "value-b-123");
+    }
+
+    #[test]
+    fn add_literal_registers_resolved_key_for_scrubbing() {
+        // MOD-50 section 5: env-resolved router keys must be scrubbable via add_literal.
+        let mut r = SecretRedactor::default_patterns();
+        r.add_literal("AIzaSy-TEST-gemini-key-1234567890");
+        let out = r.scrub("leaked AIzaSy-TEST-gemini-key-1234567890 in error trace");
+        assert!(!out.contains("AIzaSy-TEST-gemini-key-1234567890"));
+        assert!(out.contains("[REDACTED]"));
+        // Short values (<6 chars) are ignored.
+        let mut r2 = SecretRedactor::default_patterns();
+        r2.add_literal("abc");
+        assert!(
+            !r2.scrub("abc stays").contains("[REDACTED]") || r2.scrub("abc stays") == "abc stays"
+        );
     }
 
     #[test]
