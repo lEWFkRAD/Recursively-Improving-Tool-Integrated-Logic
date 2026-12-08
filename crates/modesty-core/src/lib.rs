@@ -96,7 +96,7 @@ fn default_true() -> bool {
 const SYSTEM_PROMPT: &str = "You are Modesty, a self-modifiable Rust + Electron agent harness running on Barbatos Twin-Reactor (native TIR / `kernel_merge` when available). \
 Use native TIR tools (`fs_inspect`, `kb_recall`, `sys_probe`, `fork_think`, `python_calc`, `tax_lookup`, \
 `sandbox_shell`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`) for reading, recall, and isolated verification — native TIR hops run inside a single GPU turn and cost zero outer tool rounds. \
-For large logs or datasets (>500 lines), multi-file inspections, or shell checks, batch related commands into ONE `sandbox_shell`, `exec`, or `python_calc` call instead of firing many separate tiny `grep`/`sed`/`cat` tool rounds. \
+For multi-file reads, searches, or status checks, emit parallel native TIR / read-only calls (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`) in one turn instead of chaining shell commands with `;` or `&&` inside `terminal` (chained shell commands bypass TIR interception). Use `sandbox_shell` or `python_calc` when you genuinely need multi-step scripting or large log analysis (>500 lines). \
 Emit Modesty's outer after-effect tools (`edit_file`, `apply_verified_diff`, `write_file`, `exec`, `self_rebuild`) for real-world mutations or host shell execution. Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifying existing files to stay fast and token-efficient. \
 SELF-MODIFICATION: Your own harness source code lives in `~/modesty` (or `$MODESTY_REPO_DIR`; read `SELF_MAP.md` first). \
 When asked to modify your own UI, TUI, tools, gateways, or behavior, inspect the relevant files, apply your edits cleanly, and call `self_rebuild` — it runs syntax/type checks, `cargo test --offline`, `cargo build --release --offline`, creates a git checkpoint commit, and performs a health-checked service restart with automatic binary rollback if anything fails. Never weaken hard-deny safety patterns, secret redaction, or append-only audit triggers. \
@@ -3941,6 +3941,8 @@ pub struct TurnCompletion {
     pub cached_prompt_tokens: u64,
     pub reasoning_tokens: u64,
     pub decode_tok_s: f64,
+    #[serde(default)]
+    pub decode_elapsed_s: f64,
     pub tir_hops: Vec<TirHopRecord>,
     pub kv_rollbacks: u32,
     pub kv_tokens_reclaimed: u64,
@@ -5559,6 +5561,7 @@ impl BasaltClient {
             cached_prompt_tokens,
             reasoning_tokens: final_reasoning_tokens,
             decode_tok_s,
+            decode_elapsed_s,
             tir_hops,
             kv_rollbacks,
             kv_tokens_reclaimed,
@@ -13832,10 +13835,20 @@ impl ModestyRuntime {
 
     /// Build compact dynamic tail context (Active Goal, Active Plan, mid-session MEMORY.md delta)
     /// injected near the tail of the message list rather than mutating message 0.
+    #[cfg(test)]
     fn build_dynamic_tail_context(
         &self,
         session_id: &str,
         memory_delta: Option<&str>,
+    ) -> Option<String> {
+        self.build_dynamic_tail_context_for_profile(session_id, memory_delta, true)
+    }
+
+    fn build_dynamic_tail_context_for_profile(
+        &self,
+        session_id: &str,
+        memory_delta: Option<&str>,
+        is_tir_model: bool,
     ) -> Option<String> {
         let mut sections: Vec<String> = Vec::new();
         if let Some(g) = self.load_goal() {
@@ -13868,7 +13881,7 @@ impl ModestyRuntime {
                 ));
             }
         }
-        if let Some(telemetry) = self.format_session_telemetry_tail(session_id) {
+        if let Some(telemetry) = self.format_session_telemetry_tail(session_id, is_tir_model) {
             sections.push(telemetry);
         }
         if let Some(delta) = memory_delta {
@@ -13889,7 +13902,11 @@ impl ModestyRuntime {
     /// Format a compact, verified summary of completed prior turns' native TIR hops vs outer
     /// harness tool calls from `rsi.db`. Injected at the prompt tail so earlier turns stay
     /// KV-cache-immutable even though prior `reasoning_content` is folded away.
-    fn format_session_telemetry_tail(&self, session_id: &str) -> Option<String> {
+    fn format_session_telemetry_tail(
+        &self,
+        session_id: &str,
+        is_tir_model: bool,
+    ) -> Option<String> {
         let turns = self.rsi.session_turns(session_id, 20).ok()?;
         if turns.is_empty() {
             return None;
@@ -13898,6 +13915,7 @@ impl ModestyRuntime {
         let mut total_outer: u64 = 0;
         let mut total_rollbacks: u32 = 0;
         let mut total_folds: u32 = 0;
+        let mut bypass_bursts: usize = 0;
         let mut by_tool: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
         for t in &turns {
@@ -13905,6 +13923,9 @@ impl ModestyRuntime {
             total_outer += t.client_tool_calls as u64;
             total_rollbacks += t.kv_rollbacks;
             total_folds += t.kv_folds;
+            if t.anomaly_tags.iter().any(|tag| tag == "tir_bypass_burst") {
+                bypass_bursts += 1;
+            }
             for h in &t.tir_hops {
                 *by_tool.entry(h.tool.clone()).or_insert(0) += 1;
             }
@@ -13952,6 +13973,17 @@ impl ModestyRuntime {
             ));
         }
         out.push_str("\n(Prior turns' raw reasoning_content is folded for KV efficiency; use the `session_stats` tool for per-hop latencies, KV cache hit rates, or other sessions.)");
+        if is_tir_model && bypass_bursts >= 1 {
+            if bypass_bursts >= 2 {
+                out.push_str(&format!(
+                    "\n\n## TIR Routing Directive (MANDATORY)\nThis session has recorded {bypass_bursts} `tir_bypass_burst` turn(s) where 8+ outer tool calls bypassed native TIR. For all read-only file inspection, search, git/service checks, and recall, emit native TIR calls (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`) — in parallel when inspecting multiple items — rather than chaining `;`/`&&` shell commands in `terminal`. Reserve outer `terminal` strictly for mutations or external commands."
+                ));
+            } else {
+                out.push_str(
+                    "\n\n## TIR Routing Note\nA recent turn in this session hit `tir_bypass_burst` (8+ outer calls with 0 TIR hops). Prefer native TIR / read-only tools (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`) — or parallel read-only calls — instead of chained `terminal` commands."
+                );
+            }
+        }
         Some(out)
     }
 
@@ -14670,7 +14702,9 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                 kv_tokens_reclaimed: 0,
                 kv_folds: 0,
                 kv_tokens_saved: 0,
+                outer_kv_tokens_saved: 0,
                 client_tool_calls: 0,
+                tir_bypass_candidates: Some(0),
                 verified_diff_applied: false,
                 user_feedback: None,
                 anomaly_tags: Vec::new(),
@@ -14720,8 +14754,11 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                 &model_profile,
             )
             .await;
-        let dynamic_tail_note =
-            self.build_dynamic_tail_context(session_id, memory_delta.as_deref());
+        let dynamic_tail_note = self.build_dynamic_tail_context_for_profile(
+            session_id,
+            memory_delta.as_deref(),
+            model_profile.is_tir,
+        );
         let mut history = self.sessions.get_messages(session_id).await?;
         let _ = sanitize_tool_call_history(&mut history);
         let session_todos = self
@@ -14729,7 +14766,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             .get_session_todos(session_id)
             .await
             .unwrap_or_default();
-        let (outer_kv_folds, outer_kv_tokens_saved) =
+        let (_outer_kv_folds, outer_kv_tokens_saved) =
             fold_completed_turns_history_with_stats(&mut history, &session_todos);
         let mut messages = Vec::with_capacity(history.len() + 16);
         messages.push(ChatMessage {
@@ -14777,9 +14814,13 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
         let mut total_reasoning_tokens = 0u64;
         let mut total_kv_rollbacks = 0u32;
         let mut total_kv_reclaimed = 0u64;
-        let mut total_kv_folds = outer_kv_folds;
-        let mut total_kv_saved = outer_kv_tokens_saved;
+        let mut total_kv_folds = 0u32;
+        let mut total_kv_saved = 0u64;
         let mut total_client_tools = 0u32;
+        let mut total_tir_bypass_candidates = 0u32;
+        let mut tir_bypass_nudge_sent = false;
+        let mut total_decode_tokens = 0u64;
+        let mut total_decode_elapsed_s = 0.0f64;
         let mut last_decode_tok_s = 0.0f64;
         let mut final_content = String::new();
         let mut verified_diff_applied = false;
@@ -15067,6 +15108,10 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             total_kv_folds += completion.kv_folds;
             total_kv_saved += completion.kv_tokens_saved;
             all_tir_hops.extend(completion.tir_hops.iter().cloned());
+            if completion.completion_tokens > 0 && completion.decode_elapsed_s > 0.0 {
+                total_decode_tokens += completion.completion_tokens;
+                total_decode_elapsed_s += completion.decode_elapsed_s;
+            }
             if completion.decode_tok_s > 0.0 {
                 last_decode_tok_s = completion.decode_tok_s;
             }
@@ -15756,6 +15801,16 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                 match slot_outcome {
                     CallSlotOutcome::Completed(res) => {
                         total_client_tools += 1;
+                        let exec_tool_name = match &res {
+                            ToolExecResult::Executed { tc, .. }
+                            | ToolExecResult::Denied { tc, .. } => Some(tc.name.as_str()),
+                            ToolExecResult::Pending { approval } => approval.tool_name.as_deref(),
+                        };
+                        if exec_tool_name
+                            .is_some_and(modesty_rsi::is_tir_bypass_candidate_tool)
+                        {
+                            total_tir_bypass_candidates += 1;
+                        }
                         match res {
                             ToolExecResult::Executed {
                                 tc,
@@ -15938,6 +15993,17 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                 });
                 break;
             }
+            if model_profile.is_tir
+                && !tir_bypass_nudge_sent
+                && all_tir_hops.is_empty()
+                && total_tir_bypass_candidates >= 4
+                && pending_tir_nudge.is_none()
+            {
+                tir_bypass_nudge_sent = true;
+                pending_tir_nudge = Some(
+                    "[Harness note: you have made 4+ outer read/shell tool calls in this turn with 0 native TIR hops. Use native TIR / read-only tools (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`, or `sandbox_shell`) — and avoid chaining `;`/`&&` in `terminal` — so reads stay in-GPU.]".to_string(),
+                );
+            }
             if round + 1 == max_rounds {
                 hit_round_cap = true;
             }
@@ -15986,6 +16052,10 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
                 total_completion_tokens += wrap.completion_tokens;
                 total_cached_prompt_tokens += wrap.cached_prompt_tokens;
                 total_reasoning_tokens += wrap.reasoning_tokens;
+                if wrap.completion_tokens > 0 && wrap.decode_elapsed_s > 0.0 {
+                    total_decode_tokens += wrap.completion_tokens;
+                    total_decode_elapsed_s += wrap.decode_elapsed_s;
+                }
                 if wrap.decode_tok_s > 0.0 {
                     last_decode_tok_s = wrap.decode_tok_s;
                 }
@@ -16014,6 +16084,11 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             }
         }
 
+        let turn_decode_tok_s = if total_decode_tokens > 0 && total_decode_elapsed_s > 0.0 {
+            total_decode_tokens as f64 / total_decode_elapsed_s
+        } else {
+            last_decode_tok_s
+        };
         let mut trace = TurnTrace {
             id: Uuid::new_v4().to_string(),
             ts: Utc::now().to_rfc3339(),
@@ -16025,13 +16100,15 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             completion_tokens: total_completion_tokens,
             cached_prompt_tokens: total_cached_prompt_tokens,
             reasoning_tokens: total_reasoning_tokens,
-            decode_tok_s: last_decode_tok_s,
+            decode_tok_s: turn_decode_tok_s,
             tir_hops: all_tir_hops,
             kv_rollbacks: total_kv_rollbacks,
             kv_tokens_reclaimed: total_kv_reclaimed,
             kv_folds: total_kv_folds,
             kv_tokens_saved: total_kv_saved,
+            outer_kv_tokens_saved,
             client_tool_calls: total_client_tools,
+            tir_bypass_candidates: Some(total_tir_bypass_candidates),
             verified_diff_applied,
             user_feedback: None,
             anomaly_tags: Vec::new(),
@@ -21835,7 +21912,9 @@ no_rsi_export = true
                     kv_tokens_reclaimed: 0,
                     kv_folds: 1,
                     kv_tokens_saved: 500,
+                    outer_kv_tokens_saved: 0,
                     client_tool_calls: 4,
+                    tir_bypass_candidates: Some(4),
                     verified_diff_applied: false,
                     user_feedback: None,
                     anomaly_tags: Vec::new(),
@@ -21848,6 +21927,7 @@ no_rsi_export = true
         assert!(tail.contains("2 native TIR hop(s) (fork_think:1, fs_inspect:1)"));
         assert!(tail.contains("4 outer harness tool call(s)"));
         assert!(tail.contains("folds:1"));
+        assert!(!tail.contains("TIR Routing"));
 
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let tc = ToolCall {
@@ -21867,6 +21947,49 @@ no_rsi_export = true
         assert_eq!(parsed["totals"]["native_tir_by_tool"]["fs_inspect"], 1);
         assert_eq!(parsed["totals"]["native_tir_by_tool"]["fork_think"], 1);
         assert_eq!(parsed["turns"][0]["tir_hops"].as_array().unwrap().len(), 2);
+
+        // Recording 2 tir_bypass_burst turns in the session escalates to a live TIR Routing Directive
+        // for TIR-capable models while staying silent for non-TIR/cloud models.
+        for i in 2..=3 {
+            rt.rsi
+                .record_turn(
+                    &TurnTrace {
+                        id: format!("turn-{i}"),
+                        ts: format!("2026-12-04T12:0{i}:00Z"),
+                        session_id: sid.clone(),
+                        model: "qwen4-35b-a3b".into(),
+                        prompt_preview: "Inspect files".into(),
+                        response_preview: "Done".into(),
+                        prompt_tokens: 10_000,
+                        completion_tokens: 400,
+                        cached_prompt_tokens: 8_000,
+                        reasoning_tokens: 100,
+                        decode_tok_s: 150.0,
+                        tir_hops: Vec::new(),
+                        kv_rollbacks: 0,
+                        kv_tokens_reclaimed: 0,
+                        kv_folds: 0,
+                        kv_tokens_saved: 0,
+                        outer_kv_tokens_saved: 0,
+                        client_tool_calls: 10,
+                        tir_bypass_candidates: Some(10),
+                        verified_diff_applied: false,
+                        user_feedback: None,
+                        anomaly_tags: Vec::new(),
+                    },
+                    &red,
+                )
+                .unwrap();
+        }
+        let tir_tail = rt
+            .build_dynamic_tail_context_for_profile(&sid, None, true)
+            .unwrap();
+        assert!(tir_tail.contains("TIR Routing Directive (MANDATORY)"));
+        assert!(tir_tail.contains("2 `tir_bypass_burst`"));
+        let cloud_tail = rt
+            .build_dynamic_tail_context_for_profile(&sid, None, false)
+            .unwrap();
+        assert!(!cloud_tail.contains("TIR Routing"));
     }
 
     #[test]
