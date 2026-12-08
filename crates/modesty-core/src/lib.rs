@@ -7265,7 +7265,7 @@ impl BackgroundTaskManager {
 // Module 2: Native Subagent Delegation (`subagent` across Basalt GPU slots)
 // ---------------------------------------------------------------------------
 
-pub const SUBAGENT_MAX_CONCURRENT: usize = 4;
+pub const SUBAGENT_MAX_CONCURRENT: usize = 8;
 pub const SUBAGENT_MAX_DEPTH: u8 = 1;
 const SUBAGENT_MAX_EVENTS: usize = 200;
 const SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS: u64 = 600;
