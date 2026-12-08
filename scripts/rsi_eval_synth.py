@@ -573,7 +573,8 @@ def evaluate_suite_against_endpoint(
     overlay: str | None = None,
     concurrency: int = 4,
     timeout_s: int = 60,
-    max_tokens: int = 768,
+    max_tokens: int = 1024,
+    reasoning_effort: str = "low",
 ) -> dict[str, Any]:
     """Run all eval cases against an OpenAI-compatible Barbatos endpoint (with optional X-Barbatos-Overlay)."""
     endpoint = f"{base_url.rstrip('/')}/v1/chat/completions"
@@ -588,6 +589,7 @@ def evaluate_suite_against_endpoint(
             "messages": messages,
             "temperature": 0.0,
             "max_tokens": max_tokens,
+            "reasoning_effort": reasoning_effort,
             "stream": False,
         }
         headers = {"Content-Type": "application/json", "X-Basalt-TIR": "off"}
@@ -595,7 +597,7 @@ def evaluate_suite_against_endpoint(
             headers["X-Barbatos-Overlay"] = overlay
         t0 = time.perf_counter()
         last_err = ""
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 req = urllib.request.Request(
                     endpoint,
@@ -619,8 +621,8 @@ def evaluate_suite_against_endpoint(
                 }
             except Exception as exc:
                 last_err = str(exc)
-                if attempt == 0:
-                    time.sleep(0.5)
+                if attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
         return {
             "id": case["id"],
             "category": case.get("category", "other"),
