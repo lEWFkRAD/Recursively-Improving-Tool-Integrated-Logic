@@ -152,8 +152,8 @@ class TirPolicy:
     allow_reads: bool = True
     no_rsi_export: bool = False
     scope_name: str = "default"
-    max_output_chars: int = 4096
-    max_read_lines: int = 160
+    max_output_chars: int = 16384
+    max_read_lines: int = 320
     max_file_bytes: int = 256 * 1024
     max_list_entries: int = 150
     max_search_matches: int = 60

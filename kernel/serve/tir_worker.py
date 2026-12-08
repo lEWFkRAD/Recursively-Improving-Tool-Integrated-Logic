@@ -34,7 +34,7 @@ from serve.tir_policy import (
 )
 from serve.tir_shadow import ShadowWorkspaceManager
 
-MAX_RPC_LINE_BYTES = 65536
+MAX_RPC_LINE_BYTES = 131072
 DEFAULT_CALL_TIMEOUT_S = 2.5
 
 
