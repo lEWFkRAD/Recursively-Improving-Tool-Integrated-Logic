@@ -1,0 +1,14 @@
+name = "modesty-agy-mcp"
+command = "/home/jeffrey-watts/modesty/target/release/modesty-agy-mcp"
+description = "Delegate tasks to the unmodified Google Antigravity CLI (agy -p) on subscription quota via MCP stdio (MOD-51)"
+secret_scopes = []
+enabled = true
+
+[env]
+# Jail root for the agy child process cwd. The jail constrains where the child starts,
+# NOT what the delegated agent can reach once running (Correction 1).
+MODESTY_WORKSPACE_ROOT = "/home/jeffrey-watts/modesty"
+# Set MODESTY_AGY_BIN only when agy is not on PATH.
+# MODESTY_AGY_BIN = "/home/jeffrey-watts/.local/bin/agy"
+# Opt-in daemon/config decision; the model can never set this via a tool argument.
+# MODESTY_AGY_SKIP_PERMISSIONS = "true"
