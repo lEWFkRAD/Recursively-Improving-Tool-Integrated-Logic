@@ -2,6 +2,7 @@
 //! (see `docs/peer-messaging-spec.md`, section 5).
 
 pub mod store;
+mod updates;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
@@ -64,6 +65,7 @@ pub struct RelayConfig {
     pub mailbox_rate_limit_per_min: u32,
     pub trusted_proxies: HashSet<IpAddr>,
     pub allowed_peers: Option<HashSet<String>>,
+    pub updates_dir: Option<PathBuf>,
 }
 
 impl Default for RelayConfig {
@@ -81,6 +83,7 @@ impl Default for RelayConfig {
             mailbox_rate_limit_per_min: 120,
             trusted_proxies: HashSet::new(),
             allowed_peers: None,
+            updates_dir: None,
         }
     }
 }
@@ -376,6 +379,12 @@ pub fn build_router(state: Arc<RelayState>) -> Router {
         .route("/v1/mailbox/stream", get(get_mailbox_stream))
         .route("/v1/mailbox/ack", post(post_mailbox_ack))
         .route("/healthz", get(get_healthz))
+        .route("/v1/updates/manifest", get(updates::get_updates_manifest))
+        .route("/v1/updates/check", get(updates::get_updates_check))
+        .route(
+            "/v1/updates/download/{platform}/{version}/{filename}",
+            get(updates::get_updates_download),
+        )
         .layer(DefaultBodyLimit::max(SMALL_JSON_BODY_LIMIT));
 
     Router::new()

@@ -1106,3 +1106,79 @@ async fn e2e_concurrent_envelopes_ordered_sse_and_auth_rate_limit() {
     let limited_ch = request_challenge(&client, &relay.base_url, &bob.identity).await;
     assert_eq!(limited_ch.status(), StatusCode::TOO_MANY_REQUESTS);
 }
+
+#[tokio::test]
+async fn e2e_relay_updates_feed_check_and_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let updates_dir = dir.path().join("updates");
+    let rel_dir = updates_dir.join("releases/desktop/0.2.0");
+    std::fs::create_dir_all(&rel_dir).unwrap();
+    let payload = b"relay-desktop-bundle-0.2.0";
+    std::fs::write(rel_dir.join("modesty-desktop.zip"), payload).unwrap();
+
+    let manifest = serde_json::json!({
+        "schema_version": 1,
+        "updated_at": "2026-12-09T12:00:00Z",
+        "releases": [{
+            "platform": "desktop",
+            "channel": "stable",
+            "version": "0.2.0",
+            "filename": "modesty-desktop.zip",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "bytes": payload.len(),
+            "release_notes": "Relay hosted desktop build",
+            "published_at": "2026-12-09T12:00:00Z",
+            "mandatory": false
+        }]
+    });
+    std::fs::write(
+        updates_dir.join("manifest.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let cfg = RelayConfig {
+        db_path: dir.path().join("relay.db"),
+        updates_dir: Some(updates_dir),
+        ..RelayConfig::default()
+    };
+    let state = std::sync::Arc::new(RelayState::open(cfg).unwrap());
+    let app = build_router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    let check: serde_json::Value = client
+        .get(format!(
+            "{base}/v1/updates/check?platform=desktop-windows-x86_64&current_version=0.1.0"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(check["ok"], true);
+    assert_eq!(check["update_available"], true);
+    let dl_path = check["latest"]["download_path"].as_str().unwrap();
+    assert_eq!(
+        dl_path,
+        "/v1/updates/download/desktop/0.2.0/modesty-desktop.zip"
+    );
+
+    let dl = client.get(format!("{base}{dl_path}")).send().await.unwrap();
+    assert_eq!(dl.status(), StatusCode::OK);
+    assert_eq!(dl.bytes().await.unwrap().as_ref(), payload);
+
+    server.abort();
+}

@@ -8,6 +8,7 @@ pub mod checkpoints;
 pub mod config;
 pub mod decision;
 pub mod desk;
+pub mod updates;
 pub use modesty_llm::events;
 pub mod history;
 pub use modesty_jobs as jobs;
@@ -84,3 +85,12 @@ pub use subagents::{
 };
 pub use tool_adapt::{ModelFamily, ModelProfile, ProviderKind};
 pub use tools_builtin::{BuiltinToolExecutor, ToolExecutionContext};
+
+pub use updates::{
+    current_desktop_platform, current_server_platform, evaluate_update_check,
+    find_matching_release, is_newer_version, load_manifest, normalize_channel, normalize_platform,
+    platform_candidates, publish_release, resolve_registered_artifact, save_manifest, sha256_bytes,
+    sha256_file, validate_segment, verify_sha256_file, LatestReleaseInfo, PublishReleaseInput,
+    ReleaseArtifact, UpdateCheckRequest, UpdateCheckResponse, UpdatesManifest,
+    DEFAULT_UPDATE_CHANNEL, UPDATES_SCHEMA_VERSION,
+};

@@ -4628,6 +4628,7 @@ async function init() {
   window.StudioModules?.PeersPanel?.init?.(studioHost);
   window.StudioModules?.WorkbenchOptics?.init?.(studioHost);
   window.StudioModules?.SplitChat?.init?.(studioHost);
+  window.StudioModules?.UpdatesPanel?.init?.(studioHost);
 
   $$('.nav-item').forEach((b) => { b.onclick = () => switchView(b.dataset.view); });
   $$('.subnav-tab').forEach((b) => { b.onclick = () => switchView(b.dataset.subview); });

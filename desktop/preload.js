@@ -28,6 +28,13 @@ contextBridge.exposeInMainWorld('modestyDesktop', {
   setGlassenUi: (enabled) => ipcRenderer.invoke('modesty:set-glassen-ui', Boolean(enabled)),
   setUiScale: (scale) => ipcRenderer.invoke('modesty:set-ui-scale', Number(scale)),
   relaunch: () => ipcRenderer.invoke('modesty:relaunch'),
+  installUpdate: (opts) => ipcRenderer.invoke('modesty:install-update', opts || {}),
+  onUpdateProgress: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_ev, payload) => cb(payload);
+    ipcRenderer.on('modesty:update-progress', listener);
+    return () => ipcRenderer.removeListener('modesty:update-progress', listener);
+  },
   logError: (source, message, detail) => ipcRenderer.invoke('modesty:log-error', { source, message, detail }),
   openStream: async (opts, handlers = {}) => {
     const streamId = `ms_${++streamSeq}_${Date.now().toString(36)}`;
