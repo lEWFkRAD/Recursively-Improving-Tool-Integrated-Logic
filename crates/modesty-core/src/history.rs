@@ -430,7 +430,7 @@ pub(crate) fn compact_intra_turn_messages(msgs: &mut [ChatMessage], keep_tail: u
             let head = &msg.content[..head_end];
             let tail = &msg.content[tail_start..];
             let compacted = format!(
-                "{head}\n... [compacted {old_len} chars from earlier round to stay within context window] ...\n{tail}"
+                "{head}\n... [compacted {old_len} chars from earlier round to stay within context window; use read_session to inspect verbatim] ...\n{tail}"
             );
             saved_chars += old_len.saturating_sub(compacted.len());
             msg.content = compacted;
@@ -444,7 +444,7 @@ pub(crate) fn compact_intra_turn_messages(msgs: &mut [ChatMessage], keep_tail: u
             let head = &msg.content[..head_end];
             let tail = &msg.content[tail_start..];
             let compacted = format!(
-                "{head}\n... [compacted {old_len} chars from earlier message to stay within context window] ...\n{tail}"
+                "{head}\n... [compacted {old_len} chars from earlier message to stay within context window; use read_session to inspect verbatim] ...\n{tail}"
             );
             saved_chars += old_len.saturating_sub(compacted.len());
             msg.content = compacted;
@@ -466,13 +466,48 @@ pub(crate) fn compact_messages_on_overflow(
         if drop_end > 1 {
             let dropped_chars: usize = msgs[1..drop_end].iter().map(|m| m.content.len()).sum();
             let dropped_count = drop_end - 1;
+            // Build a compact Turn Map (Session Tier 1) of dropped user turns so the model can
+            // retrieve any earlier turn verbatim via `search_session` / `read_session`.
+            let mut turn_map_lines: Vec<String> = Vec::new();
+            let mut turn_num = 0usize;
+            for m in &msgs[1..drop_end] {
+                if m.role == "user" {
+                    turn_num += 1;
+                    if turn_map_lines.len() < 25 {
+                        let preview: String = m
+                            .content
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(90)
+                            .collect();
+                        if !preview.is_empty() {
+                            turn_map_lines.push(format!("  T{turn_num}: {preview}"));
+                        }
+                    }
+                }
+            }
+            let turn_map_block = if turn_map_lines.is_empty() {
+                String::new()
+            } else {
+                let extra = if turn_num > turn_map_lines.len() {
+                    format!(
+                        "\n  ... ({} additional dropped turns; call read_session() for full Turn Map)",
+                        turn_num - turn_map_lines.len()
+                    )
+                } else {
+                    String::new()
+                };
+                format!("\nDropped Turn Map:\n{}{extra}", turn_map_lines.join("\n"))
+            };
             msgs.drain(1..drop_end);
             msgs.insert(
                 1,
                 ChatMessage {
                     role: "user".to_string(),
                     content: format!(
-                        "[Harness: context overflow — dropped {dropped_count} oldest messages (~{} est. tokens) to fit the context window. Recent messages are preserved verbatim; earlier detail was in those dropped messages.]",
+                        "[Harness: context overflow — dropped {dropped_count} oldest messages (~{} est. tokens) to fit the context window. Recent messages are preserved verbatim; full history remains in sessions.db — use search_session(query) or read_session(start_turn, end_turn) to retrieve any earlier turn verbatim.{turn_map_block}]",
                         dropped_chars / 4
                     ),
                     reasoning_content: None,
@@ -985,5 +1020,30 @@ mod compaction_tests {
             recent_parsed["content"].as_str().unwrap().len(),
             recent_body.len()
         );
+    }
+
+    #[test]
+    fn compact_messages_on_overflow_emits_turn_map_and_retrieval_pointer() {
+        let mut msgs = vec![mk_msg("system", "sys", None)];
+        for i in 1..=6 {
+            msgs.push(mk_msg(
+                "user",
+                &format!("Turn {i} topic: decision alpha_{i} {}", "z".repeat(400)),
+                None,
+            ));
+            msgs.push(mk_msg(
+                "assistant",
+                &format!("Reply {i}: confirmed {}", "q".repeat(400)),
+                None,
+            ));
+        }
+        let saved = compact_messages_on_overflow(&mut msgs, 200);
+        assert!(saved > 0);
+        assert_eq!(msgs.len(), 6); // system + overflow marker + last 4 verbatim
+        let marker = &msgs[1].content;
+        assert!(marker.contains("Dropped Turn Map:"));
+        assert!(marker.contains("T1: Turn 1 topic: decision alpha_1"));
+        assert!(marker.contains("search_session(query)"));
+        assert!(marker.contains("read_session(start_turn, end_turn)"));
     }
 }

@@ -1322,6 +1322,8 @@ impl ModestyRuntime {
                 | "plan_step"
                 | "goal_update"
                 | "session_stats"
+                | "search_session"
+                | "read_session"
                 | "load_skill"
                 | "ask_user"
                 | "mcp_plugin"
@@ -1514,6 +1516,106 @@ impl ModestyRuntime {
                         ok: false,
                         status: "error".to_string(),
                         output: format!("session_stats failed: {e}"),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                }
+            }
+            "search_session" => {
+                let query = args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if query.is_empty() {
+                    return Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: "search_session requires a non-empty `query` string".to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    });
+                }
+                let limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(8)
+                    .clamp(1, 25) as usize;
+                let include_tool_outputs = args
+                    .get("include_tool_outputs")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                match self
+                    .sessions
+                    .search_session_messages(session_id, query, limit, include_tool_outputs)
+                    .await
+                {
+                    Ok((total_turns, hits)) => {
+                        let payload = json!({
+                            "session_id": session_id,
+                            "query": query,
+                            "total_turns": total_turns,
+                            "hit_count": hits.len(),
+                            "hits": hits,
+                        });
+                        let rendered = serde_json::to_string_pretty(&payload)
+                            .unwrap_or_else(|_| payload.to_string());
+                        Some(EffectOutcome {
+                            ok: true,
+                            status: "ok".to_string(),
+                            output: self.scrub(&rendered),
+                            audit_id: Uuid::new_v4().to_string(),
+                        })
+                    }
+                    Err(e) => Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: format!("search_session failed: {e}"),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                }
+            }
+            "read_session" => {
+                let start_turn = args
+                    .get("start_turn")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| (n as usize).max(1));
+                let end_turn = args
+                    .get("end_turn")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| (n as usize).max(1));
+                let include_tool_outputs = args
+                    .get("include_tool_outputs")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let max_chars = args
+                    .get("max_chars")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(12_000)
+                    .clamp(1_000, 32_000) as usize;
+                match self
+                    .sessions
+                    .read_session_turns(
+                        session_id,
+                        start_turn,
+                        end_turn,
+                        include_tool_outputs,
+                        max_chars,
+                    )
+                    .await
+                {
+                    Ok(res) => {
+                        let rendered =
+                            serde_json::to_string_pretty(&res).unwrap_or_else(|_| "{}".to_string());
+                        Some(EffectOutcome {
+                            ok: true,
+                            status: "ok".to_string(),
+                            output: self.scrub(&rendered),
+                            audit_id: Uuid::new_v4().to_string(),
+                        })
+                    }
+                    Err(e) => Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: format!("read_session failed: {e}"),
                         audit_id: Uuid::new_v4().to_string(),
                     }),
                 }

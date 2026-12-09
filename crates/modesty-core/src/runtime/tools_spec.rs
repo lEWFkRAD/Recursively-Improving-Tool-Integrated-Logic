@@ -249,6 +249,59 @@ impl ModestyRuntime {
                 json!({
                     "type": "function",
                     "function": {
+                        "name": "search_session",
+                        "description": "Search the current session's full verbatim history in sessions.db (FTS5 + substring fallback) and return matching 1-based turn numbers with snippets. Use when recalling an earlier decision, detail, or compacted turn from this session.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "query": {
+                                    "type": "string",
+                                    "description": "Keywords, phrase, file path, or symbol to search for in this session"
+                                },
+                                "limit": {
+                                    "type": "integer",
+                                    "description": "Max hits to return (1-25, default 8)"
+                                },
+                                "include_tool_outputs": {
+                                    "type": "boolean",
+                                    "description": "Also search raw tool outputs in addition to user/assistant turns (default false)"
+                                }
+                            },
+                            "required": ["query"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "read_session",
+                        "description": "Read earlier turns from the current session's full verbatim history in sessions.db. Omit start_turn to get a compact Turn Map (TOC) of every turn in the session, or pass start_turn (and optional end_turn) to read those 1-based turns verbatim.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "start_turn": {
+                                    "type": "integer",
+                                    "description": "1-based starting user turn number to read verbatim; omit to return a compact Turn Map (TOC) of all turns"
+                                },
+                                "end_turn": {
+                                    "type": "integer",
+                                    "description": "1-based inclusive ending user turn number (defaults to start_turn)"
+                                },
+                                "include_tool_outputs": {
+                                    "type": "boolean",
+                                    "description": "Include raw tool outputs in the returned turns (default false)"
+                                },
+                                "max_chars": {
+                                    "type": "integer",
+                                    "description": "Character budget for the response (1000-32000, default 12000)"
+                                }
+                            }
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
                         "name": "memory_update",
                         "description": "Update Modesty's durable local memory files (~/.modesty/MEMORY.md, USER.md, or SOUL.md). Use append for adding a new fact or replace to rewrite cleanly. Never write raw secrets or API keys.",
                         "parameters": {

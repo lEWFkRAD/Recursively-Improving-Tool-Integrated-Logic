@@ -73,6 +73,55 @@ pub struct SessionSummary {
     pub origin: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionSearchHit {
+    pub turn: usize,
+    pub message_index: usize,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub created_at: String,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionTurnTocEntry {
+    pub turn: usize,
+    pub created_at: String,
+    pub user_preview: String,
+    pub assistant_preview: String,
+    pub tool_outputs: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionMessageEntry {
+    pub index: usize,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub created_at: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionTurnEntry {
+    pub turn: usize,
+    pub created_at: String,
+    pub messages: Vec<SessionMessageEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionReadResult {
+    pub mode: String,
+    pub total_turns: usize,
+    pub total_messages: usize,
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub toc: Vec<SessionTurnTocEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<SessionTurnEntry>,
+}
+
 // ---------------------------------------------------------------------------
 // Session store (SQLite + FTS5) backed by spawn_blocking
 // ---------------------------------------------------------------------------
