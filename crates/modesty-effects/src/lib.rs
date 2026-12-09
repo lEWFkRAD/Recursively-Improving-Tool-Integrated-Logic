@@ -2983,7 +2983,7 @@ async fn search_searxng(
     }
     let resp = client
         .get(&url)
-        .timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(SEARXNG_TIMEOUT_SECS))
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
         .await
@@ -3410,6 +3410,25 @@ fn relax_search_query(query: &str) -> Option<String> {
     }
 }
 
+const SEARXNG_TIMEOUT_SECS: u64 = 10;
+const SEARXNG_RETRY_BACKOFF_MS: u64 = 600;
+const MAX_CONCURRENT_WEB_SEARCHES: usize = 2;
+
+/// Process-wide concurrency limiter for outbound `web_search` requests so parallel
+/// tool waves (up to 8 calls/turn) smoothly pipeline instead of slamming SearXNG
+/// and upstream engines simultaneously and tripping rate limits / CAPTCHAs.
+fn shared_web_search_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_WEB_SEARCHES))
+}
+
+fn is_retryable_searxng_error(err: &anyhow::Error) -> bool {
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    !(msg.contains("invalid searxng url")
+        || msg.contains("unsupported searxng scheme")
+        || msg.contains("ssrf"))
+}
+
 async fn web_search_single_pass(
     q: &str,
     n: usize,
@@ -3419,17 +3438,34 @@ async fn web_search_single_pass(
 ) -> (Option<(String, &'static str)>, Vec<String>) {
     let mut errors: Vec<String> = Vec::new();
 
-    // 1. SearXNG JSON API (fast 4s timeout)
+    // 1. SearXNG JSON API (10s timeout + one brief retry on transient empty/timeout)
     if let Some(sx_url) = keys.effective_searxng_url() {
-        match search_searxng(&sx_url, q, n, norm_dom, norm_rec).await {
-            Ok(hits) if !hits.is_empty() => {
-                return (
-                    Some((format_search_results(q, "SearXNG", &hits), "SearXNG")),
-                    errors,
-                );
+        let mut last_err: Option<String> = None;
+        for attempt in 0..2 {
+            match search_searxng(&sx_url, q, n, norm_dom, norm_rec).await {
+                Ok(hits) if !hits.is_empty() => {
+                    return (
+                        Some((format_search_results(q, "SearXNG", &hits), "SearXNG")),
+                        errors,
+                    );
+                }
+                Ok(_) => {
+                    last_err = Some("SearXNG: 0 results".to_string());
+                }
+                Err(e) => {
+                    let retryable = is_retryable_searxng_error(&e);
+                    last_err = Some(format!("SearXNG: {}", e));
+                    if !retryable {
+                        break;
+                    }
+                }
             }
-            Ok(_) => errors.push("SearXNG: 0 results".to_string()),
-            Err(e) => errors.push(format!("SearXNG: {}", e)),
+            if attempt == 0 {
+                tokio::time::sleep(Duration::from_millis(SEARXNG_RETRY_BACKOFF_MS)).await;
+            }
+        }
+        if let Some(err) = last_err {
+            errors.push(err);
         }
     }
 
@@ -3515,6 +3551,11 @@ async fn web_search_cascade(
     if let Some(cached) = cache.get(&cache_key, WEB_CACHE_TTL_SECS) {
         return Ok(cached);
     }
+
+    let _permit = shared_web_search_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| anyhow!("web_search concurrency limiter closed"))?;
 
     let (first_hit, mut errors) = web_search_single_pass(q, n, norm_dom, norm_rec, keys).await;
     if let Some((formatted, _provider)) = first_hit {
@@ -5227,6 +5268,29 @@ mod tests {
         assert!(formatted.contains("2. The Rust Async Book"));
         assert!(formatted.contains("Domain: rust-lang.github.io"));
         assert!(!formatted.contains("Third Result Beyond Limit"));
+    }
+
+    #[test]
+    fn searxng_retry_classifier_and_concurrency_cap() {
+        assert!(is_retryable_searxng_error(&anyhow!(
+            "SearXNG request failed: operation timed out"
+        )));
+        assert!(is_retryable_searxng_error(&anyhow!(
+            "SearXNG returned HTTP 503 Service Unavailable"
+        )));
+        assert!(!is_retryable_searxng_error(&anyhow!(
+            "SSRF guard blocked non-public IP '100.95.193.120'"
+        )));
+        assert!(!is_retryable_searxng_error(&anyhow!(
+            "invalid SearXNG URL: not a url"
+        )));
+        assert!(!is_retryable_searxng_error(&anyhow!(
+            "unsupported SearXNG scheme 'ftp'"
+        )));
+        assert_eq!(
+            shared_web_search_semaphore().available_permits(),
+            MAX_CONCURRENT_WEB_SEARCHES
+        );
     }
 
     #[tokio::test]
