@@ -73,8 +73,8 @@ impl ThinkingLevel {
     pub fn budget_tokens(self, configured_cap: u32) -> Option<u32> {
         match self {
             ThinkingLevel::Off => None,
-            ThinkingLevel::Low => Some(512),
-            ThinkingLevel::Medium => Some(6144),
+            ThinkingLevel::Low => Some(1024),
+            ThinkingLevel::Medium => Some(8192),
             ThinkingLevel::High => {
                 if configured_cap > 0 {
                     Some(configured_cap)
