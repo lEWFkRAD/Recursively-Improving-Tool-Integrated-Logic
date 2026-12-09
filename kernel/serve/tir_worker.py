@@ -780,7 +780,9 @@ class TirWorker:
             if not terms:
                 return "[sessions] query too short"
             rows = []
-            # Fast FTS5 path when messages_fts exists; clean fallback to LIKE
+            fts_available = False
+            # Fast FTS5 path when messages_fts exists: strict AND first, then bm25-ranked OR fallback.
+            # Never fall back to an unbounded LIKE full-table scan when FTS5 exists (state.db is GB-scale).
             try:
                 fts_q = " AND ".join(f'"{t}"' for t in terms)
                 cur.execute(
@@ -793,15 +795,30 @@ class TirWorker:
                     (fts_q, limit * 3),
                 )
                 rows = cur.fetchall()
+                fts_available = True
+                if not rows and len(terms) > 1:
+                    fts_or = " OR ".join(f'"{t}"' for t in terms)
+                    cur.execute(
+                        "SELECT m.session_id, COALESCE(s.title, s.display_name, ''), m.role, m.content "
+                        "FROM messages_fts f "
+                        "JOIN messages m ON m.id = f.rowid "
+                        "JOIN sessions s ON s.id = m.session_id "
+                        "WHERE messages_fts MATCH ? AND m.role IN ('user', 'assistant') "
+                        "ORDER BY bm25(messages_fts) LIMIT ?",
+                        (fts_or, limit * 3),
+                    )
+                    rows = cur.fetchall()
             except sqlite3.Error:
                 rows = []
-            if not rows:
+            if not rows and not fts_available:
                 like_clause = " AND ".join("LOWER(COALESCE(m.content, '')) LIKE ?" for _ in terms)
                 args = [f"%{t}%" for t in terms] + [limit * 3]
                 cur.execute(
                     f"SELECT m.session_id, COALESCE(s.title, s.display_name, ''), m.role, m.content "
-                    f"FROM messages m JOIN sessions s ON s.id = m.session_id "
-                    f"WHERE m.role IN ('user', 'assistant') AND {like_clause} "
+                    f"FROM (SELECT id, session_id, role, content, timestamp FROM messages "
+                    f"      WHERE role IN ('user', 'assistant') ORDER BY timestamp DESC LIMIT 5000) m "
+                    f"JOIN sessions s ON s.id = m.session_id "
+                    f"WHERE {like_clause} "
                     f"ORDER BY m.timestamp DESC LIMIT ?",
                     args,
                 )
