@@ -379,6 +379,7 @@ pub fn build_router(state: Arc<RelayState>) -> Router {
         .route("/v1/mailbox/stream", get(get_mailbox_stream))
         .route("/v1/mailbox/ack", post(post_mailbox_ack))
         .route("/healthz", get(get_healthz))
+        .route("/health", get(get_healthz))
         .route("/v1/updates/manifest", get(updates::get_updates_manifest))
         .route("/v1/updates/check", get(updates::get_updates_check))
         .route(
@@ -446,6 +447,8 @@ struct HealthzResp {
     ok: bool,
     service: &'static str,
     version: &'static str,
+    build_git_sha: &'static str,
+    build_commit_at: &'static str,
     uptime_secs: u64,
 }
 
@@ -1035,6 +1038,8 @@ async fn get_healthz(State(state): State<Arc<RelayState>>) -> Response {
             ok: true,
             service: "modesty-relay",
             version: env!("CARGO_PKG_VERSION"),
+            build_git_sha: env!("MODESTY_BUILD_GIT_SHA"),
+            build_commit_at: env!("MODESTY_BUILD_COMMIT_AT"),
             uptime_secs: state.uptime_secs(),
         }),
     )

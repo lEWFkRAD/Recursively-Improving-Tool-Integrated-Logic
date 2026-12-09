@@ -782,6 +782,11 @@ pub(crate) async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Va
             .unwrap_or_else(|_| ".".to_string())
     });
     let git_rev = read_git_short_rev(&repo_dir);
+    let build_git_sha = env!("MODESTY_BUILD_GIT_SHA");
+    let build_commit_at = env!("MODESTY_BUILD_COMMIT_AT");
+    let build_in_sync = git_rev.is_empty()
+        || git_rev == "unknown"
+        || git_rev == build_git_sha;
 
     let uptime_secs = gateway_start().elapsed().as_secs();
 
@@ -801,6 +806,9 @@ pub(crate) async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Va
         "pid": std::process::id(),
         "uptime_secs": uptime_secs,
         "git_rev": git_rev,
+        "build_git_sha": build_git_sha,
+        "build_commit_at": build_commit_at,
+        "build_in_sync": build_in_sync,
         "active_sessions": active_sessions,
         "basalt": {
             "reachable": basalt.reachable,
