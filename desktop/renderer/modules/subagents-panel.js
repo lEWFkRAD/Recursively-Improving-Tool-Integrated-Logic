@@ -1121,7 +1121,7 @@
       if (!ev || !ev.id) return;
       upsertLocalInfo({
         id: ev.id,
-        parent_session_id: currentSessionId(),
+        parent_session_id: ev.parent_session_id || currentSessionId(),
         role: ev.role || 'specialist',
         persona: ev.persona || ev.role || 'specialist',
         read_only: ev.read_only ?? (/research|review|audit/i.test(String(ev.role || ''))),
@@ -1144,7 +1144,7 @@
       if (!ev || !ev.id) return;
       upsertLocalInfo({
         id: ev.id,
-        parent_session_id: currentSessionId(),
+        parent_session_id: ev.parent_session_id || currentSessionId(),
         role: ev.role || 'specialist',
         status: ev.status || 'running',
         step: ev.step ?? 0,
@@ -1160,7 +1160,7 @@
       if (!ev || !ev.id) return;
       upsertLocalInfo({
         id: ev.id,
-        parent_session_id: currentSessionId(),
+        parent_session_id: ev.parent_session_id || currentSessionId(),
         role: ev.role || 'specialist',
         status: ev.status || 'done',
         tir_hops: ev.tir_hops ?? 0,

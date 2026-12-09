@@ -66,12 +66,18 @@ test('MOD-39 freshness baseline stays aligned after local turns', () => {
   // trigger an immediate poll re-render.
   assert.match(app, /syncRenderedSessionSig\(\)/, 'turn completion must realign the freshness baseline');
 
-  // send()'s finally block realigns even on error/abort paths.
+  // send()'s finally block realigns after clean completion and reconciles
+  // from poll if the stream dropped early while still on the same session.
   const sendIdx = app.indexOf('async function send()');
-  assert.ok(sendIdx > 0, 'send() must exist');
-  const sendBody = app.slice(sendIdx, sendIdx + 4000);
-  assert.match(sendBody, /await refreshSessions\(\);\s*\r?\n\s*syncRenderedSessionSig\(\);/,
-    'send() finally must realign sessions before refocusing the composer');
+  const sendEnd = app.indexOf('\n/* ── Memory View', sendIdx);
+  assert.ok(sendIdx > 0 && sendEnd > sendIdx, 'send() must exist');
+  const sendBody = app.slice(sendIdx, sendEnd);
+  assert.match(sendBody, /await refreshSessions\(\);/,
+    'send() finally must refresh sessions before updating freshness baseline');
+  assert.match(sendBody, /if\s*\(!streamFailed\s*&&\s*streamResult\?\.sawDone\)\s*\{[\s\S]*?syncRenderedSessionSig\(\);/,
+    'send() finally must stamp rendered signature after a clean done event');
+  assert.match(sendBody, /syncOpenSessionFromPoll\(\);/,
+    'send() finally must reconcile open session when stream exits without done');
 });
 
 test('MOD-39 refreshSessions reports success for backoff accounting', () => {

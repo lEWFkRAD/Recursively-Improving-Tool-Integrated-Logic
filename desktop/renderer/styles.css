@@ -756,6 +756,25 @@ html, body {
 .session-item.empty-sess { opacity: 0.65; }
 .session-item.has-origin { padding: 5px 9px; }
 
+.session-running-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
+  animation: session-running-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes session-running-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.42; transform: scale(0.84); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-running-dot { animation: none; }
+}
+
 .session-day-divider {
   display: flex;
   align-items: center;
