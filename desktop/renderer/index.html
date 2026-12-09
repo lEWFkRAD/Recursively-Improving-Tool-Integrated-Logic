@@ -166,6 +166,9 @@
           </div>
 
           <span class="scope-compartment-badge hidden" id="scope-compartment-badge"></span>
+          <button type="button" class="spiral-topbar-orb" id="spiral-topbar-orb" title="Modesty · Idle (click to pulse)" aria-label="Modesty · Idle (click to pulse)">
+            <canvas id="spiral-topbar-canvas" width="22" height="22" aria-hidden="true"></canvas>
+          </button>
           <div class="topbar-title" id="header-title">Chat</div>
           <span class="condition-pill" id="condition-pill">Ready</span>
         </div>
@@ -240,6 +243,9 @@
                 <div class="morning-brief-banner hidden" id="morning-brief-banner"></div>
 
                 <div class="empty-state" id="empty-state">
+                  <button type="button" class="spiral-hero-vessel" id="spiral-empty-vessel" title="Closed-loop spiral idle icon — click for a rising pulse" aria-label="Closed-loop spiral idle icon — click for a rising pulse">
+                    <canvas id="spiral-hero-canvas" width="68" height="68" aria-hidden="true"></canvas>
+                  </button>
                   <img class="empty-wordmark wm-dark-bg" src="assets/wordmark-light-on-transparent.png" alt="Modesty" />
                   <img class="empty-wordmark wm-light-bg" src="assets/wordmark-dark-on-transparent.png" alt="Modesty" />
                   <div class="empty-wordmark-custom empty-wordmark-barbatos" aria-label="Modesty Barbatos">
@@ -885,6 +891,25 @@
                   </div>
                   <input type="checkbox" id="set-glassen-ui" />
                 </div>
+                <div class="toggle-row" id="spiral-icon-row">
+                  <div>
+                    <div class="toggle-title">Closed-loop spiral icon</div>
+                    <div class="toggle-sub">Ambient luminous particle loop in the empty state, topbar, and live thinking trace.</div>
+                  </div>
+                  <div class="spiral-settings-controls">
+                    <select id="set-spiral-style" aria-label="Spiral icon style">
+                      <option value="silk">Silk</option>
+                      <option value="crystal">Crystal</option>
+                      <option value="lumen">Lumen</option>
+                      <option value="off">Off</option>
+                    </select>
+                    <select id="set-spiral-palette" aria-label="Spiral icon palette">
+                      <option value="lagoon">Lagoon</option>
+                      <option value="moonstone">Moonstone</option>
+                      <option value="gilded">Gilded</option>
+                    </select>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -1226,5 +1251,6 @@
   <script src="modules/nocturne-upgrades.js"></script>
   <script src="modules/document-reader.js"></script>
   <script src="modules/word-peek.js"></script>
+  <script src="modules/spiral-idle-icon.js"></script>
 </body>
 </html>

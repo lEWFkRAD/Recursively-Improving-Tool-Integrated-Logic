@@ -339,3 +339,123 @@ test('Session origin (MOD-41): hostname IPC, safe header/body propagation, and m
   assert.match(css, /\.session-origin\s*\{[\s\S]*?color:\s*var\(--text-dim\)/, '.session-origin must use WCAG-checked --text-dim token');
   assert.match(css, /\.session-origin\s*\{[\s\S]*?font-weight:\s*400/, '.session-origin must stay unbolded on active session items');
 });
+
+test('Closed-loop spiral idle icon wiring, styling, and headless canvas simulation', () => {
+  const html = read('renderer/index.html');
+  const css = read('renderer/styles.css');
+  const mod = read('renderer/modules/spiral-idle-icon.js');
+
+  assert.match(html, /id="spiral-topbar-orb"/, 'index.html must mount topbar spiral orb');
+  assert.match(html, /id="spiral-empty-vessel"/, 'index.html must mount empty-state spiral vessel');
+  assert.match(html, /id="set-spiral-style"/, 'Settings must expose spiral style selector');
+  assert.match(html, /id="set-spiral-palette"/, 'Settings must expose spiral palette selector');
+  assert.match(html, /<script src="modules\/spiral-idle-icon\.js"><\/script>/, 'index.html must load spiral-idle-icon.js');
+
+  assert.doesNotMatch(mod, /createElement\(\s*['"]style['"]\s*\)/, 'spiral-idle-icon.js must not inject runtime <style> tags');
+  assert.match(mod, /prefers-reduced-motion:\s*reduce/, 'spiral-idle-icon.js must respect prefers-reduced-motion');
+  assert.match(css, /\.spiral-hero-vessel\s*\{/, 'styles.css must style .spiral-hero-vessel');
+  assert.match(css, /\.spiral-topbar-orb\s*\{/, 'styles.css must style .spiral-topbar-orb');
+  assert.match(css, /\.reason-pulse\.has-spiral\s*\{/, 'styles.css must style active reasoning spiral slot');
+  assert.match(css, /body\[data-spiral-icon="off"\]/, 'styles.css must hide vessels when style is off');
+
+  // Headless VM render pass across all styles, palettes, and sys-states
+  let drawCalls = 0;
+  const checkFinite = (...nums) => {
+    for (const n of nums) assert.ok(typeof n === 'number' && Number.isFinite(n), `Non-finite canvas arg: ${n}`);
+  };
+  const makeGrad = () => ({
+    addColorStop(o, c) {
+      checkFinite(o);
+      assert.ok(o >= 0 && o <= 1, `Gradient stop out of bounds: ${o}`);
+      assert.ok(typeof c === 'string' && !c.includes('NaN'), `Bad gradient color: ${c}`);
+    },
+  });
+  const makeCtx = () => ({
+    save() {}, restore() {},
+    setTransform(a, b, c, d, e, f) { checkFinite(a, b, c, d, e, f); },
+    clearRect(x, y, w, h) { checkFinite(x, y, w, h); },
+    scale(x, y) { checkFinite(x, y); },
+    translate(x, y) { checkFinite(x, y); },
+    rotate(a) { checkFinite(a); },
+    beginPath() {}, clip() {},
+    fill() { drawCalls++; }, stroke() { drawCalls++; },
+    moveTo(x, y) { checkFinite(x, y); },
+    lineTo(x, y) { checkFinite(x, y); },
+    arc(x, y, r, s, e) { checkFinite(x, y, r, s, e); assert.ok(r >= 0); },
+    ellipse(x, y, rx, ry, rot, s, e) { checkFinite(x, y, rx, ry, rot, s, e); assert.ok(rx >= 0 && ry >= 0); },
+    fillRect(x, y, w, h) { checkFinite(x, y, w, h); drawCalls++; },
+    roundRect(x, y, w, h, r) { checkFinite(x, y, w, h, r); },
+    createLinearGradient(x0, y0, x1, y1) { checkFinite(x0, y0, x1, y1); return makeGrad(); },
+    createRadialGradient(x0, y0, r0, x1, y1, r1) { checkFinite(x0, y0, r0, x1, y1, r1); return makeGrad(); },
+  });
+  const makeCanvas = () => ({
+    style: {}, width: 0, height: 0, isConnected: true, offsetParent: {},
+    getContext() { return makeCtx(); },
+    setAttribute() {},
+    remove() {},
+  });
+  const makeEl = (extra = {}) => ({
+    style: {}, dataset: {}, classList: { contains: () => true, add() {}, remove() {} },
+    addEventListener() {}, setAttribute() {}, querySelector: () => null,
+    ...extra,
+  });
+
+  const ids = {
+    'spiral-hero-canvas': makeCanvas(),
+    'spiral-topbar-canvas': makeCanvas(),
+    'spiral-empty-vessel': makeEl(),
+    'spiral-topbar-orb': makeEl(),
+    'chat-pane': makeEl(),
+    'chat-stage': makeEl(),
+    'set-spiral-style': makeEl({ value: 'silk' }),
+    'set-spiral-palette': makeEl({ value: 'lagoon' }),
+  };
+
+  let rafCb = null;
+  const store = new Map();
+  const sandbox = {
+    window: {
+      devicePixelRatio: 2,
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      StudioModules: {},
+    },
+    localStorage: {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => store.set(k, String(v)),
+    },
+    document: {
+      readyState: 'complete',
+      hidden: false,
+      body: { dataset: { sysState: 'normal', activeView: 'chat', theme: 'rack' } },
+      getElementById: (id) => ids[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    MutationObserver: class { observe() {} },
+    requestAnimationFrame: (cb) => { rafCb = cb; return 1; },
+    cancelAnimationFrame() { rafCb = null; },
+    queueMicrotask: (fn) => fn(),
+    Math, Number, Set, WeakMap,
+  };
+  vm.runInNewContext(mod, sandbox);
+  const api = sandbox.window.StudioModules.SpiralIdleIcon;
+  assert.ok(api && typeof api.pulse === 'function', 'SpiralIdleIcon module API must register on window.StudioModules');
+
+  let t = 1000;
+  api.pulse();
+  for (const style of ['silk', 'crystal', 'lumen']) {
+    api.setStyle(style);
+    for (const pal of ['lagoon', 'moonstone', 'gilded']) {
+      api.setPalette(pal);
+      for (const st of ['normal', 'busy', 'alert']) {
+        sandbox.document.body.dataset.sysState = st;
+        t += 33;
+        if (rafCb) rafCb(t);
+      }
+    }
+  }
+  assert.ok(drawCalls > 1000, `Expected substantial canvas draw calls, got ${drawCalls}`);
+  api.setStyle('off');
+  assert.equal(sandbox.document.body.dataset.spiralIcon, 'off');
+  assert.equal(rafCb, null, 'Setting style to off must cancel rAF loop');
+});
