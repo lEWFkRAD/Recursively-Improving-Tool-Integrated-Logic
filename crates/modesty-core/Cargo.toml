@@ -17,6 +17,7 @@ chrono.workspace = true
 uuid.workspace = true
 dirs.workspace = true
 tracing.workspace = true
+sha2.workspace = true
 modesty-secrets = { path = "../modesty-secrets" }
 modesty-effects = { path = "../modesty-effects" }
 modesty-jobs = { path = "../modesty-jobs" }

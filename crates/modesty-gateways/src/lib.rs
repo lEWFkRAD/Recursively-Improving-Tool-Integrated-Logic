@@ -39,7 +39,7 @@ pub(crate) use attachments::*;
 #[allow(unused_imports)]
 pub(crate) use auth::*;
 #[allow(unused_imports)]
-pub(crate) use routes::{artifacts::*, harness::*, preview::*, studio::*};
+pub(crate) use routes::{artifacts::*, harness::*, preview::*, studio::*, updates::*};
 #[allow(unused_imports)]
 pub(crate) use telegram::*;
 #[allow(unused_imports)]
@@ -92,6 +92,17 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/sw.js", get(api_sw_js))
         .route("/modules/{file}", get(api_static_module))
         .route("/api/health", get(api_health))
+        .route("/api/updates/manifest", get(api_updates_manifest))
+        .route("/api/updates/check", get(api_updates_check))
+        .route(
+            "/api/updates/download/{platform}/{version}/{filename}",
+            get(api_updates_download),
+        )
+        .route("/api/updates/publish", post(api_updates_publish))
+        .route(
+            "/api/updates/upload/{platform}/{version}/{filename}",
+            axum::routing::put(api_updates_upload),
+        )
         .route("/api/pairing", get(api_pairing))
         .route("/api/pairing.svg", get(api_pairing_svg))
         .route("/api/auth/login", post(api_auth_login))

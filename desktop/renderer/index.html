@@ -113,6 +113,7 @@
           <button class="nav-item" data-view="settings" title="Settings — General, Memory, Channels, Keys &amp; Plugins, Approvals, Activity Log, Briefing">
             <svg viewBox="0 0 16 16" width="14" height="14"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
             <span class="nav-lbl">Settings</span>
+            <span class="nav-badge ok hidden" id="sidebar-update-badge" title="Update available">1</span>
           </button>
         </nav>
 
@@ -210,6 +211,7 @@
 
       <!-- Melange Tamper Warning Banner (hidden unless SHA-256 verification fails) -->
       <div class="audit-tamper-banner hidden" id="audit-tamper-banner" role="alert"></div>
+      <div class="update-available-banner hidden" id="update-available-banner" role="status" aria-live="polite"></div>
 
       <!-- UNIFIED SETTINGS SUB-NAVIGATION -->
       <nav class="settings-subnav hidden" id="settings-subnav" aria-label="Settings sections">
@@ -1119,6 +1121,46 @@
               </div>
             </details>
 
+            <div class="panel-card" id="updates-settings-card">
+              <div class="card-head">
+                <div>
+                  <h3>Software Updates</h3>
+                  <div class="card-sub">Check your Modesty gateway or relay feed for new Desktop &amp; Server releases.</div>
+                </div>
+                <div class="updates-head-actions">
+                  <select id="upd-channel" class="settings-select" aria-label="Update channel" style="width:auto;min-width:104px;">
+                    <option value="stable">Stable</option>
+                    <option value="canary">Canary</option>
+                  </select>
+                  <button type="button" class="btn-ghost" id="upd-check-btn">Check for Updates</button>
+                </div>
+              </div>
+              <div class="updates-meta-grid">
+                <div class="updates-meta-item">
+                  <span class="updates-meta-lbl">Desktop App</span>
+                  <code class="updates-meta-val" id="upd-desktop-ver">—</code>
+                </div>
+                <div class="updates-meta-item">
+                  <span class="updates-meta-lbl">Gateway Server</span>
+                  <code class="updates-meta-val" id="upd-server-ver">—</code>
+                </div>
+                <div class="updates-meta-item">
+                  <span class="updates-meta-lbl">Status</span>
+                  <span class="updates-status-pill" id="upd-status-pill">Not checked</span>
+                </div>
+              </div>
+              <div class="updates-detail hidden" id="upd-detail-box"></div>
+              <div class="updates-progress hidden" id="upd-progress-wrap">
+                <div class="updates-progress-bar"><div class="updates-progress-fill" id="upd-progress-fill"></div></div>
+                <span class="updates-progress-lbl" id="upd-progress-lbl">Downloading…</span>
+              </div>
+              <div class="card-actions" id="upd-actions" style="margin-top: 12px;">
+                <button type="button" class="btn-primary hidden" id="upd-install-desktop-btn">Install Desktop Update</button>
+                <button type="button" class="btn-primary hidden" id="upd-install-server-btn">Install Server Update</button>
+                <button type="button" class="btn-ghost hidden" id="upd-relaunch-btn">Restart Modesty</button>
+              </div>
+            </div>
+
             <details class="panel-card settings-disclosure">
               <summary class="disclosure-head">
                 <div>
@@ -1252,5 +1294,6 @@
   <script src="modules/document-reader.js"></script>
   <script src="modules/word-peek.js"></script>
   <script src="modules/spiral-idle-icon.js"></script>
+  <script src="modules/updates-panel.js"></script>
 </body>
 </html>

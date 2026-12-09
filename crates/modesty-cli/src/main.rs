@@ -1,3 +1,4 @@
+mod update;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -299,6 +300,11 @@ enum Command {
     Personas,
     /// List available backend models and active thinking level
     Models,
+    /// Check for, install, or publish Modesty server and client app updates
+    Update {
+        #[command(subcommand)]
+        action: update::UpdateAction,
+    },
     /// Prepare a portable drive layout: binary + data dir + launcher
     Portable {
         /// Target directory on the drive (e.g. /mnt/usb/modesty)
@@ -1830,6 +1836,10 @@ fn main() -> Result<()> {
         Some(Command::Checkpoint { action }) => return cmd_checkpoint(&cli, action),
         Some(Command::Jobs { action }) => return cmd_jobs(&cli, action),
         Some(Command::Ui { args }) => return cmd_ui(&args),
+        Some(Command::Update { action }) => {
+            let cfg = load_config(&cli)?;
+            return tui_rt()?.block_on(update::run_update_cmd(&cfg, action));
+        }
         Some(Command::Portable {
             dir,
             base_url,
@@ -1902,6 +1912,7 @@ fn main() -> Result<()> {
             | Command::Checkpoint { .. }
             | Command::Jobs { .. }
             | Command::Ui { .. }
+            | Command::Update { .. }
             | Command::Portable { .. },
         ) => {
             unreachable!()

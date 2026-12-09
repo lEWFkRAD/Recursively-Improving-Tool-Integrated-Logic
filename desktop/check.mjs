@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
 const files = [
-  'main.js', 'logger.js', 'preload.js', 'widget-main.js', 'linux-display.js',
+  'main.js', 'logger.js', 'updater.js', 'preload.js', 'widget-main.js', 'linux-display.js',
   'widget-preload.js', 'widget/widget.js', 'renderer/app.js',
   ...readdirSync('renderer/modules')
     .filter((f) => f.endsWith('.js'))

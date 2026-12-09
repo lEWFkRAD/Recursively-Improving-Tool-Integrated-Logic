@@ -34,6 +34,10 @@ struct Cli {
     /// Maximum POST /v1/envelopes requests per minute per client IP
     #[arg(long, default_value_t = 30)]
     rate_limit: u32,
+
+    /// Optional directory serving self-hosted Modesty app & server updates (env: RELAY_UPDATES_DIR)
+    #[arg(long)]
+    updates_dir: Option<PathBuf>,
 }
 
 fn resolve_arg_or_env(cli_val: String, default_val: &str, env_key: &str) -> String {
@@ -81,6 +85,13 @@ async fn main() -> Result<()> {
 
     let public_host = resolve_arg_or_env(cli.public_host, "localhost", "RELAY_PUBLIC_HOST");
     let allowed_peers = parse_allowed_peers(cli.allowed_peers);
+    let updates_dir = cli.updates_dir.or_else(|| {
+        std::env::var("RELAY_UPDATES_DIR")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    });
 
     let config = RelayConfig {
         bind_addr,
@@ -88,6 +99,7 @@ async fn main() -> Result<()> {
         public_host,
         rate_limit_per_min: cli.rate_limit,
         allowed_peers,
+        updates_dir,
         ..RelayConfig::default()
     };
 

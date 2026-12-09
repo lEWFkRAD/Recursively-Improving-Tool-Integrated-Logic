@@ -148,6 +148,22 @@ pub struct ModestyConfig {
     /// via the decision adapter. Always fails safe upward to full reasoning on abstention.
     #[serde(default)]
     pub decision_routing_enabled: bool,
+    /// Optional local directory storing self-hosted release manifests and artifacts
+    /// (defaults to `<data_dir>/updates`, overridable via `MODESTY_UPDATES_DIR`).
+    #[serde(default)]
+    pub updates_dir: Option<String>,
+    /// Optional upstream Modesty Gateway or Relay base URL to check for updates
+    /// (e.g. `https://relay.onyxisystems.com` or `https://modesty.onyxisystems.com`,
+    /// overridable via `MODESTY_UPDATES_FEED_URL`).
+    #[serde(default)]
+    pub updates_feed_url: Option<String>,
+    /// Preferred update release channel (`stable` or `canary`).
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
+}
+
+fn default_update_channel() -> String {
+    crate::updates::DEFAULT_UPDATE_CHANNEL.to_string()
 }
 
 impl Default for ModestyConfig {
@@ -184,6 +200,9 @@ impl Default for ModestyConfig {
             tool_call_timeout_secs: default_tool_call_timeout_secs(),
             decision_adapter_url: None,
             decision_routing_enabled: false,
+            updates_dir: None,
+            updates_feed_url: None,
+            update_channel: default_update_channel(),
         }
     }
 }
@@ -217,6 +236,48 @@ impl ModestyConfig {
 
     pub fn config_file_path(&self) -> PathBuf {
         Self::expand_path(&self.data_dir).join("config.toml")
+    }
+
+    pub fn resolved_updates_dir(&self) -> PathBuf {
+        if let Ok(env_dir) = std::env::var("MODESTY_UPDATES_DIR") {
+            let trimmed = env_dir.trim();
+            if !trimmed.is_empty() {
+                return Self::expand_path(trimmed);
+            }
+        }
+        if let Some(raw) = self
+            .updates_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Self::expand_path(raw);
+        }
+        Self::expand_path(&self.data_dir).join("updates")
+    }
+
+    pub fn resolved_updates_feed_url(&self) -> Option<String> {
+        if let Ok(env_url) = std::env::var("MODESTY_UPDATES_FEED_URL") {
+            let trimmed = env_url.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.trim_end_matches('/').to_string());
+            }
+        }
+        self.updates_feed_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.trim_end_matches('/').to_string())
+    }
+
+    pub fn resolved_update_channel(&self) -> String {
+        if let Ok(env_ch) = std::env::var("MODESTY_UPDATE_CHANNEL") {
+            let trimmed = env_ch.trim();
+            if !trimmed.is_empty() {
+                return crate::updates::normalize_channel(Some(trimmed));
+            }
+        }
+        crate::updates::normalize_channel(Some(&self.update_channel))
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {

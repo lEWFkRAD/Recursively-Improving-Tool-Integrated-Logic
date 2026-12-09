@@ -2260,3 +2260,133 @@ async fn api_sessions_records_returns_and_persists_origin() {
     drop(store);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn updates_upload_check_and_download_roundtrip() {
+    let tmp = std::env::temp_dir().join(format!("modesty_upd_gw_{}", uuid::Uuid::new_v4()));
+    let data_dir = tmp.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    let cfg = modesty_core::ModestyConfig {
+        data_dir: data_dir.to_string_lossy().to_string(),
+        cwd: tmp.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+    let rt = ModestyRuntime::init(cfg, vault).unwrap();
+    let app = build_router(rt);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // 1. Empty manifest check returns update_available = false
+    let empty_check: serde_json::Value = client
+        .get(format!(
+            "{base}/api/updates/check?platform=android&current_version=0.6.5&current_code=14"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(empty_check["ok"], true);
+    assert_eq!(empty_check["update_available"], false);
+
+    // 2. Upload an APK artifact via PUT /api/updates/upload/...
+    let payload = b"modesty-apk-test-bytes-v0.6.6";
+    let up_resp = client
+        .put(format!(
+            "{base}/api/updates/upload/android/0.6.6/modesty-0.6.6.apk?channel=stable&version_code=15&notes=Self-updater"
+        ))
+        .body(payload.to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(up_resp.status(), StatusCode::OK);
+    let up_json: serde_json::Value = up_resp.json().await.unwrap();
+    let expected_sha = up_json["release"]["sha256"].as_str().unwrap().to_string();
+    assert_eq!(expected_sha.len(), 64);
+
+    // 3. Check returns update_available = true with download_path
+    let check_json: serde_json::Value = client
+        .get(format!(
+            "{base}/api/updates/check?platform=android&current_version=0.6.5&current_code=14"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(check_json["update_available"], true);
+    let dl_path = check_json["latest"]["download_path"].as_str().unwrap();
+    assert_eq!(
+        dl_path,
+        "/api/updates/download/android/0.6.6/modesty-0.6.6.apk"
+    );
+
+    // 4. Download returns exact bytes and X-Modesty-Sha256 header
+    let dl_resp = client.get(format!("{base}{dl_path}")).send().await.unwrap();
+    assert_eq!(dl_resp.status(), StatusCode::OK);
+    assert_eq!(
+        dl_resp
+            .headers()
+            .get("x-modesty-sha256")
+            .and_then(|v| v.to_str().ok()),
+        Some(expected_sha.as_str())
+    );
+    let downloaded = dl_resp.bytes().await.unwrap();
+    assert_eq!(downloaded.as_ref(), payload);
+
+    // 5. Unregistered filename returns 404
+    let missing = client
+        .get(format!(
+            "{base}/api/updates/download/android/0.6.6/not-registered.apk"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    // 6. URL-only publish for iOS TestFlight
+    let ios_pub = client
+        .post(format!("{base}/api/updates/publish"))
+        .json(&serde_json::json!({
+            "platform": "ios",
+            "version": "0.6.6",
+            "version_code": 201,
+            "channel": "stable",
+            "install_url": "https://testflight.apple.com/join/modesty",
+            "release_notes": "iOS update banner"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ios_pub.status(), StatusCode::OK);
+
+    let ios_check: serde_json::Value = client
+        .get(format!(
+            "{base}/api/updates/check?platform=ios&current_version=0.6.5&current_code=200"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ios_check["update_available"], true);
+    assert_eq!(
+        ios_check["latest"]["install_url"].as_str(),
+        Some("https://testflight.apple.com/join/modesty")
+    );
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}

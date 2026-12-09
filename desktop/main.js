@@ -9,6 +9,14 @@ const { fileURLToPath } = require('url');
 const { pickOzonePlatform } = require('./linux-display');
 const { createLogger } = require('./logger');
 const { APP_USER_MODEL_ID } = require('./app-identity');
+const {
+  getDesktopPlatformTarget,
+  getServerPlatformTarget,
+  sanitizeSegment,
+  resolveUpdateDownloadUrl,
+  downloadAndVerifyUpdate,
+} = require('./updater');
+const DESKTOP_PKG = require('./package.json');
 
 // Set before any window or notification exists so Windows attributes them
 // to the Modesty shortcut instead of the generic electron.exe identity.
@@ -494,6 +502,9 @@ if (!gotSingleInstanceLock) {
       glassenUiSaved: prefs.glassenUi !== false,
       glassenUiPref: typeof prefs.glassenUi === 'boolean' ? prefs.glassenUi : null,
       uiScale: normalizeUiScale(prefs.uiScale),
+      appVersion: String(DESKTOP_PKG.version || '0.1.0'),
+      desktopPlatform: getDesktopPlatformTarget(),
+      serverPlatform: getServerPlatformTarget(),
     };
   });
 
@@ -561,6 +572,128 @@ if (!gotSingleInstanceLock) {
     app.relaunch({ args: relaunchArgs });
     app.exit(0);
     return true;
+  });
+
+  ipcMain.handle('modesty:install-update', async (event, opts = {}) => {
+    assertTrustedSender(event);
+    const kind = String(opts?.kind || 'desktop').toLowerCase();
+    const version = sanitizeSegment(opts?.version || 'latest', 'latest');
+    const channel = String(opts?.channel || 'stable').toLowerCase() === 'canary' ? 'canary' : 'stable';
+    const installUrl = String(opts?.installUrl || '').trim();
+    const downloadPath = String(opts?.downloadPath || opts?.downloadUrl || '').trim();
+    const expectedSha256 = String(opts?.sha256 || '').trim();
+    const filename = String(opts?.filename || '').trim();
+
+    if (kind === 'server' && BIN_PATH && fs.existsSync(BIN_PATH)) {
+      return await new Promise((resolve) => {
+        const args = ['update', 'install', '--url', API_BASE, '--channel', channel, '--dest', BIN_PATH];
+        const child = spawn(BIN_PATH, args, {
+          env: { ...process.env, ...(API_TOKEN ? { MODESTY_GATEWAY_TOKEN: API_TOKEN } : {}) },
+          windowsHide: true,
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout?.on('data', (d) => { stdout += d.toString(); });
+        child.stderr?.on('data', (d) => { stderr += d.toString(); });
+        child.on('error', (err) => {
+          resolve({ ok: false, error: err.message });
+        });
+        child.on('close', (code) => {
+          if (code === 0) {
+            resolve({
+              ok: true,
+              verified: true,
+              needsRelaunch: true,
+              action: 'server-installed',
+              message: stdout.trim() || `Updated Modesty server to v${version}. Restart to activate.`,
+            });
+          } else {
+            resolve({
+              ok: false,
+              error: (stderr || stdout || `Updater exited with code ${code}`).trim(),
+            });
+          }
+        });
+      });
+    }
+
+    if (!downloadPath && installUrl) {
+      let parsed;
+      try {
+        parsed = new URL(installUrl);
+      } catch {
+        return { ok: false, error: 'Invalid install URL' };
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return { ok: false, error: 'Blocked unsupported install URL protocol' };
+      }
+      await shell.openExternal(parsed.toString());
+      return {
+        ok: true,
+        action: 'opened-url',
+        message: 'Opened update link in your browser.',
+      };
+    }
+
+    let resolvedUrl;
+    try {
+      resolvedUrl = resolveUpdateDownloadUrl(API_BASE, downloadPath);
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+
+    const destDir = path.join(os.tmpdir(), 'modesty-updates', kind, version);
+    const inferredName = filename || path.basename(new URL(resolvedUrl).pathname) || `modesty-${version}.bin`;
+    const sender = event.sender;
+    try {
+      const result = await downloadAndVerifyUpdate({
+        url: resolvedUrl,
+        destDir,
+        filename: inferredName,
+        expectedSha256,
+        token: API_TOKEN,
+        apiBase: API_BASE,
+        onProgress: ({ receivedBytes, totalBytes }) => {
+          if (!sender.isDestroyed()) {
+            sender.send('modesty:update-progress', {
+              kind,
+              version,
+              receivedBytes,
+              totalBytes,
+            });
+          }
+        },
+      });
+
+      const lower = result.savedPath.toLowerCase();
+      let action = 'revealed';
+      if (
+        (process.platform === 'win32' && (lower.endsWith('.exe') || lower.endsWith('.msi'))) ||
+        (process.platform === 'darwin' && (lower.endsWith('.dmg') || lower.endsWith('.pkg')))
+      ) {
+        const errText = await shell.openPath(result.savedPath);
+        action = errText ? 'revealed' : 'launched-installer';
+        if (errText) shell.showItemInFolder(result.savedPath);
+      } else {
+        shell.showItemInFolder(result.savedPath);
+      }
+
+      return {
+        ok: true,
+        verified: result.verified,
+        sha256: result.sha256,
+        bytes: result.bytes,
+        savedPath: result.savedPath,
+        action,
+        needsRelaunch: action === 'launched-installer',
+        message:
+          action === 'launched-installer'
+            ? `Verified v${version} and launched installer.`
+            : `Verified v${version} and saved to ${result.savedPath}.`,
+      };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
   });
 
   ipcMain.handle('modesty:read-html-file', (event, rawPath) => {
