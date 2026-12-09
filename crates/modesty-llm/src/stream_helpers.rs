@@ -15,6 +15,8 @@ pub fn detect_stream_repetition_loop(text: &str) -> Option<usize> {
     let tn = tail.len();
 
     // 1. Short-unit repetition (1..=15 bytes) spanning >= 64 bytes (e.g. "aaaa...", "the the the...")
+    // Skip pure whitespace/ASCII divider punctuation (`---`, `===`, `***`, `|---|`, `###`) so
+    // legitimate Markdown horizontal rules, code banners, and wide ASCII tables never trip the guard.
     for p in 1..=15usize {
         let reps = 64usize.div_ceil(p).max(8);
         let span = p * reps;
@@ -23,6 +25,15 @@ pub fn detect_stream_repetition_loop(text: &str) -> Option<usize> {
         }
         let unit = &tail[tn - p..];
         if unit.iter().all(|b| b.is_ascii_whitespace()) {
+            continue;
+        }
+        if unit.iter().all(|b| {
+            b.is_ascii_whitespace()
+                || matches!(
+                    *b,
+                    b'-' | b'=' | b'*' | b'_' | b'#' | b'|' | b'+' | b':' | b'.' | b'~' | b'/'
+                )
+        }) {
             continue;
         }
         if (1..reps).all(|k| &tail[tn - (k + 1) * p..tn - k * p] == unit) {

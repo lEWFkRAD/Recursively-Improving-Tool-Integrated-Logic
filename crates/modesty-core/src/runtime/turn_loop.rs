@@ -234,6 +234,16 @@ impl ModestyRuntime {
             Some(lvl) => lvl,
             None => self.active_thinking_level().await,
         };
+        let mut history = self.sessions.get_messages(session_id).await?;
+        let _ = sanitize_tool_call_history(&mut history);
+        // Count prior messages excluding the newly appended current user turn so the decision
+        // router sees the real conversation depth (fixes multi-turn follow-up misrouting).
+        let prior_history_len = history.len().saturating_sub(1);
+        let prior_has_tool_activity = history
+            .iter()
+            .take(prior_history_len)
+            .any(|m| m.role == "tool" || m.tool_calls.is_some());
+
         // Consumer 4: Vision-inspect fast path + optional calibrated Qwen4 turn router.
         // Direct vision inspection prompts (e.g. "What's this?", "Describe this", or bare photo)
         // turn thinking off immediately so iOS/desktop get snappy answers without multi-second
@@ -253,16 +263,22 @@ impl ModestyRuntime {
                 );
                 active_model = "qwen4-35b-a3b-fast".to_string();
                 active_thinking = ThinkingLevel::Off;
-            } else if self.config.decision_routing_enabled && self.decision.is_enabled() {
+            } else if self.config.decision_routing_enabled
+                && self.decision.is_enabled()
+                // Never downgrade an active multi-turn tool/coding session to `qwen4-35b-a3b-fast`
+                // on a short follow-up prompt (e.g. "fix that", "run it again").
+                && !prior_has_tool_activity
+            {
                 if let Some((TurnRouteVerdict::FastDirect, decision_id)) = self
                     .decision
-                    .route_turn(&clean_prompt, has_images, 0, session_id)
+                    .route_turn(&clean_prompt, has_images, prior_history_len, session_id)
                     .await
                 {
                     tracing::info!(
                         session_id,
                         decision_id = %decision_id,
                         has_images,
+                        prior_history_len,
                         "decision router selected fast_direct -> qwen4-35b-a3b-fast (thinking=none)"
                     );
                     active_model = "qwen4-35b-a3b-fast".to_string();
@@ -305,8 +321,6 @@ impl ModestyRuntime {
             memory_delta.as_deref(),
             model_profile.is_tir,
         );
-        let mut history = self.sessions.get_messages(session_id).await?;
-        let _ = sanitize_tool_call_history(&mut history);
         let outer_kv_tokens_saved = strip_completed_turns_ephemera(&mut history);
         let insert_idx =
             if !history.is_empty() && history.last().map(|m| m.role.as_str()) == Some("user") {
@@ -485,7 +499,7 @@ impl ModestyRuntime {
                     });
                 }
             }
-            let base_len = messages.len();
+            let mut base_len = messages.len();
             let active_empty_retry = pending_empty_retry.take();
             if let Some(ref retry) = active_empty_retry {
                 messages.push(ChatMessage {
@@ -522,6 +536,7 @@ impl ModestyRuntime {
                     tir_hops: None,
                 });
             }
+            let ephemeral_count = messages.len().saturating_sub(base_len);
 
             let filtered_tools_buf = loop_guard.filter_tools(&tools);
             let round_tools: &[Value] = filtered_tools_buf.as_deref().unwrap_or(&tools);
@@ -581,6 +596,13 @@ impl ModestyRuntime {
                             overflow_compaction_attempted = true;
                             let saved = compact_messages_on_overflow(&mut messages, 200_000);
                             if saved > 0 {
+                                // Keep `base_len` aligned with the compacted history so ephemeral
+                                // per-round nudges are still truncated cleanly after the retry.
+                                base_len = messages.len().saturating_sub(ephemeral_count);
+                                total_outer_compactions =
+                                    total_outer_compactions.saturating_add(1);
+                                total_outer_compaction_saved = total_outer_compaction_saved
+                                    .saturating_add((saved / 4) as u64);
                                 let _ = tx.send(StreamEvent::ReasoningDelta {
                                     text: format!(
                                         "\n[Harness: context limit hit — compacted ~{} tokens and retrying round]\n",
@@ -1648,18 +1670,31 @@ impl ModestyRuntime {
                     .map(|m| m.min(2048))
                     .unwrap_or(2048),
             );
-            if let Ok(wrap) = self
-                .basalt
-                .stream_chat_with_options(
+            // Clamp wrap-up thinking to Low (preserving Off) so High/Max reasoning cannot burn
+            // the entire 2048-token cap and produce an empty final answer.
+            let wrap_thinking = match active_thinking {
+                ThinkingLevel::Off => ThinkingLevel::Off,
+                ThinkingLevel::Low
+                | ThinkingLevel::Medium
+                | ThinkingLevel::High
+                | ThinkingLevel::Max => ThinkingLevel::Low,
+            };
+            let wrap_res = tokio::select! {
+                biased;
+                _ = wait_turn_cancelled(&mut cancel_rx) => {
+                    cancelled = true;
+                    Err(anyhow::anyhow!("cancelled"))
+                }
+                r = self.basalt.stream_chat_with_options(
                     &active_model,
-                    active_thinking,
+                    wrap_thinking,
                     &messages,
                     &[],
                     &wrap_opts,
                     tx.clone(),
-                )
-                .await
-            {
+                ) => r,
+            };
+            if let Ok(wrap) = wrap_res {
                 total_prompt_tokens += wrap.prompt_tokens;
                 peak_prompt_tokens = peak_prompt_tokens.max(wrap.prompt_tokens);
                 total_completion_tokens += wrap.completion_tokens;

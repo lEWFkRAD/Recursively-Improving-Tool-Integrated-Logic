@@ -102,10 +102,10 @@ impl ModestyRuntime {
             ));
         }
         let memory = self.read_memory_file("MEMORY.md");
-        if !memory.trim().is_empty() {
+        let memory_clean = strip_generated_prompt_sections(memory.trim());
+        if !memory_clean.is_empty() {
             sections.push(format!(
-                "## Persistent Memory (`~/.modesty/MEMORY.md`)\n{}",
-                memory.trim()
+                "## Persistent Memory (`~/.modesty/MEMORY.md`)\n{memory_clean}"
             ));
         }
         // Module 4: Deterministic per-repo rules (MODESTY.md / AGENTS.md / .modesty/rules.md, capped at 16 KB)
@@ -537,6 +537,30 @@ impl ModestyRuntime {
     }
 }
 
+/// Strip auto-generated system-prompt catalog sections if they were ever accidentally pasted
+/// into `MEMORY.md`, preventing duplicate Skills / MCP Plugins / Memory Integrations / Subagent
+/// blocks from inflating every turn's prompt.
+fn strip_generated_prompt_sections(raw: &str) -> String {
+    const GENERATED_HEADERS: &[&str] = &[
+        "## Available Skills (",
+        "## Available MCP Plugins (",
+        "## Memory & Device Integrations",
+        "## Subagent Delegation & Background Execution",
+    ];
+    let mut out: Vec<&str> = Vec::new();
+    let mut skipping = false;
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("## ") {
+            skipping = GENERATED_HEADERS.iter().any(|h| trimmed.starts_with(h));
+        }
+        if !skipping {
+            out.push(line);
+        }
+    }
+    out.join("\n").trim().to_string()
+}
+
 /// Parse the gateway owner's first name out of USER.md content.
 /// Accepts a "- Name: <name> ..." line (the shape Darbey's gateway
 /// carries) or the "# User Profile (<name>)" title (Jeff's gateway).
@@ -594,5 +618,19 @@ mod owner_name_tests {
             parse_owner_first_name("# User Profile\n\n- Role: Someone\n"),
             None
         );
+    }
+
+    #[test]
+    fn strip_generated_prompt_sections_removes_pasted_catalog_blocks() {
+        let raw = "# Memory Index\n\n## Tier 0\n- Rule 1\n\n## Available Skills (call `load_skill` to read full instructions)\n- foo\n\n## Available MCP Plugins (deferred — call `mcp_plugin`)\n- bar\n\n## Memory & Device Integrations\n- baz\n\n## Subagent Delegation & Background Execution\n- qux\n\n## Custom Tail\n- Keep me\n";
+        let cleaned = super::strip_generated_prompt_sections(raw);
+        assert!(cleaned.contains("## Tier 0"));
+        assert!(cleaned.contains("- Rule 1"));
+        assert!(cleaned.contains("## Custom Tail"));
+        assert!(cleaned.contains("- Keep me"));
+        assert!(!cleaned.contains("## Available Skills"));
+        assert!(!cleaned.contains("## Available MCP Plugins"));
+        assert!(!cleaned.contains("## Memory & Device Integrations"));
+        assert!(!cleaned.contains("## Subagent Delegation"));
     }
 }

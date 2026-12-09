@@ -1090,11 +1090,20 @@ impl BasaltClient {
         if !resp.status().is_success() {
             let status = resp.status();
             let err_body = resp.text().await.unwrap_or_default();
-            let snippet = err_body.trim().chars().take(280).collect::<String>();
-            let err = LlmError::classify_http_status(provider_label, status.as_u16(), snippet);
+            let full_trimmed = err_body.trim();
+            let snippet = full_trimmed.chars().take(280).collect::<String>();
+            let err = if crate::error::is_context_overflow_text(full_trimmed) {
+                LlmError::ContextOverflow {
+                    provider: provider_label.to_string(),
+                    status: status.as_u16(),
+                    body: snippet,
+                }
+            } else {
+                LlmError::classify_http_status(provider_label, status.as_u16(), snippet)
+            };
             // Do not emit premature StreamEvent::Error for transient retryable statuses
-            // (408/429/500/502/503/504); turn_loop retries them automatically and gateways
-            // emit StreamEvent::Error if the turn ultimately fails.
+            // (408/429/500/502/503/504/520/522/524/529); turn_loop retries them automatically
+            // and gateways emit StreamEvent::Error if the turn ultimately fails.
             if !err.is_retryable_transient() {
                 let _ = tx.send(StreamEvent::Error {
                     message: err.to_string(),
@@ -1149,7 +1158,9 @@ impl BasaltClient {
         let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
         let mut last_content_loop_check = 0usize;
         let mut last_reasoning_loop_check = 0usize;
+        let mut inline_stream_err: Option<LlmError> = None;
 
+        // Return flags: (stop_stream, saw_payload)
         let mut process_line = |raw_line_bytes: &[u8]| -> (bool, bool) {
             let line_cow = String::from_utf8_lossy(raw_line_bytes);
             let line = line_cow.trim();
@@ -1161,9 +1172,35 @@ impl BasaltClient {
                 return (false, false);
             }
             if data == "[DONE]" {
-                return (false, true);
+                // Terminate the SSE loop immediately so proxies that keep the HTTP body open
+                // after `[DONE]` cannot trigger a spurious StreamStalled timeout.
+                return (true, true);
             }
             if let Ok(parsed) = serde_json::from_str::<SseChunk<'_>>(data) {
+                if let Some(err_val) = parsed.error {
+                    let status_code = err_val
+                        .get("code")
+                        .and_then(|v| v.as_u64())
+                        .and_then(|c| u16::try_from(c).ok())
+                        .unwrap_or(502);
+                    let raw_msg = err_val
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| err_val.to_string());
+                    let snippet: String = raw_msg.trim().chars().take(280).collect();
+                    let classified = if crate::error::is_context_overflow_text(&raw_msg) {
+                        LlmError::ContextOverflow {
+                            provider: provider_label.to_string(),
+                            status: status_code,
+                            body: snippet,
+                        }
+                    } else {
+                        LlmError::classify_http_status(provider_label, status_code, snippet)
+                    };
+                    inline_stream_err = Some(classified);
+                    return (true, true);
+                }
                 if let Some(u) = parsed.usage {
                     if let Some(pt) = u.prompt_tokens {
                         prompt_tokens = pt;
@@ -1397,6 +1434,14 @@ impl BasaltClient {
         if !stream_loop_aborted && !raw_buf.is_empty() {
             let _ = process_line(&raw_buf);
             raw_buf.clear();
+        }
+        if let Some(err) = inline_stream_err {
+            if !err.is_retryable_transient() {
+                let _ = tx.send(StreamEvent::Error {
+                    message: err.to_string(),
+                });
+            }
+            return Err(err.into());
         }
 
         for ev in parser.flush() {
@@ -1721,5 +1766,126 @@ mod llm_tests {
             "resolved bearer token missing from second request: {}",
             reqs[1]
         );
+    }
+
+    #[tokio::test]
+    async fn inline_sse_error_returns_typed_llm_error_instead_of_empty_ok() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let body = concat!(
+                "data: {\"error\":{\"code\":502,\"message\":\"upstream provider error\"}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let cfg = LlmClientConfig {
+            base_url: format!("http://{addr}/v1"),
+            tir_mode: "off".to_string(),
+            ..LlmClientConfig::default()
+        };
+        let client = BasaltClient::new(cfg);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let msgs = vec![ChatMessage {
+            role: "user".to_string(),
+            content: "hi".to_string(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+            tir_hops: None,
+        }];
+
+        let err = client
+            .stream_chat_with_options(
+                "local-test",
+                ThinkingLevel::Off,
+                &msgs,
+                &[],
+                &BasaltRequestOptions::default(),
+                tx,
+            )
+            .await
+            .expect_err("inline SSE error must not succeed as empty TurnCompletion");
+        server.await.unwrap();
+        assert!(
+            crate::error::is_retryable_transient_error(&err),
+            "502 inline SSE error should classify as retryable transient: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sse_done_terminates_stream_without_waiting_for_eof() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let _server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"done ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            // Intentionally keep the socket open with no Content-Length/EOF after [DONE].
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{}",
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.flush().await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+
+        let cfg = LlmClientConfig {
+            base_url: format!("http://{addr}/v1"),
+            tir_mode: "off".to_string(),
+            ..LlmClientConfig::default()
+        };
+        let client = BasaltClient::new(cfg);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let msgs = vec![ChatMessage {
+            role: "user".to_string(),
+            content: "hi".to_string(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+            tir_hops: None,
+        }];
+
+        let comp = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.stream_chat_with_options(
+                "local-test",
+                ThinkingLevel::Off,
+                &msgs,
+                &[],
+                &BasaltRequestOptions::default(),
+                tx,
+            ),
+        )
+        .await
+        .expect("stream must terminate promptly on [DONE]")
+        .expect("completion should succeed");
+        assert_eq!(comp.content, "done ok");
     }
 }

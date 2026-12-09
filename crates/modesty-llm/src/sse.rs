@@ -117,6 +117,10 @@ pub(crate) struct SseChunk<'a> {
     pub(crate) usage: Option<SseUsage>,
     #[serde(borrow, default)]
     pub(crate) choices: Option<Vec<SseChoice<'a>>>,
+    /// Inline mid-stream provider error envelope delivered over HTTP 200 SSE
+    /// (e.g. OpenRouter / Nous / Gemini `data: {"error": {"code": 502, "message": "..."}}`).
+    #[serde(default)]
+    pub(crate) error: Option<Value>,
 }
 
 /// Assemble a streamed OpenAI-style tool-call delta (potentially interleaved across parallel

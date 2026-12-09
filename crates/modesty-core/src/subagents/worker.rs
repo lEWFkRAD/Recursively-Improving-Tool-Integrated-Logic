@@ -15,7 +15,10 @@ use crate::history::{
     compact_intra_turn_messages, compact_messages_on_overflow, estimate_messages_tokens,
     EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard,
 };
-use crate::llm::{is_context_overflow_error, BasaltRequestOptions, ToolCall, TurnCompletion};
+use crate::llm::{
+    is_context_overflow_error, is_retryable_transient_error, BasaltRequestOptions, ThinkingLevel,
+    ToolCall, TurnCompletion,
+};
 use crate::memory::{load_repo_rules, offload_large_tool_output, SkillRegistry};
 use crate::parallel_tools::{self, BatchCallDescriptor, ToolBatchWave};
 use crate::scopes::enforce_scope_path_for_def;
@@ -60,6 +63,11 @@ pub(crate) async fn run_subagent_worker(
     mut control_rx: watch::Receiver<SubagentControl>,
 ) -> (String, usize, usize, String, Vec<ChatMessage>) {
     let sub_profile = ctx.basalt.model_profile(&ctx.active_model);
+    let include_list_dir = ctx.allowed_tools.as_deref().is_none_or(|allow| {
+        allow
+            .iter()
+            .any(|t| t.trim().eq_ignore_ascii_case("list_dir"))
+    });
     let sub_tools = tool_adapt::adapt_tools_for_profile(
         &filter_tools_for_subagent_with_allowlist(
             &ctx.tools,
@@ -67,7 +75,7 @@ pub(crate) async fn run_subagent_worker(
             ctx.allowed_tools.as_deref(),
         ),
         &sub_profile,
-        true,
+        include_list_dir,
     );
 
     let mut messages = if let Some(existing) = initial_messages {
@@ -175,6 +183,8 @@ pub(crate) async fn run_subagent_worker(
     let mut empty_retries = EmptyRetryTracker::default();
     let mut pending_empty_retry: Option<EmptyRetryDirective> = None;
     let mut overflow_compacted_this_step = false;
+    let mut transient_retries_this_step = 0u32;
+    const SUBAGENT_MAX_TRANSIENT_RETRIES: u32 = 2;
     let mut checkpoint_taken = false;
     let mut sub_loop_guard = ToolLoopGuard::default();
     let step_timeout_secs = execution_timeout_secs.clamp(15, 1800);
@@ -441,6 +451,7 @@ pub(crate) async fn run_subagent_worker(
         let comp = match outcome {
             StreamOutcome::Completed(Ok(c)) => {
                 overflow_compacted_this_step = false;
+                transient_retries_this_step = 0;
                 c
             }
             StreamOutcome::Completed(Err(e)) => {
@@ -451,6 +462,36 @@ pub(crate) async fn run_subagent_worker(
                     if saved > 0 {
                         continue;
                     }
+                }
+                if is_retryable_transient_error(&e)
+                    && transient_retries_this_step < SUBAGENT_MAX_TRANSIENT_RETRIES
+                {
+                    transient_retries_this_step += 1;
+                    let delay_ms = if cfg!(test) {
+                        50
+                    } else {
+                        1500 * (transient_retries_this_step as u64)
+                    };
+                    SubagentManager::record_progress(
+                        &entries,
+                        parent_tx.as_ref(),
+                        id,
+                        "retry",
+                        format!(
+                            "Transient LLM error, retrying ({transient_retries_this_step}/{SUBAGENT_MAX_TRANSIENT_RETRIES})"
+                        ),
+                        scrub_with_rwlock(&ctx.redactor, &e.to_string())
+                            .chars()
+                            .take(200)
+                            .collect(),
+                        None,
+                        Some(current_step),
+                        Some(total_tir_hops),
+                        Some(total_tool_calls),
+                        Some("running"),
+                    );
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    continue;
                 }
                 let err_msg =
                     scrub_with_rwlock(&ctx.redactor, &format!("subagent request failed: {e}"));
@@ -877,6 +918,70 @@ pub(crate) async fn run_subagent_worker(
             break;
         }
         step_idx += 1;
+    }
+
+    // Guaranteed text-only wrap-up if the subagent exhausted `max_steps` mid-tool-loop
+    // without producing a final text summary (instead of silently returning empty).
+    if final_content.trim().is_empty() && tokio::time::Instant::now() < hard_wall_deadline {
+        messages.push(ChatMessage {
+            role: "user".to_string(),
+            content: format!(
+                "[Harness note: reached {total_steps_cap}-step limit for this subagent. Do not call more tools; immediately output your complete structured findings/summary based on everything you gathered so far.]"
+            ),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+            tir_hops: None,
+        });
+        let mut wrap_opts = opts.clone();
+        wrap_opts.max_tokens_override = Some(
+            wrap_opts
+                .max_tokens_override
+                .map(|m| m.min(3072))
+                .unwrap_or(3072),
+        );
+        let wrap_thinking = match ctx.active_thinking {
+            ThinkingLevel::Off => ThinkingLevel::Off,
+            ThinkingLevel::Low
+            | ThinkingLevel::Medium
+            | ThinkingLevel::High
+            | ThinkingLevel::Max => ThinkingLevel::Low,
+        };
+        let (wrap_tx, _wrap_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+        if let Ok(Ok(wrap)) = tokio::time::timeout_at(
+            hard_wall_deadline,
+            ctx.basalt.stream_chat_with_options(
+                &ctx.active_model,
+                wrap_thinking,
+                &messages,
+                &[],
+                &wrap_opts,
+                wrap_tx,
+            ),
+        )
+        .await
+        {
+            if !wrap.content.trim().is_empty() {
+                final_content = wrap.content.clone();
+                messages.push(ChatMessage {
+                    role: "assistant".to_string(),
+                    content: wrap.content,
+                    reasoning_content: if wrap.reasoning.is_empty() {
+                        None
+                    } else {
+                        Some(wrap.reasoning)
+                    },
+                    tool_call_id: None,
+                    name: None,
+                    tool_calls: None,
+                    images: None,
+                    tir_hops: None,
+                });
+                SubagentManager::sync_messages(&entries, &sessions, id, &messages, None);
+            }
+        }
     }
 
     let summary = if final_content.trim().is_empty() {

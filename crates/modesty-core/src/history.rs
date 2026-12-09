@@ -455,15 +455,31 @@ pub(crate) fn compact_intra_turn_messages(msgs: &mut [ChatMessage], keep_tail: u
 
 /// Emergency context-overflow compaction shared between main turns and subagents:
 /// first trims earlier messages in-place, and if the history still exceeds `drop_threshold_tokens`
-/// drops the oldest non-system messages while preserving the last 4 messages verbatim.
+/// (or if `saved == 0` so in-place trimming freed nothing on an actual provider overflow)
+/// drops the oldest non-system messages aligned to a clean `user` boundary so retries never send
+/// orphaned `role: "tool"` messages.
 pub(crate) fn compact_messages_on_overflow(
     msgs: &mut Vec<ChatMessage>,
     drop_threshold_tokens: usize,
 ) -> usize {
     let mut saved = compact_intra_turn_messages(msgs, 4);
-    if estimate_messages_tokens(msgs) > drop_threshold_tokens && msgs.len() > 6 {
-        let drop_end = msgs.len().saturating_sub(4);
-        if drop_end > 1 {
+    let needs_drop =
+        msgs.len() > 6 && (estimate_messages_tokens(msgs) > drop_threshold_tokens || saved == 0);
+    if needs_drop {
+        let mut drop_end = msgs.len().saturating_sub(4);
+        // Align `drop_end` forward to a non-tool boundary (preferring a `user` message) so we
+        // never slice right between an assistant(tool_calls) and its following role="tool" replies.
+        if drop_end < msgs.len() && msgs[drop_end].role == "tool" {
+            if let Some(next_user) = msgs[drop_end..].iter().position(|m| m.role == "user") {
+                drop_end += next_user;
+            } else {
+                // Walk backward to include the owning assistant(tool_calls) message.
+                while drop_end > 1 && msgs[drop_end].role == "tool" {
+                    drop_end -= 1;
+                }
+            }
+        }
+        if drop_end > 1 && drop_end < msgs.len() {
             let dropped_chars: usize = msgs[1..drop_end].iter().map(|m| m.content.len()).sum();
             let dropped_count = drop_end - 1;
             // Build a compact Turn Map (Session Tier 1) of dropped user turns so the model can
@@ -518,7 +534,9 @@ pub(crate) fn compact_messages_on_overflow(
                     tir_hops: None,
                 },
             );
-            saved += dropped_chars;
+            // Defensive pass: guarantee zero orphaned `role: "tool"` messages survive into retry.
+            let _ = sanitize_tool_call_history(msgs);
+            saved += dropped_chars.max(dropped_count);
         }
     }
     saved
@@ -853,6 +871,20 @@ impl ToolLoopGuard {
                 self.total_call_counts
                     .retain(|sig, _| Self::is_mutating_sig(sig));
                 self.recent_sigs.retain(|sig| Self::is_mutating_sig(sig));
+                // Re-enable previously suppressed non-mutating verification tools (e.g. `terminal`
+                // after 3 failed `cargo test` runs) once a real file edit has changed workspace state.
+                self.suppressed_tools.retain(|name| {
+                    matches!(
+                        name.as_str(),
+                        "edit_file" | "write_file" | "apply_verified_diff"
+                    )
+                });
+                self.per_tool_error_streaks.retain(|name, _| {
+                    matches!(
+                        name.as_str(),
+                        "edit_file" | "write_file" | "apply_verified_diff"
+                    )
+                });
                 self.consecutive_same_call = 0;
                 self.last_call_sig = None;
             }
@@ -1045,5 +1077,97 @@ mod compaction_tests {
         assert!(marker.contains("T1: Turn 1 topic: decision alpha_1"));
         assert!(marker.contains("search_session(query)"));
         assert!(marker.contains("read_session(start_turn, end_turn)"));
+    }
+
+    #[test]
+    fn compact_messages_on_overflow_drops_below_200k_and_never_orphans_tool_messages() {
+        // Simulates a 64K-context local model hitting overflow with compact short messages
+        // where in-place trimming saves 0 chars and the 4-message tail starts with role="tool".
+        let mut msgs = vec![mk_msg("system", "sys", None)];
+        for i in 1..=3 {
+            msgs.push(mk_msg("user", &format!("turn {i}"), None));
+            let tc = json!([{
+                "id": format!("call_{i}"),
+                "type": "function",
+                "function": { "name": "read_file", "arguments": "{\"path\":\"a.rs\"}" }
+            }]);
+            msgs.push(mk_msg("assistant", "", Some(tc)));
+            msgs.push(ChatMessage {
+                role: "tool".to_string(),
+                content: format!("ok {i}"),
+                reasoning_content: None,
+                tool_call_id: Some(format!("call_{i}")),
+                name: Some("read_file".to_string()),
+                tool_calls: None,
+                images: None,
+                tir_hops: None,
+            });
+            msgs.push(mk_msg("assistant", &format!("done {i}"), None));
+        }
+        // Tail ends with: assistant(tc3), tool(call_3), assistant(done 3), user("next")
+        // Actually add one more user so tail of 4 starts at tool(call_3).
+        msgs.push(mk_msg("user", "next question", None));
+        msgs.push(mk_msg("assistant", "thinking", None));
+        let saved = compact_messages_on_overflow(&mut msgs, 200_000);
+        assert!(saved > 0, "must drop oldest messages even below 200K when trim saved 0");
+        // Ensure zero orphaned tool messages remain anywhere in compacted history.
+        let mut active_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for m in &msgs {
+            if m.role == "assistant" {
+                active_ids.clear();
+                if let Some(arr) = m.tool_calls.as_ref().and_then(|v| v.as_array()) {
+                    for tc in arr {
+                        if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
+                            active_ids.insert(id.to_string());
+                        }
+                    }
+                }
+            } else if m.role == "tool" {
+                let tid = m.tool_call_id.as_deref().unwrap_or("");
+                assert!(
+                    active_ids.contains(tid),
+                    "orphan tool message survived compaction: {tid}"
+                );
+            } else {
+                active_ids.clear();
+            }
+        }
+    }
+
+    #[test]
+    fn loop_guard_reenables_suppressed_terminal_after_successful_edit() {
+        let mut guard = ToolLoopGuard::default();
+        for _ in 0..3 {
+            let _ = guard.record_after_exec("terminal", false, "error[E0425]: cannot find value");
+        }
+        let tools = vec![
+            json!({"type":"function","function":{"name":"terminal"}}),
+            json!({"type":"function","function":{"name":"edit_file"}}),
+        ];
+        let filtered = guard.filter_tools(&tools).expect("terminal should be suppressed");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0]["function"]["name"], "edit_file");
+
+        // After a real file edit succeeds, terminal must be unlocked for re-testing.
+        assert!(guard.record_after_exec("edit_file", true, "edited a.rs").is_none());
+        assert!(guard.filter_tools(&tools).is_none());
+    }
+
+    #[test]
+    fn repetition_loop_guard_ignores_markdown_dividers_and_catches_real_loops() {
+        let md_table = format!(
+            "Here is the summary:\n\n| Col A | Col B |\n|{}|{}|\n| ok | ok |\n",
+            "-".repeat(80),
+            "-".repeat(80)
+        );
+        assert!(
+            detect_stream_repetition_loop(&md_table).is_none(),
+            "markdown table divider must not trip stream loop guard"
+        );
+        let real_loop = format!("Intro text here. {}", "error ".repeat(30));
+        assert!(
+            detect_stream_repetition_loop(&real_loop).is_some(),
+            "real word repetition loop must still trip guard"
+        );
     }
 }

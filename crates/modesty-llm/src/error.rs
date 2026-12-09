@@ -77,7 +77,7 @@ impl LlmError {
         match self {
             Self::Timeout { .. } | Self::StreamStalled { .. } | Self::Transport { .. } => true,
             Self::HttpStatus { status, .. } => {
-                matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+                matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 520 | 522 | 524 | 529)
             }
             Self::ContextOverflow { .. } | Self::MissingCredentials { .. } | Self::Cancelled => {
                 false
@@ -100,8 +100,13 @@ pub fn is_context_overflow_text(text: &str) -> bool {
         || lower.contains("context_length")
         || lower.contains("context length")
         || lower.contains("prompt length")
+        || lower.contains("prompt is too long")
         || lower.contains("maximum context")
         || lower.contains("too many tokens")
+        || lower.contains("exceeds the maximum number of tokens")
+        || lower.contains("token count exceeds")
+        || lower.contains("exceeds the context window")
+        || lower.contains("reduce the length of the messages")
         // Barbatos / Qwen4SlotStateGpu wording:
         // "context overflow in prefill: pos=327220 + rows=512 > max_ctx=327680"
         || lower.contains("context overflow")
@@ -166,11 +171,23 @@ mod tests {
                 message: "connection reset".into(),
             }
         )));
-        for code in [408, 429, 500, 502, 503, 504] {
+        for code in [408, 429, 500, 502, 503, 504, 520, 522, 524, 529] {
             let e = LlmError::classify_http_status("nous", code, "temporary");
             assert!(
                 is_retryable_transient_error(&anyhow::Error::new(e)),
                 "HTTP {code} should be retryable"
+            );
+        }
+        for phrase in [
+            "prompt is too long: 210000 tokens > 200000 maximum",
+            "The input token count exceeds the maximum number of tokens allowed",
+            "This request exceeds the context window for this model",
+            "Please reduce the length of the messages",
+        ] {
+            let e = LlmError::classify_http_status("cloud", 400, phrase);
+            assert!(
+                is_context_overflow_error(&anyhow::Error::new(e)),
+                "expected context overflow for: {phrase}"
             );
         }
         for code in [400, 401, 403, 404, 422] {
