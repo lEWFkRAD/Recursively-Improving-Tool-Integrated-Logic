@@ -536,10 +536,16 @@ fn firm_config_layered_merge_enforces_security_locks() {
 #[test]
 fn builtin_tools_minimal() {
     let tools = ModestyRuntime::builtin_tool_specs();
-    assert_eq!(tools.len(), 26);
+    assert_eq!(tools.len(), 28);
     assert!(tools
         .iter()
         .any(|t| t["function"]["name"] == "session_stats"));
+    assert!(tools
+        .iter()
+        .any(|t| t["function"]["name"] == "search_session"));
+    assert!(tools
+        .iter()
+        .any(|t| t["function"]["name"] == "read_session"));
     assert!(tools.iter().any(|t| t["function"]["name"] == "mcp_plugin"));
     assert!(tools.iter().any(|t| t["function"]["name"] == "job"));
     assert!(tools.iter().any(|t| t["function"]["name"] == "terminal"));
@@ -3213,6 +3219,8 @@ async fn session_telemetry_tail_and_session_stats_tool_report_exact_tir_and_oute
                 response_preview: "Done".into(),
                 prompt_tokens: 10_000,
                 completion_tokens: 400,
+                context_tokens: 3_400,
+                peak_prompt_tokens: 3_000,
                 cached_prompt_tokens: 9_000,
                 reasoning_tokens: 200,
                 decode_tok_s: 300.0,
@@ -3276,6 +3284,11 @@ async fn session_telemetry_tail_and_session_stats_tool_report_exact_tir_and_oute
     assert_eq!(parsed["totals"]["native_tir_by_tool"]["fs_inspect"], 1);
     assert_eq!(parsed["totals"]["native_tir_by_tool"]["fork_think"], 1);
     assert_eq!(parsed["turns"][0]["tir_hops"].as_array().unwrap().len(), 2);
+    assert_eq!(parsed["turns"][0]["context_tokens"], 3_400);
+    assert_eq!(parsed["turns"][0]["peak_prompt_tokens"], 3_000);
+    assert_eq!(parsed["totals"]["peak_prompt_tokens"], 3_000);
+    assert_eq!(parsed["totals"]["peak_context_tokens"], 3_400);
+    assert_eq!(parsed["totals"]["latest_context_tokens"], 3_400);
 
     // Live in-flight turn telemetry (e.g., Turn 1 calling session_stats before rsi.db commit)
     // must be merged into session_stats for the current session and cleared when the guard drops.
@@ -3289,6 +3302,7 @@ async fn session_telemetry_tail_and_session_stats_tool_report_exact_tir_and_oute
             prompt_preview: "Deep audit".into(),
             rounds_completed: 2,
             prompt_tokens: 40_000,
+            peak_prompt_tokens: 20_500,
             cached_prompt_tokens: 32_000,
             completion_tokens: 1_500,
             reasoning_tokens: 400,
@@ -3327,8 +3341,199 @@ async fn session_telemetry_tail_and_session_stats_tool_report_exact_tir_and_oute
     assert_eq!(parsed_live["totals"]["cache_hit_pct"], 80.0);
     assert_eq!(parsed_live["turns"][0]["in_flight"], true);
     assert_eq!(parsed_live["turns"][0]["outer_compactions"], 1);
+    assert_eq!(parsed_live["turns"][0]["context_tokens"], 22_000);
+    assert_eq!(parsed_live["turns"][0]["peak_prompt_tokens"], 20_500);
+    assert_eq!(parsed_live["totals"]["peak_prompt_tokens"], 20_500);
+    assert_eq!(parsed_live["totals"]["peak_context_tokens"], 22_000);
+    assert_eq!(parsed_live["totals"]["latest_context_tokens"], 22_000);
     drop(active_guard);
     assert!(rt.active_turn_telemetry(sid_live).is_none());
+
+    // Verify search_session & read_session against sessions.db with FTS5, symbol fallback,
+    // strict cross-session isolation, TOC mode, and verbatim turn range retrieval.
+    let sid_other = rt.create_session().await;
+    rt.sessions
+        .append_message(
+            &sid_other,
+            &ChatMessage {
+                role: "user".into(),
+                content: "Secret needle in another session: zephyr_only_other".into(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+                tir_hops: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    for (role, name, content) in [
+        (
+            "user",
+            None,
+            "Let's decide the port: never touch port 8080.",
+        ),
+        (
+            "assistant",
+            None,
+            "Locked in: port 8080 is off-limits; we will bind on 8790 instead.",
+        ),
+        (
+            "user",
+            None,
+            "Check history.rs:311 for the compaction threshold.",
+        ),
+        (
+            "tool",
+            Some("read_file"),
+            "311: compact_intra_turn_messages threshold_tool_only_marker_xyz",
+        ),
+        (
+            "assistant",
+            None,
+            "Verified history.rs:311 compacts messages above 180K tokens.",
+        ),
+    ] {
+        rt.sessions
+            .append_message(
+                &sid,
+                &ChatMessage {
+                    role: role.into(),
+                    content: content.into(),
+                    reasoning_content: None,
+                    tool_call_id: None,
+                    name: name.map(str::to_string),
+                    tool_calls: None,
+                    images: None,
+                    tir_hops: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    // FTS5 match in Turn 1
+    let tc_search = ToolCall {
+        id: "call-search-1".into(),
+        name: "search_session".into(),
+        arguments: json!({"query": "port 8080"}).to_string(),
+        extra_content: None,
+    };
+    let s_out = rt
+        .try_execute_memory_tool(&sid, &tc_search, None, &tx)
+        .await
+        .unwrap();
+    assert!(s_out.ok);
+    let s_json: Value = serde_json::from_str(&s_out.output).unwrap();
+    assert_eq!(s_json["total_turns"], 2);
+    assert!(s_json["hit_count"].as_u64().unwrap() >= 1);
+    assert_eq!(s_json["hits"][0]["turn"], 1);
+
+    // Cross-session isolation
+    let tc_iso = ToolCall {
+        id: "call-search-iso".into(),
+        name: "search_session".into(),
+        arguments: json!({"query": "zephyr_only_other"}).to_string(),
+        extra_content: None,
+    };
+    let iso_out = rt
+        .try_execute_memory_tool(&sid, &tc_iso, None, &tx)
+        .await
+        .unwrap();
+    assert!(iso_out.ok);
+    let iso_json: Value = serde_json::from_str(&iso_out.output).unwrap();
+    assert_eq!(iso_json["hit_count"], 0);
+
+    // Symbol/punctuation query fallback (`history.rs:311`)
+    let tc_sym = ToolCall {
+        id: "call-search-sym".into(),
+        name: "search_session".into(),
+        arguments: json!({"query": "history.rs:311"}).to_string(),
+        extra_content: None,
+    };
+    let sym_out = rt
+        .try_execute_memory_tool(&sid, &tc_sym, None, &tx)
+        .await
+        .unwrap();
+    assert!(sym_out.ok);
+    let sym_json: Value = serde_json::from_str(&sym_out.output).unwrap();
+    assert!(sym_json["hit_count"].as_u64().unwrap() >= 1);
+    assert_eq!(sym_json["hits"][0]["turn"], 2);
+
+    // Tool outputs excluded by default, found when include_tool_outputs=true
+    let tc_tool_off = ToolCall {
+        id: "call-search-t0".into(),
+        name: "search_session".into(),
+        arguments: json!({"query": "threshold_tool_only_marker_xyz"}).to_string(),
+        extra_content: None,
+    };
+    let t0_json: Value = serde_json::from_str(
+        &rt.try_execute_memory_tool(&sid, &tc_tool_off, None, &tx)
+            .await
+            .unwrap()
+            .output,
+    )
+    .unwrap();
+    assert_eq!(t0_json["hit_count"], 0);
+
+    let tc_tool_on = ToolCall {
+        id: "call-search-t1".into(),
+        name: "search_session".into(),
+        arguments: json!({"query": "threshold_tool_only_marker_xyz", "include_tool_outputs": true})
+            .to_string(),
+        extra_content: None,
+    };
+    let t1_json: Value = serde_json::from_str(
+        &rt.try_execute_memory_tool(&sid, &tc_tool_on, None, &tx)
+            .await
+            .unwrap()
+            .output,
+    )
+    .unwrap();
+    assert_eq!(t1_json["hit_count"], 1);
+    assert_eq!(t1_json["hits"][0]["role"], "tool");
+
+    // read_session TOC mode (omitting start_turn)
+    let tc_toc = ToolCall {
+        id: "call-read-toc".into(),
+        name: "read_session".into(),
+        arguments: json!({}).to_string(),
+        extra_content: None,
+    };
+    let toc_json: Value = serde_json::from_str(
+        &rt.try_execute_memory_tool(&sid, &tc_toc, None, &tx)
+            .await
+            .unwrap()
+            .output,
+    )
+    .unwrap();
+    assert_eq!(toc_json["mode"], "toc");
+    assert_eq!(toc_json["total_turns"], 2);
+    assert_eq!(toc_json["toc"].as_array().unwrap().len(), 2);
+    assert_eq!(toc_json["toc"][1]["tool_outputs"], 1);
+
+    // read_session verbatim turn range (Turn 1 only)
+    let tc_turn1 = ToolCall {
+        id: "call-read-t1".into(),
+        name: "read_session".into(),
+        arguments: json!({"start_turn": 1, "end_turn": 1}).to_string(),
+        extra_content: None,
+    };
+    let t1_read: Value = serde_json::from_str(
+        &rt.try_execute_memory_tool(&sid, &tc_turn1, None, &tx)
+            .await
+            .unwrap()
+            .output,
+    )
+    .unwrap();
+    assert_eq!(t1_read["mode"], "turns");
+    assert_eq!(t1_read["turns"].as_array().unwrap().len(), 1);
+    assert!(t1_read["turns"][0]["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .contains("8790"));
 
     // Recording 2 tir_bypass_burst turns in the session escalates to a live TIR Routing Directive
     // for TIR-capable models while staying silent for non-TIR/cloud models.

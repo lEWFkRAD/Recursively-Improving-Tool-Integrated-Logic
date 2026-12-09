@@ -306,14 +306,122 @@ pub(crate) fn estimate_messages_tokens(msgs: &[ChatMessage]) -> usize {
         .sum()
 }
 
-/// Compact earlier tool outputs and long messages in-place while preserving the system prompt
-/// (index 0) and the last `keep_tail` messages verbatim. Returns approximate characters saved.
+const TOOL_CALL_ARG_COMPACT_THRESHOLD: usize = 1024;
+const TOOL_CALL_ARG_HEAD_BYTES: usize = 360;
+const TOOL_CALL_ARG_TAIL_BYTES: usize = 240;
+
+fn compact_long_arg_string(s: &str) -> Option<String> {
+    if s.len() <= TOOL_CALL_ARG_COMPACT_THRESHOLD {
+        return None;
+    }
+    let old_len = s.len();
+    let head_end = s.floor_char_boundary(TOOL_CALL_ARG_HEAD_BYTES.min(old_len));
+    let tail_start = s.ceil_char_boundary(old_len.saturating_sub(TOOL_CALL_ARG_TAIL_BYTES));
+    let head = &s[..head_end];
+    let tail = &s[tail_start..];
+    let compacted = format!(
+        "{head}\n... [compacted {old_len} chars from earlier tool call argument] ...\n{tail}"
+    );
+    (compacted.len() < old_len).then_some(compacted)
+}
+
+fn compact_json_arg_values(val: &mut Value) -> bool {
+    match val {
+        Value::String(s) => {
+            if let Some(compacted) = compact_long_arg_string(s) {
+                *s = compacted;
+                true
+            } else {
+                false
+            }
+        }
+        Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                if compact_json_arg_values(item) {
+                    changed = true;
+                }
+            }
+            changed
+        }
+        Value::Object(map) => {
+            let mut changed = false;
+            for v in map.values_mut() {
+                if compact_json_arg_values(v) {
+                    changed = true;
+                }
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// Compact oversized string payloads inside `tool_calls` arguments (e.g. `write_file` file bodies
+/// or large `edit_file`/heredoc arguments) while keeping tool IDs, names, small metadata fields
+/// (like `path`), and valid JSON structure intact. Returns characters saved.
+fn compact_tool_calls_value(tool_calls: &mut Value) -> usize {
+    let Some(arr) = tool_calls.as_array_mut() else {
+        return 0;
+    };
+    let mut saved_chars = 0usize;
+    for call in arr.iter_mut() {
+        let has_fn_args = call
+            .get("function")
+            .and_then(|f| f.get("arguments"))
+            .is_some();
+        let args_slot = if has_fn_args {
+            call.get_mut("function")
+                .and_then(|f| f.get_mut("arguments"))
+        } else {
+            call.get_mut("arguments")
+        };
+        let Some(args_val) = args_slot else {
+            continue;
+        };
+        match args_val {
+            Value::String(raw) if raw.len() > TOOL_CALL_ARG_COMPACT_THRESHOLD => {
+                let old_len = raw.len();
+                if let Ok(mut parsed) = serde_json::from_str::<Value>(raw) {
+                    if compact_json_arg_values(&mut parsed) {
+                        if let Ok(re_encoded) = serde_json::to_string(&parsed) {
+                            if re_encoded.len() < old_len {
+                                saved_chars += old_len - re_encoded.len();
+                                *raw = re_encoded;
+                            }
+                        }
+                    }
+                } else if let Some(compacted) = compact_long_arg_string(raw) {
+                    saved_chars += old_len.saturating_sub(compacted.len());
+                    *raw = compacted;
+                }
+            }
+            Value::Object(_) | Value::Array(_) => {
+                let before_len = args_val.to_string().len();
+                if before_len > TOOL_CALL_ARG_COMPACT_THRESHOLD && compact_json_arg_values(args_val)
+                {
+                    let after_len = args_val.to_string().len();
+                    saved_chars += before_len.saturating_sub(after_len);
+                }
+            }
+            _ => {}
+        }
+    }
+    saved_chars
+}
+
+/// Compact earlier tool outputs, oversized tool-call arguments, and long messages in-place while
+/// preserving the system prompt (index 0) and the last `keep_tail` messages verbatim. Returns
+/// approximate characters saved.
 pub(crate) fn compact_intra_turn_messages(msgs: &mut [ChatMessage], keep_tail: usize) -> usize {
     let cutoff = msgs.len().saturating_sub(keep_tail);
     let mut saved_chars = 0usize;
     for msg in msgs.iter_mut().take(cutoff).skip(1) {
         if let Some(r) = msg.reasoning_content.take() {
             saved_chars += r.len();
+        }
+        if let Some(tc) = msg.tool_calls.as_mut() {
+            saved_chars += compact_tool_calls_value(tc);
         }
         if msg.role == "tool" && msg.content.len() > 800 {
             let old_len = msg.content.len();
@@ -322,7 +430,7 @@ pub(crate) fn compact_intra_turn_messages(msgs: &mut [ChatMessage], keep_tail: u
             let head = &msg.content[..head_end];
             let tail = &msg.content[tail_start..];
             let compacted = format!(
-                "{head}\n... [compacted {old_len} chars from earlier round to stay within context window] ...\n{tail}"
+                "{head}\n... [compacted {old_len} chars from earlier round to stay within context window; use read_session to inspect verbatim] ...\n{tail}"
             );
             saved_chars += old_len.saturating_sub(compacted.len());
             msg.content = compacted;
@@ -336,7 +444,7 @@ pub(crate) fn compact_intra_turn_messages(msgs: &mut [ChatMessage], keep_tail: u
             let head = &msg.content[..head_end];
             let tail = &msg.content[tail_start..];
             let compacted = format!(
-                "{head}\n... [compacted {old_len} chars from earlier message to stay within context window] ...\n{tail}"
+                "{head}\n... [compacted {old_len} chars from earlier message to stay within context window; use read_session to inspect verbatim] ...\n{tail}"
             );
             saved_chars += old_len.saturating_sub(compacted.len());
             msg.content = compacted;
@@ -358,13 +466,48 @@ pub(crate) fn compact_messages_on_overflow(
         if drop_end > 1 {
             let dropped_chars: usize = msgs[1..drop_end].iter().map(|m| m.content.len()).sum();
             let dropped_count = drop_end - 1;
+            // Build a compact Turn Map (Session Tier 1) of dropped user turns so the model can
+            // retrieve any earlier turn verbatim via `search_session` / `read_session`.
+            let mut turn_map_lines: Vec<String> = Vec::new();
+            let mut turn_num = 0usize;
+            for m in &msgs[1..drop_end] {
+                if m.role == "user" {
+                    turn_num += 1;
+                    if turn_map_lines.len() < 25 {
+                        let preview: String = m
+                            .content
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(90)
+                            .collect();
+                        if !preview.is_empty() {
+                            turn_map_lines.push(format!("  T{turn_num}: {preview}"));
+                        }
+                    }
+                }
+            }
+            let turn_map_block = if turn_map_lines.is_empty() {
+                String::new()
+            } else {
+                let extra = if turn_num > turn_map_lines.len() {
+                    format!(
+                        "\n  ... ({} additional dropped turns; call read_session() for full Turn Map)",
+                        turn_num - turn_map_lines.len()
+                    )
+                } else {
+                    String::new()
+                };
+                format!("\nDropped Turn Map:\n{}{extra}", turn_map_lines.join("\n"))
+            };
             msgs.drain(1..drop_end);
             msgs.insert(
                 1,
                 ChatMessage {
                     role: "user".to_string(),
                     content: format!(
-                        "[Harness: context overflow — dropped {dropped_count} oldest messages (~{} est. tokens) to fit the context window. Recent messages are preserved verbatim; earlier detail was in those dropped messages.]",
+                        "[Harness: context overflow — dropped {dropped_count} oldest messages (~{} est. tokens) to fit the context window. Recent messages are preserved verbatim; full history remains in sessions.db — use search_session(query) or read_session(start_turn, end_turn) to retrieve any earlier turn verbatim.{turn_map_block}]",
                         dropped_chars / 4
                     ),
                     reasoning_content: None,
@@ -779,3 +922,128 @@ pub use modesty_llm::stream_helpers::{
     clean_generated_session_title, decode_partial_json_string, detect_stream_repetition_loop,
     extract_live_html_draft,
 };
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn mk_msg(role: &str, content: &str, tool_calls: Option<Value>) -> ChatMessage {
+        ChatMessage {
+            role: role.to_string(),
+            content: content.to_string(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls,
+            images: None,
+            tir_hops: None,
+        }
+    }
+
+    #[test]
+    fn compact_intra_turn_trims_oversized_tool_call_arguments_preserving_valid_json_and_tail() {
+        let big_body = format!("HEADER_START_{}_FOOTER_END", "x".repeat(12_000));
+        let recent_body = format!("RECENT_START_{}_RECENT_END", "y".repeat(6_000));
+
+        let old_tc = json!([{
+            "id": "call_old_write",
+            "type": "function",
+            "function": {
+                "name": "write_file",
+                "arguments": serde_json::to_string(&json!({
+                    "path": "/tmp/report.html",
+                    "content": big_body,
+                })).unwrap()
+            }
+        }]);
+        let recent_tc = json!([{
+            "id": "call_recent_write",
+            "type": "function",
+            "function": {
+                "name": "write_file",
+                "arguments": serde_json::to_string(&json!({
+                    "path": "/tmp/recent.md",
+                    "content": recent_body,
+                })).unwrap()
+            }
+        }]);
+
+        let mut msgs = vec![
+            mk_msg("system", "system prompt", None),
+            mk_msg("user", "write the report", None),
+            mk_msg("assistant", "", Some(old_tc)),
+            mk_msg("tool", "wrote /tmp/report.html", None),
+            mk_msg("assistant", "done", None),
+            mk_msg("user", "now write recent", None),
+            mk_msg("assistant", "", Some(recent_tc)),
+            mk_msg("tool", "wrote /tmp/recent.md", None),
+        ];
+
+        let before_tokens = estimate_messages_tokens(&msgs);
+        let saved = compact_intra_turn_messages(&mut msgs, 3);
+        let after_tokens = estimate_messages_tokens(&msgs);
+
+        assert!(
+            saved > 10_000,
+            "expected >10KB saved from old write_file args, got {saved}"
+        );
+        assert!(after_tokens < before_tokens);
+
+        // Old write_file call keeps id, name, path, and valid JSON arguments, with compacted content.
+        let compacted_args_raw = msgs[2]
+            .tool_calls
+            .as_ref()
+            .unwrap()
+            .pointer("/0/function/arguments")
+            .and_then(|v| v.as_str())
+            .unwrap();
+        let parsed: Value = serde_json::from_str(compacted_args_raw)
+            .expect("compacted tool_calls arguments must remain valid JSON");
+        assert_eq!(parsed["path"], "/tmp/report.html");
+        let c = parsed["content"].as_str().unwrap();
+        assert!(c.starts_with("HEADER_START_"));
+        assert!(c.ends_with("_FOOTER_END"));
+        assert!(c.contains("compacted"));
+        assert!(c.len() < 1_000);
+
+        // Tail message (within keep_tail = 3) must remain verbatim.
+        let recent_args_raw = msgs[6]
+            .tool_calls
+            .as_ref()
+            .unwrap()
+            .pointer("/0/function/arguments")
+            .and_then(|v| v.as_str())
+            .unwrap();
+        let recent_parsed: Value = serde_json::from_str(recent_args_raw).unwrap();
+        assert_eq!(
+            recent_parsed["content"].as_str().unwrap().len(),
+            recent_body.len()
+        );
+    }
+
+    #[test]
+    fn compact_messages_on_overflow_emits_turn_map_and_retrieval_pointer() {
+        let mut msgs = vec![mk_msg("system", "sys", None)];
+        for i in 1..=6 {
+            msgs.push(mk_msg(
+                "user",
+                &format!("Turn {i} topic: decision alpha_{i} {}", "z".repeat(400)),
+                None,
+            ));
+            msgs.push(mk_msg(
+                "assistant",
+                &format!("Reply {i}: confirmed {}", "q".repeat(400)),
+                None,
+            ));
+        }
+        let saved = compact_messages_on_overflow(&mut msgs, 200);
+        assert!(saved > 0);
+        assert_eq!(msgs.len(), 6); // system + overflow marker + last 4 verbatim
+        let marker = &msgs[1].content;
+        assert!(marker.contains("Dropped Turn Map:"));
+        assert!(marker.contains("T1: Turn 1 topic: decision alpha_1"));
+        assert!(marker.contains("search_session(query)"));
+        assert!(marker.contains("read_session(start_turn, end_turn)"));
+    }
+}

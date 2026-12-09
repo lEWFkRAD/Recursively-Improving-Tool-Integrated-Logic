@@ -48,6 +48,10 @@ pub struct TurnTrace {
     /// rather than cumulative tokens summed across all tool rounds of the turn.
     #[serde(default)]
     pub context_tokens: u64,
+    /// Peak single-round prompt tokens observed during this turn (distinguishes true
+    /// prefill context depth from `prompt_tokens`, which sums across all tool rounds).
+    #[serde(default)]
+    pub peak_prompt_tokens: u64,
     #[serde(default)]
     pub cached_prompt_tokens: u64,
     #[serde(default)]
@@ -525,6 +529,8 @@ impl RsiStore {
                 response_preview TEXT NOT NULL,
                 prompt_tokens INTEGER NOT NULL,
                 completion_tokens INTEGER NOT NULL,
+                context_tokens INTEGER NOT NULL DEFAULT 0,
+                peak_prompt_tokens INTEGER NOT NULL DEFAULT 0,
                 cached_prompt_tokens INTEGER NOT NULL DEFAULT 0,
                 cache_tracked INTEGER NOT NULL DEFAULT 1,
                 reasoning_tokens INTEGER NOT NULL DEFAULT 0,
@@ -618,6 +624,14 @@ impl RsiStore {
             "ALTER TABLE turns ADD COLUMN turn_wall_ms INTEGER NOT NULL DEFAULT 0",
             [],
         );
+        let _ = conn.execute(
+            "ALTER TABLE turns ADD COLUMN context_tokens INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE turns ADD COLUMN peak_prompt_tokens INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -656,8 +670,9 @@ impl RsiStore {
                 prompt_tokens, completion_tokens, cached_prompt_tokens, cache_tracked, reasoning_tokens, decode_tok_s,
                 tir_hops, kv_rollbacks, kv_tokens_reclaimed, kv_folds, kv_tokens_saved, outer_kv_tokens_saved,
                 client_tool_calls, tir_bypass_candidates, verified_diff_applied, feedback, anomaly_tags, scope, exportable,
-                outcome_status, tool_error_count, tool_recovery_count, verify_cmd_passed, user_corrected_next, turn_wall_ms)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,1,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30)
+                outcome_status, tool_error_count, tool_recovery_count, verify_cmd_passed, user_corrected_next, turn_wall_ms,
+                context_tokens, peak_prompt_tokens)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,1,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)
              ON CONFLICT(id) DO UPDATE SET
                 ts=excluded.ts, session_id=excluded.session_id, model=excluded.model,
                 prompt_preview=excluded.prompt_preview, response_preview=excluded.response_preview,
@@ -680,7 +695,9 @@ impl RsiStore {
                 tool_recovery_count=excluded.tool_recovery_count,
                 verify_cmd_passed=excluded.verify_cmd_passed,
                 user_corrected_next=MAX(turns.user_corrected_next, excluded.user_corrected_next),
-                turn_wall_ms=excluded.turn_wall_ms",
+                turn_wall_ms=excluded.turn_wall_ms,
+                context_tokens=excluded.context_tokens,
+                peak_prompt_tokens=excluded.peak_prompt_tokens",
         )?;
         stmt.execute(params![
             t.id,
@@ -716,7 +733,9 @@ impl RsiStore {
             t.tool_recovery_count as i64,
             verify_col,
             t.user_corrected_next as i64,
-            t.turn_wall_ms as i64
+            t.turn_wall_ms as i64,
+            t.context_tokens as i64,
+            t.peak_prompt_tokens as i64
         ])?;
         Ok(())
     }
@@ -796,7 +815,7 @@ impl RsiStore {
                     client_tool_calls, verified_diff_applied, feedback, anomaly_tags, cache_tracked,
                     outer_kv_tokens_saved, tir_bypass_candidates,
                     outcome_status, tool_error_count, tool_recovery_count, verify_cmd_passed,
-                    user_corrected_next, turn_wall_ms
+                    user_corrected_next, turn_wall_ms, context_tokens, peak_prompt_tokens
              FROM turns ORDER BY ts DESC, rowid DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |r| {
@@ -824,6 +843,8 @@ impl RsiStore {
             };
             let user_corrected_next = r.get::<_, i64>(27).unwrap_or(0) != 0;
             let turn_wall_ms = r.get::<_, i64>(28).unwrap_or(0).max(0) as u64;
+            let context_tokens = r.get::<_, i64>(29).unwrap_or(0).max(0) as u64;
+            let peak_prompt_tokens = r.get::<_, i64>(30).unwrap_or(0).max(0) as u64;
             let mut anomaly_tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
             let mut trace = TurnTrace {
                 id: r.get(0)?,
@@ -834,7 +855,8 @@ impl RsiStore {
                 response_preview: r.get(5)?,
                 prompt_tokens: r.get::<_, i64>(6)?.max(0) as u64,
                 completion_tokens: r.get::<_, i64>(7)?.max(0) as u64,
-                context_tokens: 0,
+                context_tokens,
+                peak_prompt_tokens,
                 cached_prompt_tokens: r.get::<_, i64>(8)?.max(0) as u64,
                 reasoning_tokens: r.get::<_, i64>(9)?.max(0) as u64,
                 decode_tok_s: r.get(10)?,
@@ -913,6 +935,8 @@ impl RsiStore {
             };
             let user_corrected_next = r.get::<_, i64>(26).unwrap_or(0) != 0;
             let turn_wall_ms = r.get::<_, i64>(27).unwrap_or(0).max(0) as u64;
+            let context_tokens = r.get::<_, i64>(28).unwrap_or(0).max(0) as u64;
+            let peak_prompt_tokens = r.get::<_, i64>(29).unwrap_or(0).max(0) as u64;
             let mut anomaly_tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
             let mut trace = TurnTrace {
                 id: r.get(0)?,
@@ -923,7 +947,8 @@ impl RsiStore {
                 response_preview: r.get(5)?,
                 prompt_tokens: r.get::<_, i64>(6)?.max(0) as u64,
                 completion_tokens: r.get::<_, i64>(7)?.max(0) as u64,
-                context_tokens: 0,
+                context_tokens,
+                peak_prompt_tokens,
                 cached_prompt_tokens: r.get::<_, i64>(8)?.max(0) as u64,
                 reasoning_tokens: r.get::<_, i64>(9)?.max(0) as u64,
                 decode_tok_s: r.get(10)?,
@@ -959,7 +984,7 @@ impl RsiStore {
                     client_tool_calls, verified_diff_applied, feedback, anomaly_tags,
                     outer_kv_tokens_saved, tir_bypass_candidates,
                     outcome_status, tool_error_count, tool_recovery_count, verify_cmd_passed,
-                    user_corrected_next, turn_wall_ms
+                    user_corrected_next, turn_wall_ms, context_tokens, peak_prompt_tokens
              FROM turns WHERE session_id = ?1 ORDER BY ts DESC, rowid DESC LIMIT ?2",
         )?;
         let mut out: Vec<TurnTrace> = stmt
@@ -975,7 +1000,7 @@ impl RsiStore {
                         client_tool_calls, verified_diff_applied, feedback, anomaly_tags,
                         outer_kv_tokens_saved, tir_bypass_candidates,
                         outcome_status, tool_error_count, tool_recovery_count, verify_cmd_passed,
-                        user_corrected_next, turn_wall_ms
+                        user_corrected_next, turn_wall_ms, context_tokens, peak_prompt_tokens
                  FROM turns WHERE session_id LIKE ?1 ESCAPE '\\' ORDER BY ts DESC, rowid DESC LIMIT ?2",
             )?;
             out = p_stmt
@@ -1135,7 +1160,7 @@ impl RsiStore {
                     client_tool_calls, verified_diff_applied, feedback, anomaly_tags,
                     outer_kv_tokens_saved, tir_bypass_candidates,
                     outcome_status, tool_error_count, tool_recovery_count, verify_cmd_passed,
-                    user_corrected_next, turn_wall_ms
+                    user_corrected_next, turn_wall_ms, context_tokens, peak_prompt_tokens
              FROM turns
              WHERE exportable = 1
                AND lower(scope) NOT IN ('accounting', 'personal')
@@ -1174,6 +1199,8 @@ impl RsiStore {
             };
             let user_corrected_next = r.get::<_, i64>(26).unwrap_or(0) != 0;
             let turn_wall_ms = r.get::<_, i64>(27).unwrap_or(0).max(0) as u64;
+            let context_tokens = r.get::<_, i64>(28).unwrap_or(0).max(0) as u64;
+            let peak_prompt_tokens = r.get::<_, i64>(29).unwrap_or(0).max(0) as u64;
             Ok(TurnTrace {
                 id: r.get(0)?,
                 ts: r.get(1)?,
@@ -1183,7 +1210,8 @@ impl RsiStore {
                 response_preview: r.get(5)?,
                 prompt_tokens: r.get::<_, i64>(6)?.max(0) as u64,
                 completion_tokens: r.get::<_, i64>(7)?.max(0) as u64,
-                context_tokens: 0,
+                context_tokens,
+                peak_prompt_tokens,
                 cached_prompt_tokens: r.get::<_, i64>(8)?.max(0) as u64,
                 reasoning_tokens: r.get::<_, i64>(9)?.max(0) as u64,
                 decode_tok_s: r.get(10)?,
@@ -1561,6 +1589,7 @@ mod tests {
             prompt_tokens: 100,
             completion_tokens: 200,
             context_tokens: 300,
+            peak_prompt_tokens: 100,
             cached_prompt_tokens: 50,
             reasoning_tokens: 8,
             decode_tok_s: 42.0,
@@ -2115,5 +2144,74 @@ mod tests {
         assert_eq!(rec.messages.len(), 2);
         assert!(rec.trace.user_corrected_next);
         assert_eq!(rec.trace.outcome_status, "corrected");
+    }
+
+    #[test]
+    fn context_and_peak_prompt_tokens_round_trip_and_migrate_legacy_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy_rsi.db");
+        {
+            // Simulate a pre-migration rsi.db lacking context_tokens and peak_prompt_tokens.
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE turns (
+                    id TEXT PRIMARY KEY,
+                    ts TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    prompt_preview TEXT NOT NULL,
+                    response_preview TEXT NOT NULL,
+                    prompt_tokens INTEGER NOT NULL,
+                    completion_tokens INTEGER NOT NULL,
+                    decode_tok_s REAL NOT NULL,
+                    tir_hops TEXT NOT NULL,
+                    kv_rollbacks INTEGER NOT NULL,
+                    kv_tokens_reclaimed INTEGER NOT NULL,
+                    kv_folds INTEGER NOT NULL,
+                    kv_tokens_saved INTEGER NOT NULL,
+                    client_tool_calls INTEGER NOT NULL,
+                    verified_diff_applied INTEGER NOT NULL,
+                    feedback TEXT
+                );
+                INSERT INTO turns VALUES (
+                    'legacy-1','2026-12-08T17:00:00Z','sess-mig-123456','qwen4-35b-a3b-fast',
+                    'old','ok',140000,700,160.0,'[]',0,0,0,0,3,0,NULL
+                );",
+            )
+            .unwrap();
+        }
+
+        let store = RsiStore::open(&db_path).unwrap();
+        let red = redactor();
+        let mut fresh = sample_trace("fresh-1", "sess-mig-123456", 3);
+        fresh.ts = "2026-12-09T11:30:00Z".to_string();
+        fresh.prompt_tokens = 140_737;
+        fresh.peak_prompt_tokens = 35_400;
+        fresh.context_tokens = 36_109;
+        store.record_turn(&fresh, &red).unwrap();
+
+        let recent = store.recent(5).unwrap();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].id, "fresh-1");
+        assert_eq!(recent[0].context_tokens, 36_109);
+        assert_eq!(recent[0].peak_prompt_tokens, 35_400);
+        assert_eq!(recent[1].id, "legacy-1");
+        assert_eq!(recent[1].context_tokens, 0);
+        assert_eq!(recent[1].peak_prompt_tokens, 0);
+
+        let by_exact = store.session_turns("sess-mig-123456", 10).unwrap();
+        assert_eq!(by_exact.len(), 2);
+        assert_eq!(by_exact[1].context_tokens, 36_109);
+        assert_eq!(by_exact[1].peak_prompt_tokens, 35_400);
+
+        let by_prefix = store.session_turns("sess-mig", 10).unwrap();
+        assert_eq!(by_prefix.len(), 2);
+        assert_eq!(by_prefix[1].context_tokens, 36_109);
+        assert_eq!(by_prefix[1].peak_prompt_tokens, 35_400);
+
+        let exportable = store.load_exportable_traces(10).unwrap();
+        let fresh_exp = exportable.iter().find(|t| t.id == "fresh-1").unwrap();
+        assert_eq!(fresh_exp.context_tokens, 36_109);
+        assert_eq!(fresh_exp.peak_prompt_tokens, 35_400);
     }
 }

@@ -34,7 +34,7 @@ pub use schema::{
     list_dir_tool_spec, normalize_arguments_string, normalize_tool_calls_array,
     sanitize_tool_spec_schema, tool_calls_to_openai_value,
 };
-pub use text_calls::extract_text_tool_calls;
+pub use text_calls::{extract_text_tool_calls, merge_extracted_text_tool_calls};
 
 #[cfg(test)]
 mod tests {

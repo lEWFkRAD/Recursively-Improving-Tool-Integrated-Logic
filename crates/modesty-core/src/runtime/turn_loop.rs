@@ -409,6 +409,7 @@ impl ModestyRuntime {
         let turn_started_iso = Utc::now().to_rfc3339();
         let mut all_tir_hops: Vec<TirHopRecord> = Vec::new();
         let mut total_prompt_tokens = 0u64;
+        let mut peak_prompt_tokens = 0u64;
         let mut total_completion_tokens = 0u64;
         let mut last_round_context_tokens = 0u64;
         let mut total_cached_prompt_tokens = 0u64;
@@ -665,6 +666,7 @@ impl ModestyRuntime {
             messages.truncate(base_len);
 
             total_prompt_tokens += completion.prompt_tokens;
+            peak_prompt_tokens = peak_prompt_tokens.max(completion.prompt_tokens);
             total_completion_tokens += completion.completion_tokens;
             let round_ctx_tokens = completion
                 .prompt_tokens
@@ -702,6 +704,7 @@ impl ModestyRuntime {
                     prompt_preview: prompt_label.chars().take(100).collect(),
                     rounds_completed: (round as u32).saturating_add(1),
                     prompt_tokens: total_prompt_tokens,
+                    peak_prompt_tokens,
                     cached_prompt_tokens: total_cached_prompt_tokens,
                     completion_tokens: total_completion_tokens,
                     reasoning_tokens: total_reasoning_tokens,
@@ -1658,7 +1661,12 @@ impl ModestyRuntime {
                 .await
             {
                 total_prompt_tokens += wrap.prompt_tokens;
+                peak_prompt_tokens = peak_prompt_tokens.max(wrap.prompt_tokens);
                 total_completion_tokens += wrap.completion_tokens;
+                let wrap_ctx_tokens = wrap.prompt_tokens.saturating_add(wrap.completion_tokens);
+                if wrap_ctx_tokens > 0 {
+                    last_round_context_tokens = wrap_ctx_tokens;
+                }
                 total_cached_prompt_tokens += wrap.cached_prompt_tokens;
                 total_reasoning_tokens += wrap.reasoning_tokens;
                 if wrap.completion_tokens > 0 && wrap.decode_elapsed_s > 0.0 {
@@ -1748,6 +1756,7 @@ impl ModestyRuntime {
             prompt_tokens: total_prompt_tokens,
             completion_tokens: total_completion_tokens,
             context_tokens: last_round_context_tokens,
+            peak_prompt_tokens,
             cached_prompt_tokens: total_cached_prompt_tokens,
             reasoning_tokens: total_reasoning_tokens,
             decode_tok_s: turn_decode_tok_s,

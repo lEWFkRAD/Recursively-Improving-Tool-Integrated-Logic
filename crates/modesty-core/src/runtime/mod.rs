@@ -327,6 +327,7 @@ pub(crate) struct ActiveTurnTelemetry {
     pub(crate) prompt_preview: String,
     pub(crate) rounds_completed: u32,
     pub(crate) prompt_tokens: u64,
+    pub(crate) peak_prompt_tokens: u64,
     pub(crate) cached_prompt_tokens: u64,
     pub(crate) completion_tokens: u64,
     pub(crate) reasoning_tokens: u64,

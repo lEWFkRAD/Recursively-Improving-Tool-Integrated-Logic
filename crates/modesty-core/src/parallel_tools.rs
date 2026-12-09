@@ -113,10 +113,9 @@ pub fn classify_tool_mutability(
 
     match tool_name {
         "read_file" | "search_files" | "list_dir" | "web_search" | "web_search_ex"
-        | "web_fetch" | "session_stats" | "load_skill" | "skills_list" | "skill_view"
-        | "hindsight_recall" | "peer_list" | "ctx_grep" | "ctx_lines" | "ctx_info" => {
-            ToolMutability::ReadOnly
-        }
+        | "web_fetch" | "session_stats" | "search_session" | "read_session" | "load_skill"
+        | "skills_list" | "skill_view" | "hindsight_recall" | "peer_list" | "ctx_grep"
+        | "ctx_lines" | "ctx_info" => ToolMutability::ReadOnly,
 
         "memory" => match action.as_deref() {
             None | Some("read") | Some("get") | Some("list") | Some("search") | Some("view") => {

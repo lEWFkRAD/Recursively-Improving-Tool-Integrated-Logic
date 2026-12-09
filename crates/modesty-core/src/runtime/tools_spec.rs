@@ -221,7 +221,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "session_stats",
-                        "description": "Inspect verified kernel-recorded telemetry from rsi.db for this session (default) or recent sessions: exact native TIR hop counts/tools/latencies, outer harness tool call counts, KV cache hit rates, KV rollbacks/folds, and decode tok/s. Always call this when asked about TIR hops, tool usage counts, or KV/speed telemetry instead of guessing from memory.",
+                        "description": "Inspect verified kernel-recorded telemetry from rsi.db for this session (default) or recent sessions: exact native TIR hop counts/tools/latencies, outer harness tool call counts, KV cache hit rates, context occupancy (context_tokens / peak_prompt_tokens — note prompt_tokens is cumulative summed across all outer tool rounds in a turn), KV rollbacks/folds, and decode tok/s. Always call this when asked about TIR hops, tool usage counts, context usage, or KV/speed telemetry instead of guessing from memory.",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -241,6 +241,59 @@ impl ModestyRuntime {
                                 "include_hops": {
                                     "type": "boolean",
                                     "description": "Include individual TIR hop tool/summary/latency entries (default true for current session, false for recent)"
+                                }
+                            }
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "search_session",
+                        "description": "Search the current session's full verbatim history in sessions.db (FTS5 + substring fallback) and return matching 1-based turn numbers with snippets. Use when recalling an earlier decision, detail, or compacted turn from this session.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "query": {
+                                    "type": "string",
+                                    "description": "Keywords, phrase, file path, or symbol to search for in this session"
+                                },
+                                "limit": {
+                                    "type": "integer",
+                                    "description": "Max hits to return (1-25, default 8)"
+                                },
+                                "include_tool_outputs": {
+                                    "type": "boolean",
+                                    "description": "Also search raw tool outputs in addition to user/assistant turns (default false)"
+                                }
+                            },
+                            "required": ["query"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "read_session",
+                        "description": "Read earlier turns from the current session's full verbatim history in sessions.db. Omit start_turn to get a compact Turn Map (TOC) of every turn in the session, or pass start_turn (and optional end_turn) to read those 1-based turns verbatim.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "start_turn": {
+                                    "type": "integer",
+                                    "description": "1-based starting user turn number to read verbatim; omit to return a compact Turn Map (TOC) of all turns"
+                                },
+                                "end_turn": {
+                                    "type": "integer",
+                                    "description": "1-based inclusive ending user turn number (defaults to start_turn)"
+                                },
+                                "include_tool_outputs": {
+                                    "type": "boolean",
+                                    "description": "Include raw tool outputs in the returned turns (default false)"
+                                },
+                                "max_chars": {
+                                    "type": "integer",
+                                    "description": "Character budget for the response (1000-32000, default 12000)"
                                 }
                             }
                         }
