@@ -787,7 +787,7 @@ impl BasaltClient {
                     self.external_http
                         .post("https://openrouter.ai/api/v1/chat/completions")
                         .header(reqwest::header::AUTHORIZATION, bearer_auth_header(api_key))
-                        .header("HTTP-Referer", "https://modesty.onyxisystems.com")
+                        .header("HTTP-Referer", "https://github.com/lEWFkRAD/modesty")
                         .header("X-Title", "Modesty")
                         .json(&body)
                         .send(),

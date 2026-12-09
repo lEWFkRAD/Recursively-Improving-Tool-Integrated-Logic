@@ -49,7 +49,7 @@ use tokio::task::JoinHandle;
 #[allow(unused_imports)]
 use tracing::{info, warn};
 
-pub(crate) const DEFAULT_PUBLIC_HOST: &str = "modesty.onyxisystems.com";
+pub(crate) const DEFAULT_PUBLIC_HOST: &str = "";
 pub(crate) const SESSION_COOKIE_NAME: &str = "modesty_session";
 
 pub(crate) fn public_host_name() -> String {

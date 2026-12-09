@@ -941,6 +941,8 @@ async fn serve_file_denylist_traversal_and_security_headers() {
 
 #[tokio::test]
 async fn public_host_auth_case_insensitive_cookie_and_csrf_guard() {
+    // MOD-24: DEFAULT_PUBLIC_HOST ships empty; tests pin the host they exercise.
+    std::env::set_var("MODESTY_PUBLIC_HOST", "modesty.onyxisystems.com");
     let tmp = std::env::temp_dir().join(format!("modesty-auth-sec-{}", uuid::Uuid::new_v4()));
     let data_dir = tmp.join("data");
     let uploads_dir = data_dir.join("uploads");
@@ -1749,6 +1751,8 @@ async fn telegram_photo_rejected_for_non_allowlisted_user() {
 
 #[tokio::test]
 async fn security_hardening_csrf_dns_rebinding_xml_logout_and_fcm() {
+    // MOD-24: DEFAULT_PUBLIC_HOST ships empty; tests pin the host they exercise.
+    std::env::set_var("MODESTY_PUBLIC_HOST", "modesty.onyxisystems.com");
     let tmp = std::env::temp_dir().join(format!("modesty-hardening-{}", uuid::Uuid::new_v4()));
     let data_dir = tmp.join("data");
     let work_dir = tmp.join("workspace");
