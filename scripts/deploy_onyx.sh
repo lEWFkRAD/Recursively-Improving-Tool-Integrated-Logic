@@ -49,7 +49,7 @@ echo "[deploy-modesty] Target commit: $TARGET_SHA ($(git log -1 --format=%s HEAD
 
 echo "[deploy-modesty] 1/5 Checking Desktop JS syntax..."
 if [[ -f "$REPO_DIR/desktop/check.mjs" ]]; then
-  node "$REPO_DIR/desktop/check.mjs"
+  (cd "$REPO_DIR/desktop" && node check.mjs)
 fi
 
 if [[ "$SKIP_TESTS" != "true" ]]; then
