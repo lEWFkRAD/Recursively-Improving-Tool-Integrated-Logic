@@ -410,7 +410,18 @@
         setPaneStreamingUi(pane, true);
       } else {
         pane.abort = null;
-        setPaneStreamingUi(pane, false);
+        const backendRunning = Boolean(pane.sessionId && host.isBackendSessionActive?.(pane.sessionId));
+        setPaneStreamingUi(pane, backendRunning);
+      }
+    }
+
+    function onBackendActiveSessionsChanged(_activeIds, finishedIds = []) {
+      const finishedSet = new Set(Array.isArray(finishedIds) ? finishedIds : []);
+      for (const pane of panes) {
+        syncPaneStreamUi(pane);
+        if (pane.sessionId && finishedSet.has(pane.sessionId) && !activePaneStreams.has(pane.sessionId)) {
+          loadPaneSession(pane, pane.sessionId, pane.title || 'Chat');
+        }
       }
     }
 
@@ -576,6 +587,8 @@
         if (targetSid) activePaneStreams.set(targetSid, streamEntry);
         pane.abort = myAbort;
         setPaneStreamingUi(pane, true);
+        let streamResult = null;
+        let streamFailed = false;
         try {
           const streamFetch = host.apiStreamFetch || host.apiFetch;
           const res = await streamFetch(`/api/approvals/${encodeURIComponent(ap.id)}/decide-stream`, {
@@ -597,9 +610,10 @@
           status.textContent = approved ? 'Approved — continuing…' : 'Denied.';
           card.querySelector('.approval-actions')?.replaceWith(status);
           if (res.body) {
-            await consumePaneStream(streamEntry, res, performance.now());
+            streamResult = await consumePaneStream(streamEntry, res, performance.now());
           }
         } catch (err) {
+          streamFailed = true;
           if (err.name !== 'AbortError') {
             card.querySelectorAll('button').forEach((b) => { b.disabled = false; });
             host.showToast?.(`Approval failed: ${err.message}`, 'warn');
@@ -608,11 +622,26 @@
           if (targetSid && activePaneStreams.get(targetSid) === streamEntry) {
             activePaneStreams.delete(targetSid);
           }
-          if (streamEntry.pane && streamEntry.pane.abort === myAbort) {
+          if (streamEntry.sessionId && activePaneStreams.get(streamEntry.sessionId) === streamEntry) {
+            activePaneStreams.delete(streamEntry.sessionId);
+          }
+          if (!streamResult?.sawDone || streamFailed) {
+            await host.pollStatus?.();
+          }
+          const finalSid = streamEntry.sessionId || targetSid;
+          const attachedPane = streamEntry.pane && streamEntry.pane.sessionId === finalSid ? streamEntry.pane : null;
+          if (attachedPane) {
+            syncPaneStreamUi(attachedPane);
+          } else if (streamEntry.pane && streamEntry.pane.abort === myAbort) {
             streamEntry.pane.abort = null;
             setPaneStreamingUi(streamEntry.pane, false);
           }
           host.refreshSessions?.();
+          if (attachedPane && finalSid && !myAbort.signal.aborted && (!streamResult?.sawDone || streamFailed)) {
+            if (!host.isBackendSessionActive?.(finalSid)) {
+              await loadPaneSession(attachedPane, finalSid, attachedPane.title || 'Chat');
+            }
+          }
         }
       };
       card.querySelector('[data-ap="approve"]').onclick = () => decide(true);
@@ -660,6 +689,8 @@
       let raf = null;
       let paintTimer = null;
       let finalized = false;
+      let sawDone = false;
+      let sawError = false;
       let committedBlockTexts = [];
 
       const flushPendingReason = () => {
@@ -825,9 +856,11 @@
           } else if (kind === 'subagent_done') {
             window.StudioModules?.SubagentsPanel?.handleSubagentDone?.({ ...ev, parent_session_id: ev.parent_session_id || streamEntry.sessionId });
           } else if (kind === 'error') {
+            sawError = true;
             rawMd += `\n\n> **Error:** ${ev.message || 'unknown'}`;
             paint(false);
           } else if (kind === 'done') {
+            sawDone = true;
             if (ev.trace?.session_id) {
               const prevSid = streamEntry.sessionId;
               streamEntry.sessionId = ev.trace.session_id;
@@ -902,6 +935,7 @@
         }
       } catch (err) {
         if (err.name !== 'AbortError') {
+          sawError = true;
           rp.remove();
           rawMd += `\n\n> **Error:** ${err.message}`;
           paint(false);
@@ -917,6 +951,7 @@
           paint(false);
         }
       }
+      return { sawDone, sawError };
     }
 
     async function sendInPane(pane) {
@@ -924,7 +959,11 @@
         if (pane.sessionId) {
           host.apiFetch(`/api/sessions/${encodeURIComponent(pane.sessionId)}/cancel`, { method: 'POST' }).catch(() => {});
         }
-        pane.abort?.abort();
+        if (pane.abort) {
+          pane.abort.abort();
+        } else {
+          setPaneStreamingUi(pane, false);
+        }
         return;
       }
       const ta = pane.el.querySelector('.split-msg-input');
@@ -954,6 +993,8 @@
       setPaneStreamingUi(pane, true);
       const startedAt = performance.now();
 
+      let streamResult = null;
+      let streamFailed = false;
       try {
         const activeScope = window.StudioModules?.ScopeFrame?.getActive?.()?.name
           || host.getActiveScope?.()?.name
@@ -972,8 +1013,9 @@
           signal: myAbort.signal,
         });
         if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-        await consumePaneStream(streamEntry, res, startedAt);
+        streamResult = await consumePaneStream(streamEntry, res, startedAt);
       } catch (err) {
+        streamFailed = true;
         if (err.name !== 'AbortError') {
           const attachedPane = streamEntry.pane && streamEntry.pane.sessionId === streamEntry.sessionId ? streamEntry.pane : null;
           if (attachedPane) {
@@ -987,11 +1029,23 @@
         if (streamEntry.sessionId && activePaneStreams.get(streamEntry.sessionId) === streamEntry) {
           activePaneStreams.delete(streamEntry.sessionId);
         }
-        if (streamEntry.pane && streamEntry.pane.abort === myAbort) {
+        if (!streamResult?.sawDone || streamFailed) {
+          await host.pollStatus?.();
+        }
+        const finalSid = streamEntry.sessionId || targetSid;
+        const attachedPane = streamEntry.pane && streamEntry.pane.sessionId === finalSid ? streamEntry.pane : null;
+        if (attachedPane) {
+          syncPaneStreamUi(attachedPane);
+        } else if (streamEntry.pane && streamEntry.pane.abort === myAbort) {
           streamEntry.pane.abort = null;
           setPaneStreamingUi(streamEntry.pane, false);
         }
         host.refreshSessions?.();
+        if (attachedPane && finalSid && !myAbort.signal.aborted && (!streamResult?.sawDone || streamFailed)) {
+          if (!host.isBackendSessionActive?.(finalSid)) {
+            await loadPaneSession(attachedPane, finalSid, attachedPane.title || 'Chat');
+          }
+        }
       }
     }
 
@@ -1441,6 +1495,7 @@
       },
       attachDragToSessionItem,
       refreshSessions: () => syncAllSecondaryMeta(),
+      onBackendActiveSessionsChanged,
     };
   }
 
@@ -1463,5 +1518,8 @@
     abort() { this._api?.abort?.(); },
     attachDragToSessionItem(el, id, label) { this._api?.attachDragToSessionItem?.(el, id, label); },
     refreshSessions() { this._api?.refreshSessions?.(); },
+    onBackendActiveSessionsChanged(activeIds, finishedIds) {
+      this._api?.onBackendActiveSessionsChanged?.(activeIds, finishedIds);
+    },
   };
 })();

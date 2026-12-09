@@ -42,11 +42,13 @@ function syncCurrentSessionStreamUi() {
   if (entry && Array.isArray(entry.steps)) {
     lastTurnSteps = entry.steps;
   }
-  setStreamingUi(Boolean(entry));
+  const backendRunning = Boolean(currentSession && backendActiveSessions.has(currentSession));
+  setStreamingUi(Boolean(entry || backendRunning));
 }
 
 function stopSessionStream(sessionId, cancelBackend = true) {
   const entry = getSessionStream(sessionId);
+  const wasBackendRunning = Boolean(sessionId && backendActiveSessions.has(sessionId));
   if (cancelBackend && sessionId) {
     apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/cancel`, { method: 'POST' }).catch(() => {});
   }
@@ -56,6 +58,14 @@ function stopSessionStream(sessionId, cancelBackend = true) {
   }
   if (sessionId === currentSession && activeAbort) {
     activeAbort.abort();
+    return true;
+  }
+  if (wasBackendRunning && sessionId) {
+    backendActiveSessions.delete(sessionId);
+    if (sessionId === currentSession) {
+      syncCurrentSessionStreamUi();
+    }
+    refreshSessions();
     return true;
   }
   return false;
@@ -1943,19 +1953,27 @@ async function pollStatus(force = false) {
       sideAlert.classList.toggle('hidden', pendingCount === 0);
     }
     const nextActive = Array.isArray(d.active_sessions) ? d.active_sessions : [];
-    let activeChanged = nextActive.length !== backendActiveSessions.size;
-    if (!activeChanged) {
-      for (const sid of nextActive) {
-        if (!backendActiveSessions.has(sid)) {
-          activeChanged = true;
-          break;
-        }
-      }
+    const nextSet = new Set(nextActive);
+    const finishedSessions = [];
+    for (const prevSid of backendActiveSessions) {
+      if (!nextSet.has(prevSid)) finishedSessions.push(prevSid);
     }
+    let activeChanged = finishedSessions.length > 0 || nextSet.size !== backendActiveSessions.size;
     if (activeChanged) {
       backendActiveSessions.clear();
-      for (const sid of nextActive) backendActiveSessions.add(sid);
-      refreshSessions();
+      for (const sid of nextSet) backendActiveSessions.add(sid);
+      syncCurrentSessionStreamUi();
+      window.StudioModules?.SplitChat?.onBackendActiveSessionsChanged?.(nextActive, finishedSessions);
+      const shouldReconcileCurrent = Boolean(
+        currentSession &&
+        finishedSessions.includes(currentSession) &&
+        !getSessionStream(currentSession)
+      );
+      refreshSessions().then((ok) => {
+        if (ok && shouldReconcileCurrent) {
+          syncOpenSessionFromPoll();
+        }
+      });
     }
     updateSysState();
     return true;
@@ -3729,6 +3747,8 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
     syncCurrentSessionStreamUi();
     refreshSessions();
     let decided = false;
+    let streamResult = null;
+    let streamFailed = false;
     try {
       const r = await apiStreamFetch(`/api/approvals/${encodeURIComponent(ap.id)}/decide-stream`, {
         method: 'POST',
@@ -3737,7 +3757,7 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
         signal: myAbort.signal,
       });
       if (r.ok) decided = true;
-      await consumeSseStream(
+      streamResult = await consumeSseStream(
         r,
         (tool, outcome) => {
           decided = true;
@@ -3749,6 +3769,7 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
         { streamEpoch, streamSessionId, streamEntry }
       );
     } catch (err) {
+      streamFailed = true;
       if (err.name !== 'AbortError') {
         actions.textContent = `⚠ Error continuing turn: ${err.message}`;
       }
@@ -3759,6 +3780,7 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
       if (streamEntry.sessionId && activeSessionStreams.get(streamEntry.sessionId) === streamEntry) {
         activeSessionStreams.delete(streamEntry.sessionId);
       }
+      await pollStatus(true);
       syncCurrentSessionStreamUi();
       if (decided) {
         card.dataset.dismissed = '1';
@@ -3770,7 +3792,12 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
         await loadApprovals();
       }
       await refreshSessions();
-      pollStatus(true);
+      const isStillVisible = streamEntry.sessionId
+        ? currentSession === streamEntry.sessionId
+        : streamEpoch === sessionEpoch;
+      if (isStillVisible && (!streamResult?.sawDone || streamFailed) && currentSession) {
+        await syncOpenSessionFromPoll();
+      }
     }
   };
   ok.onclick = () => decide(true, false);
@@ -3944,6 +3971,9 @@ async function send() {
       : streamEpoch === sessionEpoch;
     if (isStillVisible || activeAbort === myAbort) {
       syncCurrentSessionStreamUi();
+    }
+    if (!streamResult?.sawDone || streamFailed) {
+      await pollStatus(true);
     }
     await refreshSessions();
     if (isStillVisible) {
@@ -4562,6 +4592,7 @@ async function init() {
     getSessions: () => cachedSessions,
     refreshSessions,
     pollStatus: () => pollStatus(true),
+    isBackendSessionActive: (id) => Boolean(id && backendActiveSessions.has(id)),
     loadRsi,
     loadAudit,
     openSplitCanvas,

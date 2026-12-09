@@ -142,3 +142,50 @@ test('Split-Chat detaches streams on pane switch/close instead of aborting runni
   const closeAllBody = sliceFunction(sc, 'function close()');
   assert.doesNotMatch(closeAllBody, /\.abort\?\.\s*abort\s*\(/, 'close() must detach rather than abort running streams');
 });
+
+test('Desktop reflects backend-active turns and reconciles split panes on missing done', () => {
+  const app = read('renderer/app.js');
+  const sc = read('renderer/modules/split-chat.js');
+
+  const syncUiBody = sliceFunction(app, 'function syncCurrentSessionStreamUi()');
+  assert.match(
+    syncUiBody,
+    /backendActiveSessions\.has\(currentSession\)/,
+    'syncCurrentSessionStreamUi must reflect server-active sessions when local SSE dropped'
+  );
+
+  const pollBody = sliceFunction(app, 'async function pollStatus(force = false)');
+  assert.match(
+    pollBody,
+    /finishedSessions/,
+    'pollStatus must detect sessions transitioning out of backendActiveSessions'
+  );
+  assert.match(
+    pollBody,
+    /syncOpenSessionFromPoll\(\)/,
+    'pollStatus must immediately reconcile the open session once the backend finishes'
+  );
+  assert.match(
+    pollBody,
+    /onBackendActiveSessionsChanged/,
+    'pollStatus must notify SplitChat of backend-active session transitions'
+  );
+
+  const consumeStart = sc.indexOf('async function consumePaneStream(streamEntry, res, startedAt)');
+  const consumeEnd = sc.indexOf('\n    async function sendInPane(', consumeStart);
+  assert.ok(consumeStart > 0 && consumeEnd > consumeStart, 'Could not locate consumePaneStream');
+  const consumePaneBody = sc.slice(consumeStart, consumeEnd);
+  assert.match(consumePaneBody, /return\s*\{\s*sawDone,\s*sawError\s*\}/, 'consumePaneStream must report sawDone/sawError');
+
+  const sendPaneBody = sliceFunction(sc, 'async function sendInPane(pane)');
+  assert.match(
+    sendPaneBody,
+    /!streamResult\?\.sawDone\s*\|\|\s*streamFailed/,
+    'sendInPane must detect streams that closed without a terminal done event'
+  );
+  assert.match(
+    sendPaneBody,
+    /loadPaneSession\(attachedPane,\s*finalSid/,
+    'sendInPane must reconcile the pane transcript from the gateway when done was missed'
+  );
+});
