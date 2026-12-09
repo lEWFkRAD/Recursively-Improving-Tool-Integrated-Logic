@@ -52,7 +52,6 @@ DEFAULT_SUITE_PATH = DEFAULT_MODESTY_DIR / "rsi_eval_suite.jsonl"
 NATIVE_TIR_TOOLS = frozenset(
     {
         "fs_inspect",
-        "fork_think",
         "read_file",
         "search_files",
         "sys_probe",
@@ -100,7 +99,7 @@ ANCHOR_EVAL_CASES: list[dict[str, Any]] = [
         ),
         "grader": {
             "kind": "tir_adoption",
-            "preferred_tools": ["fork_think", "fs_inspect", "search_files", "read_file"],
+            "preferred_tools": ["fs_inspect", "search_files", "read_file"],
             "discouraged_tools": ["terminal", "exec_command"],
         },
         "priority": 5,
@@ -315,13 +314,13 @@ def synthesize_eval_suite(
                     category = "tir_routing"
                     grader = {
                         "kind": "tir_adoption",
-                        "preferred_tools": ["fork_think", "fs_inspect", "read_file", "search_files", "sys_probe", "kb_recall"],
+                        "preferred_tools": ["fs_inspect", "read_file", "search_files", "sys_probe", "kb_recall"],
                         "discouraged_tools": ["terminal", "exec_command"],
                     }
                     eval_prompt = (
                         f"User request:\n{prompt}\n\n"
                         "Plan your first read-only inspection step using Modesty's native TIR tools "
-                        "(`fs_inspect`, `fork_think`, `read_file`, `search_files`, `sys_probe`, `kb_recall`) "
+                        "(`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`) "
                         "instead of shelling out via `terminal`."
                     )
                 elif signal in ("tir_error_retry", "kv_rollback_spike", "user_corrected", "turn_failed", "feedback_bad"):

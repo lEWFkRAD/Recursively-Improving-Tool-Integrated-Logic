@@ -82,7 +82,7 @@ def _synthesize_skill_rules_from_proposals(proposals: list[dict[str, Any]]) -> t
             rules.append(
                 (
                     "tir_routing",
-                    "- **TIR-First Read Inspection**: Never chain 3+ read-only `terminal` calls (`ls`, `grep`, `cat`, `sed`, `git status`, `systemctl status`). Use native `fs_inspect`, `fork_think` (for 3+ files/modules), `read_file`, `search_files`, or `sys_probe` directly.",
+                    "- **TIR-First Read Inspection**: Never chain 3+ read-only `terminal` calls (`ls`, `grep`, `cat`, `sed`, `git status`, `systemctl status`). Use parallel native `fs_inspect`, `read_file`, `search_files`, `sys_probe`, or `kb_recall` calls directly.",
                     [pid],
                 )
             )
