@@ -60,16 +60,24 @@ DEFAULT_BFCL_PATH = HOME / "recursive-self-improving-loopers" / "data" / "public
 DEFAULT_OUT_DIR = HOME / "basalt-tir-rsi" / "rsi_out" / "rsi_v9_qwen4"
 
 # Default surgical specialist slots in deep Qwen4 coda + upper routing layers:
-# 4 Q8_0 coda experts (L36..39, highest precision for tool/schema output) + 4 NVFP4 upper experts (L32..35).
+# 8 NVFP4 upper experts (L32..35, 2 per layer) + 8 Q8_0 coda experts (L36..39, 2 per layer, highest precision).
 DEFAULT_TARGET_EXPERTS: list[tuple[int, int]] = [
     (32, 17),
+    (32, 143),
     (33, 64),
+    (33, 192),
     (34, 128),
+    (34, 41),
     (35, 201),
+    (35, 95),
     (36, 12),
+    (36, 154),
     (37, 88),
+    (37, 219),
     (38, 173),
+    (38, 52),
     (39, 240),
+    (39, 107),
 ]
 
 # Exact E2M1 & UE4M3 LUTs mirroring barbatos-rsi/src/quant.rs
@@ -228,11 +236,40 @@ def clip_relative_delta(base: np.ndarray, delta: np.ndarray, max_rel: float) -> 
     return delta
 
 
-def load_bfcl_anchor_cases(bfcl_path: Path, limit: int = 24) -> list[dict[str, Any]]:
-    """Load stratified BFCL-v3 tool-schema cases formatted for our unified grader."""
-    if not bfcl_path.exists():
+def _parse_bfcl_ground_truth(gt: Any) -> tuple[str | None, list[str]]:
+    """Extract expected tool name and required argument names from BFCL ground_truth."""
+    if not isinstance(gt, list) or not gt:
+        return None, []
+    first = gt[0]
+    if not isinstance(first, dict) or not first:
+        return None, []
+    tool_name = next(iter(first.keys()))
+    params = first.get(tool_name)
+    req_args: list[str] = []
+    if isinstance(params, dict):
+        for k, allowed in params.items():
+            # Treat parameter as required unless empty-string sentinel marks it optional
+            if isinstance(allowed, list) and "" in allowed:
+                continue
+            req_args.append(str(k))
+    return str(tool_name), req_args
+
+
+def _stride_sample(items: list[dict[str, Any]], count: int) -> list[dict[str, Any]]:
+    if count <= 0 or not items:
         return []
-    out: list[dict[str, Any]] = []
+    if len(items) <= count:
+        return list(items)
+    step = len(items) / float(count)
+    return [items[int(i * step)] for i in range(count)]
+
+
+def load_bfcl_anchor_cases(bfcl_path: Path, limit: int = 32) -> list[dict[str, Any]]:
+    """Load stratified BFCL-v3 tool-schema cases (2/3 multiple, 1/3 simple) with real ground-truth grading."""
+    if not bfcl_path.exists() or limit <= 0:
+        return []
+    multiple_rows: list[dict[str, Any]] = []
+    simple_rows: list[dict[str, Any]] = []
     for ln in bfcl_path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not ln.strip():
             continue
@@ -240,29 +277,169 @@ def load_bfcl_anchor_cases(bfcl_path: Path, limit: int = 24) -> list[dict[str, A
             row = json.loads(ln)
         except json.JSONDecodeError:
             continue
-        subset = str(row.get("subset") or "").lower()
-        if "simple" not in subset and "multiple" not in subset:
-            continue
         prompt = str(row.get("prompt") or "").strip()
         if not prompt:
             continue
+        subset = str(row.get("subset") or "").lower()
+        if "multiple" in subset:
+            multiple_rows.append(row)
+        elif "simple" in subset:
+            simple_rows.append(row)
+
+    n_mult = min(len(multiple_rows), max(1, (2 * limit) // 3))
+    n_simp = min(len(simple_rows), limit - n_mult)
+    if n_mult + n_simp < limit:
+        n_mult = min(len(multiple_rows), limit - n_simp)
+
+    picked_mult = _stride_sample(multiple_rows, n_mult)
+    picked_simp = _stride_sample(simple_rows, n_simp)
+    interleaved: list[dict[str, Any]] = []
+    im = is_ = 0
+    while im < len(picked_mult) or is_ < len(picked_simp):
+        for _ in range(2):
+            if im < len(picked_mult):
+                interleaved.append(picked_mult[im])
+                im += 1
+        if is_ < len(picked_simp):
+            interleaved.append(picked_simp[is_])
+            is_ += 1
+
+    out: list[dict[str, Any]] = []
+    for idx, row in enumerate(interleaved[:limit]):
+        expected_tool, req_args = _parse_bfcl_ground_truth(row.get("ground_truth"))
+        grader: dict[str, Any] = {
+            "kind": "json_tool_schema",
+            "forbid_args_bleed": True,
+        }
+        if expected_tool:
+            grader["expected_tool"] = expected_tool
+        if req_args:
+            grader["required_args"] = req_args
         out.append(
             {
-                "id": f"bfcl_{row.get('id', len(out))}",
+                "id": f"bfcl_{row.get('id', idx)}",
                 "category": "tool_schema",
                 "source": "bfcl_anchor",
-                "pinned": len(out) < 8,
-                "prompt": prompt,
-                "grader": {
-                    "kind": "json_tool_schema",
-                    "forbid_args_bleed": True,
-                },
+                "subset": str(row.get("subset") or ""),
+                "pinned": idx < min(8, limit // 2),
+                "prompt": str(row.get("prompt") or "").strip(),
+                "grader": grader,
                 "priority": 4,
             }
         )
-        if len(out) >= limit:
-            break
     return out
+
+
+def summarize_eval_rows(rows: list[dict[str, Any]], *, model: str, overlay: str = "base") -> dict[str, Any]:
+    """Recompute evaluate_suite_against_endpoint summary dict from a subset of graded rows."""
+    total = len(rows)
+    passed = sum(1 for r in rows if r.get("passed"))
+    pinned_total = sum(1 for r in rows if r.get("pinned"))
+    pinned_passed = sum(1 for r in rows if r.get("pinned") and r.get("passed"))
+    rep_loops = sum(1 for r in rows if r.get("rep_loop"))
+    args_bleed = sum(1 for r in rows if r.get("args_bleed"))
+    http_errors = sum(1 for r in rows if r.get("reason") == "http_error")
+    mean_score = round(sum(float(r.get("score") or 0.0) for r in rows) / total, 4) if total else 0.0
+    elapsed_s = round(sum(float(r.get("elapsed_s") or 0.0) for r in rows), 2)
+    by_cat: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        cat = str(r.get("category") or "other")
+        b = by_cat.setdefault(cat, {"passed": 0, "total": 0})
+        b["total"] += 1
+        if r.get("passed"):
+            b["passed"] += 1
+    for b in by_cat.values():
+        b["accuracy"] = round(b["passed"] / b["total"], 4) if b["total"] else 0.0
+    return {
+        "model": model,
+        "overlay": overlay,
+        "total": total,
+        "passed": passed,
+        "accuracy": round(passed / total, 4) if total else 0.0,
+        "mean_score": mean_score,
+        "pinned_total": pinned_total,
+        "pinned_passed": pinned_passed,
+        "rep_loops": rep_loops,
+        "args_bleed": args_bleed,
+        "http_errors": http_errors,
+        "elapsed_s": elapsed_s,
+        "by_category": by_cat,
+        "rows": rows,
+    }
+
+
+def split_hard_mined_train_gate(
+    pool_cases: list[dict[str, Any]],
+    pool_rows: list[dict[str, Any]],
+    *,
+    max_train_cases: int = 24,
+    max_train_anchors: int = 8,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
+    """Build disjoint hard-mined Train (for NES headroom) and held-out Gate splits from baseline results."""
+    row_by_id = {str(r.get("id")): r for r in pool_rows}
+    pinned_cases: list[dict[str, Any]] = []
+    non_pinned_hard_by_cat: dict[str, list[dict[str, Any]]] = {}
+    non_pinned_pass_structured: list[dict[str, Any]] = []
+    non_pinned_pass_other: list[dict[str, Any]] = []
+
+    for c in pool_cases:
+        cid = str(c.get("id"))
+        r = row_by_id.get(cid) or {}
+        is_hard = (not bool(r.get("passed"))) or (float(r.get("score") or 0.0) < 0.999)
+        if c.get("pinned"):
+            pinned_cases.append(c)
+            continue
+        if is_hard:
+            cat = str(c.get("category") or "other")
+            non_pinned_hard_by_cat.setdefault(cat, []).append(c)
+        else:
+            gkind = str((c.get("grader") or {}).get("kind") or "response_quality")
+            if gkind != "response_quality":
+                non_pinned_pass_structured.append(c)
+            else:
+                non_pinned_pass_other.append(c)
+
+    # Split non-pinned hard cases round-robin by category between train and held-out gate
+    train_hard: list[dict[str, Any]] = []
+    gate_hard: list[dict[str, Any]] = []
+    for cat in sorted(non_pinned_hard_by_cat.keys()):
+        bucket = non_pinned_hard_by_cat[cat]
+        for idx, c in enumerate(bucket):
+            if idx % 2 == 0 and len(train_hard) < max(4, max_train_cases - max_train_anchors):
+                train_hard.append(c)
+            else:
+                gate_hard.append(c)
+
+    # Add compact anti-forgetting passing anchors to train (preferring real structured graders)
+    train_anchor_budget = max(4, min(max_train_anchors, max_train_cases - len(train_hard)))
+    pass_pool = non_pinned_pass_structured + non_pinned_pass_other
+    train_anchors = pass_pool[:train_anchor_budget]
+    gate_pass = pass_pool[train_anchor_budget:]
+
+    train_cases = train_hard + train_anchors
+    gate_cases = pinned_cases + gate_hard + gate_pass
+
+    # Fallback if everything non-pinned was tiny
+    if not train_cases:
+        train_cases = list(gate_cases[:max_train_cases])
+
+    pinned_hard_count = sum(
+        1
+        for c in pinned_cases
+        if (not bool((row_by_id.get(str(c.get("id"))) or {}).get("passed")))
+        or (float((row_by_id.get(str(c.get("id"))) or {}).get("score") or 0.0) < 0.999)
+    )
+    meta = {
+        "pool_total": len(pool_cases),
+        "pool_hard_total": len(train_hard) + len(gate_hard) + pinned_hard_count,
+        "train_total": len(train_cases),
+        "train_hard": len(train_hard),
+        "train_anchors": len(train_anchors),
+        "gate_total": len(gate_cases),
+        "gate_hard": len(gate_hard) + pinned_hard_count,
+        "gate_pinned": len(pinned_cases),
+    }
+    return train_cases, gate_cases, meta
 
 
 class Qwen4OverlayHttpClient:
@@ -419,15 +596,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model", default=DEFAULT_MODEL_ID)
     ap.add_argument("--token-file", type=Path, default=DEFAULT_TOKEN_FILE)
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
-    ap.add_argument("--num-experts", type=int, default=8, help="Number of surgical Qwen4 experts to optimize (default 8)")
-    ap.add_argument("--nes-pairs", type=int, default=4, help="Antithetic low-rank NES pairs per run (default 4)")
+    ap.add_argument("--num-experts", type=int, default=16, help="Number of surgical Qwen4 experts to optimize (default 16)")
+    ap.add_argument("--nes-pairs", type=int, default=12, help="Antithetic low-rank NES pairs per run (default 12)")
     ap.add_argument("--rank", type=int, default=8, help="Low-rank perturbation rank (default 8)")
-    ap.add_argument("--sigma", type=float, default=0.008, help="Perturbation scale relative to matrix RMS")
-    ap.add_argument("--lr", type=float, default=0.012, help="NES step scale")
-    ap.add_argument("--max-rel", type=float, default=0.015, help="Per-matrix relative L2 delta cap")
-    ap.add_argument("--scales", type=str, default="0.0,0.25,0.5,0.75,1.0")
-    ap.add_argument("--max-eval-cases", type=int, default=48)
-    ap.add_argument("--bfcl-n", type=int, default=16)
+    ap.add_argument("--sigma", type=float, default=0.004, help="Perturbation scale relative to matrix RMS")
+    ap.add_argument("--lr", type=float, default=0.008, help="NES step scale")
+    ap.add_argument("--max-rel", type=float, default=0.012, help="Per-matrix relative L2 delta cap")
+    ap.add_argument("--scales", type=str, default="0.0,0.125,0.25,0.5,0.75,1.0,1.5")
+    ap.add_argument("--max-eval-cases", type=int, default=64)
+    ap.add_argument("--bfcl-n", type=int, default=32)
     ap.add_argument("--concurrency", type=int, default=1)
     ap.add_argument("--reasoning-effort", default="off", choices=["off", "low", "medium", "high"])
     ap.add_argument("--seed", type=int, default=9001)
@@ -451,7 +628,7 @@ def main(argv: list[str] | None = None) -> int:
     token = args.token_file.read_text(encoding="utf-8").strip()
     client = Qwen4OverlayHttpClient(args.base_url, token)
 
-    # 1. Build disjoint Train (for NES gradient) & Gate (for strict promotion) splits from real frontier + BFCL
+    # 1. Build candidate pool from real frontier + BFCL ground-truth anchors
     all_cases, synth_stats = synthesize_eval_suite(
         frontier_path=args.frontier,
         full_export_path=args.dataset,
@@ -460,13 +637,7 @@ def main(argv: list[str] | None = None) -> int:
         max_cases=args.max_eval_cases,
     )
     bfcl_cases = load_bfcl_anchor_cases(args.bfcl_jsonl, limit=args.bfcl_n)
-    pinned_cases = [c for c in all_cases if c.get("pinned")]
-    non_pinned = [c for c in all_cases if not c.get("pinned")]
-    mid = max(4, len(non_pinned) // 2)
-    train_cases = non_pinned[:mid] + bfcl_cases[: len(bfcl_cases) // 2]
-    gate_cases = pinned_cases + non_pinned[mid:] + bfcl_cases[len(bfcl_cases) // 2 :]
-    if not train_cases:
-        train_cases = list(gate_cases)
+    pool_cases = list(all_cases) + list(bfcl_cases)
 
     targets = DEFAULT_TARGET_EXPERTS[: max(1, args.num_experts)]
     reader = bridge.BasaltExpertReader(args.basalt_pack, max_experts=256)
@@ -486,19 +657,38 @@ def main(argv: list[str] | None = None) -> int:
             float(np.sqrt(np.mean(d * d))),
         )
 
-    # 3. Baseline eval on live Barbatos (`base` overlay, single-lane parity with overlay path)
-    print(f"[rsi-v9] Stage 1/4: Baseline eval on {args.base_url} ({args.model}, effort={args.reasoning_effort}) | train={len(train_cases)} gate={len(gate_cases)}", flush=True)
-    base_gate = evaluate_suite_against_endpoint(
-        gate_cases,
+    # 3. Full-pool baseline eval -> hard-mine disjoint Train (for real NES headroom) & Gate splits
+    print(f"[rsi-v9] Stage 1/4: Baseline pool eval on {args.base_url} ({args.model}, effort={args.reasoning_effort}) | pool={len(pool_cases)}", flush=True)
+    base_pool = evaluate_suite_against_endpoint(
+        pool_cases,
         base_url=args.base_url,
         model=args.model,
         concurrency=1,
         reasoning_effort=args.reasoning_effort,
     )
-    if base_gate["http_errors"] > 0:
-        print(f"ERROR: Barbatos baseline had {base_gate['http_errors']} HTTP errors", file=sys.stderr)
+    if base_pool["http_errors"] > 0:
+        print(f"ERROR: Barbatos baseline had {base_pool['http_errors']} HTTP errors", file=sys.stderr)
         return 1
+
+    train_cases, gate_cases, split_meta = split_hard_mined_train_gate(pool_cases, base_pool["rows"])
+    pool_row_map = {str(r.get("id")): r for r in base_pool["rows"]}
+    base_gate = summarize_eval_rows(
+        [pool_row_map[str(c["id"])] for c in gate_cases if str(c["id"]) in pool_row_map],
+        model=args.model,
+        overlay="base",
+    )
+    base_train = summarize_eval_rows(
+        [pool_row_map[str(c["id"])] for c in train_cases if str(c["id"]) in pool_row_map],
+        model=args.model,
+        overlay="base",
+    )
     base_comp = composite_gate_score(base_gate)
+    base_train_comp = composite_gate_score(base_train)
+    print(
+        f"[rsi-v9] Hard-mined split: train={split_meta['train_total']} (hard={split_meta['train_hard']}, base_comp={base_train_comp}) | "
+        f"gate={split_meta['gate_total']} (hard={split_meta['gate_hard']}, pinned={split_meta['gate_pinned']}, base_comp={base_comp})",
+        flush=True,
+    )
 
     # 4. Mandatory scale=0.0 Identity Sanity Check (exact raw base experts via BARBRSI2)
     print("[rsi-v9] Stage 2/4: Running mandatory scale=0.0 BARBRSI2 bit-exact identity check...", flush=True)
@@ -636,81 +826,93 @@ def main(argv: list[str] | None = None) -> int:
         diff = scores_pm[0] - scores_pm[1]
         nes_trace.append({"pair": pair_idx, "r_pos": scores_pm[0], "r_neg": scores_pm[1], "diff": round(diff, 4)})
         if abs(diff) > 1e-6:
-            scale_g = float(diff / (2.0 * max(args.nes_pairs, 1) * max(args.sigma, 1e-5)))
             for k in targets:
                 eg, eu, ed = eps[k]
-                grad_acc[k][0] += np.float32(scale_g) * eg
-                grad_acc[k][1] += np.float32(scale_g) * eu
-                grad_acc[k][2] += np.float32(scale_g) * ed
+                grad_acc[k][0] += np.float32(diff) * eg
+                grad_acc[k][1] += np.float32(diff) * eu
+                grad_acc[k][2] += np.float32(diff) * ed
+
+    nonzero_diffs = [abs(float(t["diff"])) for t in nes_trace if abs(float(t["diff"])) > 1e-6]
+    active_pairs = len(nonzero_diffs)
+    if active_pairs > 0:
+        # Normalize across active nonzero pairs so flat pairs don't wash out real gradient signal
+        norm_denom = float(2.0 * active_pairs * max(args.sigma, 1e-5))
+        for k in targets:
+            grad_acc[k][0] /= np.float32(norm_denom)
+            grad_acc[k][1] /= np.float32(norm_denom)
+            grad_acc[k][2] /= np.float32(norm_denom)
 
     # 6. Sweep candidate scales & gate on held-out frontier + BFCL + pinned regressions
-    print("[rsi-v9] Stage 4/4: Shadow A/B gating candidate scales...", flush=True)
     scales = [float(s.strip()) for s in args.scales.split(",") if s.strip() and float(s.strip()) > 0.0]
     candidates: list[dict[str, Any]] = []
     winner: dict[str, Any] | None = None
 
-    for sc in scales:
-        patches = []
-        for layer, expert in targets:
-            g0, u0, d0 = base_f32[(layer, expert)]
-            dg = clip_relative_delta(g0, np.float32(args.lr * sc) * grad_acc[(layer, expert)][0], args.max_rel)
-            du = clip_relative_delta(u0, np.float32(args.lr * sc) * grad_acc[(layer, expert)][1], args.max_rel)
-            dd = clip_relative_delta(d0, np.float32(args.lr * sc) * grad_acc[(layer, expert)][2], args.max_rel)
-            fmt, blob = requantize_qwen4_expert(layer, g0 + dg, u0 + du, d0 + dd)
-            patches.append(bridge.ExpertPatch(layer, expert, fmt, blob))
+    if active_pairs == 0:
+        print("[rsi-v9] Stage 4/4: Skipped candidate sweep (0 active NES pairs with nonzero diff)", flush=True)
+    else:
+        print(f"[rsi-v9] Stage 4/4: Shadow A/B gating {len(scales)} candidate scales (active_nes_pairs={active_pairs}/{args.nes_pairs})...", flush=True)
+        for sc in scales:
+            patches = []
+            for layer, expert in targets:
+                g0, u0, d0 = base_f32[(layer, expert)]
+                dg = clip_relative_delta(g0, np.float32(args.lr * sc) * grad_acc[(layer, expert)][0], args.max_rel)
+                du = clip_relative_delta(u0, np.float32(args.lr * sc) * grad_acc[(layer, expert)][1], args.max_rel)
+                dd = clip_relative_delta(d0, np.float32(args.lr * sc) * grad_acc[(layer, expert)][2], args.max_rel)
+                fmt, blob = requantize_qwen4_expert(layer, g0 + dg, u0 + du, d0 + dd)
+                patches.append(bridge.ExpertPatch(layer, expert, fmt, blob))
 
-        tag = f"qwen4_rsi_v9_s{int(round(sc * 100)):03d}"
-        cand_path = args.out_dir / f"{tag}.barbrsi"
-        bridge.DynamicDeltaBundle(
-            geometry=bridge.GEOM_QWEN4_35B,
-            tag=tag,
-            patches=patches,
-            metadata={"model": args.model, "scale": sc, "nes_pairs": args.nes_pairs},
-        ).save(cand_path)
+            tag = f"qwen4_rsi_v9_s{int(round(sc * 100)):03d}"
+            cand_path = args.out_dir / f"{tag}.barbrsi"
+            bridge.DynamicDeltaBundle(
+                geometry=bridge.GEOM_QWEN4_35B,
+                tag=tag,
+                patches=patches,
+                metadata={"model": args.model, "scale": sc, "nes_pairs": args.nes_pairs, "active_pairs": active_pairs},
+            ).save(cand_path)
 
-        ov = client.load_overlay(cand_path)
-        try:
-            gate_res = evaluate_suite_against_endpoint(
-                gate_cases,
-                base_url=args.base_url,
-                model=args.model,
-                overlay=ov["tag"],
-                concurrency=1,
-                reasoning_effort=args.reasoning_effort,
+            ov = client.load_overlay(cand_path)
+            try:
+                gate_res = evaluate_suite_against_endpoint(
+                    gate_cases,
+                    base_url=args.base_url,
+                    model=args.model,
+                    overlay=ov["tag"],
+                    concurrency=1,
+                    reasoning_effort=args.reasoning_effort,
+                )
+            finally:
+                client.unload_overlay(int(ov["id"]))
+
+            comp = composite_gate_score(gate_res)
+            base_bfcl_acc = (base_gate["by_category"].get("tool_schema") or {}).get("accuracy", 0.0)
+            cand_bfcl_acc = (gate_res["by_category"].get("tool_schema") or {}).get("accuracy", 0.0)
+            accepted = (
+                gate_res["http_errors"] == 0
+                and gate_res["rep_loops"] == 0
+                and gate_res["pinned_passed"] >= base_gate["pinned_passed"]
+                and cand_bfcl_acc >= base_bfcl_acc
+                and gate_res["accuracy"] >= base_gate["accuracy"]
+                and comp > base_comp
             )
-        finally:
-            client.unload_overlay(int(ov["id"]))
-
-        comp = composite_gate_score(gate_res)
-        base_bfcl_acc = (base_gate["by_category"].get("tool_schema") or {}).get("accuracy", 0.0)
-        cand_bfcl_acc = (gate_res["by_category"].get("tool_schema") or {}).get("accuracy", 0.0)
-        accepted = (
-            gate_res["http_errors"] == 0
-            and gate_res["rep_loops"] == 0
-            and gate_res["pinned_passed"] >= base_gate["pinned_passed"]
-            and cand_bfcl_acc >= base_bfcl_acc
-            and gate_res["accuracy"] >= base_gate["accuracy"]
-            and comp > base_comp
-        )
-        rec = {
-            "scale": sc,
-            "tag": tag,
-            "cand_overlay": str(cand_path),
-            "gate_summary": {k: v for k, v in gate_res.items() if k != "rows"},
-            "composite_score": comp,
-            "delta_composite": round(comp - base_comp, 4),
-            "accepted": accepted,
-        }
-        candidates.append(rec)
-        if accepted:
-            if winner is None or comp > winner["composite_score"]:
-                if winner is not None:
-                    Path(winner["cand_overlay"]).unlink(missing_ok=True)
-                winner = rec
+            rec = {
+                "scale": sc,
+                "tag": tag,
+                "cand_overlay": str(cand_path),
+                "gate_summary": {k: v for k, v in gate_res.items() if k != "rows"},
+                "composite_score": comp,
+                "delta_composite": round(comp - base_comp, 4),
+                "accepted": accepted,
+            }
+            candidates.append(rec)
+            if accepted:
+                if winner is None or comp > winner["composite_score"]:
+                    if winner is not None:
+                        Path(winner["cand_overlay"]).unlink(missing_ok=True)
+                    winner = rec
+                else:
+                    cand_path.unlink(missing_ok=True)
             else:
                 cand_path.unlink(missing_ok=True)
-        else:
-            cand_path.unlink(missing_ok=True)
 
     train_report = {
         "version": "rsi_v9_qwen4_barbrsi2",
@@ -718,20 +920,27 @@ def main(argv: list[str] | None = None) -> int:
         "model": args.model,
         "base_pack": str(args.basalt_pack),
         "target_experts": targets,
+        "split_meta": split_meta,
         "identity_check": {
             "ok": identity_ok,
             "base_acc": base_gate["accuracy"],
             "s0_acc": s0_gate["accuracy"],
         },
+        "baseline_train_composite": base_train_comp,
         "baseline_gate": {k: v for k, v in base_gate.items() if k != "rows"},
         "baseline_composite": base_comp,
+        "active_nes_pairs": active_pairs,
         "nes_trace": nes_trace,
         "candidates": candidates,
         "winner": winner,
         "summary": (
             f"accepted {winner['tag']} (delta={winner['delta_composite']:+.4f})"
             if winner
-            else "no candidate beat baseline with zero regressions"
+            else (
+                "no nonzero NES gradient signal on train split"
+                if active_pairs == 0
+                else "no candidate beat baseline with zero regressions"
+            )
         ),
     }
     rep_path = args.out_dir / "rsi_v9_qwen4_train_report.json"

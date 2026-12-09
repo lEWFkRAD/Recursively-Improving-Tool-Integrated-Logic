@@ -327,18 +327,26 @@ def query_basalt_active(basalt_url: str, token_file: Path = DEFAULT_TOKEN_FILE) 
                     active = max(active, int(live["queued"]))
             if payload.get("busy") is True:
                 active = max(active, 1)
-            q4 = payload.get("qwen4")
-            if isinstance(q4, dict) and isinstance(q4.get("qwen4_active_turns"), int):
-                active = max(active, int(q4["qwen4_active_turns"]))
+            barbatos_blk = payload.get("barbatos") if isinstance(payload.get("barbatos"), dict) else {}
+            dual_motor = barbatos_blk.get("dual_motor") if isinstance(barbatos_blk.get("dual_motor"), dict) else {}
+            q4_legacy = payload.get("qwen4") if isinstance(payload.get("qwen4"), dict) else {}
+            dflash2_mean_accept_len = None
+            for q4_src in (dual_motor, q4_legacy, barbatos_blk):
+                if not q4_src:
+                    continue
+                for k in ("qwen4_active_turns", "qwen4_interactive_turns"):
+                    v = q4_src.get(k)
+                    if isinstance(v, int):
+                        active = max(active, int(v))
+                if dflash2_mean_accept_len is None and q4_src.get("qwen4_dflash2_mean_accept_len") is not None:
+                    dflash2_mean_accept_len = q4_src.get("qwen4_dflash2_mean_accept_len")
+        else:
+            dflash2_mean_accept_len = None
         return {
             "ok": active == 0,
             "reachable": True,
             "active": active,
-            "dflash2_mean_accept_len": (
-                (payload.get("qwen4") or {}).get("qwen4_dflash2_mean_accept_len")
-                if isinstance(payload, dict)
-                else None
-            ),
+            "dflash2_mean_accept_len": dflash2_mean_accept_len,
             "reason": "idle" if active == 0 else f"Barbatos has {active} active/in-flight request(s)",
         }
     except urllib.error.URLError as exc:
