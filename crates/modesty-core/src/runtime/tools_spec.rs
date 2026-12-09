@@ -221,7 +221,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "session_stats",
-                        "description": "Inspect verified kernel-recorded telemetry from rsi.db for this session (default) or recent sessions: exact native TIR hop counts/tools/latencies, outer harness tool call counts, KV cache hit rates, KV rollbacks/folds, and decode tok/s. Always call this when asked about TIR hops, tool usage counts, or KV/speed telemetry instead of guessing from memory.",
+                        "description": "Inspect verified kernel-recorded telemetry from rsi.db for this session (default) or recent sessions: exact native TIR hop counts/tools/latencies, outer harness tool call counts, KV cache hit rates, context occupancy (context_tokens / peak_prompt_tokens — note prompt_tokens is cumulative summed across all outer tool rounds in a turn), KV rollbacks/folds, and decode tok/s. Always call this when asked about TIR hops, tool usage counts, context usage, or KV/speed telemetry instead of guessing from memory.",
                         "parameters": {
                             "type": "object",
                             "properties": {

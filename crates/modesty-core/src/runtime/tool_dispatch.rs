@@ -1367,7 +1367,11 @@ impl ModestyRuntime {
                         let mut total_tir: usize = 0;
                         let mut total_outer: u64 = 0;
                         let mut total_prompt: u64 = 0;
+                        let mut peak_prompt: u64 = 0;
+                        let mut peak_context: u64 = 0;
+                        let mut latest_context: u64 = 0;
                         let mut total_cached: u64 = 0;
+                        let newest_first = req_scope == "recent" && explicit_sid.is_none();
                         let mut by_tool: std::collections::BTreeMap<String, usize> =
                             std::collections::BTreeMap::new();
                         let mut turn_rows = Vec::with_capacity(traces.len());
@@ -1375,6 +1379,11 @@ impl ModestyRuntime {
                             total_tir += t.tir_hops.len();
                             total_outer += t.client_tool_calls as u64;
                             total_prompt += t.prompt_tokens;
+                            peak_prompt = peak_prompt.max(t.peak_prompt_tokens);
+                            peak_context = peak_context.max(t.context_tokens);
+                            if t.context_tokens > 0 && (!newest_first || latest_context == 0) {
+                                latest_context = t.context_tokens;
+                            }
                             total_cached += t.cached_prompt_tokens;
                             let mut per_tool: std::collections::BTreeMap<String, usize> =
                                 std::collections::BTreeMap::new();
@@ -1397,6 +1406,8 @@ impl ModestyRuntime {
                                 "tir_tools": per_tool,
                                 "outer_tool_calls": t.client_tool_calls,
                                 "prompt_tokens": t.prompt_tokens,
+                                "peak_prompt_tokens": t.peak_prompt_tokens,
+                                "context_tokens": t.context_tokens,
                                 "cached_prompt_tokens": t.cached_prompt_tokens,
                                 "cache_hit_pct": (cache_pct * 10.0).round() / 10.0,
                                 "reasoning_tokens": t.reasoning_tokens,
@@ -1418,6 +1429,11 @@ impl ModestyRuntime {
                                 total_tir += live.tir_hops.len();
                                 total_outer += live.client_tool_calls as u64;
                                 total_prompt += live.prompt_tokens;
+                                peak_prompt = peak_prompt.max(live.peak_prompt_tokens);
+                                peak_context = peak_context.max(live.last_round_context_tokens);
+                                if live.last_round_context_tokens > 0 {
+                                    latest_context = live.last_round_context_tokens;
+                                }
                                 total_cached += live.cached_prompt_tokens;
                                 let mut per_tool: std::collections::BTreeMap<String, usize> =
                                     std::collections::BTreeMap::new();
@@ -1443,6 +1459,8 @@ impl ModestyRuntime {
                                     "tir_tools": per_tool,
                                     "outer_tool_calls": live.client_tool_calls,
                                     "prompt_tokens": live.prompt_tokens,
+                                    "peak_prompt_tokens": live.peak_prompt_tokens,
+                                    "context_tokens": live.last_round_context_tokens,
                                     "cached_prompt_tokens": live.cached_prompt_tokens,
                                     "cache_hit_pct": (cache_pct * 10.0).round() / 10.0,
                                     "last_round_context_tokens": live.last_round_context_tokens,
@@ -1476,6 +1494,9 @@ impl ModestyRuntime {
                                 "native_tir_by_tool": by_tool,
                                 "outer_harness_tool_calls": total_outer,
                                 "prompt_tokens": total_prompt,
+                                "peak_prompt_tokens": peak_prompt,
+                                "peak_context_tokens": peak_context,
+                                "latest_context_tokens": latest_context,
                                 "cached_prompt_tokens": total_cached,
                                 "cache_hit_pct": overall_cache_pct,
                             },

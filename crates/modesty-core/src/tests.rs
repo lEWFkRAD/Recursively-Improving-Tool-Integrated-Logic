@@ -3213,6 +3213,8 @@ async fn session_telemetry_tail_and_session_stats_tool_report_exact_tir_and_oute
                 response_preview: "Done".into(),
                 prompt_tokens: 10_000,
                 completion_tokens: 400,
+                context_tokens: 3_400,
+                peak_prompt_tokens: 3_000,
                 cached_prompt_tokens: 9_000,
                 reasoning_tokens: 200,
                 decode_tok_s: 300.0,
@@ -3276,6 +3278,11 @@ async fn session_telemetry_tail_and_session_stats_tool_report_exact_tir_and_oute
     assert_eq!(parsed["totals"]["native_tir_by_tool"]["fs_inspect"], 1);
     assert_eq!(parsed["totals"]["native_tir_by_tool"]["fork_think"], 1);
     assert_eq!(parsed["turns"][0]["tir_hops"].as_array().unwrap().len(), 2);
+    assert_eq!(parsed["turns"][0]["context_tokens"], 3_400);
+    assert_eq!(parsed["turns"][0]["peak_prompt_tokens"], 3_000);
+    assert_eq!(parsed["totals"]["peak_prompt_tokens"], 3_000);
+    assert_eq!(parsed["totals"]["peak_context_tokens"], 3_400);
+    assert_eq!(parsed["totals"]["latest_context_tokens"], 3_400);
 
     // Live in-flight turn telemetry (e.g., Turn 1 calling session_stats before rsi.db commit)
     // must be merged into session_stats for the current session and cleared when the guard drops.
@@ -3289,6 +3296,7 @@ async fn session_telemetry_tail_and_session_stats_tool_report_exact_tir_and_oute
             prompt_preview: "Deep audit".into(),
             rounds_completed: 2,
             prompt_tokens: 40_000,
+            peak_prompt_tokens: 20_500,
             cached_prompt_tokens: 32_000,
             completion_tokens: 1_500,
             reasoning_tokens: 400,
@@ -3327,6 +3335,11 @@ async fn session_telemetry_tail_and_session_stats_tool_report_exact_tir_and_oute
     assert_eq!(parsed_live["totals"]["cache_hit_pct"], 80.0);
     assert_eq!(parsed_live["turns"][0]["in_flight"], true);
     assert_eq!(parsed_live["turns"][0]["outer_compactions"], 1);
+    assert_eq!(parsed_live["turns"][0]["context_tokens"], 22_000);
+    assert_eq!(parsed_live["turns"][0]["peak_prompt_tokens"], 20_500);
+    assert_eq!(parsed_live["totals"]["peak_prompt_tokens"], 20_500);
+    assert_eq!(parsed_live["totals"]["peak_context_tokens"], 22_000);
+    assert_eq!(parsed_live["totals"]["latest_context_tokens"], 22_000);
     drop(active_guard);
     assert!(rt.active_turn_telemetry(sid_live).is_none());
 
