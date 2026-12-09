@@ -1106,7 +1106,11 @@ async fn save_subagent_run_rejects_stale_out_of_order_running_write() {
         .await
         .unwrap();
 
-    let loaded = store.load_subagent_run("sub-race-1").await.unwrap().unwrap();
+    let loaded = store
+        .load_subagent_run("sub-race-1")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(loaded.info.status, "done");
     assert_eq!(loaded.info.last_activity, "completed");
 }
@@ -3651,13 +3655,10 @@ async fn cloud_comment_only_sse_stall_triggers_timeout_and_automatic_retry() {
         .set_cloud_sse_stall_timeout(Duration::from_millis(300));
     let sid = rt.create_session().await;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let trace = tokio::time::timeout(
-        Duration::from_secs(10),
-        rt.run_turn(&sid, "hello neon", tx),
-    )
-    .await
-    .expect("turn must not hang on comment-only SSE stall")
-    .unwrap();
+    let trace = tokio::time::timeout(Duration::from_secs(10), rt.run_turn(&sid, "hello neon", tx))
+        .await
+        .expect("turn must not hang on comment-only SSE stall")
+        .unwrap();
     server.await.unwrap();
     assert_eq!(trace.response_preview, "Recovered after stall!");
 

@@ -2128,7 +2128,6 @@ impl ModestyRuntime {
     }
 }
 
-
 /// Strip Modesty's `[Attached image #...]` metadata suffix from a prompt label so
 /// vision-inspect heuristics and the decision router see only the user's text.
 fn strip_attached_image_markers(prompt: &str) -> String {
@@ -2152,15 +2151,42 @@ fn is_direct_vision_inspect_prompt(clean_prompt: &str) -> bool {
     }
     let norm = trimmed
         .to_ascii_lowercase()
-        .replace('\u{2019}', "'")
-        .replace('\u{2018}', "'");
+        .replace(['\u{2019}', '\u{2018}'], "'");
     // Multi-step coding / repo / tool / ops requests stay on normal reasoning.
     const DEEP_KEYWORDS: &[&str] = &[
-        "fix", "debug", "refactor", "implement", "edit", "patch", "deploy", "commit",
-        "push", "build", "compile", "test", "run ", "execute", "delete", "remove",
-        "search", "grep", "repo", "codebase", "server", "service", "systemd", "config",
-        "compare with", "check disk", "check git", "why is it failing", "stack trace",
-        "traceback", "error log", "write a script", "write code",
+        "fix",
+        "debug",
+        "refactor",
+        "implement",
+        "edit",
+        "patch",
+        "deploy",
+        "commit",
+        "push",
+        "build",
+        "compile",
+        "test",
+        "run ",
+        "execute",
+        "delete",
+        "remove",
+        "search",
+        "grep",
+        "repo",
+        "codebase",
+        "server",
+        "service",
+        "systemd",
+        "config",
+        "compare with",
+        "check disk",
+        "check git",
+        "why is it failing",
+        "stack trace",
+        "traceback",
+        "error log",
+        "write a script",
+        "write code",
     ];
     if DEEP_KEYWORDS.iter().any(|k| norm.contains(k)) {
         return false;
@@ -2441,7 +2467,9 @@ mod turn_loop_transport_tests {
         assert!(is_direct_vision_inspect_prompt(""));
         assert!(is_direct_vision_inspect_prompt("What\u{2019}s this"));
         assert!(is_direct_vision_inspect_prompt("What is this?"));
-        assert!(is_direct_vision_inspect_prompt("Describe this photo briefly"));
+        assert!(is_direct_vision_inspect_prompt(
+            "Describe this photo briefly"
+        ));
         assert!(is_direct_vision_inspect_prompt("Read this label for me"));
         assert_eq!(
             strip_attached_image_markers("What\u{2019}s this  [Attached image #1: foo.jpg]"),

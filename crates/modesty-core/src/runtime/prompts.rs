@@ -576,7 +576,8 @@ mod owner_name_tests {
 
     #[test]
     fn parses_dash_name_line() {
-        let md = "# User Profile\n\n- Name: Darbey (she/her) — confirmed directly by her, 2026-12-08\n";
+        let md =
+            "# User Profile\n\n- Name: Darbey (she/her) — confirmed directly by her, 2026-12-08\n";
         assert_eq!(parse_owner_first_name(md).as_deref(), Some("Darbey"));
     }
 
@@ -589,6 +590,9 @@ mod owner_name_tests {
     #[test]
     fn nameless_is_none() {
         assert_eq!(parse_owner_first_name(""), None);
-        assert_eq!(parse_owner_first_name("# User Profile\n\n- Role: Someone\n"), None);
+        assert_eq!(
+            parse_owner_first_name("# User Profile\n\n- Role: Someone\n"),
+            None
+        );
     }
 }
