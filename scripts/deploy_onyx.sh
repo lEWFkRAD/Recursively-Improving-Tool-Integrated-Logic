@@ -73,8 +73,8 @@ fi
 [[ -f "$HOME/.local/bin/modesty" ]] && cp -f "$HOME/.local/bin/modesty" "$HOME/.local/bin/modesty.last-good"
 [[ -f "$HOME/.local/bin/modesty-relay" ]] && cp -f "$HOME/.local/bin/modesty-relay" "$HOME/.local/bin/modesty-relay.last-good"
 if [[ "$HAS_SUDO" == "true" ]]; then
-  [[ -f /home/modesty-demo/bin/modesty ]] && sudo cp -f /home/modesty-demo/bin/modesty /home/modesty-demo/bin/modesty.last-good
-  [[ -f /home/darbey/.local/bin/modesty ]] && sudo cp -f /home/darbey/.local/bin/modesty /home/darbey/.local/bin/modesty.last-good
+  sudo test -f /home/modesty-demo/bin/modesty && sudo cp -f /home/modesty-demo/bin/modesty /home/modesty-demo/bin/modesty.last-good
+  sudo test -f /home/darbey/.local/bin/modesty && sudo cp -f /home/darbey/.local/bin/modesty /home/darbey/.local/bin/modesty.last-good
 fi
 
 rollback() {
@@ -89,12 +89,12 @@ rollback() {
   fi
   systemctl --user restart modesty.service modesty-relay.service modesty-sentinel.service || true
   if [[ "$HAS_SUDO" == "true" ]]; then
-    if [[ -f /home/modesty-demo/bin/modesty.last-good ]]; then
+    if sudo test -f /home/modesty-demo/bin/modesty.last-good; then
       sudo install -o modesty-demo -g modesty-demo -m 0755 /home/modesty-demo/bin/modesty.last-good /home/modesty-demo/bin/modesty.rb.$$
       sudo mv -f /home/modesty-demo/bin/modesty.rb.$$ /home/modesty-demo/bin/modesty
       sudo systemctl restart modesty-demo.service || true
     fi
-    if [[ -f /home/darbey/.local/bin/modesty.last-good ]]; then
+    if sudo test -f /home/darbey/.local/bin/modesty.last-good; then
       sudo install -o darbey -g darbey -m 0755 /home/darbey/.local/bin/modesty.last-good /home/darbey/.local/bin/modesty.rb.$$
       sudo mv -f /home/darbey/.local/bin/modesty.rb.$$ /home/darbey/.local/bin/modesty
       sudo -u darbey XDG_RUNTIME_DIR="/run/user/$(id -u darbey)" systemctl --user restart modesty.service || true
@@ -110,11 +110,11 @@ install -m 0755 "$RELAY_BIN" "$HOME/.local/bin/modesty-relay.new.$$"
 mv -f "$HOME/.local/bin/modesty-relay.new.$$" "$HOME/.local/bin/modesty-relay"
 
 if [[ "$HAS_SUDO" == "true" ]]; then
-  if [[ -d /home/modesty-demo/bin ]]; then
+  if sudo test -d /home/modesty-demo/bin; then
     sudo install -o modesty-demo -g modesty-demo -m 0755 "$MODESTY_BIN" "/home/modesty-demo/bin/modesty.new.$$"
     sudo mv -f "/home/modesty-demo/bin/modesty.new.$$" /home/modesty-demo/bin/modesty
   fi
-  if [[ -d /home/darbey/.local/bin ]]; then
+  if sudo test -d /home/darbey/.local/bin; then
     sudo install -o darbey -g darbey -m 0755 "$MODESTY_BIN" "/home/darbey/.local/bin/modesty.new.$$"
     sudo mv -f "/home/darbey/.local/bin/modesty.new.$$" /home/darbey/.local/bin/modesty
   fi
