@@ -1423,21 +1423,27 @@ impl BasaltClient {
             })
             .collect();
 
-        let (content, tool_calls) = if tool_calls.is_empty() && allow_text_tool_calls {
-            match tool_adapt::extract_text_tool_calls(&content) {
-                Some((cleaned, calls)) => {
-                    let calls: Vec<ToolCall> = calls
-                        .into_iter()
-                        .map(|mut tc| {
-                            tc.id = format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]);
-                            tc.arguments = tool_adapt::normalize_arguments_string(&tc.arguments);
-                            tc
-                        })
-                        .collect();
-                    (cleaned, calls)
-                }
-                None => (content, tool_calls),
-            }
+        // Text-call extraction runs on EVERY local turn, not only when no
+        // structured calls arrived: mixed turns (a structured call plus
+        // Hermes-style text calls in content) otherwise kept the raw
+        // `<tool_call>` markup in the stored message and flushed it to
+        // clients at gate-flush time (leak recurred 2026-12-09, session
+        // 677de525 msg 37242). The merge strips the markup from the prose
+        // and appends the extracted calls, deduped against structured ones.
+        let (content, tool_calls) = if allow_text_tool_calls {
+            let (cleaned, merged) =
+                tool_adapt::merge_extracted_text_tool_calls(&content, tool_calls);
+            let merged: Vec<ToolCall> = merged
+                .into_iter()
+                .map(|mut tc| {
+                    if tc.id.trim().is_empty() {
+                        tc.id = format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]);
+                    }
+                    tc.arguments = tool_adapt::normalize_arguments_string(&tc.arguments);
+                    tc
+                })
+                .collect();
+            (cleaned, merged)
         } else {
             (content, tool_calls)
         };

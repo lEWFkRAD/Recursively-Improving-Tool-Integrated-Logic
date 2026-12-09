@@ -268,6 +268,35 @@ pub fn extract_text_tool_calls(content: &str) -> Option<(String, Vec<ToolCall>)>
     Some((cleaned, calls))
 }
 
+/// Mixed-turn merge (regression 2026-12-09): a model can emit a structured
+/// `tool_calls` entry AND further Hermes-style text calls in the content
+/// channel in the same completion (e.g. a structured `session_stats` call
+/// alongside three text `sys_probe` blocks). Extract the text calls from
+/// `content` regardless of whether structured calls already exist, strip
+/// them from the returned prose, and append them to `existing`, skipping
+/// exact (name, arguments) duplicates of calls already present.
+pub fn merge_extracted_text_tool_calls(
+    content: &str,
+    existing: Vec<ToolCall>,
+) -> (String, Vec<ToolCall>) {
+    match extract_text_tool_calls(content) {
+        None => (content.to_string(), existing),
+        Some((cleaned, extracted)) => {
+            let mut merged = existing;
+            for tc in extracted {
+                if merged
+                    .iter()
+                    .any(|e| e.name == tc.name && e.arguments == tc.arguments)
+                {
+                    continue;
+                }
+                merged.push(tc);
+            }
+            (cleaned, merged)
+        }
+    }
+}
+
 #[cfg(test)]
 mod text_tool_call_tests {
     use super::*;
@@ -328,5 +357,59 @@ mod text_tool_call_tests {
     #[test]
     fn plain_text_is_untouched() {
         assert!(extract_text_tool_calls("just a normal reply").is_none());
+    }
+
+    #[test]
+    fn merge_handles_mixed_turn_like_the_2026_12_09_leak() {
+        // Structured session_stats call already present; content carries
+        // three text sys_probe blocks (the exact screenshot shape).
+        let existing = vec![ToolCall {
+            id: "call_struct".to_string(),
+            name: "session_stats".to_string(),
+            arguments: "{\"include_hops\":false,\"limit\":10,\"scope\":\"recent\"}".to_string(),
+            extra_content: None,
+        }];
+        let content = "<tool_call>\n<function=sys_probe>\n<parameter=probe>\nsystemctl_status\n</parameter>\n<parameter=unit>\nmodesty.service\n</parameter>\n</function>\n</tool_call><tool_call>\n<function=sys_probe>\n<parameter=probe>\njournalctl_tail\n</parameter>\n<parameter=unit>\nmodesty.service\n</parameter>\n<parameter=lines>\n60\n</parameter>\n</function>\n</tool_call><tool_call>\n<function=sys_probe>\n<parameter=probe>\nss_listen\n</parameter>\n</function>\n</tool_call>";
+        let (cleaned, merged) = merge_extracted_text_tool_calls(content, existing);
+        assert_eq!(cleaned, "");
+        assert_eq!(merged.len(), 4);
+        assert_eq!(merged[0].name, "session_stats");
+        assert_eq!(merged[1].name, "sys_probe");
+        let a1: Value = serde_json::from_str(&merged[1].arguments).unwrap();
+        assert_eq!(a1["probe"], "systemctl_status");
+        assert_eq!(a1["unit"], "modesty.service");
+        let a2: Value = serde_json::from_str(&merged[2].arguments).unwrap();
+        assert_eq!(a2["probe"], "journalctl_tail");
+        assert_eq!(a2["lines"], 60);
+        let a3: Value = serde_json::from_str(&merged[3].arguments).unwrap();
+        assert_eq!(a3["probe"], "ss_listen");
+    }
+
+    #[test]
+    fn merge_dedupes_and_keeps_prose() {
+        let existing = vec![ToolCall {
+            id: "call_struct".to_string(),
+            name: "terminal".to_string(),
+            arguments: "{\"command\":\"ls\"}".to_string(),
+            extra_content: None,
+        }];
+        let content = "Checking.\n<tool_call>{\"name\": \"terminal\", \"arguments\": {\"command\": \"ls\"}}</tool_call>";
+        let (cleaned, merged) = merge_extracted_text_tool_calls(content, existing);
+        assert_eq!(merged.len(), 1);
+        assert!(cleaned.contains("Checking."));
+        assert!(!cleaned.contains("<tool_call>"));
+    }
+
+    #[test]
+    fn merge_without_text_calls_is_identity() {
+        let existing = vec![ToolCall {
+            id: "call_struct".to_string(),
+            name: "terminal".to_string(),
+            arguments: "{\"command\":\"ls\"}".to_string(),
+            extra_content: None,
+        }];
+        let (cleaned, merged) = merge_extracted_text_tool_calls("plain reply", existing);
+        assert_eq!(cleaned, "plain reply");
+        assert_eq!(merged.len(), 1);
     }
 }
