@@ -52,6 +52,16 @@ impl ModestyRuntime {
         decision_label: &str,
         scope: Option<&ScopeDefinition>,
     ) -> EffectOutcome {
+        if let EffectRequest::PluginTool {
+            plugin, tool, args, ..
+        } = req
+        {
+            if plugin == "tailscale_site" {
+                return self
+                    .execute_tailscale_site_tool(session_id, tool, args, decision_label, scope)
+                    .await;
+            }
+        }
         let session_title = if matches!(req, EffectRequest::PluginTool { .. }) {
             self.sessions
                 .get_session_title(session_id)
@@ -63,6 +73,229 @@ impl ModestyRuntime {
         };
         let tctx = self.tool_exec_ctx(session_id, session_title.as_deref(), scope);
         BuiltinToolExecutor::execute_effect_with_plugins(&tctx, req, decision_label).await
+    }
+
+    pub(crate) async fn execute_tailscale_site_tool(
+        &self,
+        session_id: &str,
+        action: &str,
+        args: &Value,
+        decision_label: &str,
+        scope: Option<&ScopeDefinition>,
+    ) -> EffectOutcome {
+        let ok_json = |val: Value, summary: &str| -> EffectOutcome {
+            let body = serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_string());
+            let audit_id = self.effects.record_custom_audit(
+                session_id,
+                "tailscale_site",
+                summary,
+                decision_label,
+                true,
+                &format!("action={action}"),
+            );
+            EffectOutcome {
+                ok: true,
+                status: decision_label.to_string(),
+                output: body,
+                audit_id,
+            }
+        };
+        let err_out = |msg: String| -> EffectOutcome {
+            let audit_id = self.effects.record_custom_audit(
+                session_id,
+                "tailscale_site",
+                &format!("tailscale_site.{action} error"),
+                decision_label,
+                false,
+                &msg,
+            );
+            EffectOutcome {
+                ok: false,
+                status: "error".to_string(),
+                output: msg,
+                audit_id,
+            }
+        };
+
+        let policy = self.effects.policy();
+        let slug = args
+            .get("slug")
+            .or_else(|| args.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+
+        match action {
+            "status" => {
+                let st = self.sites.tailscale_status().await;
+                ok_json(
+                    serde_json::to_value(st).unwrap_or_else(|_| json!({})),
+                    "Checked Tailscale status",
+                )
+            }
+            "list" => {
+                let snap = self.sites.list_snapshot().await;
+                ok_json(
+                    serde_json::to_value(snap).unwrap_or_else(|_| json!({})),
+                    "Listed Tailscale hosted sites",
+                )
+            }
+            "get" => {
+                if slug.is_empty() {
+                    return err_out("tailscale_site get requires slug".to_string());
+                }
+                match self.sites.get_site(slug).await {
+                    Some(site) => ok_json(
+                        serde_json::to_value(site).unwrap_or_else(|_| json!({})),
+                        &format!("Inspected Tailscale site {slug}"),
+                    ),
+                    None => err_out(format!("site '{slug}' not found")),
+                }
+            }
+            "logs" => {
+                if slug.is_empty() {
+                    return err_out("tailscale_site logs requires slug".to_string());
+                }
+                let lines = args.get("lines").and_then(|v| v.as_u64()).unwrap_or(80) as usize;
+                match self.sites.site_logs(slug, lines).await {
+                    Ok(res) => ok_json(
+                        serde_json::to_value(res).unwrap_or_else(|_| json!({})),
+                        &format!("Read logs for Tailscale site {slug}"),
+                    ),
+                    Err(e) => err_out(format!("{e:#}")),
+                }
+            }
+            "create" | "deploy" | "pin" => {
+                let mut req: crate::sites::CreateSiteRequest =
+                    match serde_json::from_value(args.clone()) {
+                        Ok(r) => r,
+                        Err(e) => return err_out(format!("invalid tailscale_site parameters: {e}")),
+                    };
+                if action == "pin" {
+                    req.kind = Some(crate::sites::SiteKind::External);
+                    if req.pinned.is_none() {
+                        req.pinned = Some(true);
+                    }
+                }
+                if req.session_id.is_none() && !session_id.trim().is_empty() {
+                    req.session_id = Some(session_id.to_string());
+                }
+                if let Some(ref raw_dir) = req.source_dir {
+                    let resolved = resolve_tool_path(&self.config.cwd, raw_dir);
+                    if let Err(e) = enforce_scope_path_for_def(scope, &resolved) {
+                        return err_out(e.to_string());
+                    }
+                    req.source_dir = Some(resolved.to_string_lossy().into_owned());
+                }
+                if let Some(ref raw_cwd) = req.cwd {
+                    let resolved = resolve_tool_path(&self.config.cwd, raw_cwd);
+                    if let Err(e) = enforce_scope_path_for_def(scope, &resolved) {
+                        return err_out(e.to_string());
+                    }
+                    req.cwd = Some(resolved.to_string_lossy().into_owned());
+                }
+                match self.sites.create_or_deploy(req, &policy).await {
+                    Ok(view) => ok_json(
+                        serde_json::to_value(&view).unwrap_or_else(|_| json!({})),
+                        &format!("Deployed Tailscale site {} ({})", view.id, view.url),
+                    ),
+                    Err(e) => err_out(format!("{e:#}")),
+                }
+            }
+            "update" => {
+                if slug.is_empty() {
+                    return err_out("tailscale_site update requires slug".to_string());
+                }
+                let mut req: crate::sites::UpdateSiteRequest =
+                    match serde_json::from_value(args.clone()) {
+                        Ok(r) => r,
+                        Err(e) => return err_out(format!("invalid update parameters: {e}")),
+                    };
+                if let Some(ref raw_cwd) = req.cwd {
+                    if !raw_cwd.trim().is_empty() {
+                        let resolved = resolve_tool_path(&self.config.cwd, raw_cwd);
+                        if let Err(e) = enforce_scope_path_for_def(scope, &resolved) {
+                            return err_out(e.to_string());
+                        }
+                        req.cwd = Some(resolved.to_string_lossy().into_owned());
+                    }
+                }
+                match self.sites.update_site(slug, req, &policy).await {
+                    Ok(view) => ok_json(
+                        serde_json::to_value(&view).unwrap_or_else(|_| json!({})),
+                        &format!("Updated Tailscale site {}", view.id),
+                    ),
+                    Err(e) => err_out(format!("{e:#}")),
+                }
+            }
+            "adopt" => {
+                let req: crate::sites::AdoptSiteRequest =
+                    match serde_json::from_value(args.clone()) {
+                        Ok(r) => r,
+                        Err(e) => return err_out(format!("invalid adopt parameters: {e}")),
+                    };
+                match self.sites.adopt_discovered(req).await {
+                    Ok(view) => ok_json(
+                        serde_json::to_value(&view).unwrap_or_else(|_| json!({})),
+                        &format!("Adopted discovered Tailscale route as {}", view.id),
+                    ),
+                    Err(e) => err_out(format!("{e:#}")),
+                }
+            }
+            "start" => {
+                if slug.is_empty() {
+                    return err_out("tailscale_site start requires slug".to_string());
+                }
+                match self.sites.start_site(slug, &policy).await {
+                    Ok(view) => ok_json(
+                        serde_json::to_value(&view).unwrap_or_else(|_| json!({})),
+                        &format!("Started Tailscale site {} ({})", view.id, view.url),
+                    ),
+                    Err(e) => err_out(format!("{e:#}")),
+                }
+            }
+            "stop" => {
+                if slug.is_empty() {
+                    return err_out("tailscale_site stop requires slug".to_string());
+                }
+                match self.sites.stop_site(slug).await {
+                    Ok(view) => ok_json(
+                        serde_json::to_value(&view).unwrap_or_else(|_| json!({})),
+                        &format!("Stopped Tailscale site {}", view.id),
+                    ),
+                    Err(e) => err_out(format!("{e:#}")),
+                }
+            }
+            "restart" => {
+                if slug.is_empty() {
+                    return err_out("tailscale_site restart requires slug".to_string());
+                }
+                match self.sites.restart_site(slug, &policy).await {
+                    Ok(view) => ok_json(
+                        serde_json::to_value(&view).unwrap_or_else(|_| json!({})),
+                        &format!("Restarted Tailscale site {} ({})", view.id, view.url),
+                    ),
+                    Err(e) => err_out(format!("{e:#}")),
+                }
+            }
+            "remove" | "delete" => {
+                if slug.is_empty() {
+                    return err_out("tailscale_site remove requires slug".to_string());
+                }
+                let delete_files = args
+                    .get("delete_files")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                match self.sites.remove_site(slug, delete_files).await {
+                    Ok(()) => ok_json(
+                        json!({ "ok": true, "removed": slug, "delete_files": delete_files }),
+                        &format!("Removed Tailscale site {slug}"),
+                    ),
+                    Err(e) => err_out(format!("{e:#}")),
+                }
+            }
+            other => err_out(format!("unknown tailscale_site action '{other}'")),
+        }
     }
 
     pub(crate) async fn execute_bg_task_tool(

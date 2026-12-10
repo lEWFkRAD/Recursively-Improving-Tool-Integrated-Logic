@@ -721,6 +721,7 @@ pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/rsi", "Show Active RSI telemetry scorecard"),
     ("/good", "Mark last turn as good for RSI"),
     ("/bad", "Mark last turn as needs improvement for RSI"),
+    ("/sites", "Open Tailscale Hosted Sites cockpit (list, start/stop, logs)"),
     ("/plugins", "List active MCP plugin tools"),
     (
         "/peers",

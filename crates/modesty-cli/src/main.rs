@@ -1,3 +1,4 @@
+mod sites;
 mod update;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
@@ -304,6 +305,11 @@ enum Command {
     Update {
         #[command(subcommand)]
         action: update::UpdateAction,
+    },
+    /// Host, supervise, discover, and manage Tailscale-hosted HTTPS sites
+    Sites {
+        #[command(subcommand)]
+        action: sites::SitesAction,
     },
     /// Prepare a portable drive layout: binary + data dir + launcher
     Portable {
@@ -1840,6 +1846,10 @@ fn main() -> Result<()> {
             let cfg = load_config(&cli)?;
             return tui_rt()?.block_on(update::run_update_cmd(&cfg, action));
         }
+        Some(Command::Sites { action }) => {
+            let cfg = load_config(&cli)?;
+            return tui_rt()?.block_on(sites::run_sites_cmd(&cfg, action));
+        }
         Some(Command::Portable {
             dir,
             base_url,
@@ -1913,6 +1923,7 @@ fn main() -> Result<()> {
             | Command::Jobs { .. }
             | Command::Ui { .. }
             | Command::Update { .. }
+            | Command::Sites { .. }
             | Command::Portable { .. },
         ) => {
             unreachable!()

@@ -17,6 +17,7 @@
 <p align="center">
   <a href="#why-modesty">Why Modesty</a> •
   <a href="#subagents-build-watch--modular-cockpit">Subagents &amp; Build Watch</a> •
+  <a href="#tailscale-hosted-sites">Tailscale Sites</a> •
   <a href="#benchmarks--footprint">Benchmarks</a> •
   <a href="#architecture">Architecture</a> •
   <a href="#quickstart">Quickstart</a> •
@@ -65,6 +66,20 @@ Modesty natively embeds **Promarchus Build Watch** as a first-class, authenticat
 - **Unified Telemetry:** Tails `~/.modesty/sessions.db` (`sessions`, `messages`, and `subagent_runs`) directly alongside Hermes sessions, rendering live multi-lane subagent timelines, diff/file activity, and 11 interactive views (`Overview`, `3D Deck`, `Timeline`, `Artifacts`, `Changes`, `Diff`, `Web Preview`, `Search`, and more).
 - **Zero-Friction Authenticated Proxy:** `modesty serve` exposes `/api/preview-panels`, `POST /api/build-watch-start` (1-click on-demand launcher), and `/api/build-watch/*` (authenticated reverse proxy supporting Bearer tokens, `HttpOnly` session cookies, and custom manifests in `~/.modesty/preview-panels/*.json`).
 - **Auto-Sync with Active Thread:** Switching sessions in Modesty automatically syncs the Build Watch pane to that thread via `postMessage`.
+
+---
+
+## Tailscale Hosted Sites
+
+<p align="center">
+  <img src="docs/assets/modesty-tailscale-sites-hero.jpg" alt="Modesty M-01 — Tailscale Sites" width="100%" />
+</p>
+
+Publish static dashboards, HTML bundles, and supervised local web apps directly onto your tailnet over `tailscale serve`—then browse, preview, and manage them across every Modesty surface:
+
+- **Instant HTTPS Hosting (`tailscale_site` tool, `/api/sites`, `modesty sites`):** Auto-allocates dedicated HTTPS ports (`:8500–8599`) by default (with optional custom ports or `/sites/<slug>` subpaths), stays tailnet-private unless public Funnel is explicitly confirmed, and logs every mutation to the tamper-evident audit chain.
+- **Process Supervision & Live Discovery:** Optionally supervises local dev servers (`command`, `cwd`, `auto_start`) with crash backoff, process-group cleanup, and secret-redacted logs—while auto-discovering existing `tailscale serve` routes on the host and letting you pin remote tailnet sites.
+- **Native Viewing Across Every App:** Open and inspect hosted sites directly inside Desktop (`Ctrl+Shift+S`, responsive preview & Dock-to-Inspector), native iOS (`WKWebView`), native Android (`WebView`), embedded PWA (`#sites-sheet`), and native TUI (`/sites`).
 
 ---
 

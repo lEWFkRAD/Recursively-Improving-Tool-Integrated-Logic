@@ -21,6 +21,7 @@ pub mod personas;
 pub mod runtime;
 pub mod scopes;
 pub mod senses;
+pub mod sites;
 pub mod store;
 pub mod subagents;
 pub use modesty_llm::tool_adapt;
@@ -82,6 +83,11 @@ pub use senses::{
     DashboardRollup, DiskReading, GpuReading, HeartbeatMode, LoadReading, MemoryReading,
     NativeHardwareSnapshot, NetworkReading, ProprioceptionConfig, ProprioceptionEngine,
     RuntimeBodyState, SenseHub, TurnSensePrologue,
+};
+pub use sites::{
+    AdoptSiteRequest, CreateSiteRequest, LiveServeRoute, RouteMode, SiteExposure, SiteKind,
+    SiteLogsResult, SiteProcessState, SiteProcessStatus, SiteRecord, SiteSource, SiteView,
+    SitesSnapshot, TailscaleHostStatus, TailscaleSitesManager, UpdateSiteRequest,
 };
 pub use store::{normalize_session_origin, ChatMessage, SessionStore, SessionSummary};
 pub use subagents::{

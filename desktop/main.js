@@ -136,6 +136,9 @@ function isAllowedFrameNavigation(url, isMainFrame) {
       if (u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]') {
         return true;
       }
+      if (u.protocol === 'https:' && u.hostname.toLowerCase().endsWith('.ts.net')) {
+        return true;
+      }
       try {
         const apiOrigin = new URL(API_BASE).origin;
         if (u.origin === apiOrigin) return true;

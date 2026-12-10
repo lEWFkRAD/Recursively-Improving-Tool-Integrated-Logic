@@ -16,7 +16,7 @@ use crossterm::{
 };
 #[allow(unused_imports)]
 use modesty_core::{
-    BackgroundTaskInfo, BackgroundTaskOutput, BasaltStatus, ModelInfo, ModestyConfig,
+    BackgroundTaskInfo, BackgroundTaskOutput, SiteLogsResult, SitesSnapshot, BasaltStatus, ModelInfo, ModestyConfig,
     ModestyRuntime, MorningDeskSnapshot, ScopeDefinition, SentinelCase, SessionSummary,
     SpeculateEvent, SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo,
     SubagentSpawnRequest, ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
@@ -446,6 +446,12 @@ pub(crate) enum ActiveModal {
         selected: usize,
         output_preview: Option<BackgroundTaskOutput>,
         output_scroll: usize,
+    },
+    Sites {
+        snapshot: SitesSnapshot,
+        selected: usize,
+        logs_preview: Option<SiteLogsResult>,
+        logs_scroll: usize,
     },
     Subagents {
         items: Vec<SubagentInfo>,

@@ -39,7 +39,7 @@ pub(crate) use attachments::*;
 #[allow(unused_imports)]
 pub(crate) use auth::*;
 #[allow(unused_imports)]
-pub(crate) use routes::{artifacts::*, harness::*, preview::*, studio::*, updates::*};
+pub(crate) use routes::{artifacts::*, harness::*, preview::*, sites::*, studio::*, updates::*};
 #[allow(unused_imports)]
 pub(crate) use telegram::*;
 #[allow(unused_imports)]
@@ -149,6 +149,18 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/subagents/{id}/steer", post(api_subagent_steer))
         .route("/api/subagents/{id}/control", post(api_subagent_control))
         .route("/api/preview-panels", get(api_preview_panels))
+        .route("/api/sites", get(api_sites_list).post(api_sites_create))
+        .route("/api/sites/adopt", post(api_sites_adopt))
+        .route(
+            "/api/sites/{id}",
+            get(api_sites_get)
+                .patch(api_sites_update)
+                .delete(api_sites_delete),
+        )
+        .route("/api/sites/{id}/start", post(api_sites_start))
+        .route("/api/sites/{id}/stop", post(api_sites_stop))
+        .route("/api/sites/{id}/restart", post(api_sites_restart))
+        .route("/api/sites/{id}/logs", get(api_sites_logs))
         .route("/api/build-watch-start", post(api_build_watch_start))
         .route("/api/build-watch", get(api_build_watch_root_redirect))
         .route("/api/build-watch/", get(api_build_watch_root_get))
@@ -345,6 +357,24 @@ pub fn build_router_with_state(state: AppState) -> Router {
 pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<()> {
     let state = AppState::new(runtime.clone());
     autostart_configured_gateways_with_state(state.clone()).await;
+    let sites_boot_rt = runtime.clone();
+    tokio::spawn(async move {
+        let policy = sites_boot_rt.effects.policy();
+        let revived = sites_boot_rt.sites.start_auto_sites(&policy).await;
+        // A command site approved once re-runs at every gateway boot. Record
+        // each revival in the audit log, with the command being revived, so
+        // the persistence is visible rather than silent.
+        for (site_id, command) in revived {
+            sites_boot_rt.effects.record_custom_audit(
+                "gateway",
+                "tailscale_site_autostart",
+                &format!("Auto-started supervised Tailscale site {site_id} at gateway boot"),
+                "auto_start",
+                true,
+                &format!("command={command}"),
+            );
+        }
+    });
     // Periodically refresh expiring OAuth connector tokens so multi-day uptimes never hit
     // stale 401 access tokens.
     let oauth_rt = runtime.clone();
@@ -363,7 +393,36 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
         .with_context(|| format!("failed to bind {bind_addr}"))?;
     info!("Modesty web UI listening on http://{bind_addr}");
     axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .context("web server error")?;
+    // The server has stopped: terminate supervised site processes so they do
+    // not outlive the gateway, keep holding their ports, or get duplicated by
+    // the next gateway start.
+    runtime.sites.shutdown_all().await;
     Ok(())
+}
+
+/// Resolves when the process is asked to stop (Ctrl-C, or SIGTERM e.g. from a
+/// systemd restart), so the gateway can shut down in an orderly way instead of
+/// dying mid-flight.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }

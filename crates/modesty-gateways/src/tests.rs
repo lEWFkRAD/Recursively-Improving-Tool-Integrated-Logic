@@ -2474,3 +2474,97 @@ async fn senses_endpoint_and_settings_live_update() {
     server.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+
+#[tokio::test]
+async fn sites_api_pin_update_list_delete_and_guard_funnel() {
+    let tmp = std::env::temp_dir().join(format!("modesty-sites-api-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let cfg = modesty_core::ModestyConfig {
+        data_dir: tmp.to_string_lossy().to_string(),
+        cwd: tmp.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::in_memory();
+    let rt = modesty_core::ModestyRuntime::init(cfg, vault).unwrap();
+    let app = build_router(rt);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    let created = client
+        .post(format!("{base}/api/sites"))
+        .json(&serde_json::json!({
+            "slug": "shatner-groceries",
+            "name": "SHATNER Groceries",
+            "kind": "external",
+            "external_url": "https://shatner.tail3bf242.ts.net:8463",
+            "pinned": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::OK);
+    let body: serde_json::Value = created.json().await.unwrap();
+    assert_eq!(body["ok"], true);
+    assert_eq!(
+        body["site"]["url"].as_str(),
+        Some("https://shatner.tail3bf242.ts.net:8463")
+    );
+
+    let list: serde_json::Value = client
+        .get(format!("{base}/api/sites"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["ok"], true);
+    assert!(list["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["id"] == "shatner-groceries"));
+
+    let patched = client
+        .patch(format!("{base}/api/sites/shatner-groceries"))
+        .json(&serde_json::json!({
+            "name": "Weekly Groceries",
+            "description": "Kroger haul tracker"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patched.status(), StatusCode::OK);
+    let pbody: serde_json::Value = patched.json().await.unwrap();
+    assert_eq!(pbody["site"]["name"].as_str(), Some("Weekly Groceries"));
+
+    let bad_funnel = client
+        .post(format!("{base}/api/sites"))
+        .json(&serde_json::json!({
+            "slug": "unsafe-funnel",
+            "html": "<h1>hi</h1>",
+            "https_port": 8443,
+            "exposure": "funnel",
+            "confirm_funnel": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_funnel.status(), StatusCode::BAD_REQUEST);
+
+    let del = client
+        .delete(format!("{base}/api/sites/shatner-groceries"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del.status(), StatusCode::OK);
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}

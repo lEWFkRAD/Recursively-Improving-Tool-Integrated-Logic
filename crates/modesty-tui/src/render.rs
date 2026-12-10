@@ -1959,6 +1959,22 @@ pub(crate) fn render_modal(f: &mut Frame, area: Rect, modal: &mut ActiveModal, s
                 pal,
             );
         }
+        ActiveModal::Sites {
+            snapshot,
+            selected,
+            logs_preview,
+            logs_scroll,
+        } => {
+            render_sites_modal(
+                f,
+                area,
+                snapshot,
+                *selected,
+                logs_preview.as_ref(),
+                logs_scroll,
+                pal,
+            );
+        }
         ActiveModal::BackgroundTasks {
             tasks,
             selected,
@@ -3451,5 +3467,168 @@ pub(crate) fn render_subagents_modal(
             ));
             f.render_widget(Paragraph::new(vec![line, hint]), footer_inner);
         }
+    }
+}
+
+
+pub(crate) fn render_sites_modal(
+    f: &mut Frame,
+    area: Rect,
+    snapshot: &modesty_core::SitesSnapshot,
+    selected: usize,
+    logs_preview: Option<&modesty_core::SiteLogsResult>,
+    logs_scroll: &mut usize,
+    pal: Palette,
+) {
+    let Some(rect) = centered_modal_rect(area, 86, 52, 110, pct_of_dim(area.height, 82), 14, 34)
+    else {
+        return;
+    };
+    f.render_widget(Clear, rect);
+
+    let live_count = snapshot.sites.iter().filter(|s| s.serving).count();
+    let host_label = snapshot
+        .tailscale
+        .dns_name
+        .as_deref()
+        .unwrap_or("tailscale offline");
+    let title = format!(
+        " Tailscale Sites · {} · {} live / {} total (j/k select · s start/stop · R restart · Enter logs/URL · r refresh · Esc close) ",
+        host_label,
+        live_count,
+        snapshot.sites.len()
+    );
+    let block = Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(if snapshot.tailscale.online {
+            pal.accent
+        } else {
+            pal.muted
+        }));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+
+    if snapshot.sites.is_empty() {
+        let empty = vec![
+            Line::from(""),
+            Line::from(Span::styled(
+                "  No Tailscale-hosted sites discovered or configured yet.",
+                Style::default().fg(pal.text),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                "  Ask Modesty to build & host a site on Tailscale, or run:",
+                Style::default().fg(pal.muted),
+            )),
+            Line::from(Span::styled(
+                "    modesty sites create my-site --dir ./dist",
+                Style::default().fg(pal.accent),
+            )),
+        ];
+        f.render_widget(Paragraph::new(empty).wrap(Wrap { trim: false }), inner);
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(ratatui::layout::Direction::Vertical)
+        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+        .split(inner);
+
+    let rows: Vec<Line> = snapshot
+        .sites
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let is_sel = i == selected;
+            let dot = if s.serving { "●" } else { "○" };
+            let exp = match s.exposure {
+                modesty_core::SiteExposure::Funnel => "FUNNEL",
+                modesty_core::SiteExposure::Tailnet => "tailnet",
+            };
+            let src = match s.source {
+                modesty_core::SiteSource::Managed => "managed",
+                modesty_core::SiteSource::Pinned => "pinned",
+                modesty_core::SiteSource::Discovered => "discovered",
+            };
+            let proc_tag = s
+                .process
+                .as_ref()
+                .map(|p| format!(" [proc:{:?}]", p.state))
+                .unwrap_or_default();
+            let prefix = if is_sel { "▸ " } else { "  " };
+            let style = if is_sel {
+                Style::default()
+                    .fg(pal.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(pal.text)
+            };
+            Line::from(vec![
+                Span::styled(format!("{prefix}{dot} "), style),
+                Span::styled(format!("{:<18} ", s.name), style),
+                Span::styled(
+                    format!("[{src} · {} · {exp}]{proc_tag} ", s.kind.as_str()),
+                    Style::default().fg(pal.muted),
+                ),
+                Span::styled(s.url.clone(), Style::default().fg(pal.accent)),
+            ])
+        })
+        .collect();
+    f.render_widget(Paragraph::new(rows), chunks[0]);
+
+    let detail_block = Block::default()
+        .title(" Site Details / Logs ")
+        .borders(Borders::TOP)
+        .border_style(Style::default().fg(pal.muted));
+    let detail_inner = detail_block.inner(chunks[1]);
+    f.render_widget(detail_block, chunks[1]);
+
+    if let Some(logs) = logs_preview {
+        let mut lines: Vec<Line> = vec![Line::from(Span::styled(
+            format!("Logs for {} ({} lines · PgUp/PgDn scroll):", logs.id, logs.total_lines),
+            Style::default().fg(pal.accent),
+        ))];
+        for l in logs.lines.iter().skip(*logs_scroll) {
+            lines.push(Line::from(Span::styled(l.clone(), Style::default().fg(pal.text))));
+        }
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), detail_inner);
+    } else if let Some(s) = snapshot.sites.get(selected) {
+        let mut info = vec![
+            Line::from(vec![
+                Span::styled("URL:     ", Style::default().fg(pal.muted)),
+                Span::styled(s.url.clone(), Style::default().fg(pal.accent)),
+            ]),
+            Line::from(vec![
+                Span::styled("Slug:    ", Style::default().fg(pal.muted)),
+                Span::styled(s.id.clone(), Style::default().fg(pal.text)),
+            ]),
+        ];
+        if !s.description.is_empty() {
+            info.push(Line::from(vec![
+                Span::styled("Note:    ", Style::default().fg(pal.muted)),
+                Span::styled(s.description.clone(), Style::default().fg(pal.text)),
+            ]));
+        }
+        if let Some(ref d) = s.source_dir {
+            info.push(Line::from(vec![
+                Span::styled("Dir:     ", Style::default().fg(pal.muted)),
+                Span::styled(d.clone(), Style::default().fg(pal.text)),
+            ]));
+        }
+        if let Some(ref u) = s.upstream_url {
+            info.push(Line::from(vec![
+                Span::styled("Proxy:   ", Style::default().fg(pal.muted)),
+                Span::styled(u.clone(), Style::default().fg(pal.text)),
+            ]));
+        }
+        if let Some(ref c) = s.command {
+            info.push(Line::from(vec![
+                Span::styled("Command: ", Style::default().fg(pal.muted)),
+                Span::styled(c.clone(), Style::default().fg(pal.text)),
+            ]));
+        }
+        f.render_widget(Paragraph::new(info).wrap(Wrap { trim: false }), detail_inner);
     }
 }

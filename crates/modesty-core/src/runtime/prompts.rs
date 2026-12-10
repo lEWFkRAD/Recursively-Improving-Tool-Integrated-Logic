@@ -193,7 +193,8 @@ impl ModestyRuntime {
                  - Use `subagent` to delegate focused subtasks to concurrent specialists (up to 4 slots): call `spawn` with `wait=false` across multiple independent subtasks in one turn, then `wait` to gather all results in parallel.\n\
                  - Give every subagent a self-contained `prompt` (plus optional `context`, `model`, `thinking_level`, or `tools` allowlist). Prefer `read_only=true` for research, audits, and reviews.\n\
                  - Track & steer active or completed subagents with `inspect` (live steps/tools/output), `steer` (redirect mid-run with optional `interrupt=true`, or follow up on a finished subagent without losing its context), `pause`/`resume`, `stop` (graceful wrap-up), and `kill`.\n\
-                 - Use `bg_task` for long-lived shell processes (servers, watchers, builds) and `job` for crash-resumable multi-hour workflows."
+                 - Use `bg_task` for long-lived shell processes (servers, watchers, builds) and `job` for crash-resumable multi-hour workflows.
+                 - Use `tailscale_site` to host static folders/HTML bundles or proxy local web apps (with optional auto-restarting command supervision) on Tailscale HTTPS (`https://<host>.ts.net:<port>`). Hosted and pinned sites automatically appear in the Sites panel across Desktop, PWA, TUI, iOS, and Android. Always keep sites tailnet-only unless the user explicitly asks for public Funnel."
                     .to_string(),
             );
         }

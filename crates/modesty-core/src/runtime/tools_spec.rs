@@ -536,6 +536,49 @@ impl ModestyRuntime {
                         }
                     }
                 }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "tailscale_site",
+                        "description": "Create, deploy, supervise, list, pin, inspect logs, or stop Tailscale-hosted HTTPS sites on this host (surfaced automatically in the Sites panel across Desktop, PWA, TUI, iOS, and Android). Tailnet-only by default (auto-allocated dedicated HTTPS port :8500+); Funnel requires confirm_funnel=true on ports 443/8443/10000.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "action": {
+                                    "type": "string",
+                                    "enum": ["status", "list", "get", "create", "deploy", "update", "pin", "adopt", "start", "stop", "restart", "logs", "remove"],
+                                    "description": "Operation to perform"
+                                },
+                                "slug": {
+                                    "type": "string",
+                                    "description": "Kebab-case site identifier (e.g. 'grocery-list', 'budget-app')"
+                                },
+                                "name": { "type": "string", "description": "Friendly display name shown in apps" },
+                                "description": { "type": "string", "description": "Short site summary" },
+                                "icon": { "type": "string", "description": "Icon hint (globe, layout, terminal, server, folder, chart, book, spark)" },
+                                "kind": { "type": "string", "enum": ["static", "proxy", "external"], "description": "Site type (auto-inferred if omitted)" },
+                                "route_mode": { "type": "string", "enum": ["port", "path"], "description": "Dedicated HTTPS port (default, :8500+) or port-443 subpath (/sites/<slug>)" },
+                                "https_port": { "type": "integer", "description": "Explicit Tailscale HTTPS port (optional; auto-allocated 8500-8599 if omitted)" },
+                                "mount_path": { "type": "string", "description": "Optional URL path prefix (default '/')" },
+                                "exposure": { "type": "string", "enum": ["tailnet", "funnel"], "description": "Visibility: 'tailnet' (private default) or 'funnel' (public internet)" },
+                                "confirm_funnel": { "type": "boolean", "description": "Must be true when exposure='funnel'" },
+                                "source_dir": { "type": "string", "description": "Existing static directory to serve (optional; defaults to ~/.modesty/sites/<slug>)" },
+                                "html": { "type": "string", "description": "Inline index.html content to write and serve for static sites" },
+                                "files": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Map of relative file paths to text contents written into the static site directory" },
+                                "local_port": { "type": "integer", "description": "Local loopback port to proxy (for proxy sites)" },
+                                "upstream_url": { "type": "string", "description": "Loopback upstream URL (e.g. 'http://127.0.0.1:5173')" },
+                                "command": { "type": "string", "description": "Optional shell command Modesty supervises and auto-restarts for a proxy site" },
+                                "cwd": { "type": "string", "description": "Working directory for the supervised command" },
+                                "auto_start": { "type": "boolean", "description": "Auto-start supervised command when modesty serve boots" },
+                                "external_url": { "type": "string", "description": "Tailscale URL on another host to pin/bookmark (for action='pin' or kind='external')" },
+                                "pinned": { "type": "boolean", "description": "Pin site to the top of the Sites list" },
+                                "lines": { "type": "integer", "description": "Log lines to return (for action='logs', default 80)" },
+                                "delete_files": { "type": "boolean", "description": "Also delete managed ~/.modesty/sites/<slug> directory on remove (default false)" }
+                            },
+                            "required": ["action"]
+                        }
+                    }
+                }),
             ]
         })
     }

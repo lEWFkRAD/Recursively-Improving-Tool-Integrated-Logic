@@ -298,7 +298,36 @@ impl EffectRequest {
             EffectRequest::WriteFile { path, .. } => format!("Write file {}", path),
             EffectRequest::EditFile { path, .. } => format!("Edit file {}", path),
             EffectRequest::ExecCommand { command, .. } => format!("Exec: {}", command),
-            EffectRequest::PluginTool { plugin, tool, .. } => format!("Plugin {}.{}", plugin, tool),
+            EffectRequest::PluginTool {
+                plugin,
+                tool,
+                args,
+                ..
+            } => {
+                let mut s = format!("Plugin {}.{}", plugin, tool);
+                // The tailscale_site tool can expose a site to the public
+                // internet (Funnel) or run a supervised shell command on the
+                // host. Both ride through this generic approval summary, so
+                // call them out here, where the owner makes the decision.
+                if plugin == "tailscale_site" {
+                    if args
+                        .get("exposure")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("funnel"))
+                    {
+                        s.push_str(" -- WARNING: FUNNEL exposes this site to the PUBLIC INTERNET");
+                    }
+                    if let Some(cmd) = args
+                        .get("command")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|c| !c.is_empty())
+                    {
+                        s.push_str(&format!(" -- WARNING: runs supervised command: {cmd}"));
+                    }
+                }
+                s
+            }
             EffectRequest::SendMessage {
                 gateway, target, ..
             } => {

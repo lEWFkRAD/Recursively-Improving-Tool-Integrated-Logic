@@ -139,6 +139,10 @@ pub fn classify_tool_mutability(
             Some("list") | Some("status") | Some("inspect") => ToolMutability::ReadOnly,
             _ => ToolMutability::GlobalSideEffect,
         },
+        "tailscale_site" => match action.as_deref() {
+            Some("list") | Some("status") | Some("get") | Some("logs") => ToolMutability::ReadOnly,
+            _ => ToolMutability::GlobalSideEffect,
+        },
         "plan" | "todo" | "todo_list" => match action.as_deref() {
             Some("read") | Some("list") | Some("get") | Some("status") => ToolMutability::ReadOnly,
             _ => ToolMutability::GlobalSideEffect,
