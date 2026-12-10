@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -38,6 +38,10 @@ struct Cli {
     /// Optional directory serving self-hosted Modesty app & server updates (env: RELAY_UPDATES_DIR)
     #[arg(long)]
     updates_dir: Option<PathBuf>,
+
+    /// Optional comma-separated trusted reverse-proxy IPs whose CF-Connecting-IP / X-Forwarded-For headers are honored (env: RELAY_TRUSTED_PROXIES)
+    #[arg(long)]
+    trusted_proxies: Option<String>,
 }
 
 fn resolve_arg_or_env(cli_val: String, default_val: &str, env_key: &str) -> String {
@@ -48,6 +52,20 @@ fn resolve_arg_or_env(cli_val: String, default_val: &str, env_key: &str) -> Stri
         Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
         _ => cli_val,
     }
+}
+
+fn parse_trusted_proxies(raw: Option<String>) -> Result<HashSet<IpAddr>> {
+    let Some(raw) = raw.or_else(|| std::env::var("RELAY_TRUSTED_PROXIES").ok()) else {
+        return Ok(HashSet::new());
+    };
+    let mut set = HashSet::new();
+    for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let ip: IpAddr = entry
+            .parse()
+            .with_context(|| format!("invalid trusted proxy IP '{entry}'"))?;
+        set.insert(ip);
+    }
+    Ok(set)
 }
 
 fn parse_allowed_peers(raw: Option<String>) -> Option<HashSet<String>> {
@@ -85,6 +103,7 @@ async fn main() -> Result<()> {
 
     let public_host = resolve_arg_or_env(cli.public_host, "localhost", "RELAY_PUBLIC_HOST");
     let allowed_peers = parse_allowed_peers(cli.allowed_peers);
+    let trusted_proxies = parse_trusted_proxies(cli.trusted_proxies)?;
     let updates_dir = cli.updates_dir.or_else(|| {
         std::env::var("RELAY_UPDATES_DIR")
             .ok()
@@ -98,6 +117,7 @@ async fn main() -> Result<()> {
         db_path,
         public_host,
         rate_limit_per_min: cli.rate_limit,
+        trusted_proxies,
         allowed_peers,
         updates_dir,
         ..RelayConfig::default()

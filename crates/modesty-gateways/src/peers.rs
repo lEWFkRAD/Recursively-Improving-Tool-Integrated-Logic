@@ -269,6 +269,21 @@ fn mint_card_for_runtime(
     Ok((card, uri))
 }
 
+fn render_card_qr_svg(uri: &str) -> Result<String, (StatusCode, String)> {
+    let code = qrcode::QrCode::new(uri.as_bytes()).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not build peer card QR code".to_string(),
+        )
+    })?;
+    Ok(code
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(240, 240)
+        .dark_color(qrcode::render::svg::Color("#0A0F1C"))
+        .light_color(qrcode::render::svg::Color("#FFFFFF"))
+        .build())
+}
+
 /// `GET /api/peers/card`
 pub async fn api_peers_card(
     State(rt): State<Arc<ModestyRuntime>>,
@@ -276,6 +291,10 @@ pub async fn api_peers_card(
 ) -> Response {
     let (card, uri) = match mint_card_for_runtime(&rt, &q) {
         Ok(v) => v,
+        Err((status, msg)) => return err_json(status, msg),
+    };
+    let svg = match render_card_qr_svg(&uri) {
+        Ok(s) => s,
         Err((status, msg)) => return err_json(status, msg),
     };
     json_no_store(
@@ -286,6 +305,7 @@ pub async fn api_peers_card(
             "name": card.name,
             "relay": card.relay,
             "uri": uri,
+            "svg": svg,
             "invite_ttl_secs": DEFAULT_INVITE_TTL_SECS,
         }),
     )
@@ -302,23 +322,12 @@ pub async fn api_peers_card_svg(
             return (status, [(header::CACHE_CONTROL, "no-store")], msg).into_response();
         }
     };
-    let code = match qrcode::QrCode::new(uri.as_bytes()) {
-        Ok(c) => c,
-        Err(_) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                [(header::CACHE_CONTROL, "no-store")],
-                "could not build peer card QR code",
-            )
-                .into_response();
+    let svg = match render_card_qr_svg(&uri) {
+        Ok(s) => s,
+        Err((status, msg)) => {
+            return (status, [(header::CACHE_CONTROL, "no-store")], msg).into_response();
         }
     };
-    let svg = code
-        .render::<qrcode::render::svg::Color>()
-        .min_dimensions(240, 240)
-        .dark_color(qrcode::render::svg::Color("#0A0F1C"))
-        .light_color(qrcode::render::svg::Color("#FFFFFF"))
-        .build();
     (
         [
             (header::CONTENT_TYPE, "image/svg+xml; charset=utf-8"),
@@ -357,6 +366,7 @@ pub async fn api_peers_list(State(rt): State<Arc<ModestyRuntime>>) -> Response {
 /// `POST /api/peers/add`
 pub async fn api_peers_add(
     State(rt): State<Arc<ModestyRuntime>>,
+    State(workers): State<Arc<PeerWorkerRegistry>>,
     Json(req): Json<AddPeerReq>,
 ) -> Response {
     let data_dir = rt.data_dir_path();
@@ -367,6 +377,15 @@ pub async fn api_peers_add(
             "configure your own peer relay_url before adding a peer",
         );
     }
+    if !cfg.enabled {
+        return err_json(
+            StatusCode::BAD_REQUEST,
+            "peer messaging is disabled — enable your peer relay before adding a peer",
+        );
+    }
+    // Ensure our own SSE worker is running so we will receive the peer's HelloAck.
+    workers.ensure_peer_worker_started(rt.clone()).await;
+
     let tier = match req.trust_tier.as_deref() {
         Some(raw) => match TrustTier::from_str(raw) {
             Ok(t) => t,
@@ -375,7 +394,14 @@ pub async fn api_peers_add(
         None => TrustTier::AskFirst,
     };
 
-    let card = match ContactCard::from_uri(&req.card_uri, cfg.allow_http_local) {
+    // Strip accidental CR/LF line-wrapping from SMS/email/chat copy-paste before parsing.
+    let cleaned_uri: String = req
+        .card_uri
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '\r' | '\n'))
+        .collect();
+    let card = match ContactCard::from_uri(&cleaned_uri, cfg.allow_http_local) {
         Ok(c) => c,
         Err(e) => {
             return err_json(
@@ -756,6 +782,34 @@ pub async fn api_peers_update(
         json!({
             "ok": true,
             "contact": contact_json(&identity, &updated),
+        }),
+    )
+}
+
+/// `DELETE /api/peers/:peer_id`
+pub async fn api_peers_delete(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(peer_id): Path<String>,
+) -> Response {
+    let data_dir = rt.data_dir_path();
+    let (_, store) = match open_identity_and_store(&data_dir) {
+        Ok(pair) => pair,
+        Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    if let Err(e) = store.delete_contact(&peer_id) {
+        let code = match e {
+            PeerError::ContactNotFound(_) => StatusCode::NOT_FOUND,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        return err_json(code, e.to_string());
+    }
+    audit_peer_event(&rt, "peer_deleted", &peer_id, "-", "policy", true);
+    json_no_store(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "deleted": true,
+            "peer_id": peer_id,
         }),
     )
 }

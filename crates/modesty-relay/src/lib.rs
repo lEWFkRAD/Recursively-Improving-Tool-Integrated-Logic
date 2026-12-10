@@ -909,6 +909,17 @@ async fn get_mailbox_stream(State(state): State<Arc<RelayState>>, headers: Heade
         let session_expiry = tokio::time::sleep_until(tokio::time::Instant::from_std(expires_at));
         tokio::pin!(session_expiry);
 
+        // Flush an immediate SSE comment so reverse proxies (Cloudflare Tunnel, nginx)
+        // deliver the HTTP 200 response headers immediately instead of buffering until
+        // the first 25s keepalive tick.
+        if tx
+            .send(Ok(Event::default().comment("connected")))
+            .await
+            .is_err()
+        {
+            return;
+        }
+
         // Emit the initial pre-fetched batch first, stopping cleanly if the session expires
         // or the client disconnects.
         for env in initial_batch {
@@ -994,12 +1005,20 @@ async fn get_mailbox_stream(State(state): State<Arc<RelayState>>, headers: Heade
         rx.recv().await.map(|item| (item, rx))
     });
 
-    Sse::new(event_stream)
-        .keep_alive(
+    (
+        [
+            (header::CACHE_CONTROL, "no-cache, no-store"),
+            (
+                header::HeaderName::from_static("x-accel-buffering"),
+                "no",
+            ),
+        ],
+        Sse::new(event_stream).keep_alive(
             KeepAlive::new()
                 .interval(Duration::from_secs(SSE_KEEPALIVE_SECS))
                 .text("keepalive"),
-        )
+        ),
+    )
         .into_response()
 }
 

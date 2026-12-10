@@ -407,3 +407,247 @@ async fn two_gateways_pair_send_drafts_ping_pong_and_block_invite_replay() {
         .stop_peer_worker(&charlie.data_dir)
         .await;
 }
+#[tokio::test]
+async fn mutual_simultaneous_add_completes_handshake_without_deadlock() {
+    let relay = TestRelay::start().await;
+    let alice = TestGateway::start().await;
+    let bob = TestGateway::start().await;
+    let client = Client::new();
+
+    for (gw, name) in [(&alice, "Alice"), (&bob, "Bob")] {
+        let resp = client
+            .post(format!("{}/api/peers/config", gw.base_url))
+            .json(&json!({
+                "relay_url": relay.url,
+                "display_name": name,
+                "allow_http_local": true,
+                "enabled": true,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    // Wait for SSE workers to connect before exchanging cards.
+    for gw in [&alice, &bob] {
+        let connected = poll_until(Duration::from_secs(5), || async {
+            let v: Value = client
+                .get(format!("{}/api/peers/status", gw.base_url))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            v["worker"]["connected"].as_bool() == Some(true)
+        })
+        .await;
+        assert!(connected, "SSE worker did not connect");
+    }
+
+    // Both mint cards; verify /api/peers/card includes the inline matching SVG.
+    let alice_card: Value = client
+        .get(format!("{}/api/peers/card", alice.base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bob_card: Value = client
+        .get(format!("{}/api/peers/card", bob.base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(alice_card["svg"].as_str().unwrap_or("").contains("<svg"));
+    assert!(bob_card["svg"].as_str().unwrap_or("").contains("<svg"));
+
+    let alice_id = alice_card["peer_id"].as_str().unwrap().to_string();
+    let bob_id = bob_card["peer_id"].as_str().unwrap().to_string();
+    let alice_uri = alice_card["uri"].as_str().unwrap().to_string();
+    let bob_uri = bob_card["uri"].as_str().unwrap().to_string();
+
+    // Simulate line-wrapping from copy-pasting via chat/SMS.
+    let mid = bob_uri.len() / 2;
+    let wrapped_bob_uri = format!("{}\n{}", &bob_uri[..mid], &bob_uri[mid..]);
+
+    // Both add each other concurrently (neither clicks Approve).
+    let (r_a, r_b) = tokio::join!(
+        client
+            .post(format!("{}/api/peers/add", alice.base_url))
+            .json(&json!({ "card_uri": wrapped_bob_uri, "trust_tier": "ask_first" }))
+            .send(),
+        client
+            .post(format!("{}/api/peers/add", bob.base_url))
+            .json(&json!({ "card_uri": alice_uri, "trust_tier": "ask_first" }))
+            .send(),
+    );
+    assert_eq!(r_a.unwrap().status(), StatusCode::OK);
+    assert_eq!(r_b.unwrap().status(), StatusCode::OK);
+
+    // Both gateways must resolve the mutual Hello and become Active without deadlock.
+    for (gw, expected_peer) in [(&alice, &bob_id), (&bob, &alice_id)] {
+        let active = poll_until(Duration::from_secs(5), || async {
+            let v: Value = client
+                .get(format!("{}/api/peers", gw.base_url))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            v["contacts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["peer_id"] == expected_peer.as_str() && c["status"] == "active")
+        })
+        .await;
+        assert!(
+            active,
+            "mutual add did not become active for {expected_peer}"
+        );
+    }
+
+    // Verify encrypted messaging works immediately afterward.
+    let send_resp = client
+        .post(format!("{}/api/peers/{bob_id}/send", alice.base_url))
+        .json(&json!({ "body": "Mutual add works!" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(send_resp.status(), StatusCode::OK);
+
+    let bob_got = poll_until(Duration::from_secs(5), || async {
+        let v: Value = client
+            .get(format!("{}/api/peers/{alice_id}/messages", bob.base_url))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        v["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["body"] == "Mutual add works!")
+    })
+    .await;
+    assert!(bob_got, "Bob did not receive message after mutual add");
+
+    alice.peer_workers.stop_peer_worker(&alice.data_dir).await;
+    bob.peer_workers.stop_peer_worker(&bob.data_dir).await;
+}
+
+#[tokio::test]
+async fn delete_contact_and_disabled_worker_guard() {
+    let relay = TestRelay::start().await;
+    let alice = TestGateway::start().await;
+    let bob = TestGateway::start().await;
+    let client = Client::new();
+
+    // Alice enabled, Bob configured with relay_url but enabled=false.
+    let r1 = client
+        .post(format!("{}/api/peers/config", alice.base_url))
+        .json(&json!({
+            "relay_url": relay.url,
+            "display_name": "Alice",
+            "allow_http_local": true,
+            "enabled": true,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::OK);
+
+    let r2 = client
+        .post(format!("{}/api/peers/config", bob.base_url))
+        .json(&json!({
+            "relay_url": relay.url,
+            "display_name": "Bob",
+            "allow_http_local": true,
+            "enabled": false,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), StatusCode::OK);
+
+    let alice_card: Value = client
+        .get(format!("{}/api/peers/card", alice.base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let alice_id = alice_card["peer_id"].as_str().unwrap().to_string();
+    let alice_uri = alice_card["uri"].as_str().unwrap().to_string();
+
+    // Adding while disabled must fail with 400.
+    let disabled_add = client
+        .post(format!("{}/api/peers/add", bob.base_url))
+        .json(&json!({ "card_uri": alice_uri }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disabled_add.status(), StatusCode::BAD_REQUEST);
+    let disabled_body: Value = disabled_add.json().await.unwrap();
+    assert!(disabled_body["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("disabled"));
+
+    // Enable Bob and add Alice.
+    let r3 = client
+        .post(format!("{}/api/peers/config", bob.base_url))
+        .json(&json!({ "enabled": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r3.status(), StatusCode::OK);
+
+    let ok_add = client
+        .post(format!("{}/api/peers/add", bob.base_url))
+        .json(&json!({ "card_uri": alice_uri }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_add.status(), StatusCode::OK);
+
+    // Delete the pending_outbound contact on Bob.
+    let del1 = client
+        .delete(format!("{}/api/peers/{alice_id}", bob.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del1.status(), StatusCode::OK);
+    let del1_body: Value = del1.json().await.unwrap();
+    assert_eq!(del1_body["deleted"], true);
+
+    // Deleting again must return 404.
+    let del2 = client
+        .delete(format!("{}/api/peers/{alice_id}", bob.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del2.status(), StatusCode::NOT_FOUND);
+
+    let list: Value = client
+        .get(format!("{}/api/peers", bob.base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(list["contacts"].as_array().unwrap().is_empty());
+
+    alice.peer_workers.stop_peer_worker(&alice.data_dir).await;
+    bob.peer_workers.stop_peer_worker(&bob.data_dir).await;
+}
