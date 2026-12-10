@@ -58,6 +58,9 @@ pub(crate) struct SseUsage {
     pub(crate) prompt_tokens: Option<u64>,
     pub(crate) completion_tokens: Option<u64>,
     pub(crate) cached_prompt_tokens: Option<u64>,
+    /// Anthropic-style prompt cache read count surfaced by some OpenRouter/Nous gateways.
+    #[serde(default)]
+    pub(crate) cache_read_input_tokens: Option<u64>,
     pub(crate) reasoning_tokens: Option<u64>,
     /// Total tokens across the request. Used as a fallback when Gemini omits itemized
     /// `completion_tokens_details.reasoning_tokens` (MOD-50 section 7).

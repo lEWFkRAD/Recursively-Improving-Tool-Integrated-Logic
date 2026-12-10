@@ -950,6 +950,10 @@ impl BasaltClient {
                 {
                     req = req.header("X-Basalt-Session", sid);
                 }
+    // Strip `<think>` blocks out of the assistant's persisted/final text on local models when
+    // the model slipped reasoning tags into `content` instead of `reasoning_content`? Leave
+    // prose untouched; only prevent local timeout errors from prematurely pushing a UI error
+    // banner before `turn_loop` retries transient timeouts.
                 let r = match tokio::time::timeout(Duration::from_secs(240), req.send()).await {
                     Ok(Ok(res)) => res,
                     Ok(Err(e)) => {
@@ -960,14 +964,11 @@ impl BasaltClient {
                         .into());
                     }
                     Err(_) => {
-                        let err = LlmError::Timeout {
+                        return Err(LlmError::Timeout {
                             provider: "local openai".to_string(),
                             secs: 240,
-                        };
-                        let _ = tx.send(StreamEvent::Error {
-                            message: err.to_string(),
-                        });
-                        return Err(err.into());
+                        }
+                        .into());
                     }
                 };
                 ("local-openai", r)
@@ -1073,14 +1074,11 @@ impl BasaltClient {
                         .into());
                     }
                     Err(_) => {
-                        let err = LlmError::Timeout {
+                        return Err(LlmError::Timeout {
                             provider: "basalt/kiln".to_string(),
                             secs: 240,
-                        };
-                        let _ = tx.send(StreamEvent::Error {
-                            message: err.to_string(),
-                        });
-                        return Err(err.into());
+                        }
+                        .into());
                     }
                 };
                 ("basalt", r)
@@ -1201,44 +1199,48 @@ impl BasaltClient {
                     inline_stream_err = Some(classified);
                     return (true, true);
                 }
-                if let Some(u) = parsed.usage {
-                    if let Some(pt) = u.prompt_tokens {
-                        prompt_tokens = pt;
-                    }
-                    if let Some(ct) = u.completion_tokens {
-                        completion_tokens = ct;
-                    }
-                    if let Some(cached) = u
-                        .prompt_tokens_details
-                        .and_then(|d| d.cached_tokens)
-                        .or(u.cached_prompt_tokens)
-                    {
-                        cached_prompt_tokens = cached;
-                    }
-                    if let Some(rtok) = u
-                        .completion_tokens_details
-                        .and_then(|d| d.reasoning_tokens)
-                        .or(u.reasoning_tokens)
-                    {
-                        reasoning_tokens = rtok;
-                    } else if let Some(tt) = u.total_tokens {
-                        // MOD-50 section 7: when Gemini omits itemized reasoning_tokens,
-                        // fall back to total_tokens minus the itemized prompt/completion counts.
-                        reasoning_tokens = tt.saturating_sub(
-                            u.prompt_tokens.unwrap_or(prompt_tokens)
-                                + u.completion_tokens.unwrap_or(completion_tokens),
-                        );
-                    }
-                    if let Some(lp) = u.kiln_loop_passes {
-                        kiln_loop_passes = lp;
-                    }
-                    if let Some(ov) = u.kiln_overlay_id {
-                        kiln_overlay_id = Some(ov);
-                    }
-                    if let Some(lm) = u.kiln_loop_mode {
-                        kiln_loop_mode = Some(lm);
+            if let Some(u) = parsed.usage {
+                if let Some(pt) = u.prompt_tokens {
+                    prompt_tokens = pt;
+                }
+                if let Some(ct) = u.completion_tokens {
+                    completion_tokens = ct;
+                }
+                if let Some(cached) = u
+                    .prompt_tokens_details
+                    .and_then(|d| d.cached_tokens)
+                    .or(u.cached_prompt_tokens)
+                    .or(u.cache_read_input_tokens)
+                {
+                    cached_prompt_tokens = cached;
+                }
+                if let Some(rtok) = u
+                    .completion_tokens_details
+                    .and_then(|d| d.reasoning_tokens)
+                    .or(u.reasoning_tokens)
+                {
+                    reasoning_tokens = rtok;
+                } else if let Some(tt) = u.total_tokens {
+                    // MOD-50 section 7: when Gemini omits itemized reasoning_tokens,
+                    // fall back to total_tokens minus the itemized prompt/completion counts.
+                    // Only apply when `tt > pt + ct` and guard against double-counting if
+                    // `completion_tokens` already included reasoning tokens.
+                    let cur_pt = u.prompt_tokens.unwrap_or(prompt_tokens);
+                    let cur_ct = u.completion_tokens.unwrap_or(completion_tokens);
+                    if cur_pt > 0 && tt > cur_pt.saturating_add(cur_ct) {
+                        reasoning_tokens = tt.saturating_sub(cur_pt.saturating_add(cur_ct));
                     }
                 }
+                if let Some(lp) = u.kiln_loop_passes {
+                    kiln_loop_passes = lp;
+                }
+                if let Some(ov) = u.kiln_overlay_id {
+                    kiln_overlay_id = Some(ov);
+                }
+                if let Some(lm) = u.kiln_loop_mode {
+                    kiln_loop_mode = Some(lm);
+                }
+            }
                 if let Some(choice) = parsed.choices.and_then(|mut c| {
                     if c.is_empty() {
                         None

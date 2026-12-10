@@ -31,7 +31,8 @@ pub use profile::{
 };
 pub use schema::{
     adapt_messages_for_profile, adapt_system_prompt_for_profile, adapt_tools_for_profile,
-    list_dir_tool_spec, normalize_arguments_string, normalize_tool_calls_array,
+    adapt_tools_for_profile_minimal, is_minimal_mode_allowed_tool, list_dir_tool_spec,
+    minimal_frontier_system_lead, normalize_arguments_string, normalize_tool_calls_array,
     sanitize_tool_spec_schema, tool_calls_to_openai_value,
 };
 pub use text_calls::{extract_text_tool_calls, merge_extracted_text_tool_calls};
@@ -61,7 +62,7 @@ mod tests {
         assert_eq!(tir.provider, ProviderKind::BasaltTir);
         assert!(tir.is_tir);
         assert!(!tir.is_cloud);
-        assert_eq!(tir.prompt_cache_key(), "tir");
+        assert_eq!(tir.prompt_cache_key(), "tir:inkling2-mini");
 
         let tir_off = ModelProfile::from_model_and_tir_mode("inkling2-mini", "off");
         assert_eq!(tir_off.provider, ProviderKind::LocalOpenAi);
@@ -193,6 +194,18 @@ mod tests {
         assert_eq!(adapted[3]["content"], "(empty tool output)");
         assert!(adapted[3].get("name").is_none()); // stripped for Anthropic
         assert_eq!(adapted[4]["content"], "done");
+
+        // Consecutive plain assistant turns also merge for Anthropic/Gemini strict alternation.
+        let dup_asst = vec![
+            sample_msg("user", "hi"),
+            sample_msg("assistant", "part one"),
+            sample_msg("assistant", "part two"),
+            sample_msg("user", "next"),
+        ];
+        let merged = adapt_messages_for_profile(&dup_asst, &claude);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[1]["role"], "assistant");
+        assert_eq!(merged[1]["content"], "part one\n\npart two");
     }
 
     #[test]

@@ -139,6 +139,17 @@ mod content_gate_tests {
             extract_text_tool_calls(fenced).is_none(),
             "tool_call inside fenced code block must NOT execute"
         );
+        // Nested ``` inside a 4-backtick outer fence and ~~~ fences must also stay excluded.
+        let nested_fence = "````markdown\n```xml\n<tool_call><function=terminal><parameter=command>echo nope</parameter></function></tool_call>\n```\n````";
+        assert!(
+            extract_text_tool_calls(nested_fence).is_none(),
+            "tool_call inside 4-backtick nested fence must NOT execute"
+        );
+        let tilde_fence = "~~~xml\n<tool_call><function=terminal><parameter=command>echo nope</parameter></function></tool_call>\n~~~";
+        assert!(
+            extract_text_tool_calls(tilde_fence).is_none(),
+            "tool_call inside tilde fence must NOT execute"
+        );
 
         let write_json = "<tool_call><function=write_file><parameter=path>cfg.json</parameter><parameter=content>\n{\"a\": 1}\n</parameter></function></tool_call>";
         let (_cleaned, calls) = extract_text_tool_calls(write_json).unwrap();

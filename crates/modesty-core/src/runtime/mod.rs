@@ -26,7 +26,7 @@ use crate::bg_tasks::{BackgroundTaskInfo, BackgroundTaskManager, BackgroundTaskO
 use crate::checkpoints::{CheckpointInfo, CheckpointManager, CheckpointRestoreResult};
 use crate::config::{
     extract_router_keys_from_vault, extract_search_keys_from_vault, resolve_secret_handle,
-    ModelInfo, ModestyConfig, ThinkingLevel,
+    HarnessMode, ModelInfo, ModestyConfig, ThinkingLevel,
 };
 use crate::decision::{DecisionClient, SentinelTriageVerdict};
 use crate::desk::{
@@ -425,6 +425,7 @@ pub struct ModestyRuntime {
     pub live_system_prompt: RwLock<String>,
     pub live_model: RwLock<String>,
     pub live_thinking_level: RwLock<ThinkingLevel>,
+    pub live_harness_mode: RwLock<HarnessMode>,
     pub live_scope: RwLock<Option<String>>,
     pub sentinel_tx: broadcast::Sender<SentinelCase>,
     pub basalt: BasaltClient,
@@ -496,6 +497,7 @@ impl ModestyRuntime {
         let initial_prompt = config.effective_system_prompt();
         let initial_model = config.model.clone();
         let initial_thinking = config.thinking_level;
+        let initial_harness_mode = config.harness_mode;
         let hindsight = HindsightClient::new(&config);
         let decision = DecisionClient::new(&config);
         let (sentinel_tx, _) = broadcast::channel(64);
@@ -554,6 +556,7 @@ impl ModestyRuntime {
             live_system_prompt: RwLock::new(initial_prompt),
             live_model: RwLock::new(initial_model),
             live_thinking_level: RwLock::new(initial_thinking),
+            live_harness_mode: RwLock::new(initial_harness_mode),
             live_scope: RwLock::new(None),
             sentinel_tx,
             config,
@@ -674,6 +677,7 @@ impl ModestyRuntime {
             None => self.active_thinking_level().await,
         };
         let mut cfg = self.config.clone();
+        cfg.harness_mode = self.active_harness_mode().await;
         if let Some(raw_cwd) = cwd_override.filter(|s| !s.trim().is_empty()) {
             let resolved = resolve_tool_path(&self.config.cwd, &raw_cwd);
             enforce_scope_path_for_def(active_scope.as_ref(), &resolved)?;
@@ -1436,8 +1440,11 @@ impl ModestyRuntime {
         });
         let shared_messages = Arc::new(base_messages);
         let raw_spec_tools = self.all_tool_specs_for_scope(active_scope.as_ref()).await;
+        let minimal_spec = self.is_minimal_harness_for(&spec_profile).await;
         let shared_tools = Arc::new(if spec_profile.is_tir {
             raw_spec_tools
+        } else if minimal_spec {
+            tool_adapt::adapt_tools_for_profile_minimal(&raw_spec_tools, &spec_profile)
         } else {
             tool_adapt::adapt_tools_for_profile(&raw_spec_tools, &spec_profile, true)
         });
@@ -1827,6 +1834,18 @@ impl ModestyRuntime {
 
     pub async fn set_thinking_level(&self, level: ThinkingLevel) {
         *self.live_thinking_level.write().await = level;
+    }
+
+    pub async fn active_harness_mode(&self) -> HarnessMode {
+        *self.live_harness_mode.read().await
+    }
+
+    pub async fn set_harness_mode(&self, mode: HarnessMode) {
+        *self.live_harness_mode.write().await = mode;
+    }
+
+    pub async fn is_minimal_harness_for(&self, profile: &tool_adapt::ModelProfile) -> bool {
+        self.active_harness_mode().await.is_minimal_for(profile)
     }
 
     pub(crate) fn model_favorites_path(&self) -> PathBuf {

@@ -79,6 +79,68 @@ GOALS AND PLANS: The user can set a standing goal with /goal and request a plan 
 
 pub use modesty_llm::{LlmClientConfig, ModelInfo, RouterApiKeys, ThinkingLevel};
 
+/// Harness operating mode controlling prompt scaffolding & tool surface.
+///
+/// - `Standard`: full Modesty prompt + full tool suite (best for local Qwen4/Basalt TIR and
+///   smaller models that benefit from structured tooling and explicit routing cues).
+/// - `Minimal`: Freehand-style descriptive runtime prompt + lean general-primitive tool surface
+///   (drops redundant read/search/diff helpers in favor of `terminal` + `edit_file`/`write_file`,
+///   strips local TIR guardrails, keeps all safety boundaries).
+/// - `Auto`: resolves to `Minimal` on frontier cloud models (Claude/OpenAI/Gemini) and `Standard`
+///   on local / TIR / non-frontier models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessMode {
+    #[default]
+    Standard,
+    Minimal,
+    Auto,
+}
+
+impl HarnessMode {
+    pub const ALL: &'static [HarnessMode] = &[
+        HarnessMode::Standard,
+        HarnessMode::Minimal,
+        HarnessMode::Auto,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HarnessMode::Standard => "standard",
+            HarnessMode::Minimal => "minimal",
+            HarnessMode::Auto => "auto",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "standard" | "full" | "default" | "off" => Some(HarnessMode::Standard),
+            "minimal" | "freehand" | "lean" | "on" => Some(HarnessMode::Minimal),
+            "auto" | "frontier" => Some(HarnessMode::Auto),
+            _ => None,
+        }
+    }
+
+    /// Resolve whether minimal (Freehand) mode should be active for `profile`.
+    /// Local TIR models always run `Standard` so Basalt in-GPU TIR stays intact.
+    pub fn is_minimal_for(self, profile: &crate::tool_adapt::ModelProfile) -> bool {
+        if profile.is_tir {
+            return false;
+        }
+        match self {
+            HarnessMode::Standard => false,
+            HarnessMode::Minimal => true,
+            HarnessMode::Auto => profile.is_frontier_cloud(),
+        }
+    }
+}
+
+impl std::fmt::Display for HarnessMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModestyConfig {
     pub base_url: String,
@@ -160,6 +222,15 @@ pub struct ModestyConfig {
     /// Preferred update release channel (`stable` or `canary`).
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+    /// Harness scaffolding mode (`standard` default, `minimal` / Freehand-style, or `auto`
+    /// which uses `minimal` on frontier cloud models and `standard` on local/TIR models).
+    #[serde(default)]
+    pub harness_mode: HarnessMode,
+    /// Append a compact `[meter: ...]` resource line (elapsed wall time, round/step budget,
+    /// estimated context usage) onto the final tool output of each round/step so the model
+    /// can see real limits and pace its work without mutating the KV prefix.
+    #[serde(default = "default_true")]
+    pub resource_meter_enabled: bool,
 }
 
 fn default_update_channel() -> String {
@@ -203,6 +274,8 @@ impl Default for ModestyConfig {
             updates_dir: None,
             updates_feed_url: None,
             update_channel: default_update_channel(),
+            harness_mode: HarnessMode::default(),
+            resource_meter_enabled: true,
         }
     }
 }
@@ -326,6 +399,8 @@ impl ModestyConfig {
             merged.bind_addr = user.bind_addr;
         }
         merged.thinking_level = user.thinking_level;
+        merged.harness_mode = user.harness_mode;
+        merged.resource_meter_enabled = user.resource_meter_enabled;
         if user.persona.is_some() {
             merged.persona = user.persona;
         }

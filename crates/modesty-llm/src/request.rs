@@ -92,19 +92,66 @@ pub(crate) fn build_openai_body(
 
     match profile.provider {
         ProviderKind::OpenRouter | ProviderKind::Nous => {
+            // Skip custom `temperature` on models that reject non-default temperature when
+            // reasoning/extended thinking is active (Anthropic extended thinking, OpenAI o-series/gpt-5).
+            let reasoning_active = thinking_level != ThinkingLevel::Off;
+            let skip_custom_temp = reasoning_active
+                && matches!(profile.family, ModelFamily::Anthropic | ModelFamily::OpenAi);
             if let Some(t) = opts.temperature {
-                body["temperature"] = json!(t);
+                if !skip_custom_temp {
+                    body["temperature"] = json!(t);
+                }
             }
-            if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
+            if profile.family == ModelFamily::Gemini {
+                // Route Gemini on Nous Portal / OpenRouter through the shared family-aware effort
+                // table, keeping two OpenRouter/Nous proxy constraints:
+                // 1) Clamp `Off` on mandatory-reasoning Gemini 4/Pro models to `"low"`.
+                // 2) Cap `"xhigh"` to `"high"` because OpenRouter/Nous `reasoning.effort` expects
+                //    standard OpenAI tiers (`low` / `medium` / `high`) and rejects `"xhigh"`.
+                let mapped = if thinking_level == ThinkingLevel::Off {
+                    if config.clamp_unsupported_thinking
+                        && is_mandatory_reasoning_cloud_gemini(wire_model)
+                    {
+                        Some("low")
+                    } else {
+                        None
+                    }
+                } else {
+                    tool_adapt::map_gemini_reasoning_effort(
+                        wire_model,
+                        thinking_level.reasoning_effort(),
+                        config.clamp_unsupported_thinking,
+                    )
+                    .map(|e| if e == "xhigh" { "high" } else { e })
+                };
+                if let Some(effort) = mapped {
+                    body["reasoning"] = json!({ "effort": effort });
+                }
+            } else if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
                 body["reasoning"] = json!({ "effort": effort });
-            } else if config.clamp_unsupported_thinking
-                && profile.family == ModelFamily::Gemini
-                && is_mandatory_reasoning_cloud_gemini(wire_model)
-            {
-                // Nous Portal / OpenRouter reject disabling reasoning on Gemini 4 / Pro
-                // models (HTTP 400) and default to uncapped/high thinking when `reasoning`
-                // is omitted. Clamp `Off` to the lowest accepted effort (`"low"`).
-                body["reasoning"] = json!({ "effort": "low" });
+            }
+            // Anthropic prompt caching via OpenRouter / Nous Portal: mark the frozen system prompt
+            // (message 0) as an ephemeral cache breakpoint so repeated tool rounds reuse cached
+            // system/tool prefix instead of paying full input prefill every round.
+            if profile.supports_anthropic_prompt_cache() {
+                if let Some(msgs_arr) = body.get_mut("messages").and_then(|v| v.as_array_mut()) {
+                    if let Some(first) = msgs_arr.first_mut() {
+                        if first.get("role").and_then(|v| v.as_str()) == Some("system") {
+                            if let Some(text) = first
+                                .get("content")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                            {
+                                first["content"] = json!([{
+                                    "type": "text",
+                                    "text": text,
+                                    "cache_control": { "type": "ephemeral" }
+                                }]);
+                            }
+                        }
+                    }
+                }
             }
         }
         ProviderKind::Gemini => {
@@ -279,5 +326,98 @@ mod tests {
             &opts,
         );
         assert!(body_unclamped.get("reasoning").is_none());
+
+        // Gemini 4 Neon via Nous at Max caps to high (OpenRouter/Nous reject xhigh).
+        let body_max = build_openai_body(
+            &cfg,
+            "nous/google/gemini-4-neon",
+            &profile,
+            ThinkingLevel::Max,
+            &msgs,
+            &[],
+            &opts,
+        );
+        assert_eq!(body_max["reasoning"]["effort"], "high");
+
+        // Gemini 3.0 Pro via Nous clamps medium -> high (3.0 Pro rejects medium).
+        let g30_profile =
+            ModelProfile::from_model_and_tir_mode("nous/google/gemini-3-pro-preview", "off");
+        let g30_body = build_openai_body(
+            &cfg,
+            "nous/google/gemini-3-pro-preview",
+            &g30_profile,
+            ThinkingLevel::Medium,
+            &msgs,
+            &[],
+            &opts,
+        );
+        assert_eq!(g30_body["reasoning"]["effort"], "high");
+    }
+
+    #[test]
+    fn anthropic_cloud_models_attach_ephemeral_cache_control_to_system_prompt() {
+        let cfg = LlmClientConfig::default();
+        let opts = BasaltRequestOptions::default();
+        let claude =
+            ModelProfile::from_model_and_tir_mode("nous/anthropic/claude-opus-4.6", "kernel_merge");
+        let msgs = [
+            ChatMessage {
+                role: "system".to_string(),
+                content: "Frozen system prompt".to_string(),
+                reasoning_content: None,
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+                images: None,
+                tir_hops: None,
+            },
+            sample_user_msg(),
+        ];
+        let body = build_openai_body(
+            &cfg,
+            "nous/anthropic/claude-opus-4.6",
+            &claude,
+            ThinkingLevel::High,
+            &msgs,
+            &[],
+            &opts,
+        );
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][0]["content"][0]["type"], "text");
+        assert_eq!(
+            body["messages"][0]["content"][0]["text"],
+            "Frozen system prompt"
+        );
+        assert_eq!(
+            body["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        // Non-Anthropic cloud models keep plain string system content.
+        let gpt = ModelProfile::from_model_and_tir_mode("nous/openai/gpt-5.4", "kernel_merge");
+        let mut temp_opts = opts.clone();
+        temp_opts.temperature = Some(0.8);
+        let gpt_body = build_openai_body(
+            &cfg,
+            "nous/openai/gpt-5.4",
+            &gpt,
+            ThinkingLevel::High,
+            &msgs,
+            &[],
+            &temp_opts,
+        );
+        assert_eq!(gpt_body["messages"][0]["content"], "Frozen system prompt");
+        // Custom temperature is suppressed for OpenAI/Anthropic when reasoning is active.
+        assert!(gpt_body.get("temperature").is_none());
+        let gpt_off_body = build_openai_body(
+            &cfg,
+            "nous/openai/gpt-5.4",
+            &gpt,
+            ThinkingLevel::Off,
+            &msgs,
+            &[],
+            &temp_opts,
+        );
+        let temp_val = gpt_off_body["temperature"].as_f64().unwrap();
+        assert!((temp_val - 0.8).abs() < 1e-5, "got {temp_val}");
     }
 }

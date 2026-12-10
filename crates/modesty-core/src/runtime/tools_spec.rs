@@ -106,7 +106,7 @@ impl ModestyRuntime {
                                 "command": {"type": "string"},
                                 "workdir": {"type": "string"},
                                 "cwd": {"type": "string"},
-                                "timeout_secs": {"type": "integer"}
+                                "timeout_secs": {"type": "integer", "description": "Optional per-command timeout in seconds (1..=1800, default 120). Set lower for quick probes or higher for long builds/tests."}
                             },
                             "required": ["command"]
                         }

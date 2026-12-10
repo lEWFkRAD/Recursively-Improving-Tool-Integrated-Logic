@@ -420,10 +420,11 @@ pub fn effective_tool_timeout(
             let requested = args
                 .get("timeout_secs")
                 .and_then(|v| v.as_u64())
-                .map(|s| s.clamp(1, 600))
+                .map(|s| s.clamp(1, modesty_effects::MAX_EXEC_TIMEOUT_SECS))
                 .unwrap_or(base);
-            // Give ExecCommand's own internal timeout 5s of grace to kill the process tree cleanly.
-            Some(Duration::from_secs(requested.max(base).saturating_add(5)))
+            // Honor shorter or longer model-chosen timeouts up to MAX_EXEC_TIMEOUT_SECS,
+            // giving ExecCommand's internal timeout 5s of grace to kill the process tree cleanly.
+            Some(Duration::from_secs(requested.saturating_add(5)))
         }
         "subagent" | "job" => Some(Duration::from_secs(base.max(300))),
         _ => Some(Duration::from_secs(base)),

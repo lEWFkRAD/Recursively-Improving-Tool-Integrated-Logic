@@ -429,6 +429,8 @@ pub(crate) struct SettingsUpdateReq {
     base_url: Option<String>,
     model: Option<String>,
     thinking_level: Option<String>,
+    harness_mode: Option<String>,
+    resource_meter_enabled: Option<bool>,
     tir_mode: Option<String>,
     cwd: Option<String>,
     system_prompt: Option<String>,
@@ -447,6 +449,7 @@ pub(crate) async fn api_get_settings(State(rt): State<Arc<ModestyRuntime>>) -> J
     let mut cfg = rt.config.clone();
     cfg.model = rt.active_model().await;
     cfg.thinking_level = rt.active_thinking_level().await;
+    cfg.harness_mode = rt.active_harness_mode().await;
     cfg.system_prompt = rt.live_system_prompt.read().await.clone();
     cfg.policy = rt.effects.policy();
     cfg.auto_approve = rt.effects.is_auto_approve();
@@ -503,6 +506,20 @@ pub(crate) async fn api_save_settings(
         }
     } else {
         cfg.thinking_level = rt.active_thinking_level().await;
+    }
+    if let Some(raw_mode) = req.harness_mode.as_deref() {
+        if let Some(mode) = modesty_core::HarnessMode::parse_str(raw_mode) {
+            rt.set_harness_mode(mode).await;
+            cfg.harness_mode = mode;
+        }
+    } else {
+        cfg.harness_mode = rt.active_harness_mode().await;
+    }
+    if let Some(rm) = req.resource_meter_enabled {
+        if rm != rt.config.resource_meter_enabled {
+            restart_needed = true;
+        }
+        cfg.resource_meter_enabled = rm;
     }
     if let Some(v) = req
         .tir_mode

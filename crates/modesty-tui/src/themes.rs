@@ -667,6 +667,7 @@ pub(crate) const BANNER_ART: [&str; 6] = [
 pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/model", "Open model picker or switch (/model <id>)"),
     ("/think", "Set thinking level (off|low|medium|high|max)"),
+    ("/harness", "Set harness mode (standard|minimal|auto)"),
     ("/scope", "Switch security compartment scope (or Ctrl+G)"),
     (
         "/speculate",

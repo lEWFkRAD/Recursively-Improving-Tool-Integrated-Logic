@@ -134,9 +134,34 @@ pub fn adapt_messages_for_profile(messages: &[ChatMessage], profile: &ModelProfi
                 // Skip completely empty assistant turns (Anthropic/Gemini reject empty text blocks).
                 continue;
             }
+            // Merge consecutive text-only assistant turns for strict-alternation families
+            // (Anthropic / Gemini) so interrupted/replayed histories never trigger HTTP 400.
+            if merge_users && norm_tc.is_none() && !has_images {
+                if let Some(prev) = out.last_mut() {
+                    let prev_is_plain_assistant = prev.get("role").and_then(|v| v.as_str())
+                        == Some("assistant")
+                        && prev.get("tool_calls").is_none()
+                        && prev.get("content").is_some_and(Value::is_string);
+                    if prev_is_plain_assistant {
+                        if let Some(prev_text) =
+                            prev.get_mut("content").and_then(|v| v.as_str().map(str::to_string))
+                        {
+                            let merged = if prev_text.is_empty() {
+                                msg.content.clone()
+                            } else if msg.content.is_empty() {
+                                prev_text
+                            } else {
+                                format!("{prev_text}\n\n{}", msg.content)
+                            };
+                            prev["content"] = Value::String(merged);
+                            continue;
+                        }
+                    }
+                }
+            }
             let mut obj = Map::new();
             obj.insert("role".to_string(), Value::String("assistant".to_string()));
-            if norm_tc.is_some() && msg.content.is_empty() && !has_images {
+            if norm_tc.is_some() && msg.content.trim().is_empty() && !has_images {
                 obj.insert("content".to_string(), Value::Null);
             } else {
                 obj.insert("content".to_string(), serialize_message_content(msg));
@@ -197,7 +222,10 @@ fn serialize_message_content(msg: &ChatMessage) -> Value {
     match &msg.images {
         Some(imgs) if !imgs.is_empty() => {
             let mut parts = Vec::with_capacity(imgs.len() + 1);
-            parts.push(json!({"type": "text", "text": msg.content}));
+            // Anthropic rejects empty `{type: "text", text: ""}` content blocks with HTTP 400.
+            if !msg.content.trim().is_empty() {
+                parts.push(json!({"type": "text", "text": msg.content}));
+            }
             for url in imgs {
                 parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
             }
@@ -318,6 +346,84 @@ pub fn adapt_tools_for_profile(
     out
 }
 
+/// Returns true if a tool should be kept in Freehand / minimal harness mode.
+///
+/// Minimal mode keeps clean general primitives + Modesty's real safety/delivery/integration
+/// boundaries while collapsing redundant read/search/diff helpers (`read_file`, `search_files`,
+/// `list_dir`, `apply_verified_diff`, `session_stats`) that a frontier model handles directly
+/// through `terminal` and its visible turn meter.
+pub fn is_minimal_mode_allowed_tool(name: &str) -> bool {
+    if name.starts_with("mcp__") {
+        return true;
+    }
+    matches!(
+        name,
+        "terminal"
+            | "edit_file"
+            | "write_file"
+            | "bg_task"
+            | "subagent"
+            | "job"
+            | "file_attach"
+            | "ask_user"
+            | "web_search"
+            | "web_fetch"
+            | "self_rebuild"
+            | "memory_update"
+            | "hindsight_recall"
+            | "hindsight_retain"
+            | "hindsight_reflect"
+            | "load_skill"
+            | "mcp_plugin"
+            | "plan_set"
+            | "plan_step"
+            | "goal_update"
+            | "search_session"
+            | "read_session"
+            | "peer_list"
+            | "peer_message"
+    )
+}
+
+/// Adapt tools for Freehand / minimal harness mode on non-TIR models:
+/// - Omits `list_dir` and filters out redundant overlapping read/search/diff tools (`read_file`,
+///   `search_files`, `apply_verified_diff`, `session_stats`).
+/// - Applies non-TIR descriptions and provider schema sanitization to all remaining tools.
+pub fn adapt_tools_for_profile_minimal(tools: &[Value], profile: &ModelProfile) -> Vec<Value> {
+    if profile.is_tir {
+        return tools.to_vec();
+    }
+    let adapted = adapt_tools_for_profile(tools, profile, false);
+    adapted
+        .into_iter()
+        .filter(|spec| {
+            spec.pointer("/function/name")
+                .and_then(|v| v.as_str())
+                .is_none_or(is_minimal_mode_allowed_tool)
+        })
+        .collect()
+}
+
+/// Short, purely descriptive Freehand-style runtime prompt lead for frontier cloud models.
+/// Avoids local TIR rules, prescriptive step-by-step workflows, and effort boosters while keeping
+/// Modesty's real environment description and safety/delivery contracts clear.
+pub fn minimal_frontier_system_lead(profile: &ModelProfile) -> String {
+    let model_label = if profile.raw_model.trim().is_empty() {
+        "a frontier model"
+    } else {
+        profile.raw_model.trim()
+    };
+    format!(
+        "You are Modesty, a self-modifiable Rust + Electron agent harness running on `{model_label}` in minimal (Freehand) mode.\n\
+Runtime:\n\
+- Use `terminal` (with optional `timeout_secs` up to 1800s) for inspecting files, searching, git, tests, and builds; use `edit_file` / `write_file` for clean file edits, and `bg_task` for detached long-running processes.\n\
+- Tool outputs include a compact `[meter: ...]` line with elapsed wall time, round/step budget, and estimated context occupancy so you can pace your work directly.\n\
+- Deliver user-facing files/pages via `file_attach` (never paste raw `/api/file` or localhost links). Use `web_search`/`web_fetch` for external facts.\n\
+- Your own harness source is in `~/modesty` (`SELF_MAP.md`); apply verified self-changes with `self_rebuild`. Never weaken hard-deny safety patterns, secret redaction, or audit triggers.\n\
+- Optional capabilities: `subagent` (parallel subtasks when worthwhile), `job` (multi-hour durable runs), `mcp_plugin` / `mcp__*` (fleet, browser, and deferred plugins), `load_skill`, `memory_update` / `hindsight_*`, and `/goal`/`/plan` tools when active."
+    )
+}
+
 fn rewrite_non_tir_tool_description(name: &str, spec: &mut Value) {
     let Some(func) = spec.get_mut("function").and_then(|v| v.as_object_mut()) else {
         return;
@@ -340,6 +446,9 @@ fn rewrite_non_tir_tool_description(name: &str, spec: &mut Value) {
         ),
         "job" => Some(
             "Create and manage durable, crash-resumable multi-hour jobs backed by jobs.db (with git worktree checkpoints and verbatim narrative stream). Actions: create, start, resume, list, status, reports, narrative, narrate, amend, control. Note: human approvals and independent verification cannot be self-granted via this tool.",
+        ),
+        "session_stats" => Some(
+            "Inspect verified telemetry from rsi.db for this session (default) or recent sessions: outer harness tool counts, KV cache hit rates, context occupancy (context_tokens / peak_prompt_tokens), and decode tok/s. Always call this when asked about tool usage counts, context usage, or speed telemetry instead of guessing from memory.",
         ),
         _ => None,
     };
@@ -482,9 +591,35 @@ fn sanitize_schema_node(node: &Value, gemini_strict: bool, is_root: bool) -> Val
             .or_insert_with(|| Value::Object(Map::new()));
     }
 
-    // Ensure every `type: "array"` declares `items` (required by OpenAI and Gemini).
     if out.get("type").and_then(|v| v.as_str()) == Some("array") && !out.contains_key("items") {
         out.insert("items".to_string(), json!({"type": "object"}));
+    }
+
+    // Gemini rejects `object` parameters with an empty or missing `properties` map when a tool
+    // declares an object field without sub-properties (e.g. generic `arguments: {"type": "object"}`).
+    // Keep `properties` valid on root and preserve non-empty nested objects; for Gemini, coerce
+    // schema-less nested `object` nodes (`type: "object"` with no `properties`) to `string` only
+    // when they aren't root? No — keep `type: "object"` (which Gemini OpenAI-compat accepts on
+    // `mcp_plugin.arguments` / `job.steps`), and ensure nested `object` never carries invalid keys.
+    if gemini_strict {
+        if let Some(Value::Array(vals)) = out.get_mut("enum") {
+            // Gemini requires enum values to be strings.
+            let mut stringified = Vec::with_capacity(vals.len());
+            for v in vals.iter() {
+                match v {
+                    Value::String(s) => stringified.push(Value::String(s.clone())),
+                    Value::Number(n) => stringified.push(Value::String(n.to_string())),
+                    Value::Bool(b) => stringified.push(Value::String(b.to_string())),
+                    _ => {}
+                }
+            }
+            if stringified.is_empty() {
+                out.remove("enum");
+            } else {
+                *vals = stringified;
+                out.insert("type".to_string(), Value::String("string".to_string()));
+            }
+        }
     }
 
     // Ensure `required` only lists properties that actually exist, and drop empty `required: []`.

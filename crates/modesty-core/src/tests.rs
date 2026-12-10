@@ -3703,6 +3703,79 @@ fn adapt_tools_rewrites_descriptions_adds_list_dir_and_sanitizes_gemini_schemas(
         .is_some());
 }
 
+#[test]
+fn freehand_minimal_mode_and_resource_meter_and_timeout_bounds() {
+    use crate::parallel_tools::effective_tool_timeout;
+    use crate::runtime::turn_loop::{format_subagent_resource_meter, format_turn_resource_meter};
+    use std::time::Duration;
+
+    // 1. Model-chosen terminal timeout honors both short probes and long builds up to 1800s.
+    assert_eq!(
+        effective_tool_timeout("terminal", &json!({"command": "echo hi", "timeout_secs": 10}), 120),
+        Some(Duration::from_secs(15))
+    );
+    assert_eq!(
+        effective_tool_timeout("terminal", &json!({"command": "cargo build", "timeout_secs": 1500}), 120),
+        Some(Duration::from_secs(1505))
+    );
+    assert_eq!(
+        effective_tool_timeout("terminal", &json!({"command": "huge", "timeout_secs": 9999}), 120),
+        Some(Duration::from_secs(modesty_effects::MAX_EXEC_TIMEOUT_SECS + 5))
+    );
+
+    // 2. Resource meters show real round/step limits, elapsed wall time, and context occupancy.
+    let turn_meter = format_turn_resource_meter(4, 80, Duration::from_secs(19), 24_500, 20_000, 180_000);
+    assert!(turn_meter.contains("round 4/80"));
+    assert!(turn_meter.contains("elapsed 19s"));
+    assert!(turn_meter.contains("ctx ~24.5k/180k"));
+    assert!(!turn_meter.contains("wrap up soon"));
+
+    let urgent_turn_meter = format_turn_resource_meter(78, 80, Duration::from_secs(125), 0, 160_000, 180_000);
+    assert!(urgent_turn_meter.contains("round 78/80"));
+    assert!(urgent_turn_meter.contains("elapsed 2m05s"));
+    assert!(urgent_turn_meter.contains("wrap up soon"));
+
+    let sub_meter = format_subagent_resource_meter(6, 8, Duration::from_secs(850), 900, 14_200);
+    assert!(sub_meter.contains("step 6/8"));
+    assert!(sub_meter.contains("elapsed 14m10s/15m (50s left)"));
+    assert!(sub_meter.contains("wrap up soon"));
+
+    // 3. HarnessMode resolution + Freehand minimal tool surface.
+    let tir = ModelProfile::from_model_and_tir_mode("qwen4-35b-a3b", "kernel_merge");
+    let frontier = ModelProfile::from_model_and_tir_mode("nous/google/gemini-4-neon", "kernel_merge");
+    let local_non_tir = ModelProfile::from_model_and_tir_mode("llama3-70b", "off");
+
+    assert!(!HarnessMode::Standard.is_minimal_for(&frontier));
+    assert!(HarnessMode::Minimal.is_minimal_for(&frontier));
+    assert!(HarnessMode::Minimal.is_minimal_for(&local_non_tir));
+    assert!(!HarnessMode::Minimal.is_minimal_for(&tir)); // TIR stays standard
+    assert!(HarnessMode::Auto.is_minimal_for(&frontier));
+    assert!(!HarnessMode::Auto.is_minimal_for(&local_non_tir));
+    assert!(!HarnessMode::Auto.is_minimal_for(&tir));
+
+    let base = ModestyRuntime::builtin_tool_specs();
+    let minimal_tools = tool_adapt::adapt_tools_for_profile_minimal(&base, &frontier);
+    let names: Vec<&str> = minimal_tools
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .collect();
+    assert!(names.contains(&"terminal"));
+    assert!(names.contains(&"edit_file"));
+    assert!(names.contains(&"write_file"));
+    assert!(names.contains(&"file_attach"));
+    assert!(names.contains(&"self_rebuild"));
+    assert!(!names.contains(&"read_file"));
+    assert!(!names.contains(&"search_files"));
+    assert!(!names.contains(&"list_dir"));
+    assert!(!names.contains(&"apply_verified_diff"));
+    assert!(!names.contains(&"session_stats"));
+
+    let lead = tool_adapt::minimal_frontier_system_lead(&frontier);
+    assert!(lead.contains("minimal (Freehand) mode"));
+    assert!(lead.contains("timeout_secs"));
+    assert!(!lead.contains("Basalt TIR"));
+}
+
 #[tokio::test]
 async fn prefix_cache_stability_keeps_prior_tools_immutable_and_pins_tail_notes() {
     let big_tool = "line_data_".repeat(1200); // > 10 KB (> FOLD_THRESHOLD_BYTES)

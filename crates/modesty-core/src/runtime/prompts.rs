@@ -85,14 +85,25 @@ impl ModestyRuntime {
             Some(ov) => ov.to_string(),
             None => self.live_system_prompt.read().await.clone(),
         };
-        let base = tool_adapt::adapt_system_prompt_for_profile(&raw_base, profile);
+        let minimal_mode = self.is_minimal_harness_for(profile).await;
+        let base = if minimal_mode && base_override.map(str::trim).unwrap_or("").is_empty() {
+            tool_adapt::minimal_frontier_system_lead(profile)
+        } else {
+            tool_adapt::adapt_system_prompt_for_profile(&raw_base, profile)
+        };
         let mut sections = vec![base];
         let soul = self.read_memory_file("SOUL.md");
         if !soul.trim().is_empty() {
-            sections.push(format!(
-                "## Soul & Voice (`~/.modesty/SOUL.md`)\n{}",
-                soul.trim()
-            ));
+            let soul_body = if minimal_mode {
+                strip_local_routing_guardrails(soul.trim())
+            } else {
+                soul.trim().to_string()
+            };
+            if !soul_body.is_empty() {
+                sections.push(format!(
+                    "## Soul & Voice (`~/.modesty/SOUL.md`)\n{soul_body}"
+                ));
+            }
         }
         let user = self.read_memory_file("USER.md");
         if !user.trim().is_empty() {
@@ -165,25 +176,27 @@ impl ModestyRuntime {
             }
             sections.push(scope_note);
         }
-        let recall_hint = if profile.is_tir {
-            "use Basalt native `kb_recall` or `hindsight_recall` / `hindsight_reflect`"
-        } else {
-            "use `hindsight_recall` / `hindsight_reflect`"
-        };
-        sections.push(format!(
-            "## Memory & Device Integrations\n\
-             - Hindsight long-term memory is active on `{}` (bank `{}`): {} to look up past facts, and `hindsight_retain` or `memory_update` to save durable facts.\n\
-             - Eager `mcp__*` tools are exposed directly; deferred MCP plugins in Available MCP Plugins are inspected/invoked via `mcp_plugin`.",
-            self.hindsight.base_url, hs_bank, recall_hint
-        ));
-        sections.push(
-            "## Subagent Delegation & Background Execution\n\
-             - Use `subagent` to delegate focused subtasks to concurrent specialists (up to 4 slots): call `spawn` with `wait=false` across multiple independent subtasks in one turn, then `wait` to gather all results in parallel.\n\
-             - Give every subagent a self-contained `prompt` (plus optional `context`, `model`, `thinking_level`, or `tools` allowlist). Prefer `read_only=true` for research, audits, and reviews.\n\
-             - Track & steer active or completed subagents with `inspect` (live steps/tools/output), `steer` (redirect mid-run with optional `interrupt=true`, or follow up on a finished subagent without losing its context), `pause`/`resume`, `stop` (graceful wrap-up), and `kill`.\n\
-             - Use `bg_task` for long-lived shell processes (servers, watchers, builds) and `job` for crash-resumable multi-hour workflows."
-                .to_string(),
-        );
+        if !minimal_mode {
+            let recall_hint = if profile.is_tir {
+                "use Basalt native `kb_recall` or `hindsight_recall` / `hindsight_reflect`"
+            } else {
+                "use `hindsight_recall` / `hindsight_reflect`"
+            };
+            sections.push(format!(
+                "## Memory & Device Integrations\n\
+                 - Hindsight long-term memory is active on `{}` (bank `{}`): {} to look up past facts, and `hindsight_retain` or `memory_update` to save durable facts.\n\
+                 - Eager `mcp__*` tools are exposed directly; deferred MCP plugins in Available MCP Plugins are inspected/invoked via `mcp_plugin`.",
+                self.hindsight.base_url, hs_bank, recall_hint
+            ));
+            sections.push(
+                "## Subagent Delegation & Background Execution\n\
+                 - Use `subagent` to delegate focused subtasks to concurrent specialists (up to 4 slots): call `spawn` with `wait=false` across multiple independent subtasks in one turn, then `wait` to gather all results in parallel.\n\
+                 - Give every subagent a self-contained `prompt` (plus optional `context`, `model`, `thinking_level`, or `tools` allowlist). Prefer `read_only=true` for research, audits, and reviews.\n\
+                 - Track & steer active or completed subagents with `inspect` (live steps/tools/output), `steer` (redirect mid-run with optional `interrupt=true`, or follow up on a finished subagent without losing its context), `pause`/`resume`, `stop` (graceful wrap-up), and `kill`.\n\
+                 - Use `bg_task` for long-lived shell processes (servers, watchers, builds) and `job` for crash-resumable multi-hour workflows."
+                    .to_string(),
+            );
+        }
         sections.join("\n\n")
     }
 
@@ -221,7 +234,12 @@ impl ModestyRuntime {
             Some(p) => p.to_string(),
             None => self.live_system_prompt.read().await.clone(),
         };
-        let mode_key = profile.prompt_cache_key();
+        let minimal_mode = self.is_minimal_harness_for(profile).await;
+        let mode_key = if minimal_mode {
+            format!("{}:minimal", profile.prompt_cache_key())
+        } else {
+            profile.prompt_cache_key()
+        };
         let seq = self
             .session_prompt_seq
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -535,6 +553,34 @@ impl ModestyRuntime {
         }
         Some(out)
     }
+}
+
+/// Strip local-TIR routing guardrails (e.g. `RSI Learned Routing & Tool Guardrails`) from
+/// `SOUL.md` when running in minimal / Freehand mode on frontier cloud models so local-model
+/// crutches do not contradict minimal-mode shell-first execution.
+fn strip_local_routing_guardrails(raw: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut skipping = false;
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("RSI Learned Routing")
+            || trimmed.starts_with("## RSI Learned Routing")
+            || trimmed.starts_with("### RSI Learned Routing")
+        {
+            skipping = true;
+            continue;
+        }
+        if skipping {
+            // Stop skipping if a new top-level markdown heading starts.
+            if trimmed.starts_with("## ") || trimmed.starts_with("# ") {
+                skipping = false;
+            } else {
+                continue;
+            }
+        }
+        out.push(line);
+    }
+    out.join("\n").trim().to_string()
 }
 
 /// Strip auto-generated system-prompt catalog sections if they were ever accidentally pasted

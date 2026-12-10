@@ -164,24 +164,37 @@ fn hermes_param_value(key: &str, raw: &str) -> Value {
     Value::String(v.to_string())
 }
 
-/// Compute byte ranges of Markdown fenced code blocks (```` ``` ````) so quoted
+/// Compute byte ranges of Markdown fenced code blocks (```` ``` ```` or `~~~`) so quoted
 /// `<tool_call>` examples inside code fences are never executed as live tool calls.
 fn fenced_code_ranges(content: &str) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
-    let mut in_fence: Option<usize> = None;
+    let mut in_fence: Option<(usize, char, usize)> = None;
     let mut offset = 0usize;
     for line in content.split_inclusive('\n') {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") {
-            if let Some(start) = in_fence.take() {
-                ranges.push((start, offset + line.len()));
-            } else {
-                in_fence = Some(offset);
+        let fence_char = trimmed.chars().next().filter(|&c| c == '`' || c == '~');
+        if let Some(ch) = fence_char {
+            let run_len = trimmed.chars().take_while(|&c| c == ch).count();
+            if run_len >= 3 {
+                match in_fence {
+                    Some((start, open_ch, open_len))
+                        if ch == open_ch
+                            && run_len >= open_len
+                            && trimmed[run_len..].trim().is_empty() =>
+                    {
+                        ranges.push((start, offset + line.len()));
+                        in_fence = None;
+                    }
+                    None => {
+                        in_fence = Some((offset, ch, run_len));
+                    }
+                    _ => {}
+                }
             }
         }
         offset += line.len();
     }
-    if let Some(start) = in_fence {
+    if let Some((start, _, _)) = in_fence {
         ranges.push((start, content.len()));
     }
     ranges

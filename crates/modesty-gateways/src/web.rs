@@ -762,6 +762,7 @@ pub(crate) async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Va
     let auto_approve = rt.effects.is_auto_approve();
     let active_model = rt.active_model().await;
     let thinking_level = rt.active_thinking_level().await;
+    let harness_mode = rt.active_harness_mode().await;
     let active_sessions = rt.active_session_ids();
     let goal = rt.load_goal();
 
@@ -838,6 +839,7 @@ pub(crate) async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Va
         },
         "model": active_model,
         "thinking_level": thinking_level,
+        "harness_mode": harness_mode,
         "auto_approve": auto_approve,
         "pending_approvals": pending,
         "open_sentinel_cases": open_sentinels,

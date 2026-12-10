@@ -287,11 +287,17 @@ impl ModestyRuntime {
             }
         }
         let model_profile = self.basalt.model_profile(&active_model);
+        let minimal_mode = self.is_minimal_harness_for(&model_profile).await;
         let base_tools = self
             .all_tool_specs_cow_for_scope(active_scope.as_ref())
             .await;
         let tools: Cow<'static, [Value]> = if model_profile.is_tir {
             base_tools
+        } else if minimal_mode {
+            Cow::Owned(tool_adapt::adapt_tools_for_profile_minimal(
+                &base_tools,
+                &model_profile,
+            ))
         } else {
             Cow::Owned(tool_adapt::adapt_tools_for_profile(
                 &base_tools,
@@ -615,7 +621,12 @@ impl ModestyRuntime {
                         let has_inline_images = messages
                             .iter()
                             .any(|m| m.images.as_ref().is_some_and(|v| !v.is_empty()));
-                        if round == 0 && has_inline_images && !image_fallback_attempted {
+                        if round == 0
+                            && has_inline_images
+                            && !image_fallback_attempted
+                            && !is_retryable_transient_error(&e)
+                            && !is_context_overflow_error(&e)
+                        {
                             image_fallback_attempted = true;
                             let err_short: String =
                                 self.scrub(&e.to_string()).chars().take(180).collect();
@@ -1608,6 +1619,23 @@ impl ModestyRuntime {
                 }
             }
 
+            if !exec_report.cancelled && !paused_for_approval && self.config.resource_meter_enabled {
+                if messages.last().is_some_and(|m| m.role == "tool") {
+                    let est_ctx = estimate_messages_tokens(&messages);
+                    let meter = format_turn_resource_meter(
+                        round + 1,
+                        max_rounds,
+                        turn_started_at.elapsed(),
+                        last_round_context_tokens,
+                        est_ctx,
+                        compact_threshold,
+                    );
+                    if let Some(last_tool_msg) = messages.last_mut() {
+                        last_tool_msg.content.push_str(&meter);
+                    }
+                }
+            }
+
             if exec_report.cancelled {
                 cancelled = true;
                 break;
@@ -2169,6 +2197,85 @@ impl ModestyRuntime {
             });
         }
         Ok((pending.session_id, outcome))
+    }
+}
+
+/// Format a compact resource meter appended to the final tool output of a round so the model
+/// sees real round budget, elapsed wall time, and context occupancy without mutating the KV prefix.
+pub(crate) fn format_turn_resource_meter(
+    round_completed: usize,
+    max_rounds: usize,
+    elapsed: std::time::Duration,
+    measured_ctx_tokens: u64,
+    estimated_ctx_tokens: usize,
+    compact_threshold_tokens: usize,
+) -> String {
+    let elapsed_secs = elapsed.as_secs();
+    let elapsed_str = format_compact_duration(elapsed_secs);
+    let ctx_tokens = if measured_ctx_tokens > 0 {
+        measured_ctx_tokens as usize
+    } else {
+        estimated_ctx_tokens
+    };
+    let ctx_k = (ctx_tokens as f64) / 1000.0;
+    let thresh_k = (compact_threshold_tokens.max(1000) as f64) / 1000.0;
+    let pct = ((ctx_tokens as f64 / compact_threshold_tokens.max(1) as f64) * 100.0)
+        .round()
+        .clamp(0.0, 999.0) as u32;
+    let remaining_rounds = max_rounds.saturating_sub(round_completed);
+    let warn = if remaining_rounds <= 3 {
+        " · wrap up soon"
+    } else if pct >= 85 {
+        " · context high"
+    } else {
+        ""
+    };
+    format!(
+        "\n[meter: round {round_completed}/{max_rounds} · elapsed {elapsed_str} · ctx ~{ctx_k:.1}k/{thresh_k:.0}k ({pct}%){warn}]"
+    )
+}
+
+/// Format a compact resource meter for a subagent step showing step cap, elapsed vs hard wall-clock
+/// deadline, and estimated context usage so subagents pace work and never hit timeouts blind.
+pub(crate) fn format_subagent_resource_meter(
+    current_step: usize,
+    total_steps_cap: usize,
+    elapsed: std::time::Duration,
+    hard_wall_secs: u64,
+    estimated_ctx_tokens: usize,
+) -> String {
+    let elapsed_secs = elapsed.as_secs();
+    let remaining_secs = hard_wall_secs.saturating_sub(elapsed_secs);
+    let elapsed_str = format_compact_duration(elapsed_secs);
+    let wall_str = format_compact_duration(hard_wall_secs);
+    let rem_str = format_compact_duration(remaining_secs);
+    let ctx_k = (estimated_ctx_tokens as f64) / 1000.0;
+    let remaining_steps = total_steps_cap.saturating_sub(current_step);
+    let warn = if remaining_steps <= 2 || remaining_secs <= 60 {
+        " · wrap up soon"
+    } else {
+        ""
+    };
+    format!(
+        "\n[meter: step {current_step}/{total_steps_cap} · elapsed {elapsed_str}/{wall_str} ({rem_str} left) · ctx ~{ctx_k:.1}k{warn}]"
+    )
+}
+
+fn format_compact_duration(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        let m = secs / 60;
+        let s = secs % 60;
+        if s == 0 {
+            format!("{m}m")
+        } else {
+            format!("{m}m{s:02}s")
+        }
+    } else {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        format!("{h}h{m:02}m")
     }
 }
 

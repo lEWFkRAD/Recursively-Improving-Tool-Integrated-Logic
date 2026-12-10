@@ -98,19 +98,24 @@ impl ModelProfile {
     }
 
     /// Deterministic cache key component for `FrozenSessionPrompt` so switching between
-    /// TIR and non-TIR/cloud models mid-session refreshes message 0 cleanly while keeping
-    /// repeated turns on the same model 100% prefix-stable.
+    /// models mid-session refreshes message 0 cleanly (e.g. `qwen4-35b-a3b` vs `qwen4-35b-a3b-fast`
+    /// or `inkling2-mini` vs cloud) while keeping repeated turns on the same model 100% prefix-stable.
     pub fn prompt_cache_key(&self) -> String {
+        let norm = self.raw_model.trim().to_ascii_lowercase();
         if self.is_tir {
-            "tir".to_string()
+            if norm.is_empty() {
+                "tir".to_string()
+            } else {
+                format!("tir:{norm}")
+            }
         } else {
-            format!("non_tir:{}", self.raw_model.to_ascii_lowercase())
+            format!("non_tir:{norm}")
         }
     }
 
     /// Provider-safe `reasoning_effort` value for cloud/non-TIR OpenAI-compatible endpoints.
-    /// Maps `ThinkingLevel::Max` to `"high"` because Gemini, OpenAI, and several OpenRouter/Nous
-    /// backends reject `"max"` with HTTP 400.
+    /// Applies family-specific clamping so Gemini 3/4, Claude, and OpenAI models never receive
+    /// rejected effort values (`"max"`, unsupported `"minimal"`/`"medium"` on 3.0 Pro, etc.).
     pub fn cloud_reasoning_effort(&self, level: ThinkingLevel) -> Option<&'static str> {
         match level {
             ThinkingLevel::Off => None,
@@ -120,12 +125,21 @@ impl ModelProfile {
         }
     }
 
-    pub fn needs_gemini_schema(&self) -> bool {
-        self.family == ModelFamily::Gemini
+    /// True when the model/provider accepts `cache_control: {"type": "ephemeral"}` prompt-caching
+    /// breakpoints on OpenRouter / Nous Portal (Anthropic Claude models).
+    pub fn supports_anthropic_prompt_cache(&self) -> bool {
+        self.family == ModelFamily::Anthropic
+            && matches!(self.provider, ProviderKind::OpenRouter | ProviderKind::Nous)
     }
 
+    /// True when the provider/model family prefers explicit Anthropic-style or Gemini-style
+    /// consecutive-user collapsing (strict user/assistant alternation).
     pub fn should_merge_consecutive_users(&self) -> bool {
         matches!(self.family, ModelFamily::Anthropic | ModelFamily::Gemini)
+    }
+
+    pub fn needs_gemini_schema(&self) -> bool {
+        self.family == ModelFamily::Gemini
     }
 
     pub fn include_tool_message_name(&self) -> bool {
@@ -133,6 +147,17 @@ impl ModelProfile {
             || matches!(
                 self.provider,
                 ProviderKind::BasaltTir | ProviderKind::LocalOpenAi
+            )
+    }
+
+    /// True for frontier cloud models (Anthropic Claude, OpenAI GPT/o-series/Codex, Google Gemini)
+    /// that benefit from minimal / Freehand-style harnesses rather than prescriptive local scaffolding.
+    pub fn is_frontier_cloud(&self) -> bool {
+        self.is_cloud
+            && !self.is_tir
+            && matches!(
+                self.family,
+                ModelFamily::Anthropic | ModelFamily::OpenAi | ModelFamily::Gemini
             )
     }
 }
@@ -279,13 +304,13 @@ pub fn map_gemini_reasoning_effort(
     match req.as_str() {
         "none" | "off" => {
             // Live probe (2026-12-07): gemini-4-neon and gemini-4-hydrogen ACCEPT "none".
+            // Gemini 3.8/3.7 Flash reject "minimal" (Correction 2), so clamp them to "low" here too.
             if is_g4_none_capable || is_25_flash {
                 Some("none")
-            } else if is_3_flash_plain || is_38_37_flash {
+            } else if is_3_flash_plain {
                 Some("minimal")
             } else {
-                // 3.0/3.1 Pro and 2.5 Pro: thinking can't be fully disabled -> low.
-                // (3.x and 2.5 models returned 404 on the probe; table-based clamp stands.)
+                // 3.0/3.1 Pro, 2.5 Pro, 3.8/3.7 Flash, and Gemini 4 Argon/Carbon: low.
                 Some("low")
             }
         }
@@ -342,6 +367,10 @@ pub fn is_tir_capable_local_model(lower_model: &str) -> bool {
 pub fn detect_model_family(lower_slug: &str) -> ModelFamily {
     if lower_slug.starts_with("anthropic/") || lower_slug.contains("claude") {
         ModelFamily::Anthropic
+    } else if lower_slug.contains("gemma") {
+        // `google/gemma-*` is open-weight Gemma, NOT Gemini (does not accept Gemini thought_signature
+        // or Gemini-strict tool schema stripping).
+        ModelFamily::Other
     } else if lower_slug.starts_with("google/") || lower_slug.contains("gemini") {
         ModelFamily::Gemini
     } else if lower_slug.starts_with("openai/")
@@ -394,6 +423,26 @@ mod gemini_reasoning_effort_tests {
             map_gemini_reasoning_effort("gemini-3-flash", "none", true),
             Some("minimal")
         );
+        // Gemini 3.8 / 3.7 Flash reject "minimal", so "none" must clamp to "low".
+        assert_eq!(
+            map_gemini_reasoning_effort("gemini-3.8-flash", "none", true),
+            Some("low")
+        );
+        assert_eq!(
+            map_gemini_reasoning_effort("gemini-3.7-flash", "none", true),
+            Some("low")
+        );
+    }
+
+    #[test]
+    fn gemma_is_not_classified_as_gemini_and_tir_cache_key_distinguishes_models() {
+        let gemma = ModelProfile::from_model_and_tir_mode("openrouter/google/gemma-3-27b", "off");
+        assert_eq!(gemma.family, ModelFamily::Other);
+        assert!(!gemma.needs_gemini_schema());
+
+        let q4 = ModelProfile::from_model_and_tir_mode("qwen4-35b-a3b", "kernel_merge");
+        let q4_fast = ModelProfile::from_model_and_tir_mode("qwen4-35b-a3b-fast", "kernel_merge");
+        assert_ne!(q4.prompt_cache_key(), q4_fast.prompt_cache_key());
     }
 
     #[test]

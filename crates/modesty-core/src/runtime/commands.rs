@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use chrono::Utc;
 
-use crate::config::{ModestyConfig, ThinkingLevel};
+use crate::config::{HarnessMode, ModestyConfig, ThinkingLevel};
 use crate::events::{GoalLogEntry, GoalState, PlanState};
 
 use super::ModestyRuntime;
@@ -538,6 +538,50 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
         )
     }
 
+    async fn harness_command(&self, rest: &str) -> String {
+        let trimmed = rest.trim();
+        let active_model = self.active_model().await;
+        let profile = self.basalt.model_profile(&active_model);
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("status") {
+            let cur = self.active_harness_mode().await;
+            let effective = if cur.is_minimal_for(&profile) {
+                "minimal (Freehand)"
+            } else {
+                "standard"
+            };
+            return format!(
+                "**Harness Mode:** `{}` (effective for `{active_model}`: `{effective}`)\n\
+                 **Resource Meter:** `{}`\n\
+                 *Usage:* `/harness standard|minimal|auto` (`auto` uses minimal on frontier cloud models and standard on local/TIR models)",
+                cur.as_str(),
+                if self.config.resource_meter_enabled { "on" } else { "off" }
+            );
+        }
+        let Some(mode) = HarnessMode::parse_str(trimmed) else {
+            return format!(
+                "Invalid harness mode `{trimmed}`. Choose one of: `standard`, `minimal` (or `freehand`), `auto`."
+            );
+        };
+        let mut cfg = match ModestyConfig::load(Some(&self.config.config_file_path())) {
+            Ok(cfg) => cfg,
+            Err(err) => return format!("Cannot update config: {err:#}"),
+        };
+        self.set_harness_mode(mode).await;
+        cfg.harness_mode = mode;
+        cfg.model = active_model.clone();
+        cfg.thinking_level = self.active_thinking_level().await;
+        let _ = cfg.save_to(&self.config.config_file_path());
+        let effective = if mode.is_minimal_for(&profile) {
+            "minimal (Freehand)"
+        } else {
+            "standard"
+        };
+        format!(
+            "✓ Harness mode set to **`{}`** (effective for `{active_model}`: `{effective}`)",
+            mode.as_str()
+        )
+    }
+
     pub async fn slash_command_pre_async(&self, session_id: &str, text: &str) -> Option<String> {
         if let Some(r) = self.slash_command_pre(session_id, text) {
             return Some(r);
@@ -549,6 +593,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
         match cmd.as_str() {
             "/model" | "/models" | "/m" => Some(self.model_command(rest).await),
             "/effort" | "/think" | "/thinking" => Some(self.effort_command(rest).await),
+            "/harness" | "/freehand" => Some(self.harness_command(rest).await),
             _ => None,
         }
     }

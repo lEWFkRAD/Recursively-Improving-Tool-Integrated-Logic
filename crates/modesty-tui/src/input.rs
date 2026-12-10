@@ -1984,6 +1984,16 @@ pub(crate) async fn handle_command(
                 state.push_system(format!("◈ Thinking level → {}", next));
             }
         }
+        "/harness" | "/freehand" => {
+            let reply = runtime
+                .slash_command_pre_async(
+                    state.session_id.as_deref().unwrap_or(""),
+                    &format!("/harness {}", parts.get(1).copied().unwrap_or("")),
+                )
+                .await
+                .unwrap_or_else(|| "Usage: /harness <standard|minimal|auto>".to_string());
+            state.push_system(reply);
+        }
         "/theme" => {
             let next = match parts.get(1).and_then(|s| TuiTheme::parse(s)) {
                 Some(t) => t,

@@ -205,9 +205,17 @@ pub(crate) fn build_empty_retry_directive(
             (cur_temp + 0.1).min(1.0)
         };
         let nudge = if had_reasoning && after_tool_result {
-            "[Harness note: your previous step ended after thinking without producing a visible reply or an outer tool call following the tool result above. Accept the tool output as-is, adjust your plan briefly, and either call a different outer tool now or write a concise reply directly.]".to_string()
+            if is_tir {
+                "[Harness note: your previous step ended after thinking without producing a visible reply or an outer tool call following the tool result above. Accept the tool output as-is, adjust your plan briefly, and either call a different outer tool now or write a concise reply directly.]".to_string()
+            } else {
+                "[Harness note: your previous step ended after thinking without producing a visible reply or a tool call following the tool result above. Accept the tool output as-is, adjust your plan briefly, and either call a different tool now or write a concise reply directly.]".to_string()
+            }
         } else if had_reasoning {
-            "[Harness note: your previous step ended after thinking without producing a visible reply or an outer tool call (e.g. a reasoning cycle or cutoff). Do not repeat stalled inline reads; either call a standard outer tool (such as terminal, read_file, or write_file) now, or output your final answer directly.]".to_string()
+            if is_tir {
+                "[Harness note: your previous step ended after thinking without producing a visible reply or an outer tool call (e.g. a reasoning cycle or cutoff). Do not repeat stalled inline reads; either call a standard outer tool (such as terminal, read_file, or write_file) now, or output your final answer directly.]".to_string()
+            } else {
+                "[Harness note: your previous step ended after thinking without producing a visible reply or a tool call (e.g. a reasoning cycle or cutoff). Call a declared tool (such as terminal, read_file, or write_file) now, or output your final answer directly.]".to_string()
+            }
         } else {
             "[Harness note: your previous step returned an empty response with no tool call. Proceed directly: call a tool if you still need data, or output your final answer now.]".to_string()
         };

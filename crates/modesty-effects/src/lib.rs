@@ -182,6 +182,11 @@ pub enum RiskTier {
 // Effect requests
 // ---------------------------------------------------------------------------
 
+/// Maximum shell command timeout (seconds) selectable by the model via `terminal(timeout_secs=...)`.
+pub const MAX_EXEC_TIMEOUT_SECS: u64 = 1800;
+/// Default shell command timeout (seconds) when `timeout_secs` is omitted.
+pub const DEFAULT_EXEC_TIMEOUT_SECS: u64 = 120;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EffectRequest {
@@ -1888,8 +1893,6 @@ impl EffectEngine {
                 timeout_secs,
             } => {
                 use tokio::io::AsyncReadExt;
-                const DEFAULT_EXEC_TIMEOUT_SECS: u64 = 120;
-                const MAX_EXEC_TIMEOUT_SECS: u64 = 600;
                 const MAX_CAPTURE_BYTES: usize = 512 * 1024;
                 let effective_timeout = timeout_secs
                     .unwrap_or(DEFAULT_EXEC_TIMEOUT_SECS)

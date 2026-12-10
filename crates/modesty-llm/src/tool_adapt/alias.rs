@@ -5,10 +5,15 @@ use crate::ToolCall;
 pub fn normalize_tool_call(tc: &ToolCall) -> ToolCall {
     let raw_name = tc.name.trim();
     let lower_name = raw_name.to_ascii_lowercase();
-    let mut args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
-    if !args.is_object() {
-        args = json!({});
-    }
+    let trimmed_args = tc.arguments.trim();
+    let args = if trimmed_args.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_str::<Value>(trimmed_args) {
+            Ok(v) if v.is_object() => v,
+            _ => return tc.clone(),
+        }
+    };
 
     let (canonical_name, normalized_args) = match lower_name.as_str() {
         // Basalt TIR `fs_inspect` fallback -> `list_dir` / `search_files` / `read_file`

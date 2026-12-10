@@ -63,20 +63,23 @@ pub(crate) async fn run_subagent_worker(
     mut control_rx: watch::Receiver<SubagentControl>,
 ) -> (String, usize, usize, String, Vec<ChatMessage>) {
     let sub_profile = ctx.basalt.model_profile(&ctx.active_model);
-    let include_list_dir = ctx.allowed_tools.as_deref().is_none_or(|allow| {
-        allow
-            .iter()
-            .any(|t| t.trim().eq_ignore_ascii_case("list_dir"))
-    });
-    let sub_tools = tool_adapt::adapt_tools_for_profile(
-        &filter_tools_for_subagent_with_allowlist(
-            &ctx.tools,
-            read_only,
-            ctx.allowed_tools.as_deref(),
-        ),
-        &sub_profile,
-        include_list_dir,
+    let sub_minimal = ctx.config.harness_mode.is_minimal_for(&sub_profile);
+    let filtered_raw = filter_tools_for_subagent_with_allowlist(
+        &ctx.tools,
+        read_only,
+        ctx.allowed_tools.as_deref(),
     );
+    let include_list_dir = !sub_minimal
+        && ctx.allowed_tools.as_deref().is_none_or(|allow| {
+            allow
+                .iter()
+                .any(|t| t.trim().eq_ignore_ascii_case("list_dir"))
+        });
+    let sub_tools = if sub_minimal && ctx.allowed_tools.is_none() {
+        tool_adapt::adapt_tools_for_profile_minimal(&filtered_raw, &sub_profile)
+    } else {
+        tool_adapt::adapt_tools_for_profile(&filtered_raw, &sub_profile, include_list_dir)
+    };
 
     let mut messages = if let Some(existing) = initial_messages {
         existing
@@ -189,7 +192,8 @@ pub(crate) async fn run_subagent_worker(
     let mut sub_loop_guard = ToolLoopGuard::default();
     let step_timeout_secs = execution_timeout_secs.clamp(15, 1800);
     let hard_wall_secs = step_timeout_secs.saturating_mul(3).clamp(900, 3600);
-    let hard_wall_deadline = tokio::time::Instant::now() + Duration::from_secs(hard_wall_secs);
+    let worker_started_at = tokio::time::Instant::now();
+    let hard_wall_deadline = worker_started_at + Duration::from_secs(hard_wall_secs);
 
     SubagentManager::sync_messages(&entries, &sessions, id, &messages, None);
 
@@ -906,6 +910,20 @@ pub(crate) async fn run_subagent_worker(
                 images: None,
                 tir_hops: None,
             });
+        }
+
+        if ctx.config.resource_meter_enabled && messages.last().is_some_and(|m| m.role == "tool") {
+            let est_ctx = estimate_messages_tokens(&messages);
+            let meter = crate::runtime::turn_loop::format_subagent_resource_meter(
+                current_step,
+                total_steps_cap,
+                worker_started_at.elapsed(),
+                hard_wall_secs,
+                est_ctx,
+            );
+            if let Some(last_tool_msg) = messages.last_mut() {
+                last_tool_msg.content.push_str(&meter);
+            }
         }
 
         SubagentManager::sync_messages(&entries, &sessions, id, &messages, None);
