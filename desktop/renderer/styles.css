@@ -101,13 +101,22 @@
   border-radius: 6px;
   display: block;
 }
+.logo-mark img.brand-icon-light { display: none; }
+body[data-theme="daylight"] .logo-mark img.brand-icon-dark,
+body[data-theme="nocturne-paper"] .logo-mark img.brand-icon-dark,
+body[data-theme="instrument"] .logo-mark img.brand-icon-dark,
+body[data-theme="glassos-light"] .logo-mark img.brand-icon-dark { display: none; }
+body[data-theme="daylight"] .logo-mark img.brand-icon-light,
+body[data-theme="nocturne-paper"] .logo-mark img.brand-icon-light,
+body[data-theme="instrument"] .logo-mark img.brand-icon-light,
+body[data-theme="glassos-light"] .logo-mark img.brand-icon-light { display: block; }
 .logo-mark .brand-icon-svg {
   display: none;
   width: 24px;
   height: 24px;
 }
 body[data-theme="barbatos"] .logo-mark img.brand-icon,
-body[data-theme="tekkadan"] .logo-mark img.brand-icon { display: none; }
+body[data-theme="tekkadan"] .logo-mark img.brand-icon { display: none !important; }
 body[data-theme="barbatos"] .logo-mark .brand-icon-barbatos { display: block; }
 body[data-theme="tekkadan"] .logo-mark .brand-icon-tekkadan { display: block; }
 

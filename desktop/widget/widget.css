@@ -365,6 +365,9 @@ body {
   border-radius: 5px;
   display: block;
 }
+.brand-icon-light { display: none; }
+body[data-theme="instrument"] .brand-icon-dark { display: none; }
+body[data-theme="instrument"] .brand-icon-light { display: block; }
 
 .brand-meta {
   min-width: 0;

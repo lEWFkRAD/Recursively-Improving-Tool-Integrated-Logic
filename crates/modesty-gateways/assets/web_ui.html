@@ -9,12 +9,17 @@
 <meta name="apple-mobile-web-app-title" content="Modesty"/>
 <link rel="manifest" href="./manifest.webmanifest"/>
 <link rel="apple-touch-icon" href="./apple-touch-icon.png"/>
-<link rel="icon" type="image/svg+xml" href="./icon.svg"/>
+<link rel="icon" type="image/png" href="./icon-dark.png" media="(prefers-color-scheme: dark)"/>
+<link rel="icon" type="image/png" href="./icon-light.png" media="(prefers-color-scheme: light)"/>
+<link rel="icon" type="image/png" href="./icon-512.png"/>
 <script>
 if (location.pathname === '/modesty') {
   document.querySelector('link[rel="manifest"]')?.setAttribute('href', '/modesty/manifest.webmanifest');
   document.querySelector('link[rel="apple-touch-icon"]')?.setAttribute('href', '/modesty/apple-touch-icon.png');
-  document.querySelector('link[rel="icon"]')?.setAttribute('href', '/modesty/icon.svg');
+  document.querySelectorAll('link[rel="icon"]').forEach((el) => {
+    const href = el.getAttribute('href') || '';
+    if (href.startsWith('./')) el.setAttribute('href', '/modesty/' + href.slice(2));
+  });
 }
 </script>
 <title>Modesty</title>

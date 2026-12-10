@@ -422,6 +422,8 @@ pub(crate) fn is_static_pwa_shell_path(path: &str) -> bool {
         path,
         "/" | "/manifest.webmanifest"
             | "/icon-512.png"
+            | "/icon-dark.png"
+            | "/icon-light.png"
             | "/apple-touch-icon.png"
             | "/icon.svg"
             | "/sw.js"

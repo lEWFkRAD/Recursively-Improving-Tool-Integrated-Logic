@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, shell, session } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, shell, session, nativeTheme } = require('electron');
 const { spawn } = require('child_process');
 const http = require('http');
 const https = require('https');
@@ -378,6 +378,21 @@ if (!gotSingleInstanceLock) {
     return Math.min(1.6, Math.max(0.8, n));
   }
 
+  function getThemeIconPath() {
+    const preferred = path.join(__dirname, nativeTheme.shouldUseDarkColors ? 'icon-dark.png' : 'icon-light.png');
+    return fs.existsSync(preferred) ? preferred : path.join(__dirname, 'icon.png');
+  }
+
+  function applyThemeIcon() {
+    const iconPath = getThemeIconPath();
+    if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setIcon === 'function') {
+      try { mainWindow.setIcon(iconPath); } catch {}
+    }
+    if (process.platform === 'darwin' && app.dock && typeof app.dock.setIcon === 'function') {
+      try { app.dock.setIcon(iconPath); } catch {}
+    }
+  }
+
   function createWindow() {
     mainWindow = new BrowserWindow({
       width: 1340,
@@ -385,7 +400,7 @@ if (!gotSingleInstanceLock) {
       minWidth: 920,
       minHeight: 620,
       title: 'Modesty',
-      icon: path.join(__dirname, 'icon.png'),
+      icon: getThemeIconPath(),
       transparent: ACTIVE_GLASS_WINDOW,
       backgroundColor: ACTIVE_GLASS_WINDOW ? '#00000000' : '#1c1816',
       autoHideMenuBar: true,
@@ -929,6 +944,7 @@ if (!gotSingleInstanceLock) {
       mainWindow.focus();
     } else {
       createWindow();
+      applyThemeIcon();
     }
   });
 
@@ -953,11 +969,14 @@ if (!gotSingleInstanceLock) {
         await new Promise((r) => setTimeout(r, 150));
       }
       createWindow();
+      applyThemeIcon();
+      nativeTheme.on('updated', applyThemeIcon);
 
       app.on('activate', async () => {
         if (BrowserWindow.getAllWindows().length === 0) {
           await ensureBackend();
           createWindow();
+          applyThemeIcon();
         }
       });
     })

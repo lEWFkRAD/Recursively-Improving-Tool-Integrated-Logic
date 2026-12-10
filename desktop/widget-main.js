@@ -7,6 +7,7 @@ const {
   globalShortcut,
   screen,
   nativeImage,
+  nativeTheme,
   shell,
   session,
 } = require('electron');
@@ -32,7 +33,13 @@ log.attachProcessHooks(app);
 const BIND_ADDR = process.env.MODESTY_BIND || '127.0.0.1:8790';
 const DESKTOP_PREFS_PATH = path.join(os.homedir(), '.modesty', 'desktop-prefs.json');
 const WIDGET_PREFS_PATH = path.join(os.homedir(), '.modesty', 'widget-prefs.json');
-const ICON_PATH = path.join(__dirname, 'icon.png');
+const ICON_DARK_PATH = path.join(__dirname, 'icon-dark.png');
+const ICON_LIGHT_PATH = path.join(__dirname, 'icon-light.png');
+const ICON_FALLBACK_PATH = path.join(__dirname, 'icon.png');
+function getThemeIconPath() {
+  const preferred = nativeTheme.shouldUseDarkColors ? ICON_DARK_PATH : ICON_LIGHT_PATH;
+  return fs.existsSync(preferred) ? preferred : ICON_FALLBACK_PATH;
+}
 const WIDGET_HTML_PATH = path.join(__dirname, 'widget', 'widget.html');
 const WIDGET_HTML_REAL = (() => {
   try {
@@ -334,7 +341,7 @@ if (!gotLock) {
       maxWidth: 460,
       maxHeight: 680,
       title: 'Modesty Widget',
-      icon: ICON_PATH,
+      icon: getThemeIconPath(),
       frame: false,
       transparent: true,
       backgroundColor: '#00000000',
@@ -409,12 +416,22 @@ if (!gotLock) {
 
   function buildTrayIcon() {
     try {
-      const img = nativeImage.createFromPath(ICON_PATH);
+      const img = nativeImage.createFromPath(getThemeIconPath());
       if (!img.isEmpty()) {
         return img.resize({ width: 22, height: 22, quality: 'best' });
       }
     } catch {}
     return nativeImage.createEmpty();
+  }
+
+  function applyThemeIcons() {
+    const iconPath = getThemeIconPath();
+    if (widgetWindow && !widgetWindow.isDestroyed() && typeof widgetWindow.setIcon === 'function') {
+      try { widgetWindow.setIcon(iconPath); } catch {}
+    }
+    if (tray && !tray.isDestroyed()) {
+      try { tray.setImage(buildTrayIcon()); } catch {}
+    }
   }
 
   function refreshTrayMenu() {
@@ -641,6 +658,7 @@ if (!gotLock) {
       }
       createWidgetWindow();
       createTray();
+      nativeTheme.on('updated', applyThemeIcons);
 
       screen.on('display-removed', reclampWidgetWindow);
       screen.on('display-metrics-changed', reclampWidgetWindow);

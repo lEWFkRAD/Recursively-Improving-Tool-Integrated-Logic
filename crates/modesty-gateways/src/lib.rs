@@ -87,6 +87,8 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/", get(root))
         .route("/manifest.webmanifest", get(api_manifest))
         .route("/icon-512.png", get(api_icon_png))
+        .route("/icon-dark.png", get(api_icon_dark_png))
+        .route("/icon-light.png", get(api_icon_light_png))
         .route("/apple-touch-icon.png", get(api_icon_png))
         .route("/icon.svg", get(api_icon_svg))
         .route("/sw.js", get(api_sw_js))

@@ -19,13 +19,19 @@ tokens in `:root`.
 
 ## Icons
 
-- `icon.png` — 1024×1024, byte-identical to the V6 master `AppIcon-1024.png`
-  (window icon, wired in `main.js`).
-- `icon.ico` — Windows multi-size (16–256) generated from the master.
-- `icon.icns` — macOS icon generated from the master.
-- The old hand-drawn `icon.svg` was removed; it was unreferenced and
-  pre-brand. A vector trace of the V6 mark is still an open step
-  (see the fidelity caveats in the brand notes).
+Hyper-realistic CNC hardware emblem icons (red tactile button + amber LED +
+sapphire cyan side meter, 3 Torx screws) ship in paired Light & Dark editions:
+
+- **Light Mode:** Raw Aerospace Titanium (`icon-light.png`, `icon-light.icns`,
+  `icon-light.ico`, `renderer/assets/app-icon-light-256.png`, iOS `AppIcon-1024.png`,
+  Android default `mipmap-*`).
+- **Dark Mode:** Stealth Obsidian DLC (`icon-dark.png`, `icon-dark.icns`,
+  `icon-dark.ico`, `renderer/assets/app-icon-dark-256.png`, iOS `AppIcon-Dark-1024.png`,
+  watchOS `AppIcon-1024.png`, Android `mipmap-night-*`).
+- Default fallbacks (`icon.png`, `icon.ico`, `icon.icns`, `renderer/assets/app-icon-256.png`)
+  match the Dark Mode Stealth Obsidian DLC master; `main.js` and `widget-main.js`
+  swap window/dock/tray icons live via `nativeTheme`, and the renderer/widget swap
+  sidebar brand icons by active light/dark theme.
 
 ## Wordmark
 
