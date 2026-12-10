@@ -249,6 +249,23 @@ impl ModestyRuntime {
                 json!({
                     "type": "function",
                     "function": {
+                        "name": "body_state",
+                        "description": "Read the live status of the host machine and runtime this assistant runs on: local inference engine (Barbatos/Basalt), GPU temperature/VRAM/utilization, host RAM/load, disk space, Tailscale mesh peers, context occupancy, pending approvals, open sentinel cases, active background tasks/subagents, Hindsight memory reachability, and optional Command Center rollup. Use when the user asks about system/machine health, hardware pressure, or when a task failure suggests a local model server or service may be down.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "detail": {
+                                    "type": "string",
+                                    "enum": ["summary", "full"],
+                                    "description": "summary (default): concise engine, harness, and primary hardware status + anything needing attention; full: every tracked hardware sensor and system."
+                                }
+                            }
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
                         "name": "search_session",
                         "description": "Search the current session's full verbatim history in sessions.db (FTS5 + substring fallback) and return matching 1-based turn numbers with snippets. Use when recalling an earlier decision, detail, or compacted turn from this session.",
                         "parameters": {
@@ -612,10 +629,21 @@ impl ModestyRuntime {
             plugins.openai_tool_specs_compact(Some(&eager))
         };
         let filtered = Self::filter_plugin_specs_for_scope(plugin_specs, scope);
-        if filtered.is_empty() {
+        let proprio_enabled = self.senses.proprio_config().enabled;
+        if filtered.is_empty() && proprio_enabled {
             Cow::Borrowed(Self::builtin_tool_specs_ref())
         } else {
-            let mut specs = Self::builtin_tool_specs_ref().to_vec();
+            let mut specs: Vec<Value> = if proprio_enabled {
+                Self::builtin_tool_specs_ref().to_vec()
+            } else {
+                Self::builtin_tool_specs_ref()
+                    .iter()
+                    .filter(|s| {
+                        s.pointer("/function/name").and_then(|v| v.as_str()) != Some("body_state")
+                    })
+                    .cloned()
+                    .collect()
+            };
             specs.extend(filtered);
             Cow::Owned(specs)
         }

@@ -340,6 +340,51 @@ impl ModestyRuntime {
             insert_idx,
             dynamic_tail_note,
         );
+        // Chronoception (<turn-clock>) & Proprioception (<host-telemetry>) turn prologue.
+        // Skipped on `[continued after approval]` so approval resumes neither double-advance
+        // the wall clock nor emit redundant heartbeats.
+        let sense_prologue = if prompt_label != "[continued after approval]" {
+            let ctx_tokens_est = estimate_messages_tokens(&history);
+            let persisted_prev_wall = self
+                .sessions
+                .previous_message_wall_time(session_id)
+                .await
+                .ok()
+                .flatten();
+            let basalt_cached = self.basalt.cached_status().map(|(_, s)| s);
+            let runtime_state = self
+                .collect_runtime_body_state(
+                    Some(session_id),
+                    &active_model,
+                    scope_name.as_deref(),
+                    false,
+                )
+                .await;
+            self.senses
+                .evaluate_turn_prologue(
+                    session_id,
+                    persisted_prev_wall,
+                    &self.config.cwd,
+                    basalt_cached,
+                    runtime_state,
+                    ctx_tokens_est,
+                )
+                .await
+        } else {
+            crate::senses::TurnSensePrologue::default()
+        };
+        let pinned_user_stamps = if sense_prologue.pin_chrono {
+            self.resolve_pinned_user_stamps(
+                session_id,
+                history.len(),
+                insert_idx,
+                sense_prologue.chrono_block.clone(),
+            )
+        } else {
+            self.resolve_pinned_user_stamps(session_id, history.len(), insert_idx, None)
+        };
+        let firewall_active = sense_prologue.proprio_signal_fired
+            && self.senses.proprio_config().firewall_enabled;
         let mut messages = Vec::with_capacity(history.len() + pinned_tail_notes.len() + 16);
         messages.push(ChatMessage {
             role: "system".to_string(),
@@ -352,7 +397,7 @@ impl ModestyRuntime {
             tir_hops: None,
         });
         let mut note_iter = pinned_tail_notes.into_iter().peekable();
-        for (idx, msg) in history.into_iter().enumerate() {
+        for (idx, mut msg) in history.into_iter().enumerate() {
             while let Some((n_idx, _)) = note_iter.peek() {
                 if *n_idx <= idx {
                     let (_, tail_ctx) = note_iter.next().unwrap();
@@ -370,6 +415,16 @@ impl ModestyRuntime {
                     break;
                 }
             }
+            if msg.role == "user" {
+                for (s_idx, stamp) in &pinned_user_stamps {
+                    if *s_idx == idx {
+                        if !msg.content.is_empty() {
+                            msg.content.push_str("\n\n");
+                        }
+                        msg.content.push_str(stamp);
+                    }
+                }
+            }
             messages.push(msg);
         }
         for (_, tail_ctx) in note_iter {
@@ -383,6 +438,24 @@ impl ModestyRuntime {
                 images: None,
                 tir_hops: None,
             });
+        }
+        // Attach ephemeral turn-prologue senses (unpinned chronoception or delta proprioception
+        // heartbeat) onto the current turn's user message only — never persisted to `sessions.db`.
+        if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == "user") {
+            if !sense_prologue.pin_chrono {
+                if let Some(ref clock_block) = sense_prologue.chrono_block {
+                    if !last_user.content.is_empty() {
+                        last_user.content.push_str("\n\n");
+                    }
+                    last_user.content.push_str(clock_block);
+                }
+            }
+            if let Some(ref proprio_block) = sense_prologue.proprio_block {
+                if !last_user.content.is_empty() {
+                    last_user.content.push_str("\n\n");
+                }
+                last_user.content.push_str(proprio_block);
+            }
         }
         // Attach this turn's image attachments to the last user message. The image
         // is not persisted in the messages table, so it must be re-attached here
@@ -578,11 +651,34 @@ impl ModestyRuntime {
                     None
                 };
                 let round_messages: &[ChatMessage] = stripped_buf.as_deref().unwrap_or(&messages);
-                let res = tokio::select! {
+                // Scoped output honesty firewall: ONLY on the rare turns where a `<host-telemetry>`
+                // self-signal fired, buffer ContentDelta during this round (while forwarding
+                // ReasoningDelta/TirHop/etc. live) so first-person machine-state narration can be
+                // scrubbed before reaching any user-facing surface. Normal turns pass `tx` directly.
+                let (stream_tx, fw_collector) = if firewall_active {
+                    let (ftx, mut frx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+                    let outer_tx = tx.clone();
+                    let handle = tokio::spawn(async move {
+                        let mut deltas = Vec::<String>::new();
+                        while let Some(ev) = frx.recv().await {
+                            match ev {
+                                StreamEvent::ContentDelta { text } => deltas.push(text),
+                                other => {
+                                    let _ = outer_tx.send(other);
+                                }
+                            }
+                        }
+                        deltas
+                    });
+                    (ftx, Some(handle))
+                } else {
+                    (tx.clone(), None)
+                };
+                let res_opt = tokio::select! {
                     biased;
                     _ = wait_turn_cancelled(&mut cancel_rx) => {
                         cancelled = true;
-                        break None;
+                        None
                     }
                     r = self
                         .basalt
@@ -592,11 +688,68 @@ impl ModestyRuntime {
                             round_messages,
                             round_tools,
                             &round_opts,
-                            tx.clone(),
-                        ) => r,
+                            stream_tx,
+                        ) => Some(r),
+                };
+                // `stream_tx` has now been dropped (either by completion or select! branch drop),
+                // so the firewall collector channel closes cleanly and never deadlocks.
+                let buffered_deltas = match fw_collector {
+                    Some(h) => h.await.unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                let Some(res) = res_opt else {
+                    break None;
                 };
                 match res {
-                    Ok(c) => break Some(c),
+                    Ok(mut c) => {
+                        if firewall_active {
+                            if c.tool_calls.is_empty() && !c.content.trim().is_empty() {
+                                let (cleaned_opt, note) =
+                                    crate::senses::firewall::scrub(&c.content);
+                                if let Some(cleaned) = cleaned_opt {
+                                    tracing::warn!(
+                                        session_id = %session_id,
+                                        "proprioception firewall: {note}"
+                                    );
+                                    let _ = self.effects.record_custom_audit(
+                                        session_id,
+                                        "proprioception_firewall",
+                                        &note,
+                                        "redacted",
+                                        true,
+                                        "",
+                                    );
+                                    c.content = cleaned;
+                                    let _ = tx.send(StreamEvent::ContentDelta {
+                                        text: c.content.clone(),
+                                    });
+                                } else {
+                                    if note != "no leak" {
+                                        tracing::warn!(
+                                            session_id = %session_id,
+                                            "proprioception firewall: {note}"
+                                        );
+                                        let _ = self.effects.record_custom_audit(
+                                            session_id,
+                                            "proprioception_firewall",
+                                            &note,
+                                            "fail_open",
+                                            false,
+                                            "",
+                                        );
+                                    }
+                                    for d in buffered_deltas {
+                                        let _ = tx.send(StreamEvent::ContentDelta { text: d });
+                                    }
+                                }
+                            } else {
+                                for d in buffered_deltas {
+                                    let _ = tx.send(StreamEvent::ContentDelta { text: d });
+                                }
+                            }
+                        }
+                        break Some(c);
+                    }
                     Err(e) => {
                         if is_context_overflow_error(&e) && !overflow_compaction_attempted {
                             overflow_compaction_attempted = true;

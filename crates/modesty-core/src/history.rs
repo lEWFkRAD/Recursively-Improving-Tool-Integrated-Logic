@@ -303,7 +303,7 @@ impl EmptyRetryTracker {
 }
 
 /// Rough token estimate (~4 chars/token) across message content, reasoning, and tool calls.
-pub(crate) fn estimate_messages_tokens(msgs: &[ChatMessage]) -> usize {
+pub fn estimate_messages_tokens(msgs: &[ChatMessage]) -> usize {
     msgs.iter()
         .map(|m| {
             (m.content.len()

@@ -43,6 +43,7 @@ use crate::scopes::{
     enforce_scope_path_for_def, enforce_scope_plugin_for_def, extract_diff_target_paths,
     resolve_tool_path, ScopeDefinition, ScopesFile,
 };
+use crate::senses::{BodySnapshot, RuntimeBodyState, SenseHub};
 use crate::store::{ChatMessage, SessionStore};
 use crate::subagents::{
     subagent_is_read_only, SubagentDetail, SubagentInfo, SubagentLiveEvent, SubagentManager,
@@ -299,6 +300,10 @@ pub(crate) struct FrozenSessionPrompt {
     /// into this session. Keeping them pinned at their original history indices prevents
     /// vanishing/moving ephemeral messages from invalidating Barbatos `conv_snap` caches.
     pub(crate) injected_tail_notes: Vec<(usize, String)>,
+    /// Prefix-pinned `(history_idx, stamp_text)` chronoception stamps appended onto each
+    /// turn's user message in memory (never persisted to `sessions.db`) so the prompt stays
+    /// strictly append-only across turns with 100% KV prefix cache reuse.
+    pub(crate) pinned_user_stamps: Vec<(usize, String)>,
 }
 
 pub(crate) struct PendingAskEntry {
@@ -440,6 +445,7 @@ pub struct ModestyRuntime {
     pub bg_tasks: Arc<BackgroundTaskManager>,
     pub jobs: Arc<jobs::JobStore>,
     pub subagents: Arc<SubagentManager>,
+    pub senses: Arc<SenseHub>,
     pub checkpoints: CheckpointManager,
     pub(crate) pending_asks: Arc<std::sync::Mutex<HashMap<String, PendingAskEntry>>>,
     pub(crate) session_turns: std::sync::Mutex<HashMap<String, Arc<SessionTurnControl>>>,
@@ -522,6 +528,7 @@ impl ModestyRuntime {
             });
         }
         let checkpoints = CheckpointManager::new(PathBuf::from(&config.cwd));
+        let senses = SenseHub::new(config.chronoception.clone(), config.proprioception.clone());
         let basalt = BasaltClient::new(&config);
         let resolved_local_api_key = config.api_key.as_deref().and_then(|raw| {
             if raw.trim().starts_with("secret://") {
@@ -569,6 +576,7 @@ impl ModestyRuntime {
             bg_tasks,
             jobs,
             subagents,
+            senses,
             checkpoints,
             pending_asks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             session_turns: std::sync::Mutex::new(HashMap::new()),
@@ -589,6 +597,75 @@ impl ModestyRuntime {
             .write()
             .unwrap_or_else(|e| e.into_inner());
         *g = PassphraseBox(passphrase.filter(|s| !s.is_empty()));
+    }
+
+    /// Collect cheap Modesty-internal body state counters for proprioception heartbeats and `body_state`.
+    pub async fn collect_runtime_body_state(
+        &self,
+        session_id: Option<&str>,
+        active_model: &str,
+        active_scope: Option<&str>,
+        probe_hindsight: bool,
+    ) -> RuntimeBodyState {
+        let configured_model = self.config.model.clone();
+        let on_primary_model = active_model.eq_ignore_ascii_case(&configured_model)
+            || active_model.eq_ignore_ascii_case(&format!("{configured_model}-fast"));
+        let pending_approvals = self.effects.pending_count();
+        let open_sentinel_cases = self
+            .list_sentinel_cases(Some("open"))
+            .await
+            .map(|v| v.len())
+            .unwrap_or(0);
+        let running_bg_tasks = self
+            .bg_tasks
+            .list_tasks()
+            .await
+            .into_iter()
+            .filter(|t| t.running)
+            .count();
+        let sub_summary = self.subagent_summary(None).await;
+        let active_subagents = sub_summary.running + sub_summary.paused;
+        let hindsight_reachable = if probe_hindsight {
+            Some(self.hindsight.status().await.healthy)
+        } else {
+            None
+        };
+        let last_turn_decode_tok_s = session_id
+            .and_then(|sid| self.rsi.session_turns(sid, 1).ok())
+            .and_then(|turns| turns.into_iter().last())
+            .map(|t| t.decode_tok_s)
+            .filter(|v| *v > 0.0);
+
+        RuntimeBodyState {
+            active_model: active_model.to_string(),
+            configured_model,
+            on_primary_model,
+            pending_approvals,
+            open_sentinel_cases,
+            running_bg_tasks,
+            active_subagents,
+            hindsight_reachable,
+            active_scope: active_scope.map(|s| s.to_string()),
+            last_turn_decode_tok_s,
+        }
+    }
+
+    /// Perform a live (forced) body-state snapshot for `body_state` tool, `/sense`, or `/api/senses`.
+    pub async fn live_body_snapshot(
+        &self,
+        session_id: Option<&str>,
+        scope_name: Option<&str>,
+    ) -> BodySnapshot {
+        let cfg = self.senses.proprio_config();
+        let active_model = self.active_model().await;
+        let basalt = Some(self.basalt.fetch_status().await);
+        let runtime_state = self
+            .collect_runtime_body_state(session_id, &active_model, scope_name, true)
+            .await;
+        self.senses
+            .proprio
+            .get_snapshot(&self.config.cwd, basalt, runtime_state, &cfg, true)
+            .await
     }
 
     /// Run a single-shot LLM completion through the runtime's configured transport,

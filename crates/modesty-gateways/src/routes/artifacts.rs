@@ -443,6 +443,8 @@ pub(crate) struct SettingsUpdateReq {
     send_message: Option<EffectDecision>,
     allowed_workspaces: Option<Vec<String>>,
     deny_command_patterns: Option<Vec<String>>,
+    chronoception: Option<modesty_core::ChronoceptionConfig>,
+    proprioception: Option<modesty_core::ProprioceptionConfig>,
 }
 
 pub(crate) async fn api_get_settings(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
@@ -453,6 +455,8 @@ pub(crate) async fn api_get_settings(State(rt): State<Arc<ModestyRuntime>>) -> J
     cfg.system_prompt = rt.live_system_prompt.read().await.clone();
     cfg.policy = rt.effects.policy();
     cfg.auto_approve = rt.effects.is_auto_approve();
+    cfg.chronoception = rt.senses.chrono_config();
+    cfg.proprioception = rt.senses.proprio_config();
     let cfg_path = cfg.config_file_path();
     let repo_dir = std::env::var("MODESTY_REPO_DIR").unwrap_or_else(|_| {
         std::env::var("HOME")
@@ -520,6 +524,18 @@ pub(crate) async fn api_save_settings(
             restart_needed = true;
         }
         cfg.resource_meter_enabled = rm;
+    }
+    if let Some(c) = req.chronoception {
+        rt.senses.set_chrono_config(c.clone());
+        cfg.chronoception = c;
+    } else {
+        cfg.chronoception = rt.senses.chrono_config();
+    }
+    if let Some(p) = req.proprioception {
+        rt.senses.set_proprio_config(p.clone());
+        cfg.proprioception = p;
+    } else {
+        cfg.proprioception = rt.senses.proprio_config();
     }
     if let Some(v) = req
         .tir_mode

@@ -536,10 +536,13 @@ fn firm_config_layered_merge_enforces_security_locks() {
 #[test]
 fn builtin_tools_minimal() {
     let tools = ModestyRuntime::builtin_tool_specs();
-    assert_eq!(tools.len(), 28);
+    assert_eq!(tools.len(), 29);
     assert!(tools
         .iter()
         .any(|t| t["function"]["name"] == "session_stats"));
+    assert!(tools
+        .iter()
+        .any(|t| t["function"]["name"] == "body_state"));
     assert!(tools
         .iter()
         .any(|t| t["function"]["name"] == "search_session"));

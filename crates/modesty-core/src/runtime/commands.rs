@@ -582,6 +582,157 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
         )
     }
 
+    async fn sense_command(&self, session_id: &str, rest: &str) -> String {
+        let trimmed = rest.trim();
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        let first = parts.first().copied().unwrap_or("").to_ascii_lowercase();
+        let second = parts.get(1).copied().unwrap_or("").to_ascii_lowercase();
+
+        if first == "chrono" || first == "clock" {
+            let mut c = self.senses.chrono_config();
+            match second.as_str() {
+                "on" | "enable" | "true" => {
+                    c.enabled = true;
+                }
+                "off" | "disable" | "false" => {
+                    c.enabled = false;
+                }
+                "clock" => {
+                    c.enabled = true;
+                    c.clock = true;
+                }
+                "gap" | "gap-only" => {
+                    c.enabled = true;
+                    c.clock = false;
+                }
+                "" => {
+                    return format!(
+                        "**Chronoception:** `{}` (mode: `{}`, gap notice: `{}s`, prefix-pinned: `{}`)\n\
+                         *Usage:* `/sense chrono on|off|clock|gap`",
+                        if c.enabled { "on" } else { "off" },
+                        if c.clock { "per-turn clock" } else { "gap-only" },
+                        c.gap_report_seconds,
+                        c.pin_in_prefix
+                    );
+                }
+                other => {
+                    return format!(
+                        "Unknown chronoception setting `{other}`. Use: `/sense chrono on|off|clock|gap`"
+                    );
+                }
+            }
+            self.senses.set_chrono_config(c.clone());
+            if let Ok(mut cfg) = ModestyConfig::load(Some(&self.config.config_file_path())) {
+                cfg.chronoception = c.clone();
+                let _ = cfg.save_to(&self.config.config_file_path());
+            }
+            return format!(
+                "✓ Chronoception updated: enabled=`{}`, clock=`{}`",
+                c.enabled, c.clock
+            );
+        }
+
+        if first == "proprio" || first == "heartbeat" {
+            let mut p = self.senses.proprio_config();
+            match second.as_str() {
+                "on" | "enable" | "true" => {
+                    p.enabled = true;
+                }
+                "off" | "disable" | "false" => {
+                    p.enabled = false;
+                }
+                "delta" => {
+                    p.enabled = true;
+                    p.heartbeat = crate::senses::HeartbeatMode::Delta;
+                }
+                "always" => {
+                    p.enabled = true;
+                    p.heartbeat = crate::senses::HeartbeatMode::Always;
+                }
+                "quiet" => {
+                    p.heartbeat = crate::senses::HeartbeatMode::Off;
+                }
+                "" => {
+                    return format!(
+                        "**Proprioception:** `{}` (heartbeat: `{}`, hardware: `{}`, firewall: `{}`)\n\
+                         *Usage:* `/sense proprio on|off|delta|always|quiet`",
+                        if p.enabled { "on" } else { "off" },
+                        p.heartbeat.as_str(),
+                        p.hardware,
+                        p.firewall_enabled
+                    );
+                }
+                other => {
+                    return format!(
+                        "Unknown proprioception setting `{other}`. Use: `/sense proprio on|off|delta|always|quiet`"
+                    );
+                }
+            }
+            self.senses.set_proprio_config(p.clone());
+            if let Ok(mut cfg) = ModestyConfig::load(Some(&self.config.config_file_path())) {
+                cfg.proprioception = p.clone();
+                let _ = cfg.save_to(&self.config.config_file_path());
+            }
+            return format!(
+                "✓ Proprioception updated: enabled=`{}`, heartbeat=`{}`",
+                p.enabled,
+                p.heartbeat.as_str()
+            );
+        }
+
+        if first == "firewall" {
+            let mut p = self.senses.proprio_config();
+            match second.as_str() {
+                "on" | "enable" | "true" => p.firewall_enabled = true,
+                "off" | "disable" | "false" => p.firewall_enabled = false,
+                "" => {
+                    return format!(
+                        "**Proprioception Honesty Firewall:** `{}`\n*Usage:* `/sense firewall on|off`",
+                        if p.firewall_enabled { "on" } else { "off" }
+                    );
+                }
+                other => {
+                    return format!(
+                        "Unknown firewall setting `{other}`. Use: `/sense firewall on|off`"
+                    );
+                }
+            }
+            self.senses.set_proprio_config(p.clone());
+            if let Ok(mut cfg) = ModestyConfig::load(Some(&self.config.config_file_path())) {
+                cfg.proprioception = p.clone();
+                let _ = cfg.save_to(&self.config.config_file_path());
+            }
+            return format!(
+                "✓ Proprioception honesty firewall set to `{}`",
+                if p.firewall_enabled { "on" } else { "off" }
+            );
+        }
+
+        let full = first == "full";
+        let c = self.senses.chrono_config();
+        let p = self.senses.proprio_config();
+        let scope_name = self.active_scope_name(Some(session_id)).await;
+        let snap = self
+            .live_body_snapshot(Some(session_id), scope_name.as_deref())
+            .await;
+        let ctx_tokens = self
+            .sessions
+            .get_messages(session_id)
+            .await
+            .map(|msgs| crate::history::estimate_messages_tokens(&msgs))
+            .unwrap_or(0);
+        let report =
+            crate::senses::proprioception::render_body_state(&snap, ctx_tokens, &p, full);
+        format!(
+            "**Senses:** chronoception=`{}` ({}) · proprioception=`{}` (heartbeat=`{}`, firewall=`{}`)\n\n```text\n{report}\n```\n*Usage:* `/sense [full]` · `/sense chrono on|off|clock|gap` · `/sense proprio on|off|delta|always|quiet` · `/sense firewall on|off`",
+            if c.enabled { "on" } else { "off" },
+            if c.clock { "clock" } else { "gap-only" },
+            if p.enabled { "on" } else { "off" },
+            p.heartbeat.as_str(),
+            if p.firewall_enabled { "on" } else { "off" },
+        )
+    }
+
     pub async fn slash_command_pre_async(&self, session_id: &str, text: &str) -> Option<String> {
         if let Some(r) = self.slash_command_pre(session_id, text) {
             return Some(r);
@@ -594,6 +745,9 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             "/model" | "/models" | "/m" => Some(self.model_command(rest).await),
             "/effort" | "/think" | "/thinking" => Some(self.effort_command(rest).await),
             "/harness" | "/freehand" => Some(self.harness_command(rest).await),
+            "/sense" | "/senses" | "/body" | "/clock" => {
+                Some(self.sense_command(session_id, rest).await)
+            }
             _ => None,
         }
     }

@@ -312,6 +312,7 @@ impl ModestyRuntime {
                     model_mode_key: mode_key,
                     last_used_seq: seq,
                     injected_tail_notes: Vec::new(),
+                    pinned_user_stamps: Vec::new(),
                 },
             );
             if map.len() > MAX_COMPLETED_RECORDS {
@@ -364,6 +365,41 @@ impl ModestyRuntime {
             }
         }
         entry.injected_tail_notes.clone()
+    }
+
+    /// Pin a `<turn-clock>` chronoception stamp onto user message index `target_idx` in
+    /// `session_prompt_cache` and return all pinned `(history_idx, stamp)` pairs for this
+    /// session. Keeps the prompt strictly append-only across turns (100% KV prefix cache reuse)
+    /// without persisting synthetic clock tags into `sessions.db`.
+    pub(crate) fn resolve_pinned_user_stamps(
+        &self,
+        session_id: &str,
+        history_len: usize,
+        target_idx: usize,
+        new_stamp: Option<String>,
+    ) -> Vec<(usize, String)> {
+        let mut map = self
+            .session_prompt_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = map.get_mut(session_id) else {
+            return new_stamp
+                .map(|s| vec![(target_idx, s)])
+                .unwrap_or_default();
+        };
+        entry
+            .pinned_user_stamps
+            .retain(|(idx, _)| *idx < history_len);
+        if let Some(stamp) = new_stamp {
+            if !entry
+                .pinned_user_stamps
+                .iter()
+                .any(|(idx, _)| *idx == target_idx)
+            {
+                entry.pinned_user_stamps.push((target_idx, stamp));
+            }
+        }
+        entry.pinned_user_stamps.clone()
     }
 
     /// Build compact dynamic tail context (Active Goal, Active Plan, mid-session MEMORY.md delta,

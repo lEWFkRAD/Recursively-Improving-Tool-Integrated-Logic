@@ -123,6 +123,7 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/model/favorite", post(api_toggle_favorite_model))
         .route("/api/model", post(api_set_model))
         .route("/api/status", get(api_status))
+        .route("/api/senses", get(api_senses))
         .route("/api/nous/usage", get(api_nous_usage))
         .route("/api/artifacts", get(api_artifacts))
         .route("/api/scopes", get(api_scopes))
