@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::parallel_tools;
+use crate::senses::{ChronoceptionConfig, ProprioceptionConfig};
 use modesty_effects::{EffectDecision, EffectPolicy, SearchApiKeys};
 use modesty_secrets::SecretVault;
 
@@ -231,6 +232,15 @@ pub struct ModestyConfig {
     /// can see real limits and pace its work without mutating the KV prefix.
     #[serde(default = "default_true")]
     pub resource_meter_enabled: bool,
+    /// Chronoception (elapsed-time awareness) configuration: injects compact wall-clock
+    /// `<turn-clock>` timestamps and one-shot idle-gap notices so the model can judge staleness.
+    #[serde(default)]
+    pub chronoception: ChronoceptionConfig,
+    /// Proprioception (host/body-state sense) configuration: injects rare ephemeral
+    /// `<host-telemetry>` delta heartbeats on state transitions, exposes the `body_state` tool,
+    /// and runs the scoped output honesty firewall on signalled turns.
+    #[serde(default)]
+    pub proprioception: ProprioceptionConfig,
 }
 
 fn default_update_channel() -> String {
@@ -276,6 +286,8 @@ impl Default for ModestyConfig {
             update_channel: default_update_channel(),
             harness_mode: HarnessMode::default(),
             resource_meter_enabled: true,
+            chronoception: ChronoceptionConfig::default(),
+            proprioception: ProprioceptionConfig::default(),
         }
     }
 }
@@ -401,6 +413,8 @@ impl ModestyConfig {
         merged.thinking_level = user.thinking_level;
         merged.harness_mode = user.harness_mode;
         merged.resource_meter_enabled = user.resource_meter_enabled;
+        merged.chronoception = user.chronoception;
+        merged.proprioception = user.proprioception;
         if user.persona.is_some() {
             merged.persona = user.persona;
         }

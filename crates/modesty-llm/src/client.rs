@@ -532,6 +532,15 @@ impl BasaltClient {
         models
     }
 
+    /// Return the most recently cached [`BasaltStatus`] and its age without triggering any
+    /// network I/O. Used by proprioception turn prologues so status awareness never blocks a turn.
+    pub fn cached_status(&self) -> Option<(Duration, BasaltStatus)> {
+        let guard = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .map(|(ts, st)| (ts.elapsed(), st.clone()))
+    }
+
     pub async fn fetch_status(&self) -> BasaltStatus {
         if let Some(transport) = self.active_transport_override() {
             return transport.fetch_status().await;

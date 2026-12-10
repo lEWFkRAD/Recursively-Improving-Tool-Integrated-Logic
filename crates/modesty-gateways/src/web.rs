@@ -1143,6 +1143,44 @@ pub(crate) async fn api_status(
     }))
 }
 
+pub(crate) async fn api_senses(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Query(q): Query<ScopeQuery>,
+) -> Json<Value> {
+    let sid_opt = q
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let active_scope = rt.active_scope_name(sid_opt).await;
+    let chrono_cfg = rt.senses.chrono_config();
+    let proprio_cfg = rt.senses.proprio_config();
+    let snapshot = rt
+        .live_body_snapshot(sid_opt, active_scope.as_deref())
+        .await;
+    let ctx_tokens = match sid_opt {
+        Some(sid) => rt
+            .sessions
+            .get_messages(sid)
+            .await
+            .map(|msgs| modesty_core::history::estimate_messages_tokens(&msgs))
+            .unwrap_or(0),
+        None => 0,
+    };
+    let summary_text = modesty_core::senses::proprioception::render_body_state(
+        &snapshot,
+        ctx_tokens,
+        &proprio_cfg,
+        false,
+    );
+    Json(json!({
+        "chronoception": chrono_cfg,
+        "proprioception": proprio_cfg,
+        "snapshot": snapshot,
+        "summary": summary_text,
+    }))
+}
+
 /// Nous Portal usage snapshot, served read-only. The snapshot is collected
 /// on the Hermes seat (Omarchy) by `nous_usage_snapshot.py`, which fetches
 /// the account through Hermes's own portal client and aggregates the local

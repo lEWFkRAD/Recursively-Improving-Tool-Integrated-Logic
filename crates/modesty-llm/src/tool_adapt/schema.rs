@@ -380,6 +380,7 @@ pub fn is_minimal_mode_allowed_tool(name: &str) -> bool {
             | "goal_update"
             | "search_session"
             | "read_session"
+            | "body_state"
             | "peer_list"
             | "peer_message"
     )

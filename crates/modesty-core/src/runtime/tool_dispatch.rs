@@ -1322,6 +1322,7 @@ impl ModestyRuntime {
                 | "plan_step"
                 | "goal_update"
                 | "session_stats"
+                | "body_state"
                 | "search_session"
                 | "read_session"
                 | "load_skill"
@@ -1519,6 +1520,40 @@ impl ModestyRuntime {
                         audit_id: Uuid::new_v4().to_string(),
                     }),
                 }
+            }
+            "body_state" => {
+                let cfg = self.senses.proprio_config();
+                if !cfg.enabled {
+                    return Some(EffectOutcome {
+                        ok: false,
+                        status: "disabled".to_string(),
+                        output: "body_state is disabled (`proprioception.enabled = false`)."
+                            .to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    });
+                }
+                let detail = args
+                    .get("detail")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_else(|| "summary".to_string());
+                let full = detail == "full";
+                let scope_name = scope.map(|s| s.name.as_str());
+                let snap = self.live_body_snapshot(Some(session_id), scope_name).await;
+                let ctx_tokens = self
+                    .sessions
+                    .get_messages(session_id)
+                    .await
+                    .map(|msgs| crate::history::estimate_messages_tokens(&msgs))
+                    .unwrap_or(0);
+                let report =
+                    crate::senses::proprioception::render_body_state(&snap, ctx_tokens, &cfg, full);
+                Some(EffectOutcome {
+                    ok: true,
+                    status: "ok".to_string(),
+                    output: report,
+                    audit_id: Uuid::new_v4().to_string(),
+                })
             }
             "search_session" => {
                 let query = args

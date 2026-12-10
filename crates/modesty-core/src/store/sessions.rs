@@ -218,6 +218,32 @@ impl SessionStore {
         .await
     }
 
+    /// Return the wall-clock Unix timestamp (seconds) of the message immediately preceding
+    /// the latest message in `session_id`, if one exists. Used by chronoception to preserve
+    /// elapsed-time awareness across daemon restarts and machine sleeps.
+    pub async fn previous_message_wall_time(&self, session_id: &str) -> Result<Option<f64>> {
+        let session_id = session_id.to_string();
+        self.with_conn(move |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT created_at FROM messages
+                 WHERE session_id = ?1
+                 ORDER BY id DESC
+                 LIMIT 1 OFFSET 1",
+            )?;
+            let mut rows = stmt.query(params![session_id])?;
+            if let Some(row) = rows.next()? {
+                let raw: String = row.get(0)?;
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&raw) {
+                    let secs = dt.timestamp() as f64
+                        + (dt.timestamp_subsec_nanos() as f64 / 1_000_000_000.0);
+                    return Ok(Some(secs));
+                }
+            }
+            Ok(None)
+        })
+        .await
+    }
+
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
         self.with_conn(move |conn| {
             let mut stmt = conn.prepare_cached(

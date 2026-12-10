@@ -20,6 +20,7 @@ pub mod peers;
 pub mod personas;
 pub mod runtime;
 pub mod scopes;
+pub mod senses;
 pub mod store;
 pub mod subagents;
 pub use modesty_llm::tool_adapt;
@@ -75,6 +76,12 @@ pub use scopes::{
     enforce_scope_path_for_def, enforce_scope_plugin_for_def, extract_diff_target_paths,
     is_verification_command, resolve_path_for_scope, should_record_rsi_for_scope, ScopeDefinition,
     ScopesFile,
+};
+pub use senses::{
+    scrub_leaked_self_narration, BodySnapshot, ChronoceptionConfig, ChronoceptionEngine,
+    DashboardRollup, DiskReading, GpuReading, HeartbeatMode, LoadReading, MemoryReading,
+    NativeHardwareSnapshot, NetworkReading, ProprioceptionConfig, ProprioceptionEngine,
+    RuntimeBodyState, SenseHub, TurnSensePrologue,
 };
 pub use store::{normalize_session_origin, ChatMessage, SessionStore, SessionSummary};
 pub use subagents::{

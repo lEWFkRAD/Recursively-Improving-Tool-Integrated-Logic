@@ -26,3 +26,21 @@ deny_command_patterns = [
 # Optional Jev-style Qwen4 Decision Adapter (fail-closed; also settable via MODESTY_DECISION_ADAPTER_URL)
 # decision_adapter_url = "http://127.0.0.1:8015"
 # decision_routing_enabled = false
+
+# Chronoception: real wall-clock elapsed time awareness (<turn-clock>)
+[chronoception]
+enabled = true
+clock = true
+gap_report_seconds = 1800
+max_chars = 400
+pin_in_prefix = true
+
+# Proprioception: host/body-state delta heartbeat (<host-telemetry>), `body_state` tool & honesty firewall
+[proprioception]
+enabled = true
+heartbeat = "delta" # off | delta | always
+min_interval_seconds = 60
+cache_ttl_seconds = 30
+hardware = true
+firewall_enabled = true
+# dashboard_url = "http://127.0.0.1:8787/api/home"

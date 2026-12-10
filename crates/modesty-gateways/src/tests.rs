@@ -2394,3 +2394,83 @@ async fn updates_upload_check_and_download_roundtrip() {
     server.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn senses_endpoint_and_settings_live_update() {
+    let tmp = std::env::temp_dir().join(format!(
+        "modesty-gw-senses-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let mut cfg = ModestyConfig {
+        data_dir: tmp.to_string_lossy().to_string(),
+        cwd: tmp.to_string_lossy().to_string(),
+        base_url: "http://127.0.0.1:1/v1".to_string(),
+        ..Default::default()
+    };
+    cfg.proprioception.hardware = false;
+    let rt = ModestyRuntime::init(cfg, modesty_secrets::SecretVault::in_memory()).unwrap();
+    let app = build_router(Arc::clone(&rt));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    let resp: Value = client
+        .get(format!("{base}/api/senses"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(resp["chronoception"]["enabled"], true);
+    assert_eq!(resp["proprioception"]["enabled"], true);
+    assert!(resp["summary"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Host status report."));
+
+    // Update chronoception & proprioception live via POST /api/settings
+    let save_resp = client
+        .post(format!("{base}/api/settings"))
+        .json(&json!({
+            "chronoception": {
+                "enabled": true,
+                "clock": false,
+                "gap_report_seconds": 900,
+                "max_chars": 350,
+                "pin_in_prefix": true
+            },
+            "proprioception": {
+                "enabled": true,
+                "heartbeat": "off",
+                "hardware": false,
+                "firewall_enabled": true
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_resp.status(), StatusCode::OK);
+
+    let after: Value = client
+        .get(format!("{base}/api/senses"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after["chronoception"]["clock"], false);
+    assert_eq!(after["chronoception"]["gap_report_seconds"], 900);
+    assert_eq!(after["proprioception"]["heartbeat"], "off");
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
