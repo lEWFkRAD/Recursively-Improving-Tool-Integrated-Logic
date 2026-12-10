@@ -1152,7 +1152,7 @@ pub(crate) async fn handle_key(
             state.insert_char('\n');
         }
         KeyCode::Enter => {
-            let input = state.input.trim().to_string();
+            let input = state.expand_input().trim().to_string();
             if input.is_empty() {
                 return;
             }

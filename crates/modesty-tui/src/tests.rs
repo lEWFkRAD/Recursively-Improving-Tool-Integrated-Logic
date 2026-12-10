@@ -1693,3 +1693,87 @@ fn tui_groups_parallel_tir_batch_into_single_activity_entry() {
     assert_eq!(assistant.tir.len(), 1);
     assert_eq!(assistant.tir[0], *line);
 }
+
+#[test]
+fn wrapped_input_cursor_matches_rendered_word_wrap_exactly() {
+    use ratatui::backend::TestBackend;
+
+    // Issue #44 exact repro: 60-col terminal (text_area.width = 54), 50 'a' + space + 10 'b'.
+    let mut state = AppState::default();
+    let sample = format!("{} {}", "a".repeat(50), "b".repeat(10));
+    state.insert_str(&sample);
+
+    let mut term = Terminal::new(TestBackend::new(60, 18)).unwrap();
+    term.draw(|f| render(f, &mut state)).unwrap();
+    let cursor_pos = term.get_cursor_position().unwrap();
+
+    // text_area.x = pad_x(2) + prompt_w(2) = 4, text_area.width = 54.
+    // Row 0: 50 'a' + ' ' (51 cols); Row 1: 10 'b' (cols 4..14) -> cursor must sit at col 14!
+    let buf = term.backend().buffer();
+    let row_b_y = cursor_pos.y;
+    let rendered_row_b: String = (4..14)
+        .map(|x| buf[(x, row_b_y)].symbol().to_string())
+        .collect();
+    assert_eq!(rendered_row_b, "bbbbbbbbbb");
+    assert_eq!(
+        cursor_pos.x, 14,
+        "cursor must sit immediately after 10th 'b' at screen col 14, not mid-word"
+    );
+
+    // Moving cursor left by 3 graphemes must land directly on the 8th 'b' (col 11).
+    state.cursor -= 3;
+    term.draw(|f| render(f, &mut state)).unwrap();
+    let cursor_pos = term.get_cursor_position().unwrap();
+    assert_eq!(cursor_pos.x, 11);
+    assert_eq!(cursor_pos.y, row_b_y);
+
+    // Tall manually-entered multiline input (8 lines) scrolls the viewport so cursor stays on line 8.
+    let mut tall = AppState::default();
+    for i in 1..=8 {
+        if i > 1 {
+            tall.insert_char('\n');
+        }
+        tall.insert_str(&format!("line {i}"));
+    }
+    term.draw(|f| render(f, &mut tall)).unwrap();
+    let cursor_pos = term.get_cursor_position().unwrap();
+    let buf = term.backend().buffer();
+    let cursor_row_text: String = (4..10)
+        .map(|x| buf[(x, cursor_pos.y)].symbol().to_string())
+        .collect();
+    assert_eq!(cursor_row_text, "line 8");
+    assert_eq!(cursor_pos.x, 10);
+    assert!(tall.input_scroll > 0, "tall composer must scroll to keep cursor visible");
+}
+
+#[test]
+fn multiline_paste_condenses_into_atomic_placeholder_and_expands_on_send() {
+    let mut state = AppState::default();
+    state.insert_str("review this: ");
+
+    // Issue #43 repro: 8-line bracketed paste
+    let pasted = (1..=8)
+        .map(|i| format!("line {i} of the paste content here"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    handle_paste(&mut state, &pasted);
+
+    // Composer displays a single condensed placeholder token, keeping height compact (1 line).
+    assert_eq!(state.input, "review this: [Pasted #1: 8 lines]");
+    assert_eq!(state.pasted_chunks.len(), 1);
+    assert_eq!(state.input.split('\n').count(), 1);
+
+    // Sending expands the placeholder back to the full pasted payload without loss.
+    let expanded = state.expand_input();
+    assert_eq!(expanded, format!("review this: {pasted}"));
+
+    // A single backspace right after the placeholder deletes the whole token atomically.
+    state.backspace();
+    assert_eq!(state.input, "review this: ");
+    assert!(state.pasted_chunks.is_empty());
+
+    // Short 2-line paste stays inline without condensation.
+    handle_paste(&mut state, "short a\nshort b");
+    assert_eq!(state.input, "review this: short a\nshort b");
+    assert!(state.pasted_chunks.is_empty());
+}

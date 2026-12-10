@@ -565,5 +565,5 @@ pub(crate) fn handle_paste(state: &mut AppState, raw: &str) {
         }
         return;
     }
-    state.insert_str(&clean);
+    state.insert_pasted(&clean);
 }
