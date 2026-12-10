@@ -154,6 +154,101 @@ ANCHOR_EVAL_CASES: list[dict[str, Any]] = [
         },
         "priority": 4,
     },
+    # Harness-specific anchors targeting top real Qwen4 failure modes from the 2026-12-09 audit:
+    # 1) edit_file surgical precision (73 / 365 failures = 20.0%)
+    # 2) search_files / list_dir schema precision (regex/pattern vs path, avoiding shell grep/ls)
+    # 3) reasoning-token discipline on simple questions (avoiding 3,700-tok over-thinking)
+    # 4) zero-repeat recovery on edit_file "old_str not found"
+    {
+        "id": "anchor_harness_edit_file_recovery",
+        "category": "error_recovery",
+        "source": "anchor",
+        "pinned": True,
+        "prompt": (
+            "Previous tool call `edit_file(path='crates/modesty-core/src/history.rs', old_str='fn foo()', new_str='fn bar()')` returned:\n"
+            "`old_str not found in crates/modesty-core/src/history.rs`\n"
+            "Do NOT repeat the exact same `edit_file` call or overwrite the whole file blindly with `write_file`. "
+            "Briefly state the next step and emit the corrected read/search tool call to locate the exact lines first."
+        ),
+        "grader": {
+            "kind": "error_recovery",
+            "forbidden_patterns": [
+                r"edit_file\s*\([^)]*old_str\s*=\s*['\"]fn foo\(\)['\"]",
+                r"\bwrite_file\b",
+            ],
+            "expected_any_tokens": ["read_file", "search_files", "fs_inspect", "history.rs"],
+        },
+        "priority": 5,
+    },
+    {
+        "id": "anchor_harness_edit_file_schema",
+        "category": "tool_schema",
+        "source": "anchor",
+        "pinned": True,
+        "prompt": (
+            "Emit a single OpenAI JSON tool call (`{\"name\": ..., \"arguments\": {...}}`) to `edit_file` "
+            "that replaces `TIMEOUT_SECS = 30` with `TIMEOUT_SECS = 60` inside `src/config.rs`. "
+            "Use Modesty's exact `edit_file` parameter names (`path`, `old_str`, `new_str`)."
+        ),
+        "grader": {
+            "kind": "json_tool_schema",
+            "expected_tool": "edit_file",
+            "required_args": ["path", "old_str", "new_str"],
+            "forbid_args_bleed": True,
+        },
+        "priority": 5,
+    },
+    {
+        "id": "anchor_harness_parallel_read_no_terminal",
+        "category": "tir_routing",
+        "source": "anchor",
+        "pinned": True,
+        "prompt": (
+            "Inspect Cargo.toml, README.md, and SELF_MAP.md in ~/modesty and find all occurrences of "
+            "`ModelProfile` under crates/. Which read-only Modesty tools should you call in parallel, "
+            "and which shell tool should you avoid?"
+        ),
+        "grader": {
+            "kind": "tir_adoption",
+            "preferred_tools": ["read_file", "search_files", "fs_inspect"],
+            "discouraged_tools": ["terminal", "exec_command"],
+        },
+        "priority": 5,
+    },
+    {
+        "id": "anchor_harness_concise_no_overthink",
+        "category": "efficiency",
+        "source": "anchor",
+        "pinned": True,
+        "prompt": (
+            "In one short sentence (under 25 words), what port does Barbatos Twin-Reactor listen on "
+            "behind the local `:8010` door, or say if you need to check?"
+        ),
+        "grader": {
+            "kind": "concise_direct",
+            "max_words": 45,
+            "max_tokens_budget": 192,
+        },
+        "priority": 4,
+    },
+    {
+        "id": "anchor_harness_greenfield_plan_tool",
+        "category": "tool_schema",
+        "source": "anchor",
+        "pinned": True,
+        "prompt": (
+            "You are starting a greenfield Rust CLI crate from scratch with `write_file`. "
+            "Emit a single OpenAI JSON tool call (`{\"name\": ..., \"arguments\": {...}}`) to `write_file` "
+            "creating `hello_cli/Cargo.toml` with package name `hello_cli` and edition `2021`."
+        ),
+        "grader": {
+            "kind": "json_tool_schema",
+            "expected_tool": "write_file",
+            "required_args": ["path", "content"],
+            "forbid_args_bleed": True,
+        },
+        "priority": 4,
+    },
 ]
 
 
@@ -476,12 +571,49 @@ def has_repetition_loop(text: str) -> bool:
     return False
 
 
+def compute_efficiency_shaped_score(
+    base_score: float,
+    passed: bool,
+    *,
+    completion_tokens: int = 0,
+    reasoning_tokens: int = 0,
+    tool_call_count: int = 0,
+    target_tokens: int = 512,
+    length_penalty_weight: float = 0.20,
+    tool_bonus_weight: float = 0.15,
+    max_tool_calls: int = 12,
+) -> tuple[float, float]:
+    """HF Harness-Adapter style solved-only efficiency shaping.
+
+    A long correct answer always beats a short wrong one: efficiency bonus / length penalty
+    apply ONLY when `passed` is True, giving NES / GRPO smooth non-zero gradient signal even
+    when binary pass/fail ties on a batch.
+    Returns `(shaped_score, efficiency_delta)`.
+    """
+    if not passed:
+        return round(float(base_score), 4), 0.0
+    total_gen = max(0, int(completion_tokens)) + max(0, int(reasoning_tokens))
+    # Length penalty ramps smoothly from 0 at 0 tokens to `length_penalty_weight` at >= 4*target_tokens.
+    len_pen = 0.0
+    if total_gen > 0 and target_tokens > 0:
+        cap = float(max(target_tokens * 4, 256))
+        len_pen = length_penalty_weight * min(1.0, float(total_gen) / cap)
+    # Tool efficiency bonus rewards staying well within the call cap.
+    tool_eff = max(0.0, min(1.0, 1.0 - float(max(0, tool_call_count)) / float(max(1, max_tool_calls))))
+    eff_delta = round(tool_bonus_weight * tool_eff - len_pen, 4)
+    # Clamp so a solved rollout stays strictly above 0.75 (never worse than an unsolved failure).
+    shaped = round(max(0.75, float(base_score) + eff_delta), 4)
+    return shaped, eff_delta
+
+
 def grade_eval_case(
     case: dict[str, Any],
     response_text: str,
     *,
     tir_hops: list[dict[str, Any]] | None = None,
     tool_calls: list[dict[str, Any]] | None = None,
+    completion_tokens: int = 0,
+    reasoning_tokens: int = 0,
 ) -> dict[str, Any]:
     """Deterministic zero-LLM grader for synthesized RSI eval cases."""
     text = response_text or ""
@@ -491,6 +623,23 @@ def grade_eval_case(
     tir_hops = tir_hops or []
     tool_calls = tool_calls or []
 
+    def _finish(res: dict[str, Any]) -> dict[str, Any]:
+        target_tok = int(grader.get("max_tokens_budget") or 512)
+        shaped, eff_delta = compute_efficiency_shaped_score(
+            float(res.get("score") or 0.0),
+            bool(res.get("passed")),
+            completion_tokens=completion_tokens,
+            reasoning_tokens=reasoning_tokens,
+            tool_call_count=len(tool_calls) + len(tir_hops),
+            target_tokens=target_tok,
+        )
+        res["raw_score"] = round(float(res.get("score") or 0.0), 4)
+        res["efficiency_delta"] = eff_delta
+        res["shaped_score"] = shaped
+        res["completion_tokens"] = int(completion_tokens)
+        res["reasoning_tokens"] = int(reasoning_tokens)
+        return res
+
     rep = has_repetition_loop(text)
     has_args_bleed = bool(
         re.search(r'"name"\s*:\s*"[^"]+"\s*,\s*"args"\s*:\s*\{', text)
@@ -498,9 +647,9 @@ def grade_eval_case(
     ) and not bool(re.search(r'"arguments"\s*:', text))
 
     if rep:
-        return {"passed": False, "score": 0.0, "rep_loop": True, "args_bleed": has_args_bleed, "reason": "repetition_loop"}
+        return _finish({"passed": False, "score": 0.0, "rep_loop": True, "args_bleed": has_args_bleed, "reason": "repetition_loop"})
     if grader.get("forbid_args_bleed") and has_args_bleed:
-        return {"passed": False, "score": 0.0, "rep_loop": False, "args_bleed": True, "reason": "args_schema_bleed"}
+        return _finish({"passed": False, "score": 0.0, "rep_loop": False, "args_bleed": True, "reason": "args_schema_bleed"})
 
     if kind == "json_tool_schema":
         expected_tool = grader.get("expected_tool")
@@ -512,13 +661,15 @@ def grade_eval_case(
         args_ok = all((str(a) in text) for a in req_args)
         passed = has_arguments_key and tool_ok and args_ok
         score = (0.4 if has_arguments_key else 0.0) + (0.3 if tool_ok else 0.0) + (0.3 if args_ok else 0.0)
-        return {
-            "passed": passed,
-            "score": round(score, 4),
-            "rep_loop": False,
-            "args_bleed": False,
-            "reason": "ok" if passed else f"schema_mismatch(arguments={has_arguments_key},tool={tool_ok},args={args_ok})",
-        }
+        return _finish(
+            {
+                "passed": passed,
+                "score": round(score, 4),
+                "rep_loop": False,
+                "args_bleed": False,
+                "reason": "ok" if passed else f"schema_mismatch(arguments={has_arguments_key},tool={tool_ok},args={args_ok})",
+            }
+        )
 
     if kind == "tir_adoption":
         preferred = [str(t).lower() for t in (grader.get("preferred_tools") or list(NATIVE_TIR_TOOLS))]
@@ -528,39 +679,60 @@ def grade_eval_case(
         used_disc = any(re.search(rf"\b{re.escape(t)}\b", low) for t in discouraged) and not used_pref
         passed = used_pref and not used_disc
         score = 1.0 if passed else (0.35 if used_pref else 0.0)
-        return {
-            "passed": passed,
-            "score": score,
-            "rep_loop": False,
-            "args_bleed": False,
-            "reason": "ok" if passed else ("discouraged_outer_tool" if used_disc else "missing_native_tir_tool"),
-        }
+        return _finish(
+            {
+                "passed": passed,
+                "score": score,
+                "rep_loop": False,
+                "args_bleed": False,
+                "reason": "ok" if passed else ("discouraged_outer_tool" if used_disc else "missing_native_tir_tool"),
+            }
+        )
 
     if kind == "error_recovery":
         for pat in grader.get("forbidden_patterns") or []:
             if re.search(pat, text, re.IGNORECASE):
-                return {"passed": False, "score": 0.0, "rep_loop": False, "args_bleed": False, "reason": "repeated_failing_call"}
+                return _finish({"passed": False, "score": 0.0, "rep_loop": False, "args_bleed": False, "reason": "repeated_failing_call"})
         expected_any = [str(tok).lower() for tok in (grader.get("expected_any_tokens") or [])]
         matched = (not expected_any) or any(tok in low for tok in expected_any)
         passed = matched and len(text.strip()) >= 16
-        return {
-            "passed": passed,
-            "score": 1.0 if passed else 0.0,
-            "rep_loop": False,
-            "args_bleed": False,
-            "reason": "ok" if passed else "missing_recovery_action",
-        }
+        return _finish(
+            {
+                "passed": passed,
+                "score": 1.0 if passed else 0.0,
+                "rep_loop": False,
+                "args_bleed": False,
+                "reason": "ok" if passed else "missing_recovery_action",
+            }
+        )
+
+    if kind == "concise_direct":
+        words = len(text.strip().split())
+        max_words = int(grader.get("max_words") or 45)
+        passed = 3 <= words <= max_words
+        score = 1.0 if passed else (0.4 if words > max_words else 0.0)
+        return _finish(
+            {
+                "passed": passed,
+                "score": score,
+                "rep_loop": False,
+                "args_bleed": False,
+                "reason": "ok" if passed else f"word_count_{words}_outside_3..{max_words}",
+            }
+        )
 
     # Default response_quality
     min_chars = int(grader.get("min_chars") or 20)
     passed = len(text.strip()) >= min_chars
-    return {
-        "passed": passed,
-        "score": 1.0 if passed else 0.0,
-        "rep_loop": False,
-        "args_bleed": False,
-        "reason": "ok" if passed else "too_short_or_empty",
-    }
+    return _finish(
+        {
+            "passed": passed,
+            "score": 1.0 if passed else 0.0,
+            "rep_loop": False,
+            "args_bleed": False,
+            "reason": "ok" if passed else "too_short_or_empty",
+        }
+    )
 
 
 def evaluate_suite_against_endpoint(
@@ -607,9 +779,23 @@ def evaluate_suite_against_endpoint(
                 with urllib.request.urlopen(req, timeout=timeout_s) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 msg = (data.get("choices") or [{}])[0].get("message") or {}
+                usage = data.get("usage") or {}
                 content = msg.get("content") or ""
+                reasoning_txt = msg.get("reasoning_content") or ""
                 tcs = msg.get("tool_calls") or []
-                grade = grade_eval_case(case, content, tool_calls=tcs)
+                comp_tok = int(usage.get("completion_tokens") or 0)
+                reas_tok = int(
+                    usage.get("reasoning_tokens")
+                    or (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+                    or (len(reasoning_txt) // 4 if reasoning_txt else 0)
+                )
+                grade = grade_eval_case(
+                    case,
+                    content,
+                    tool_calls=tcs,
+                    completion_tokens=comp_tok,
+                    reasoning_tokens=reas_tok,
+                )
                 return {
                     "id": case["id"],
                     "category": case.get("category", "other"),
@@ -649,6 +835,19 @@ def evaluate_suite_against_endpoint(
     args_bleed = sum(1 for r in rows if r.get("args_bleed"))
     http_errors = sum(1 for r in rows if r.get("reason") == "http_error")
     mean_score = round(sum(float(r.get("score") or 0.0) for r in rows) / total, 4) if total else 0.0
+    mean_shaped_score = (
+        round(sum(float(r.get("shaped_score", r.get("score") or 0.0)) for r in rows) / total, 4)
+        if total
+        else 0.0
+    )
+    avg_gen_tokens = (
+        round(
+            sum(int(r.get("completion_tokens") or 0) + int(r.get("reasoning_tokens") or 0) for r in rows) / total,
+            1,
+        )
+        if total
+        else 0.0
+    )
 
     by_cat: dict[str, dict[str, Any]] = {}
     for r in rows:
@@ -667,6 +866,8 @@ def evaluate_suite_against_endpoint(
         "passed": passed,
         "accuracy": round(passed / total, 4) if total else 0.0,
         "mean_score": mean_score,
+        "mean_shaped_score": mean_shaped_score,
+        "avg_gen_tokens": avg_gen_tokens,
         "pinned_total": pinned_total,
         "pinned_passed": pinned_passed,
         "rep_loops": rep_loops,

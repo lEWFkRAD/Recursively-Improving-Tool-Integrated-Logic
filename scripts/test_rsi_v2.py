@@ -137,6 +137,27 @@ class TestRsiV2FastLoop(unittest.TestCase):
             self.assertFalse(g_bleed["passed"])
             self.assertTrue(g_bleed["args_bleed"])
 
+            # Efficiency-shaped reward: solved concise rollout beats solved verbose rollout,
+            # and any solved rollout still strictly beats an unsolved failure.
+            concise_case = next(c for c in cases if c["id"] == "anchor_harness_concise_no_overthink")
+            g_short = synth.grade_eval_case(
+                concise_case,
+                "Barbatos listens on 127.0.0.1:8012 behind the :8010 door.",
+                completion_tokens=16,
+                reasoning_tokens=12,
+            )
+            g_long = synth.grade_eval_case(
+                concise_case,
+                "Barbatos listens on 127.0.0.1:8012 behind the :8010 door.",
+                completion_tokens=16,
+                reasoning_tokens=1800,
+            )
+            g_fail = synth.grade_eval_case(concise_case, "ok", completion_tokens=1, reasoning_tokens=0)
+            self.assertTrue(g_short["passed"] and g_long["passed"])
+            self.assertFalse(g_fail["passed"])
+            self.assertGreater(g_short["shaped_score"], g_long["shaped_score"])
+            self.assertGreater(g_long["shaped_score"], g_fail["shaped_score"])
+
             # Fast loop dry-run synthesizes a candidate skill bundle without touching live files
             skill_target = root / "skills" / "rsi-learned-routing.md"
             rep = fast.run_fast_loop(
