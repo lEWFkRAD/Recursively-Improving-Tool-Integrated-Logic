@@ -467,11 +467,26 @@ pub(crate) enum SubagentModalInput {
     SpawnPrompt { role: String },
 }
 
+pub(crate) struct PastedChunk {
+    pub(crate) placeholder: String,
+    pub(crate) content: String,
+}
+
+/// Thresholds above which bracketed paste in the chat composer is condensed into
+/// an atomic `[Pasted #N: X lines]` placeholder (keeping the full content for send).
+pub(crate) const PASTE_CONDENSE_MIN_LINES: usize = 3;
+pub(crate) const PASTE_CONDENSE_MIN_CHARS: usize = 240;
+
 pub(crate) struct AppState {
     pub(crate) messages: Vec<Message>,
     pub(crate) input: String,
     /// Grapheme-cluster index (not byte index) of the cursor inside `input`.
     pub(crate) cursor: usize,
+    /// Condensed multi-line/large paste payloads referenced by placeholder tokens in `input`.
+    pub(crate) pasted_chunks: Vec<PastedChunk>,
+    pub(crate) next_paste_id: u32,
+    /// Vertical scroll offset (in wrapped visual rows) of the composer viewport.
+    pub(crate) input_scroll: u16,
     pub(crate) history: Vec<String>,
     pub(crate) history_idx: Option<usize>,
     pub(crate) scroll: usize,
@@ -532,6 +547,9 @@ impl Default for AppState {
             messages: Vec::new(),
             input: String::new(),
             cursor: 0,
+            pasted_chunks: Vec::new(),
+            next_paste_id: 1,
+            input_scroll: 0,
             history: Vec::new(),
             history_idx: None,
             scroll: 0,
@@ -778,6 +796,52 @@ impl AppState {
         self.note_keystroke();
     }
 
+    pub(crate) fn insert_pasted(&mut self, clean: &str) {
+        if clean.is_empty() {
+            return;
+        }
+        let line_count = clean.split('\n').count();
+        let char_count = clean.chars().count();
+        if line_count >= PASTE_CONDENSE_MIN_LINES || char_count >= PASTE_CONDENSE_MIN_CHARS {
+            let id = self.next_paste_id;
+            self.next_paste_id = self.next_paste_id.saturating_add(1);
+            let placeholder = if line_count > 1 {
+                format!("[Pasted #{id}: {line_count} lines]")
+            } else {
+                format!("[Pasted #{id}: {char_count} chars]")
+            };
+            self.pasted_chunks.push(PastedChunk {
+                placeholder: placeholder.clone(),
+                content: clean.to_string(),
+            });
+            self.insert_str(&placeholder);
+        } else {
+            self.insert_str(clean);
+        }
+    }
+
+    /// Expands any `[Pasted #N: ...]` placeholders in `self.input` into their full payloads.
+    pub(crate) fn expand_input(&self) -> String {
+        if self.pasted_chunks.is_empty() {
+            return self.input.clone();
+        }
+        let mut out = self.input.clone();
+        for chunk in &self.pasted_chunks {
+            if let Some(pos) = out.find(&chunk.placeholder) {
+                out.replace_range(pos..pos + chunk.placeholder.len(), &chunk.content);
+            }
+        }
+        out
+    }
+
+    /// Drop any stored paste payloads whose placeholders are no longer present in `self.input`.
+    pub(crate) fn prune_orphan_pastes(&mut self) {
+        if !self.pasted_chunks.is_empty() {
+            self.pasted_chunks
+                .retain(|c| self.input.contains(&c.placeholder));
+        }
+    }
+
     pub(crate) fn backspace(&mut self) {
         let len = self.grapheme_len();
         if self.cursor > len {
@@ -787,9 +851,25 @@ impl AppState {
             return;
         }
         let end = self.cursor_byte_idx();
+        // If cursor sits immediately after a paste placeholder, delete the entire token atomically.
+        if let Some(idx) = self.pasted_chunks.iter().position(|c| {
+            end >= c.placeholder.len()
+                && self.input.is_char_boundary(end - c.placeholder.len())
+                && self.input[end - c.placeholder.len()..end] == c.placeholder
+        }) {
+            let token_len = self.pasted_chunks[idx].placeholder.len();
+            let start = end - token_len;
+            self.input.replace_range(start..end, "");
+            self.cursor = self.input[..start].graphemes(true).count();
+            self.pasted_chunks.remove(idx);
+            self.history_idx = None;
+            self.note_keystroke();
+            return;
+        }
         self.cursor -= 1;
         let start = self.cursor_byte_idx();
         self.input.replace_range(start..end, "");
+        self.prune_orphan_pastes();
         self.history_idx = None;
         self.note_keystroke();
     }
@@ -800,6 +880,19 @@ impl AppState {
             return;
         }
         let start = self.cursor_byte_idx();
+        // If cursor sits at the start of a paste placeholder, delete the entire token atomically.
+        if let Some(idx) = self
+            .pasted_chunks
+            .iter()
+            .position(|c| self.input[start..].starts_with(&c.placeholder))
+        {
+            let token_len = self.pasted_chunks[idx].placeholder.len();
+            self.input.replace_range(start..start + token_len, "");
+            self.pasted_chunks.remove(idx);
+            self.history_idx = None;
+            self.note_keystroke();
+            return;
+        }
         let end = self
             .input
             .grapheme_indices(true)
@@ -807,6 +900,7 @@ impl AppState {
             .map(|(i, _)| i)
             .unwrap_or(self.input.len());
         self.input.replace_range(start..end, "");
+        self.prune_orphan_pastes();
         self.history_idx = None;
         self.note_keystroke();
     }
@@ -832,18 +926,23 @@ impl AppState {
         self.cursor = new_cur;
         let start = self.cursor_byte_idx();
         self.input.replace_range(start..end, "");
+        self.prune_orphan_pastes();
         self.history_idx = None;
     }
 
     pub(crate) fn clear_input(&mut self) {
         self.input.clear();
         self.cursor = 0;
+        self.input_scroll = 0;
+        self.pasted_chunks.clear();
         self.history_idx = None;
     }
 
     pub(crate) fn set_input(&mut self, s: String) {
         self.cursor = s.graphemes(true).count();
         self.input = s;
+        self.input_scroll = 0;
+        self.pasted_chunks.clear();
     }
 
     pub(crate) fn enforce_message_cap(&mut self) {
