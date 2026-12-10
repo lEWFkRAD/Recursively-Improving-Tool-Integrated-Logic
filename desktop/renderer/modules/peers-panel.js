@@ -83,7 +83,7 @@
               <div class="peers-form-grid">
                 <label class="peers-field">
                   <span>Relay URL</span>
-                  <input id="peers-cfg-relay" type="url" placeholder="https://relay.example.com" autocomplete="off" />
+                  <input id="peers-cfg-relay" type="url" placeholder="https://relay.onyxisystems.com" autocomplete="off" />
                 </label>
                 <label class="peers-field">
                   <span>Display name</span>
@@ -252,6 +252,7 @@
     function showError(msg) {
       errorText.textContent = String(msg || 'Request failed');
       errorBanner.classList.remove('hidden');
+      errorBanner.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
 
     function clearError() {
@@ -363,6 +364,7 @@
             <button type="button" class="btn-secondary small" data-peer-act="approve" data-peer="${escA(c.peer_id)}">Approve</button>
             <button type="button" class="btn-secondary small" data-peer-act="history" data-peer="${escA(c.peer_id)}" data-name="${escA(c.display_name)}">History</button>
             <button type="button" class="btn-secondary small" data-peer-act="block" data-peer="${escA(c.peer_id)}">Block</button>
+            <button type="button" class="btn-secondary small" data-peer-act="delete" data-peer="${escA(c.peer_id)}">Remove</button>
           </div>`;
       } else if (c.status === 'active') {
         actions = `
@@ -370,11 +372,14 @@
             <button type="button" class="btn-secondary small" data-peer-act="message" data-peer="${escA(c.peer_id)}" data-name="${escA(c.display_name)}">Message</button>
             <button type="button" class="btn-secondary small" data-peer-act="history" data-peer="${escA(c.peer_id)}" data-name="${escA(c.display_name)}">History</button>
             <button type="button" class="btn-secondary small" data-peer-act="block" data-peer="${escA(c.peer_id)}">Block</button>
+            <button type="button" class="btn-secondary small" data-peer-act="delete" data-peer="${escA(c.peer_id)}">Remove</button>
           </div>`;
       } else {
+        const removeLabel = c.status === 'pending_outbound' ? 'Cancel' : 'Remove';
         actions = `
           <div class="peers-row-actions">
             <button type="button" class="btn-secondary small" data-peer-act="history" data-peer="${escA(c.peer_id)}" data-name="${escA(c.display_name)}">History</button>
+            <button type="button" class="btn-secondary small" data-peer-act="delete" data-peer="${escA(c.peer_id)}">${removeLabel}</button>
           </div>`;
       }
       return `
@@ -599,13 +604,16 @@
             showError('Gateway returned an empty contact card URI.');
             return;
           }
-          const svgResp = await host.apiFetch(`/api/peers/card.svg?t=${Date.now()}`);
-          if (!svgResp.ok) {
-            const errBody = await svgResp.text().catch(() => '');
-            showError(errBody && errBody.length < 240 ? errBody : `Failed to load QR SVG (HTTP ${svgResp.status})`);
-            return;
+          let svgText = typeof cardData.svg === 'string' && cardData.svg.trim() ? cardData.svg : '';
+          if (!svgText) {
+            const svgResp = await host.apiFetch(`/api/peers/card.svg?t=${Date.now()}`);
+            if (!svgResp.ok) {
+              const errBody = await svgResp.text().catch(() => '');
+              showError(errBody && errBody.length < 240 ? errBody : `Failed to load QR SVG (HTTP ${svgResp.status})`);
+              return;
+            }
+            svgText = await svgResp.text();
           }
-          const svgText = await svgResp.text();
           const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
           revokeCardBlob();
           state.cardQrBlobUrl = URL.createObjectURL(blob);
@@ -711,6 +719,15 @@
               body: JSON.stringify({ block: true }),
             });
             showInfo('Peer blocked.');
+          } else if (act === 'delete') {
+            await apiJson(`/api/peers/${encodeURIComponent(peerId)}`, {
+              method: 'DELETE',
+            });
+            if (state.selectedHistoryPeerId === peerId) {
+              state.selectedHistoryPeerId = null;
+              state.historyMessages = [];
+            }
+            showInfo('Peer removed.');
           }
           await refresh({ silent: false });
         } catch (_) {

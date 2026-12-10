@@ -12,7 +12,7 @@ use modesty_core::ModestyRuntime;
 use modesty_peer::{
     open_envelope, open_hello_envelope, seal_envelope, sha256_hex, InnerPayload, MessageDirection,
     MessageKind, OuterEnvelope, PayloadMeta, PeerContact, PeerError, PeerIdentity, PeerMessageRow,
-    PeerStatus, PeerStore, TrustTier, DEFAULT_MAX_HOPS,
+    PeerStatus, PeerStore, TrustTier, DEFAULT_MAX_HOPS, MAX_TTL_SECS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -614,15 +614,137 @@ pub fn process_incoming_envelope(
                     }
                 }
                 MessageKind::Hello => {
-                    audit_peer_event(
-                        rt,
-                        "peer_drop_duplicate_hello",
-                        &contact.peer_id,
-                        &env.msg_id,
-                        kind_str,
-                        false,
-                    );
-                    InboundOutcome::DroppedUnknown
+                    let inv_token = payload
+                        .invite_token
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    match (contact.status, inv_token) {
+                        // Mutual/simultaneous add: we already explicitly added this peer
+                        // (PendingOutbound) and they sent a cryptographically signed Hello
+                        // carrying a valid single-use invite token from us. Complete the
+                        // handshake automatically and send HelloAck so neither side deadlocks.
+                        (PeerStatus::PendingOutbound, Some(inv))
+                            if store.consume_invite(inv, &contact.peer_id).is_ok() =>
+                        {
+                            store
+                                .approve_contact(&contact.peer_id)
+                                .map_err(classify_peer_err)?;
+                            let row = PeerMessageRow {
+                                msg_id: env.msg_id.clone(),
+                                thread_id: payload.thread_id.clone(),
+                                peer_id: contact.peer_id.clone(),
+                                direction: MessageDirection::Inbound,
+                                kind: MessageKind::Hello,
+                                hop: payload.hop,
+                                status: "approved".to_string(),
+                                subject: payload.subject.clone(),
+                                body: payload.body.clone(),
+                                artifacts_json: "[]".to_string(),
+                                created_at: now,
+                                delivered_at: Some(now),
+                            };
+                            store.save_message(&row).map_err(classify_peer_err)?;
+
+                            let cfg = load_peer_config(&rt.data_dir_path());
+                            let ack_payload = InnerPayload {
+                                kind: MessageKind::HelloAck,
+                                thread_id: payload.thread_id.clone(),
+                                hop: 0,
+                                max_hops: DEFAULT_MAX_HOPS,
+                                reply_to: Some(env.msg_id.clone()),
+                                subject: Some("Handshake accepted".to_string()),
+                                body: format!("{} accepted your connection.", cfg.display_name),
+                                artifacts: Vec::new(),
+                                meta: PayloadMeta::default(),
+                                card_uri: None,
+                                invite_token: None,
+                            };
+                            match seal_envelope(
+                                identity,
+                                &contact.peer_id,
+                                &contact.enc_pk,
+                                &ack_payload,
+                                MAX_TTL_SECS,
+                            ) {
+                                Ok(ack_env) => {
+                                    *pending_reply = Some(PendingRelaySend {
+                                        relay_url: contact.relay_url.clone(),
+                                        envelope: ack_env,
+                                    });
+                                }
+                                Err(e) => {
+                                    warn!(
+                                        peer_id = %contact.peer_id,
+                                        error = %e,
+                                        "failed to seal mutual HelloAck reply"
+                                    );
+                                }
+                            }
+                            audit_peer_event(
+                                rt,
+                                "peer_handshake_complete",
+                                &contact.peer_id,
+                                &env.msg_id,
+                                kind_str,
+                                true,
+                            );
+                            InboundOutcome::HandshakeComplete {
+                                peer_id: contact.peer_id,
+                            }
+                        }
+                        // Refreshed Hello while still PendingInbound (e.g. peer re-sent with a
+                        // fresh invite after an earlier invite expired).
+                        (PeerStatus::PendingInbound, Some(inv))
+                            if store.validate_invite(inv).is_ok() =>
+                        {
+                            store
+                                .touch_contact_seen(&contact.peer_id)
+                                .map_err(classify_peer_err)?;
+                            let artifacts_json = json!({
+                                "invite_token": inv,
+                                "card_uri": payload.card_uri,
+                            })
+                            .to_string();
+                            let row = PeerMessageRow {
+                                msg_id: env.msg_id.clone(),
+                                thread_id: payload.thread_id.clone(),
+                                peer_id: contact.peer_id.clone(),
+                                direction: MessageDirection::Inbound,
+                                kind: MessageKind::Hello,
+                                hop: payload.hop,
+                                status: "pending_approval".to_string(),
+                                subject: payload.subject.clone(),
+                                body: payload.body.clone(),
+                                artifacts_json,
+                                created_at: now,
+                                delivered_at: Some(now),
+                            };
+                            store.save_message(&row).map_err(classify_peer_err)?;
+                            audit_peer_event(
+                                rt,
+                                "peer_hello_received",
+                                &contact.peer_id,
+                                &env.msg_id,
+                                kind_str,
+                                true,
+                            );
+                            InboundOutcome::HelloPending {
+                                peer_id: contact.peer_id,
+                            }
+                        }
+                        _ => {
+                            audit_peer_event(
+                                rt,
+                                "peer_drop_duplicate_hello",
+                                &contact.peer_id,
+                                &env.msg_id,
+                                kind_str,
+                                false,
+                            );
+                            InboundOutcome::DroppedUnknown
+                        }
+                    }
                 }
             }
         }

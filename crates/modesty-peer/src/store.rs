@@ -592,6 +592,25 @@ impl PeerStore {
         Ok(())
     }
 
+    /// Removes a contact and its stored message history from `peers.db`.
+    /// Preserves `peer_seen_msgs` replay-deduplication records.
+    pub fn delete_contact(&self, peer_id: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let deleted = tx.execute(
+            "DELETE FROM peer_contacts WHERE peer_id = ?1",
+            params![peer_id],
+        )?;
+        if deleted == 0 {
+            return Err(PeerError::ContactNotFound(peer_id.to_string()));
+        }
+        tx.execute(
+            "DELETE FROM peer_messages WHERE peer_id = ?1",
+            params![peer_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Updates `last_seen_at` for an existing contact.
     pub fn touch_contact_seen(&self, peer_id: &str) -> Result<()> {
         let now = Utc::now().timestamp();

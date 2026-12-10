@@ -309,7 +309,10 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/peers/drafts", get(peers::api_peers_drafts))
         .route("/api/peers", get(peers::api_peers_list))
         .route("/api/peers/add", post(peers::api_peers_add))
-        .route("/api/peers/{peer_id}", patch(peers::api_peers_update))
+        .route(
+            "/api/peers/{peer_id}",
+            patch(peers::api_peers_update).delete(peers::api_peers_delete),
+        )
         .route(
             "/api/peers/{peer_id}/approve",
             post(peers::api_peers_approve),
