@@ -10965,12 +10965,13 @@ body[data-theme="glassos-light"] {
 .msg-row.assistant .bubble h1,
 .msg-row.assistant .bubble h2,
 .msg-row.assistant .bubble h3,
-.brand-word,
+.brand-name,
 .empty-heading,
 .topbar-title,
-.view-head h1,
+.page-intro h2,
 .nocturne-modal-head h3,
-.m01-brand {
+.conn-modal-head h3,
+.m01-rail-model {
   text-shadow: var(--ink-emboss-display);
   letter-spacing: 0.02em;
 }
@@ -10993,14 +10994,16 @@ body[data-theme="glassos-light"] {
   .msg-row.assistant .bubble h2,
   .msg-row.assistant .bubble h3,
   .msg-row.user .bubble,
-  .composer-input,
+  .composer-card textarea,
+  .split-msg-input,
   #msg,
-  .brand-title,
+  .brand-name,
   .empty-heading,
   .topbar-title,
-  .page-title,
-  .nocturne-modal-title,
-  .m01-title {
+  .page-intro h2,
+  .nocturne-modal-head h3,
+  .conn-modal-head h3,
+  .m01-rail-model {
     text-shadow: none;
   }
 }
