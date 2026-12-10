@@ -249,7 +249,12 @@
       closeAllPopovers();
       scopeMenuOpen = next;
       const pop = $('#scope-popover');
-      if (pop) pop.classList.toggle('hidden', !scopeMenuOpen);
+      if (!pop) {
+        scopeMenuOpen = false;
+        window.StudioModules?.Omnibox?.open?.('scope');
+        return;
+      }
+      pop.classList.toggle('hidden', !scopeMenuOpen);
       $('#scope-pill')?.setAttribute('aria-expanded', scopeMenuOpen ? 'true' : 'false');
       if (scopeMenuOpen) renderScopeMenu();
     }
