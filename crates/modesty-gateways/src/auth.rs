@@ -426,6 +426,7 @@ pub(crate) fn is_static_pwa_shell_path(path: &str) -> bool {
             | "/icon-light.png"
             | "/apple-touch-icon.png"
             | "/icon.svg"
+            | "/obsidian-mouse-hologram.js"
             | "/sw.js"
     )
 }

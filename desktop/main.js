@@ -573,6 +573,26 @@ if (!gotSingleInstanceLock) {
     return { ok: true, uiScale: scale };
   });
 
+  ipcMain.handle('modesty:launch-hologram', async (event) => {
+    assertTrustedSender(event);
+    try {
+      const holoScript = path.join(__dirname, 'hologram-main.js');
+      if (!fs.existsSync(holoScript)) return { ok: false, error: 'hologram-main.js not found' };
+      const args = [];
+      if (process.argv.includes('--no-sandbox')) args.push('--no-sandbox');
+      args.push('--enable-transparent-visuals', '--class=modesty-hologram', holoScript);
+      const child = spawn(process.execPath, args, {
+        cwd: __dirname,
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.unref();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
   ipcMain.handle('modesty:relaunch', async (event) => {
     assertTrustedSender(event);
     const prefs = loadDesktopPrefs();

@@ -459,3 +459,144 @@ test('Closed-loop spiral idle icon wiring, styling, and headless canvas simulati
   assert.equal(sandbox.document.body.dataset.spiralIcon, 'off');
   assert.equal(rafCb, null, 'Setting style to off must cancel rAF loop');
 });
+
+test('3D Obsidian Mouse Hologram (30 fps) wiring, styling, and headless 3D canvas simulation', () => {
+  const html = read('renderer/index.html');
+  const css = read('renderer/styles.css');
+  const widgetHtml = read('widget/widget.html');
+  const webUi = fs.readFileSync(path.join(REPO, 'crates', 'modesty-gateways', 'assets', 'web_ui.html'), 'utf8');
+  const mod = read('renderer/modules/obsidian-mouse-hologram.js');
+
+  assert.match(html, /id="hologram-empty-vessel"/, 'index.html must mount empty-state obsidian mouse hologram');
+  assert.match(html, /id="hologram-topbar-orb"/, 'index.html must mount topbar obsidian mouse hologram');
+  assert.match(html, /id="hologram-companion"/, 'index.html must mount floating hologram companion');
+  assert.match(html, /id="set-hologram-mode"/, 'Settings must expose hologram centerpiece mode selector');
+  assert.match(html, /id="set-hologram-companion"/, 'Settings must expose floating companion toggle');
+  assert.match(html, /<script src="modules\/obsidian-mouse-hologram\.js"><\/script>/, 'index.html must load obsidian-mouse-hologram.js');
+  assert.match(widgetHtml, /obsidian-mouse-hologram\.js/, 'widget.html must load obsidian-mouse-hologram.js');
+  assert.match(widgetHtml, /id="widget-hologram-hero"/, 'widget.html must mount hero hologram');
+  assert.match(widgetHtml, /id="widget-hologram-companion"/, 'widget.html must mount floating companion');
+  assert.match(webUi, /obsidian-mouse-hologram\.js/, 'web_ui.html must load obsidian-mouse-hologram.js');
+  assert.match(webUi, /id="web-hologram-companion"/, 'web_ui.html must mount floating companion');
+  assert.match(mod, /TARGET_FPS\s*=\s*30\b/, 'hologram engine must target 30 FPS');
+  assert.match(mod, /prefers-reduced-motion:\s*reduce/, 'hologram engine must respect prefers-reduced-motion');
+  assert.match(css, /\.hologram-hero-vessel\s*\{/, 'styles.css must style .hologram-hero-vessel');
+  assert.match(css, /\.hologram-companion\s*\{/, 'styles.css must style .hologram-companion');
+
+  // Headless simulation exercising Canvas2D 3D fallback across idle/busy/alert & pulse
+  let drawCalls = 0;
+  const makeCtx2D = () => ({
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    globalCompositeOperation: 'source-over',
+    clearRect() {},
+    save() {},
+    restore() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    arc() { drawCalls++; },
+    ellipse() { drawCalls++; },
+    fill() { drawCalls++; },
+    stroke() { drawCalls++; },
+  });
+  const makeCanvas = (w, h) => ({
+    width: w,
+    height: h,
+    isConnected: true,
+    getContext: (kind) => (kind === '2d' ? makeCtx2D() : null),
+    getBoundingClientRect: () => ({ width: w, height: h, right: w, bottom: h }),
+    addEventListener() {},
+  });
+  const makeEl = (extra = {}) => ({
+    value: 'hologram',
+    checked: true,
+    style: {},
+    offsetWidth: 118,
+    offsetHeight: 118,
+    classList: {
+      set: new Set(),
+      toggle(c, f) { if (f === undefined) { this.set.has(c) ? this.set.delete(c) : this.set.add(c); } else if (f) this.set.add(c); else this.set.delete(c); },
+      add(c) { this.set.add(c); },
+      remove(c) { this.set.delete(c); },
+      contains(c) { return this.set.has(c); },
+    },
+    getBoundingClientRect: () => ({ width: 118, height: 118, right: 1200, bottom: 700 }),
+    querySelector: () => null,
+    addEventListener() {},
+    setAttribute() {},
+    ...extra,
+  });
+
+  const ids = {
+    'hologram-hero-canvas': makeCanvas(148, 148),
+    'hologram-topbar-canvas': makeCanvas(28, 28),
+    'hologram-companion-canvas': makeCanvas(118, 118),
+    'hologram-empty-vessel': makeEl(),
+    'hologram-topbar-orb': makeEl(),
+    'hologram-companion': makeEl(),
+    'set-hologram-mode': makeEl({ value: 'hologram' }),
+    'set-hologram-companion': makeEl({ checked: true }),
+  };
+
+  let rafCb = null;
+  const store = new Map();
+  const sandbox = {
+    window: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 800,
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+      addEventListener() {},
+      StudioModules: {},
+    },
+    localStorage: {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => store.set(k, String(v)),
+    },
+    document: {
+      readyState: 'complete',
+      hidden: false,
+      body: { dataset: { sysState: 'idle', theme: 'rack' } },
+      getElementById: (id) => ids[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    performance: { now: () => 1000 },
+    MutationObserver: class { observe() {} },
+    requestAnimationFrame: (cb) => { rafCb = cb; return 1; },
+    cancelAnimationFrame() { rafCb = null; },
+    Float32Array, Uint8Array, Math, Number, Set, WeakMap, JSON, Date,
+  };
+  vm.runInNewContext(mod, sandbox);
+  const api = sandbox.window.StudioModules.ObsidianMouseHologram;
+  assert.ok(api && api.TARGET_FPS === 30, 'ObsidianMouseHologram must register with TARGET_FPS=30');
+  assert.ok(api.VERTEX_COUNT >= 200 && api.TRIANGLE_COUNT >= 400 && api.EDGE_COUNT >= 400, '3D mesh must be populated');
+
+  api.pulse(1.0);
+  api.setExternalLook(0.4, -0.2);
+  let t = 1000;
+  for (const st of ['idle', 'thinking', 'coding', 'working', 'writing', 'alert']) {
+    api.setWorkMode(st);
+    sandbox.document.body.dataset.sysState = st === 'idle' ? 'idle' : (st === 'alert' ? 'alert' : 'busy');
+    t += 34;
+    if (rafCb) rafCb(t);
+  }
+  api.celebrate();
+  assert.ok(drawCalls > 4000, `Expected full 3D mesh polygon + edge + vertex draw calls, got ${drawCalls}`);
+  api.setCompanionEnabled(false);
+  assert.equal(sandbox.document.body.dataset.hologramCompanion, 'off');
+  api.setHeroMode('spiral');
+  assert.equal(sandbox.document.body.dataset.hologramMode, 'spiral');
+
+  // Verify standalone independent desktop hologram app files exist and stay transparent
+  const holoMain = read('hologram-main.js');
+  const holoHtml = read('hologram/hologram.html');
+  assert.match(holoMain, /transparent:\s*true/, 'Standalone hologram window must be transparent');
+  assert.match(holoMain, /frame:\s*false/, 'Standalone hologram window must be frameless');
+  assert.match(holoMain, /getCursorScreenPoint/, 'Standalone hologram must track OS cursor');
+  assert.match(holoHtml, /obsidian-mouse-hologram\.js/, 'Standalone hologram must load 3D engine');
+});

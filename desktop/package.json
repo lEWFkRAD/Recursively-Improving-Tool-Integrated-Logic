@@ -6,6 +6,7 @@
   "scripts": {
     "start": "electron .",
     "widget": "electron --enable-transparent-visuals --class=modesty-widget widget-main.js",
+    "hologram": "electron --enable-transparent-visuals --class=modesty-hologram hologram-main.js",
     "check": "node check.mjs",
     "test": "node --test tests/*.test.mjs",
     "build:glassen": "esbuild glassen-entry.js --bundle --format=iife --platform=browser --target=chrome120 --loader:.wasm=binary --outfile=renderer/glassen-bundle.js && cp node_modules/glassen/dist/style.css renderer/glassen.css"

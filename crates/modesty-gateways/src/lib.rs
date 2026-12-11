@@ -91,6 +91,7 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/icon-light.png", get(api_icon_light_png))
         .route("/apple-touch-icon.png", get(api_icon_png))
         .route("/icon.svg", get(api_icon_svg))
+        .route("/obsidian-mouse-hologram.js", get(api_obsidian_hologram_js))
         .route("/sw.js", get(api_sw_js))
         .route("/modules/{file}", get(api_static_module))
         .route("/api/health", get(api_health))

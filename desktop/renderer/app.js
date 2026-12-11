@@ -1660,7 +1660,14 @@ async function setAutoApprove(enabled) {
 }
 
 function setStreamingUi(isStreaming) {
+  const wasBusy = busy;
   busy = isStreaming;
+  if (!isStreaming) {
+    document.body.dataset.workMode = 'idle';
+    if (wasBusy) window.ObsidianMouseHologram?.celebrate?.();
+  } else if (!document.body.dataset.workMode || document.body.dataset.workMode === 'idle') {
+    document.body.dataset.workMode = 'thinking';
+  }
   const sendBtn = $('#send');
   if (sendBtn) {
     sendBtn.classList.toggle('streaming', isStreaming);
@@ -3239,6 +3246,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     const activeSid = getStreamSessionId();
 
     if (kind === 'reasoning_delta') {
+      if (isVisibleSession()) document.body.dataset.workMode = 'thinking';
       const chunk = ev.text || '';
       if (chunk) {
         rawReasoning += chunk;
@@ -3253,6 +3261,10 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
           reasoning.setComplete(null, hopCount, sec);
         }
         rawMarkdown += chunk;
+        if (isVisibleSession()) {
+          const inCodeFence = ((rawMarkdown.match(/```/g) || []).length % 2) === 1;
+          document.body.dataset.workMode = inCodeFence ? 'coding' : 'writing';
+        }
         scheduleMarkdownRender();
         if (!bwToolHtmlActive && isVisibleSession()) {
           const nowMs = performance.now();
@@ -3275,6 +3287,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         }
       }
     } else if (kind === 'tool_call_progress') {
+      if (isVisibleSession()) document.body.dataset.workMode = 'coding';
       const kb = (Number(ev.bytes || 0) / 1024).toFixed(1);
       reasoning.setLabel(`Drafting ${ev.tool || 'tool'} (${kb} KB)…`);
       if (typeof ev.preview_html === 'string' && ev.preview_html.length >= 48 && isVisibleSession()) {
@@ -3290,6 +3303,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         });
       }
     } else if (kind === 'tir_hop') {
+      if (isVisibleSession()) document.body.dataset.workMode = 'coding';
       hopCount += 1;
       const ms = Number(ev.latency_ms || 0);
       hopMs += ms;

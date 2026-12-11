@@ -156,6 +156,9 @@
             <svg viewBox="0 0 16 16" width="16" height="16"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 2.5v11" stroke="currentColor" stroke-width="1.4"/></svg>
           </button>
 
+          <button type="button" class="hologram-topbar-orb" id="hologram-topbar-orb" title="Obsidian Mouse Hologram · click to pulse &amp; toggle floating companion" aria-label="Obsidian Mouse Hologram">
+            <canvas id="hologram-topbar-canvas" width="28" height="28" aria-hidden="true"></canvas>
+          </button>
           <button type="button" class="spiral-topbar-orb" id="spiral-topbar-orb" title="Modesty · Idle (click to pulse)" aria-label="Modesty · Idle (click to pulse)">
             <canvas id="spiral-topbar-canvas" width="22" height="22" aria-hidden="true"></canvas>
           </button>
@@ -234,6 +237,9 @@
                 <div class="morning-brief-banner hidden" id="morning-brief-banner"></div>
 
                 <div class="empty-state" id="empty-state">
+                  <button type="button" class="hologram-hero-vessel" id="hologram-empty-vessel" title="3D Obsidian Mouse Hologram (30 fps) — click to pulse" aria-label="3D Obsidian Mouse Hologram — click to pulse">
+                    <canvas id="hologram-hero-canvas" width="148" height="148" aria-hidden="true"></canvas>
+                  </button>
                   <button type="button" class="spiral-hero-vessel" id="spiral-empty-vessel" title="Closed-loop spiral idle icon — click for a rising pulse" aria-label="Closed-loop spiral idle icon — click for a rising pulse">
                     <canvas id="spiral-hero-canvas" width="68" height="68" aria-hidden="true"></canvas>
                   </button>
@@ -882,6 +888,24 @@
                   </div>
                   <input type="checkbox" id="set-glassen-ui" />
                 </div>
+                <div class="toggle-row" id="hologram-mouse-row">
+                  <div>
+                    <div class="toggle-title">Obsidian Mouse Hologram (3D · 30 fps)</div>
+                    <div class="toggle-sub">Translucent faceted obsidian mouse with glowing polygon nodes &amp; crown in the hero, thinking badge, and floating companion.</div>
+                  </div>
+                  <div class="spiral-settings-controls">
+                    <select id="set-hologram-mode" aria-label="Hologram centerpiece mode">
+                      <option value="hologram">Obsidian Hologram</option>
+                      <option value="spiral">Closed-Loop Spiral</option>
+                      <option value="off">Off</option>
+                    </select>
+                    <label class="holo-companion-toggle-label" title="Show draggable floating 3D obsidian mouse companion">
+                      <input type="checkbox" id="set-hologram-companion" checked />
+                      <span>Companion</span>
+                    </label>
+                    <button type="button" class="btn-ghost" id="btn-launch-desktop-hologram" title="Launch independent transparent 3D obsidian mouse on your OS desktop (Ctrl+Shift+H)">Desktop Mouse ↗</button>
+                  </div>
+                </div>
                 <div class="toggle-row" id="spiral-icon-row">
                   <div>
                     <div class="toggle-title">Closed-loop spiral icon</div>
@@ -1257,6 +1281,12 @@
     </div>
   </div>
 
+  <!-- FLOATING 3D OBSIDIAN MOUSE HOLOGRAM COMPANION (draggable corner mascot) -->
+  <div class="hologram-companion" id="hologram-companion" role="region" aria-label="Obsidian Mouse Hologram Companion" title="Drag to move · Click to pulse">
+    <canvas id="hologram-companion-canvas" width="118" height="118" aria-hidden="true"></canvas>
+    <button type="button" class="holo-companion-close" aria-label="Hide hologram companion" title="Hide floating companion">&times;</button>
+  </div>
+
   <!-- CALM EPHEMERAL TOAST STACK -->
   <div class="studio-toast-stack" id="studio-toast-stack" aria-live="polite"></div>
 
@@ -1284,6 +1314,7 @@
   <script src="modules/document-reader.js"></script>
   <script src="modules/word-peek.js"></script>
   <script src="modules/spiral-idle-icon.js"></script>
+  <script src="modules/obsidian-mouse-hologram.js"></script>
   <script src="modules/updates-panel.js"></script>
 </body>
 </html>

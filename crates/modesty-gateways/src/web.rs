@@ -122,6 +122,8 @@ pub(crate) fn extract_session_origin(
 pub(crate) const PWA_ICON_PNG: &[u8] = include_bytes!("../../../desktop/icon.png");
 pub(crate) const PWA_ICON_DARK_PNG: &[u8] = include_bytes!("../../../desktop/icon-dark.png");
 pub(crate) const PWA_ICON_LIGHT_PNG: &[u8] = include_bytes!("../../../desktop/icon-light.png");
+pub(crate) const OBSIDIAN_HOLOGRAM_JS: &str =
+    include_str!("../../../desktop/renderer/modules/obsidian-mouse-hologram.js");
 pub(crate) const PWA_ICON_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1b1b1f"/><rect x="6" y="6" width="52" height="52" rx="10" fill="#26262a" stroke="#ff6556" stroke-width="2"/><path d="M18 44V20h6l8 12 8-12h6v24h-6V30l-8 11-8-11v14z" fill="#e9e6dd"/><circle cx="50" cy="14" r="3" fill="#3fbdb6"/></svg>"##;
 
 pub(crate) const PWA_MANIFEST_JSON: &str = r##"{
@@ -226,6 +228,19 @@ pub(crate) async fn api_icon_svg() -> impl axum::response::IntoResponse {
             (axum::http::header::CACHE_CONTROL, "public, max-age=86400"),
         ],
         PWA_ICON_SVG,
+    )
+}
+
+pub(crate) async fn api_obsidian_hologram_js() -> impl axum::response::IntoResponse {
+    (
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
+            (axum::http::header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        OBSIDIAN_HOLOGRAM_JS,
     )
 }
 
@@ -498,7 +513,7 @@ pub(crate) async fn api_voice_tts(
     for (_, url) in targets {
         if let Ok(resp) = client
             .post(&url)
-            .timeout(Duration::from_secs(12))
+            .timeout(Duration::from_secs(90))
             .json(&payload)
             .send()
             .await

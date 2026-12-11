@@ -12156,6 +12156,180 @@ body[data-spiral-icon="off"] .spiral-topbar-orb {
   display: none;
 }
 
+/* ── 3D Translucent Obsidian Mouse Hologram (30 fps) ───────────────────────── */
+.hologram-hero-vessel {
+  width: 148px;
+  height: 148px;
+  padding: 0;
+  border: none;
+  border-radius: 36px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  position: relative;
+  filter: drop-shadow(0 12px 28px rgba(0, 210, 235, 0.14));
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), filter 0.24s ease;
+}
+.hologram-hero-vessel:hover {
+  transform: translateY(-2px) scale(1.03);
+  filter: drop-shadow(0 16px 34px rgba(52, 232, 255, 0.24));
+}
+.hologram-hero-vessel:active {
+  transform: scale(0.96);
+}
+.hologram-hero-vessel canvas {
+  display: block;
+  width: 148px;
+  height: 148px;
+  pointer-events: none;
+}
+
+.hologram-topbar-orb {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 9px;
+  border: 1px solid rgba(63, 189, 182, 0.28);
+  background: radial-gradient(120% 120% at 50% 10%, rgba(40, 220, 240, 0.08), rgba(6, 10, 18, 0.35));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.18s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.hologram-topbar-orb:hover {
+  border-color: rgba(72, 232, 255, 0.52);
+  box-shadow: 0 0 12px rgba(64, 232, 255, 0.22);
+}
+.hologram-topbar-orb:active {
+  transform: scale(0.93);
+}
+.hologram-topbar-orb canvas {
+  display: block;
+  width: 26px;
+  height: 26px;
+  pointer-events: none;
+}
+body[data-sys-state="busy"] .hologram-topbar-orb {
+  border-color: rgba(72, 238, 255, 0.58);
+  box-shadow: 0 0 14px rgba(64, 232, 255, 0.30);
+}
+body[data-sys-state="alert"] .hologram-topbar-orb {
+  border-color: rgba(255, 101, 86, 0.62);
+  box-shadow: 0 0 14px rgba(255, 101, 86, 0.30);
+}
+
+/* Active reasoning trace: live 24px 3D obsidian mouse thinking hologram */
+.reason-pulse.has-holo {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: none !important;
+}
+.reason-pulse.has-holo .holo-reason-canvas {
+  display: block;
+  width: 22px;
+  height: 22px;
+}
+.reason-pulse.has-holo .spiral-reason-canvas {
+  display: none;
+}
+
+/* Draggable floating corner 3D obsidian mouse hologram companion */
+.hologram-companion {
+  position: fixed;
+  right: 20px;
+  bottom: 96px;
+  width: 118px;
+  height: 118px;
+  z-index: 42;
+  background: transparent;
+  border: none;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 10px 24px rgba(0, 215, 240, 0.16));
+  transition: filter 0.22s ease, opacity 0.22s ease;
+}
+.hologram-companion:active {
+  cursor: grabbing;
+}
+.hologram-companion:hover {
+  filter: drop-shadow(0 12px 30px rgba(64, 238, 255, 0.28));
+}
+.hologram-companion.hidden {
+  display: none;
+}
+.hologram-companion canvas {
+  display: block;
+  width: 118px;
+  height: 118px;
+  pointer-events: none;
+}
+.holo-companion-close {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(12, 16, 24, 0.68);
+  color: #dbe8f4;
+  font-size: 13px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.18s ease, background 0.18s ease;
+}
+.hologram-companion:hover .holo-companion-close,
+.holo-companion-close:focus-visible {
+  opacity: 0.92;
+}
+.holo-companion-close:hover {
+  background: rgba(255, 101, 86, 0.82);
+  color: #fff;
+}
+
+.holo-companion-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted, #9aa4b2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* Mode visibility: default 'hologram' replaces spiral slots cleanly without breaking spiral option */
+body[data-hologram-mode="hologram"] .spiral-hero-vessel,
+body[data-hologram-mode="hologram"] .spiral-topbar-orb {
+  display: none;
+}
+body[data-hologram-mode="spiral"] .hologram-hero-vessel,
+body[data-hologram-mode="spiral"] .hologram-topbar-orb,
+body[data-hologram-mode="off"] .hologram-hero-vessel,
+body[data-hologram-mode="off"] .hologram-topbar-orb {
+  display: none;
+}
+:is(body[data-theme="barbatos"], body[data-theme="tekkadan"]) .hologram-hero-vessel {
+  display: none;
+}
+
 .spiral-settings-controls {
   display: inline-flex;
   align-items: center;

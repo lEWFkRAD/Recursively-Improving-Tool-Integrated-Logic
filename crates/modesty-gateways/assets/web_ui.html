@@ -271,16 +271,36 @@ if (location.pathname === '/modesty') {
   }
   @keyframes fade-in { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
   .empty-emblem {
-    width:68px; height:68px; border-radius:20px; display:grid; place-items:center;
-    background:color-mix(in srgb, var(--accent) 12%, transparent);
-    border:1px solid color-mix(in srgb, var(--accent) 28%, transparent);
-    box-shadow:var(--glass-rim), var(--shadow);
-    animation:emblemFloat 5s ease-in-out infinite;
+    width:136px; height:136px; border-radius:28px; display:grid; place-items:center;
+    background:transparent; border:none; box-shadow:none; cursor:pointer;
+    filter:drop-shadow(0 10px 24px rgba(56,238,255,.16));
   }
+  .empty-emblem canvas { display:block; width:136px; height:136px; pointer-events:none; }
   html[data-theme="synthwave"] .empty-emblem {
-    background:radial-gradient(circle at 50% 45%, rgba(56,242,255,.16), rgba(255,62,165,.08) 72%, transparent);
-    border-color:rgba(56,242,255,.34); box-shadow:0 0 32px rgba(56,242,255,.18);
+    background:transparent; border:none; box-shadow:none;
+    filter:drop-shadow(0 0 28px rgba(56,242,255,.26));
   }
+  #holo-status-orb {
+    width:28px; height:28px; padding:0; border-radius:9px;
+    border:1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+    background:rgba(10,14,22,.32); display:inline-grid; place-items:center;
+    cursor:pointer; flex-shrink:0;
+  }
+  #holo-status-orb canvas { display:block; width:26px; height:26px; pointer-events:none; }
+  #web-hologram-companion {
+    position:fixed; right:16px; bottom:94px; width:104px; height:104px; z-index:45;
+    background:transparent; cursor:grab; user-select:none; touch-action:none;
+    display:grid; place-items:center;
+    filter:drop-shadow(0 8px 22px rgba(56,238,255,.18));
+  }
+  #web-hologram-companion.hidden { display:none; }
+  #web-hologram-companion canvas { display:block; width:104px; height:104px; pointer-events:none; }
+  #web-hologram-companion .holo-companion-close {
+    position:absolute; top:2px; right:2px; width:20px; height:20px; border-radius:50%;
+    border:1px solid rgba(255,255,255,.2); background:rgba(12,16,24,.72); color:#e2eff8;
+    font-size:13px; line-height:1; cursor:pointer; opacity:0; transition:opacity .16s ease;
+  }
+  #web-hologram-companion:hover .holo-companion-close { opacity:.92; }
   @keyframes emblemFloat { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-3px); } }
   .empty-title {
     font-size:1.35rem; font-weight:700; letter-spacing:.18em; text-transform:lowercase;
@@ -848,6 +868,9 @@ if (location.pathname === '/modesty') {
 <main id="main">
   <header id="statusbar">
     <button id="menu-btn" title="Sessions" aria-label="Sessions">☰</button>
+    <button type="button" id="holo-status-orb" title="3D Obsidian Mouse Hologram · tap to pulse &amp; toggle floating companion" aria-label="Toggle Obsidian Mouse Hologram">
+      <canvas id="web-hologram-orb" width="26" height="26" aria-hidden="true"></canvas>
+    </button>
     <button type="button" class="pill ok btn" id="basalt-pill" title="Open Controls"><span class="dot"></span><span class="pill-txt">Basalt: …</span></button>
     <span class="pill" id="think-pill" title="Thinking level">…</span>
     <span class="spacer"></span>
@@ -1103,14 +1126,9 @@ function applyTheme(t) {
 applyTheme(localStorage.getItem('modesty_mob_theme') || 'glassos');
 
 const EMPTY_HTML = `<div class="empty-hint">
-  <div class="empty-emblem">
-    <svg viewBox="0 0 256 256" width="42" height="42" fill="none" aria-hidden="true">
-      <path d="M 106 85 L 101 55 L 117 69 L 128 45 L 139 69 L 155 55 L 150 85 Q 128 90 106 85 Z" stroke="#ffd25a" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z" stroke="var(--accent)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="104" cy="152" r="10.5" fill="#d7fdff"/><circle cx="152" cy="152" r="10.5" fill="#d7fdff"/>
-      <path d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z" fill="var(--secondary)"/>
-    </svg>
-  </div>
+  <button type="button" class="empty-emblem" id="web-hologram-hero-btn" title="3D Obsidian Mouse Hologram (30 fps) — tap to pulse" aria-label="3D Obsidian Mouse Hologram">
+    <canvas id="web-hologram-hero" width="136" height="136" aria-hidden="true"></canvas>
+  </button>
   <div class="empty-title">modesty</div>
   <div class="synth-horizon"><span>◈</span></div>
   <div class="empty-sub">type, speak, or drop a file to begin</div>
@@ -1444,9 +1462,63 @@ if (window.visualViewport) {
 window.addEventListener('resize', syncViewport);
 syncViewport();
 
+let webHoloHero = null;
+let webHoloOrb = null;
+let webHoloComp = null;
+
+function mountWebHeroHologram() {
+  const H = window.ObsidianMouseHologram;
+  if (!H) return;
+  if (webHoloHero) { webHoloHero.destroy(); webHoloHero = null; }
+  const c = $('#web-hologram-hero');
+  if (c) {
+    webHoloHero = H.mount(c, { compact: false, size: 136, interactive: true });
+    $('#web-hologram-hero-btn')?.addEventListener('click', () => webHoloHero?.triggerPulse(1.0));
+  }
+}
+
+function initWebHologram() {
+  const H = window.ObsidianMouseHologram;
+  if (!H) return;
+  mountWebHeroHologram();
+  const orbCanvas = $('#web-hologram-orb');
+  if (orbCanvas && !webHoloOrb) {
+    webHoloOrb = H.mount(orbCanvas, { compact: true, size: 26, interactive: false });
+  }
+  const compEl = $('#web-hologram-companion');
+  const compCanvas = $('#web-hologram-companion-canvas');
+  const LS_KEY = 'modesty_web_hologram_companion';
+  let showComp = localStorage.getItem(LS_KEY) !== 'off';
+  const syncComp = () => {
+    compEl?.classList.toggle('hidden', !showComp);
+  };
+  if (compEl && compCanvas && !webHoloComp) {
+    webHoloComp = H.wireFloatingCompanion(compEl, compCanvas, {
+      size: 104,
+      storageKey: 'modesty_web_hologram_pos',
+    });
+    compEl.querySelector('.holo-companion-close')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      showComp = false;
+      try { localStorage.setItem(LS_KEY, 'off'); } catch {}
+      syncComp();
+    });
+  }
+  $('#holo-status-orb')?.addEventListener('click', () => {
+    webHoloOrb?.triggerPulse(1.0);
+    showComp = !showComp;
+    try { localStorage.setItem(LS_KEY, showComp ? 'on' : 'off'); } catch {}
+    syncComp();
+  });
+  syncComp();
+}
+
 function showEmpty() {
   const inner = $('#chat-inner');
-  if (inner && !inner.querySelector('.msg')) inner.innerHTML = EMPTY_HTML;
+  if (inner && !inner.querySelector('.msg')) {
+    inner.innerHTML = EMPTY_HTML;
+    mountWebHeroHologram();
+  }
 }
 
 /* Live Todo Strip */
@@ -2776,8 +2848,12 @@ async function ingestFiles(fileList) {
 }
 
 function setBusyUi(flag) {
+  const wasBusy = isBusy;
   isBusy = flag;
   document.body.classList.toggle('busy', flag);
+  document.body.dataset.sysState = flag ? 'busy' : 'idle';
+  document.body.dataset.workMode = flag ? 'coding' : 'idle';
+  if (wasBusy && !flag) window.ObsidianMouseHologram?.celebrate?.();
   const btn = $('#send');
   btn.classList.toggle('streaming', flag);
   btn.textContent = flag ? '■' : '↑';
@@ -3037,6 +3113,20 @@ document.addEventListener('keydown', e => {
 showEmpty();
 loadSheetScopes();
 refresh();
+</script>
+<div id="web-hologram-companion" title="Drag to move · Click to pulse">
+  <canvas id="web-hologram-companion-canvas" width="104" height="104" aria-hidden="true"></canvas>
+  <button type="button" class="holo-companion-close" aria-label="Hide hologram companion">&times;</button>
+</div>
+<script>
+(() => {
+  const s = document.createElement('script');
+  s.src = (location.pathname.startsWith('/modesty/') || location.pathname === '/modesty')
+    ? '/modesty/obsidian-mouse-hologram.js'
+    : './obsidian-mouse-hologram.js';
+  s.onload = () => { if (typeof initWebHologram === 'function') initWebHologram(); };
+  document.body.appendChild(s);
+})();
 </script>
 </body>
 </html>

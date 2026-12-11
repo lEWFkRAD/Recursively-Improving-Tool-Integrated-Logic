@@ -31,6 +31,15 @@
         <div class="header-actions">
           <button
             class="key-btn"
+            id="btn-hologram"
+            title="Toggle 3D obsidian mouse hologram companion"
+            aria-label="Toggle 3D obsidian mouse hologram companion"
+            aria-pressed="true"
+          >
+            <span class="holo-key-dot"></span>
+          </button>
+          <button
+            class="key-btn"
             id="btn-theme"
             title="Switch chassis finish (M-01 Rack / OP-1 Silver / Fireside / Matcha / Twilight)"
             aria-label="Switch chassis finish"
@@ -129,6 +138,9 @@
               <span>TAPE·01</span>
               <span>READY</span>
             </div>
+            <button type="button" class="widget-hologram-hero" id="widget-hologram-hero" title="3D Obsidian Mouse Hologram (30 fps) — click to pulse" aria-label="3D Obsidian Mouse Hologram">
+              <canvas id="widget-hologram-hero-canvas" width="104" height="104" aria-hidden="true"></canvas>
+            </button>
             <div class="empty-greeting">MODESTY FIELD UNIT</div>
             <div class="empty-hint">
               <span id="gateway-hint">LINKED TO LOCAL GATEWAY</span><br />
@@ -172,6 +184,12 @@
       </div>
     </div>
 
+    <div class="widget-hologram-companion" id="widget-hologram-companion" title="Drag to move · Click to pulse">
+      <canvas id="widget-hologram-companion-canvas" width="84" height="84" aria-hidden="true"></canvas>
+      <button type="button" class="holo-companion-close" aria-label="Hide hologram companion">&times;</button>
+    </div>
+
+    <script src="../renderer/modules/obsidian-mouse-hologram.js"></script>
     <script src="widget.js"></script>
   </body>
 </html>

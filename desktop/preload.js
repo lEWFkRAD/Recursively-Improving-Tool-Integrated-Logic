@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('modestyDesktop', {
   setGlassWindow: (enabled) => ipcRenderer.invoke('modesty:set-glass-window', Boolean(enabled)),
   setGlassenUi: (enabled) => ipcRenderer.invoke('modesty:set-glassen-ui', Boolean(enabled)),
   setUiScale: (scale) => ipcRenderer.invoke('modesty:set-ui-scale', Number(scale)),
+  launchDesktopHologram: () => ipcRenderer.invoke('modesty:launch-hologram'),
   relaunch: () => ipcRenderer.invoke('modesty:relaunch'),
   installUpdate: (opts) => ipcRenderer.invoke('modesty:install-update', opts || {}),
   onUpdateProgress: (cb) => {
