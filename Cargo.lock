@@ -1684,6 +1684,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "modesty-hologram"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "dirs",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "modesty-jobs"
 version = "0.1.0"
 dependencies = [

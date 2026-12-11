@@ -3,6 +3,20 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
+# Prefer the ultra-lightweight native Rust binary (~850 KB, ~15 MB RAM, <0.3% CPU)
+# Set MODESTY_HOLOGRAM_ELECTRON=1 to force the Electron fallback window.
+if [[ "${MODESTY_HOLOGRAM_ELECTRON:-0}" != "1" ]]; then
+  for cand in \
+    "$SCRIPT_DIR/../target/release/modesty-hologram" \
+    "$HOME/.local/bin/modesty-hologram" \
+    "$SCRIPT_DIR/../target/debug/modesty-hologram" \
+    "$(command -v modesty-hologram 2>/dev/null || true)"; do
+    if [[ -n "$cand" && -x "$cand" ]]; then
+      exec "$cand" "$@"
+    fi
+  done
+fi
+
 needs_no_sandbox() {
   [[ "$(uname -s)" == "Linux" ]] || return 1
   local sb="$SCRIPT_DIR/node_modules/electron/dist/chrome-sandbox"

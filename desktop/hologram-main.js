@@ -71,8 +71,9 @@ if (!gotLock) {
       pinned: s.pinned !== false,
       allWorkspaces: s.allWorkspaces !== false,
       roam: s.roam === true,
+      quirks: s.quirks !== false,
       clickThrough: s.clickThrough === true,
-      demoMode: typeof s.demoMode === 'string' ? s.demoMode : 'auto', // 'auto'|'coding'|'thinking'|'writing'|'alert'|'idle'
+      demoMode: typeof s.demoMode === 'string' ? s.demoMode : 'auto',
       x: Number.isFinite(s.x) ? Math.round(s.x) : null,
       y: Number.isFinite(s.y) ? Math.round(s.y) : null,
     };
@@ -228,6 +229,15 @@ if (!gotLock) {
         },
       },
       {
+        label: 'Autonomous Idle Quirks',
+        type: 'checkbox',
+        checked: prefs.quirks,
+        click: (item) => {
+          prefs = savePrefs({ quirks: item.checked });
+          applyWindowPrefs();
+        },
+      },
+      {
         label: 'Ghost Click-Through (pass clicks to apps below)',
         type: 'checkbox',
         checked: prefs.clickThrough,
@@ -256,13 +266,57 @@ if (!gotLock) {
       },
       { type: 'separator' },
       {
+        label: '3D Toy Box',
+        submenu: [
+          ['cheese', 'Holo-Cheese Wedge'],
+          ['yarn', 'Plasma Yarn Orb'],
+          ['laser', 'Laser Pointer Chase'],
+          ['coffee', 'Cyber-Espresso (Zoomies)'],
+          ['cube', '4D Tesseract Cube'],
+          ['umbrella', 'Cyber-Rain Parasol'],
+          ['music', 'Mini DJ Synth'],
+          ['drone', 'Holo-Drone Glider'],
+          ['juggle', 'Crown Juggle'],
+          ['party', 'Fireworks Party'],
+          ['clear', 'Put Toy Away'],
+        ].map(([id, label]) => ({
+          label,
+          click: () => win && !win.isDestroyed() && win.webContents.send('hologram:toy', id),
+        })),
+      },
+      {
+        label: 'Emotes & Quirks',
+        submenu: [
+          ['wave', 'Wave Hello'],
+          ['celebrate', 'Backflip & Celebrate'],
+          ['pet', 'Pet / Head Scritch'],
+          ['groom', 'Groom Whiskers'],
+          ['stretch', 'Stretch & Yawn'],
+          ['tail_chase', 'Chase Tail'],
+          ['nap', 'Cozy Nap'],
+          ['tip_crown', 'Tip Crown'],
+          ['somersault', 'Barrel Roll'],
+          ['zoomies', 'Zoomies!'],
+          ['peekaboo', 'Peek-a-Boo'],
+          ['startle', 'Startle Glitch'],
+        ].map(([id, label]) => ({
+          label,
+          click: () => win && !win.isDestroyed() && win.webContents.send('hologram:emote', id),
+        })),
+      },
+      {
         label: 'Activity Animation',
         submenu: [
           modeItem('auto', 'Auto (Live Modesty Gateway)'),
-          modeItem('coding', 'Coding & Typing (Live Demo)'),
-          modeItem('thinking', 'Thinking & Scanning'),
-          modeItem('writing', 'Writing & Streaming'),
-          modeItem('alert', 'Alert / Approval Needed'),
+          modeItem('coding', 'Coding & Hologram Terminal'),
+          modeItem('building', 'Building & Forge Wrench'),
+          modeItem('searching', 'Searching & Magnifying Radar'),
+          modeItem('reading', 'Reading Holo-Tome'),
+          modeItem('thinking', 'Thinking & Neural Rings'),
+          modeItem('writing', 'Writing & Luminous Stylus'),
+          modeItem('swarm', 'Swarm Conductor & Drones'),
+          modeItem('listening', 'Listening & Audio Rings'),
+          modeItem('alert', 'Alert / Approval Beacon'),
           modeItem('idle', 'Calm Idle'),
         ],
       },
@@ -432,6 +486,7 @@ if (!gotLock) {
     if (typeof patch.pinned === 'boolean') clean.pinned = patch.pinned;
     if (typeof patch.allWorkspaces === 'boolean') clean.allWorkspaces = patch.allWorkspaces;
     if (typeof patch.roam === 'boolean') clean.roam = patch.roam;
+    if (typeof patch.quirks === 'boolean') clean.quirks = patch.quirks;
     if (typeof patch.clickThrough === 'boolean') clean.clickThrough = patch.clickThrough;
     if (typeof patch.demoMode === 'string') clean.demoMode = patch.demoMode;
     prefs = savePrefs(clean);

@@ -307,8 +307,15 @@
       }
 
       const pendingApprovals = Number(health.pending_approvals || 0);
+      const activeSubagents = Number(health.active_subagents || 0);
+      window.ObsidianMouseHologram?.setEnvironment?.({
+        gpuTempC: Number.isFinite(Number(health.basalt?.temp_c)) && Number(health.basalt?.temp_c) > 0 ? Number(health.basalt.temp_c) : null,
+        gpuUtil: Number.isFinite(Number(health.basalt?.util_pct)) ? Number(health.basalt.util_pct) : 0,
+        subagents: activeSubagents,
+      });
       if (document.body && document.body.dataset) {
         if (pendingApprovals > 0) document.body.dataset.workMode = 'alert';
+        else if (activeSubagents > 0) document.body.dataset.workMode = 'swarm';
         else if (isStreaming || activeJobs > 0) document.body.dataset.workMode = 'coding';
         else document.body.dataset.workMode = 'idle';
       }

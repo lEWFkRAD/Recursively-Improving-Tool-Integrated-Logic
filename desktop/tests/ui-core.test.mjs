@@ -578,10 +578,29 @@ test('3D Obsidian Mouse Hologram (30 fps) wiring, styling, and headless 3D canva
 
   api.pulse(1.0);
   api.setExternalLook(0.4, -0.2);
+  api.setEnvironment({ gpuTempC: 76, gpuUtil: 84, cpuLoad: 3.5, subagents: 4 });
+  assert.ok(Array.isArray(api.TOYS) && api.TOYS.length >= 10, 'Must expose >= 10 interactive 3D toys');
+  assert.ok(Array.isArray(api.EMOTES) && api.EMOTES.length >= 12, 'Must expose >= 12 emotes & quirks');
+  assert.equal(api.classifyToolMode('edit_file'), 'coding');
+  assert.equal(api.classifyToolMode('run_command'), 'building');
+  assert.equal(api.classifyToolMode('grep_search'), 'searching');
+  assert.equal(api.classifyToolMode('read_file'), 'reading');
+  assert.equal(api.classifyToolMode('invoke_subagent'), 'swarm');
+
   let t = 1000;
-  for (const st of ['idle', 'thinking', 'coding', 'working', 'writing', 'alert']) {
-    api.setWorkMode(st);
+  for (const st of ['idle', 'thinking', 'coding', 'building', 'searching', 'reading', 'writing', 'swarm', 'listening', 'alert', 'error']) {
+    api.setWorkMode(st, { tool: 'edit_file', subagents: 3 });
     sandbox.document.body.dataset.sysState = st === 'idle' ? 'idle' : (st === 'alert' ? 'alert' : 'busy');
+    t += 34;
+    if (rafCb) rafCb(t);
+  }
+  for (const toy of api.TOYS) {
+    api.playToy(toy, 2.0);
+    t += 34;
+    if (rafCb) rafCb(t);
+  }
+  for (const em of ['wave', 'groom', 'stretch', 'tail_chase', 'nap', 'startle', 'tip_crown', 'somersault', 'zoomies', 'peekaboo', 'boop', 'celebrate']) {
+    api.triggerEmote(em);
     t += 34;
     if (rafCb) rafCb(t);
   }
@@ -595,8 +614,11 @@ test('3D Obsidian Mouse Hologram (30 fps) wiring, styling, and headless 3D canva
   // Verify standalone independent desktop hologram app files exist and stay transparent
   const holoMain = read('hologram-main.js');
   const holoHtml = read('hologram/hologram.html');
+  const launchSh = read('launch-hologram.sh');
   assert.match(holoMain, /transparent:\s*true/, 'Standalone hologram window must be transparent');
   assert.match(holoMain, /frame:\s*false/, 'Standalone hologram window must be frameless');
   assert.match(holoMain, /getCursorScreenPoint/, 'Standalone hologram must track OS cursor');
+  assert.match(holoMain, /3D Toy Box/, 'Standalone hologram menu must expose 3D Toy Box');
   assert.match(holoHtml, /obsidian-mouse-hologram\.js/, 'Standalone hologram must load 3D engine');
+  assert.match(launchSh, /modesty-hologram/, 'Launcher should prefer ultra-lightweight native Rust binary');
 });

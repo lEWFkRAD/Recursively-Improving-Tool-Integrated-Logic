@@ -20,4 +20,6 @@ contextBridge.exposeInMainWorld('modestyHologram', {
   onCursorLook: (cb) => onChannel('hologram:cursor-look', cb),
   onPrefsChanged: (cb) => onChannel('hologram:prefs-changed', cb),
   onPulse: (cb) => onChannel('hologram:pulse', cb),
+  onToy: (cb) => onChannel('hologram:toy', cb),
+  onEmote: (cb) => onChannel('hologram:emote', cb),
 });

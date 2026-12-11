@@ -576,6 +576,26 @@ if (!gotSingleInstanceLock) {
   ipcMain.handle('modesty:launch-hologram', async (event) => {
     assertTrustedSender(event);
     try {
+      // Prefer ultra-lightweight native Rust modesty-hologram binary when available
+      if (process.env.MODESTY_HOLOGRAM_ELECTRON !== '1') {
+        const rustCandidates = [
+          path.join(__dirname, '..', 'target', 'release', 'modesty-hologram'),
+          path.join(os.homedir(), '.local', 'bin', 'modesty-hologram'),
+          path.join(__dirname, '..', 'target', 'debug', 'modesty-hologram'),
+        ];
+        const rustBin = rustCandidates.find((p) => {
+          try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; }
+        });
+        if (rustBin) {
+          const child = spawn(rustBin, [], {
+            cwd: __dirname,
+            detached: true,
+            stdio: 'ignore',
+          });
+          child.unref();
+          return { ok: true, backend: 'rust' };
+        }
+      }
       const holoScript = path.join(__dirname, 'hologram-main.js');
       if (!fs.existsSync(holoScript)) return { ok: false, error: 'hologram-main.js not found' };
       const args = [];
@@ -587,7 +607,7 @@ if (!gotSingleInstanceLock) {
         stdio: 'ignore',
       });
       child.unref();
-      return { ok: true };
+      return { ok: true, backend: 'electron' };
     } catch (err) {
       return { ok: false, error: err.message };
     }

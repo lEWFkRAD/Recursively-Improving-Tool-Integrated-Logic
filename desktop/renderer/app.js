@@ -1937,6 +1937,11 @@ async function pollStatus(force = false) {
     $('#gpu-conn-dot')?.classList.toggle('online', Boolean(b.reachable));
     renderModelAndThinking();
     $('#temp-label').textContent = b.temp_c ? `${Math.round(b.temp_c)}°C` : '—°C';
+    window.ObsidianMouseHologram?.setEnvironment?.({
+      gpuTempC: Number.isFinite(Number(b.temp_c)) && Number(b.temp_c) > 0 ? Number(b.temp_c) : null,
+      gpuUtil: Number.isFinite(Number(b.util_pct)) ? Number(b.util_pct) : 0,
+      subagents: Number(d.active_subagents || 0),
+    });
     $('#ctx-label').textContent = b.ctx ? `${Math.round(b.ctx / 1024)}K` : '—';
     if (b.ctx) updateKvMeter({ ctx: Number(b.ctx) });
     $('#plugins-chip').textContent = `${d.plugins || 0} MCP`;
@@ -3287,7 +3292,11 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         }
       }
     } else if (kind === 'tool_call_progress') {
-      if (isVisibleSession()) document.body.dataset.workMode = 'coding';
+      if (isVisibleSession()) {
+        const H = window.ObsidianMouseHologram;
+        const m = H?.classifyToolMode ? H.classifyToolMode(ev.tool || '') : 'coding';
+        H?.setWorkMode ? H.setWorkMode(m, { tool: ev.tool || '' }) : (document.body.dataset.workMode = m);
+      }
       const kb = (Number(ev.bytes || 0) / 1024).toFixed(1);
       reasoning.setLabel(`Drafting ${ev.tool || 'tool'} (${kb} KB)…`);
       if (typeof ev.preview_html === 'string' && ev.preview_html.length >= 48 && isVisibleSession()) {
@@ -3303,7 +3312,11 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         });
       }
     } else if (kind === 'tir_hop') {
-      if (isVisibleSession()) document.body.dataset.workMode = 'coding';
+      if (isVisibleSession()) {
+        const H = window.ObsidianMouseHologram;
+        const m = H?.classifyToolMode ? H.classifyToolMode(ev.tool || '') : 'coding';
+        H?.setWorkMode ? H.setWorkMode(m, { tool: ev.tool || '' }) : (document.body.dataset.workMode = m);
+      }
       hopCount += 1;
       const ms = Number(ev.latency_ms || 0);
       hopMs += ms;
@@ -3330,7 +3343,10 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       }
     } else if (kind === 'kv_rollback') {
       const reclaimed = Number(ev.tokens_reclaimed || ev.tokens || ev.tokens_saved || 0);
-      if (isVisibleSession()) updateKvMeter({ delta: -reclaimed, pulse: true });
+      if (isVisibleSession()) {
+        updateKvMeter({ delta: -reclaimed, pulse: true });
+        window.ObsidianMouseHologram?.triggerEmote?.('startle');
+      }
       if (liveTirEnabled) {
         const act = ensureTirBar(row);
         act._stats.rollbacks += 1;
@@ -3401,6 +3417,10 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
           .catch(() => {});
       }
     } else if (kind === 'tool_executed' && ev.outcome) {
+      if (isVisibleSession() && ev.outcome.ok === false) {
+        window.ObsidianMouseHologram?.setWorkMode?.('error');
+        window.ObsidianMouseHologram?.triggerEmote?.('startle');
+      }
       if (onToolExecuted) {
         onToolExecuted(ev.tool, ev.outcome);
       } else if (liveTirEnabled) {
@@ -3428,6 +3448,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         setTimeout(() => window.StudioModules?.BuildWatchPanel?.pollNow?.(), 800);
       }
     } else if (kind === 'tool_call_pending' && ev.approval) {
+      if (isVisibleSession()) window.ObsidianMouseHologram?.setWorkMode?.('alert');
       reasoning.setLabel(`Waiting for approval (${ev.approval.request?.kind || 'effect'})`);
       const targetBox = isVisibleSession() ? $('#chat') : (streamEntry?.extraHost || null);
       if (targetBox) {
@@ -3442,6 +3463,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         window.StudioModules?.HarnessErgonomics?.handleTodoUpdated?.(ev);
       }
     } else if (kind === 'ask_user') {
+      if (isVisibleSession()) window.ObsidianMouseHologram?.setWorkMode?.('alert');
       reasoning.setLabel('Waiting for your clarification…');
       const targetBox = isVisibleSession() ? $('#chat') : (streamEntry?.extraHost || null);
       if (targetBox) {
@@ -3452,6 +3474,9 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       }
     } else if (kind === 'subagent_start') {
       subagentCount += 1;
+      if (isVisibleSession()) {
+        window.ObsidianMouseHologram?.setWorkMode?.('swarm', { subagents: subagentCount });
+      }
       stepList.push({
         index: stepList.length + 1,
         id: ev.id || null,
