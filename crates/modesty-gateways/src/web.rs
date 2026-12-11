@@ -466,13 +466,11 @@ pub(crate) async fn api_voice_tts(
     if spoken.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "empty text".to_string()));
     }
-    let payload = json!({
-        "text": spoken,
-        "input": spoken,
-        "voice": req.voice.unwrap_or_else(|| "af_heart".to_string()),
-        "speed": req.speed.unwrap_or(1.0).clamp(0.7, 1.4),
-        "apply_eq": true,
-    });
+    let requested_voice = req
+        .voice
+        .clone()
+        .unwrap_or_else(|| "af_heart".to_string());
+    let speed = req.speed.unwrap_or(1.0).clamp(0.7, 1.4);
     let targets = resolve_voice_targets(
         "MODESTY_TTS_URL",
         "MODESTY_TTS_FALLBACK_URL",
@@ -481,7 +479,31 @@ pub(crate) async fn api_voice_tts(
     );
     let client = voice_http();
 
-    for (_, url) in targets {
+    for (label, url) in targets {
+        // Per-backend voice mapping (2026-12-11 voice fix): the primary target
+        // is the Qwen3-TTS clone server, which only registers "joi" and
+        // "coolidge". Passing it a Kokoro name (the historical default
+        // "af_heart", or any picker voice like "af_bella") made it 400, and
+        // the per-chunk fallback to Kokoro then switched voices mid-message.
+        // The primary always gets a Qwen voice; fallback targets (the GPU
+        // sidecar, which routes both Qwen and Kokoro names itself) get the
+        // originally requested voice.
+        let voice_for_target = if label == "local-voice" {
+            if requested_voice == "coolidge" {
+                "coolidge".to_string()
+            } else {
+                "joi".to_string()
+            }
+        } else {
+            requested_voice.clone()
+        };
+        let payload = json!({
+            "text": spoken,
+            "input": spoken,
+            "voice": voice_for_target,
+            "speed": speed,
+            "apply_eq": true,
+        });
         if let Ok(resp) = client
             .post(&url)
             .timeout(Duration::from_secs(90))
