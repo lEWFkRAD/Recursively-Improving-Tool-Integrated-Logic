@@ -23,4 +23,4 @@ KillMode=process
 Environment=MODESTY_JOBS_STATUS_URL=http://127.0.0.1:8010/v1/status
 # flock -n -o (--close) prevents overlapping ticks AND closes the lock FD before exec
 # so detached child workers never hold the scheduler lock hostage.
-ExecStart=/usr/bin/flock -n -o %t/modesty-jobs-reentry.lock %h/modesty/target/release/modesty-jobs --db %h/.modesty/jobs.db --workdir %h/.modesty/job-work tick --detach
+ExecStart=/usr/bin/flock -n -o %t/modesty-jobs-reentry.lock %h/modesty/target/release/modesty jobs --db %h/.modesty/jobs.db --workdir %h/.modesty/job-work tick --detach

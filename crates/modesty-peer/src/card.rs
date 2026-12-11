@@ -369,34 +369,46 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
 }
 
 fn is_blocked_ipv4(v4: Ipv4Addr) -> bool {
-    let [a, b, c, _] = v4.octets();
-    v4.is_private()
-        || v4.is_loopback()
-        || v4.is_link_local()
-        || v4.is_broadcast()
-        || v4.is_documentation()
-        || v4.is_unspecified()
-        || v4.is_multicast()
-        || a == 0 // 0.0.0.0/8
-        || (a == 100 && (64..=127).contains(&b)) // RFC 6598 CGNAT 100.64.0.0/10
-        || (a == 192 && b == 0 && c == 0) // 192.0.0.0/24
-        || (a == 198 && (b == 18 || b == 19)) // benchmarking 198.18.0.0/15
-        || a >= 240 // reserved 240.0.0.0/4
+    let o = v4.octets();
+    o[0] == 0 // 0.0.0.0/8
+        || o[0] == 10 // RFC 1918
+        || (o[0] == 100 && (o[1] & 0b1100_0000) == 64) // RFC 6598 CGNAT
+        || o[0] == 127 // loopback
+        || (o[0] == 169 && o[1] == 254) // link-local / cloud metadata
+        || (o[0] == 172 && (o[1] & 0b1111_0000) == 16) // RFC 1918
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0) // IETF protocol assignments
+        || (o[0] == 192 && o[1] == 0 && o[2] == 2) // TEST-NET-1
+        || (o[0] == 192 && o[1] == 88 && o[2] == 99) // 6to4 relay anycast
+        || (o[0] == 192 && o[1] == 168) // RFC 1918
+        || (o[0] == 198 && (o[1] & 0b1111_1110) == 18) // RFC 2544 benchmarking
+        || (o[0] == 198 && o[1] == 51 && o[2] == 100) // TEST-NET-2
+        || (o[0] == 203 && o[1] == 0 && o[2] == 113) // TEST-NET-3
+        || o[0] >= 224 // multicast & reserved/broadcast
 }
 
 fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
     if let Some(v4) = v6.to_ipv4_mapped() {
         return is_blocked_ipv4(v4);
     }
-    if let Some(v4) = v6.to_ipv4() {
-        return is_blocked_ipv4(v4);
+    if v6.is_unspecified() || v6.is_loopback() {
+        return true;
     }
     let segs = v6.segments();
-    v6.is_loopback()
-        || v6.is_unspecified()
-        || v6.is_multicast()
-        || (segs[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
-        || (segs[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
-        || (segs[0] == 0x2001 && segs[1] == 0x0db8) // documentation
-        || (segs[0] == 0x0064 && segs[1] == 0xff9b) // NAT64 well-known prefix
+    if segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0 {
+        let v4 = Ipv4Addr::from(((segs[6] as u32) << 16) | (segs[7] as u32));
+        return is_blocked_ipv4(v4);
+    }
+    (segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0)
+        || (segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001) // NAT64 local-use
+        || (segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0) // Discard-only
+        || (segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0xffff && segs[5] == 0)
+        || (segs[0] == 0x2001 && (segs[1] & 0xfe00) == 0x0000) // Teredo / IETF protocol
+        || (segs[0] == 0x2001 && segs[1] == 0x0db8) // Documentation
+        || (segs[0] == 0x3fff && (segs[1] & 0xf000) == 0x0000) // Documentation RFC 9637
+        || segs[0] == 0x5f00 // SRv6 SIDs
+        || segs[0] == 0x2002 // 6to4
+        || (segs[0] & 0xfe00) == 0xfc00 // ULA
+        || (segs[0] & 0xffc0) == 0xfe80 // link-local
+        || (segs[0] & 0xffc0) == 0xfec0 // deprecated site-local
+        || (segs[0] & 0xff00) == 0xff00 // multicast
 }

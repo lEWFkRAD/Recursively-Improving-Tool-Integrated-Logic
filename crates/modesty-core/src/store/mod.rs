@@ -224,7 +224,6 @@ impl SessionStore {
                 proof TEXT NOT NULL,
                 repo_path TEXT,
                 diff TEXT,
-                melange_recording TEXT,
                 severity TEXT NOT NULL DEFAULT 'warn',
                 status TEXT NOT NULL DEFAULT 'open',
                 created_at TEXT NOT NULL,

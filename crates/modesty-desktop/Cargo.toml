@@ -1,0 +1,16 @@
+[package]
+name = "modesty-desktop"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "modesty-desktop"
+path = "src/main.rs"
+
+[dependencies]
+dirs.workspace = true
+png = "0.17"
+serde_json.workspace = true
+tao = "0.37"
+url.workspace = true
+wry = "0.57"

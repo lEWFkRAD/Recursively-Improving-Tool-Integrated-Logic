@@ -33,20 +33,8 @@
     // 4. Subagent tracking per reasoning panel element
     const panelSubagents = new WeakMap();
 
-    const $ = (sel) => document.querySelector(sel);
-
-    function esc(s) {
-      if (host?.escHtml) return host.escHtml(s);
-      return String(s ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
-    }
-
-    function escA(s) {
-      if (host?.escAttr) return host.escAttr(s);
-      return esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-    }
+    const { $, escHtml: esc } = window.ModestyUtils;
+    const escA = (s) => (host?.escAttr ? host.escAttr(s) : esc(s));
 
     function formatElapsed(sec) {
       if (sec == null || !Number.isFinite(Number(sec))) return '—';

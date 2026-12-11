@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_modesty-jobs")
+    env!("CARGO_BIN_EXE_modesty")
 }
 
 fn engine_build() -> String {
@@ -67,7 +67,8 @@ impl Harness {
     }
     fn cmd(&self) -> Command {
         let mut c = Command::new(bin());
-        c.arg("--db")
+        c.arg("jobs")
+            .arg("--db")
             .arg(self.db())
             .arg("--workdir")
             .arg(self.work())

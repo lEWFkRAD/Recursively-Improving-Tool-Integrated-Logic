@@ -1,59 +1,19 @@
-#[allow(unused_imports)]
 use crate::*;
-#[allow(unused_imports)]
-use anyhow::Result;
-#[allow(unused_imports)]
-use crossterm::{
-    cursor,
-    event::{
-        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
-    },
-    execute,
-    terminal::{
-        disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
-    },
-};
-#[allow(unused_imports)]
 use modesty_core::{
-    BackgroundTaskInfo, BackgroundTaskOutput, BasaltStatus, ModelInfo, ModestyConfig,
-    ModestyRuntime, MorningDeskSnapshot, ScopeDefinition, SentinelCase, SessionSummary,
-    SpeculateEvent, SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo,
-    SubagentSpawnRequest, ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
+    BackgroundTaskInfo, BackgroundTaskOutput, MorningDeskSnapshot, ScopeDefinition, SentinelCase, SubagentDetail, SubagentInfo, ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
 };
-#[allow(unused_imports)]
-use modesty_effects::{AuditVerifyReport, PendingApproval};
-#[allow(unused_imports)]
-use modesty_rsi::RsiStore;
-#[allow(unused_imports)]
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-#[allow(unused_imports)]
+use modesty_effects::PendingApproval;
 use ratatui::{
-    backend::CrosstermBackend,
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Wrap},
-    Frame, Terminal,
+    Frame,
 };
-#[allow(unused_imports)]
 use serde_json::Value;
-#[allow(unused_imports)]
-use std::collections::VecDeque;
-#[allow(unused_imports)]
-use std::io::{IsTerminal, Write as _};
-#[allow(unused_imports)]
-use std::sync::atomic::{AtomicBool, Ordering};
-#[allow(unused_imports)]
-use std::sync::{Arc, Once};
-#[allow(unused_imports)]
-use std::time::{Duration, Instant};
-#[allow(unused_imports)]
-use tokio::task::JoinHandle;
-#[allow(unused_imports)]
+use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
-#[allow(unused_imports)]
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 // ---------------------------------------------------------------------------
 // Rendering
@@ -93,17 +53,6 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
     let seal_broken = state.audit_report.as_ref().is_some_and(|r| !r.ok);
     let show_ghost = state.ghost_race.is_some() && area.height >= 10;
     let show_todos = !state.active_todos.is_empty() && area.height >= 8;
-    let melange_rows: u16 = if state.melange.open {
-        if area.height >= 13 {
-            3
-        } else if area.height >= 9 {
-            2
-        } else {
-            0
-        }
-    } else {
-        0
-    };
 
     let mut constraints = vec![Constraint::Length(1)];
     if seal_broken && area.height >= 3 {
@@ -118,9 +67,6 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
     }
     if area.height >= 2 {
         constraints.push(Constraint::Length(input_height));
-    }
-    if melange_rows > 0 {
-        constraints.push(Constraint::Length(melange_rows));
     }
 
     let rows = Layout::vertical(constraints).split(area);
@@ -159,19 +105,10 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
 
     if area.height >= 2 && idx < rows.len() {
         render_input(f, rows[idx], state);
-        idx += 1;
-    }
-
-    if melange_rows > 0 && idx < rows.len() {
-        render_melange_ribbon(f, rows[idx], state);
     }
 
     // Slash command completion popover right above the reactive hairline
-    if state.input.starts_with('/')
-        && !state.input.contains(' ')
-        && state.modal.is_none()
-        && !(state.melange.open && state.melange.focused)
-    {
+    if state.input.starts_with('/') && !state.input.contains(' ') && state.modal.is_none() {
         render_slash_hints(f, conv_area, state);
     }
 
@@ -613,125 +550,6 @@ pub(crate) fn render_todo_strip(f: &mut Frame, area: Rect, state: &AppState) {
         ));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
-}
-
-pub(crate) fn render_melange_ribbon(f: &mut Frame, area: Rect, state: &AppState) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let pal = state.palette();
-    let pad_x: usize = if area.width >= 20 { 2 } else { 1 };
-    let usable = (area.width as usize).saturating_sub(pad_x * 2);
-    let m = &state.melange;
-
-    let mut lines: Vec<Line<'static>> = Vec::with_capacity(area.height as usize);
-
-    if area.height >= 3 {
-        let focus_tag = if m.focused {
-            " [focused · Tab prompt] "
-        } else {
-            " [Ctrl+R focus] "
-        };
-        let title = "─ Melange Recording (Ctrl+R) ";
-        let fill = usable.saturating_sub(display_width(title) + display_width(focus_tag));
-        let border_col = if m.focused { pal.accent } else { pal.border };
-        lines.push(Line::from(vec![
-            Span::raw(" ".repeat(pad_x)),
-            Span::styled(
-                title,
-                Style::default()
-                    .fg(if m.focused { pal.accent } else { pal.muted })
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("─".repeat(fill), Style::default().fg(border_col)),
-            Span::styled(focus_tag, Style::default().fg(pal.dim)),
-        ]));
-    }
-
-    // Row 1: transport + step + shaded fork scrubber + branch | seal | fidelity (or honest offline)
-    let play_btn = if m.playing { "[|| pause]" } else { "[> play]" };
-    let row1 = if m.online {
-        let scrubber = m.render_scrubber(16);
-        let (seal_text, seal_style) = match m.seal_checked {
-            Some(true) => ("checked", Style::default().fg(pal.ok)),
-            Some(false) => (
-                "SEAL BROKEN",
-                Style::default().fg(pal.err).add_modifier(Modifier::BOLD),
-            ),
-            None => ("unchecked", Style::default().fg(pal.dim)),
-        };
-        Line::from(vec![
-            Span::raw(" ".repeat(pad_x)),
-            Span::styled("[<<] ", Style::default().fg(pal.muted)),
-            Span::styled(
-                play_btn,
-                Style::default()
-                    .fg(if m.playing { pal.ok } else { pal.accent })
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" [>>]  ", Style::default().fg(pal.muted)),
-            Span::styled(
-                format!("step {}/{}  ", m.step, m.total_steps),
-                Style::default().fg(pal.text),
-            ),
-            Span::styled(scrubber, Style::default().fg(pal.accent)),
-            Span::raw("  "),
-            Span::styled(m.branch_label.clone(), Style::default().fg(pal.text)),
-            Span::styled(" | ", Style::default().fg(pal.border)),
-            Span::styled(seal_text, seal_style),
-            Span::styled(" | ", Style::default().fg(pal.border)),
-            Span::styled(m.fidelity_label.clone(), Style::default().fg(pal.muted)),
-        ])
-    } else {
-        Line::from(vec![
-            Span::raw(" ".repeat(pad_x)),
-            Span::styled("[<<] [> play] [>>]  ", Style::default().fg(pal.dim)),
-            Span::styled(
-                "offline",
-                Style::default().fg(pal.warn).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  ──────────────  ", Style::default().fg(pal.border)),
-            Span::styled(m.offline_reason.clone(), Style::default().fg(pal.muted)),
-        ])
-    };
-    lines.push(row1);
-
-    // Row 2: plain-English key hints (or inline prompt for `i` / `n`)
-    let row2 = match m.prompt_mode {
-        Some(MelangePromptMode::TryDifferently) => Line::from(vec![
-            Span::raw(" ".repeat(pad_x)),
-            Span::styled(
-                format!(
-                    "Try differently at step {} (makes a What-if copy): ",
-                    m.step.max(1)
-                ),
-                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(m.prompt_input.clone(), Style::default().fg(pal.text)),
-            Span::styled("▍", Style::default().fg(pal.accent)),
-            Span::styled("  (Enter save · Esc cancel)", Style::default().fg(pal.dim)),
-        ]),
-        Some(MelangePromptMode::Note) => Line::from(vec![
-            Span::raw(" ".repeat(pad_x)),
-            Span::styled(
-                format!("Note at step {}: ", m.step.max(1)),
-                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(m.prompt_input.clone(), Style::default().fg(pal.text)),
-            Span::styled("▍", Style::default().fg(pal.accent)),
-            Span::styled("  (Enter save · Esc cancel)", Style::default().fg(pal.dim)),
-        ]),
-        None => Line::from(vec![
-            Span::raw(" ".repeat(pad_x)),
-            Span::styled(
-                "keys: space play/pause · ←/→ step · i try differently · n note · w where-from · g rules · Esc close",
-                Style::default().fg(if m.focused { pal.muted } else { pal.dim }),
-            ),
-        ]),
-    };
-    lines.push(row2);
-
-    f.render_widget(Paragraph::new(lines), area);
 }
 
 /// Computes visual rows occupied by `line` when word-wrapped to `width`,
@@ -1311,7 +1129,6 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
         ("^g", "scope"),
         ("^f", "subagents"),
         ("^S", "spec ×4"),
-        ("^r", "melange"),
         ("^e", "sentinels"),
         ("^d", "morning"),
         ("^m", "model"),
@@ -1628,7 +1445,6 @@ pub(crate) fn render_input(f: &mut Frame, area: Rect, state: &mut AppState) {
 
     if state.modal.is_none()
         && state.pending().is_none()
-        && !(state.melange.open && state.melange.focused)
         && text_area.width > 0
         && text_area.height > 0
     {
@@ -2208,11 +2024,6 @@ pub(crate) fn render_scope_modal(
         } else {
             "Enabled"
         };
-        let mel_str = if sc.encrypt_melange_timeline {
-            "Encrypted (AES-256-GCM)"
-        } else {
-            "Standard"
-        };
         let mut detail = vec![
             Line::from(Span::styled(
                 format!(" {}", sc.description),
@@ -2221,8 +2032,6 @@ pub(crate) fn render_scope_modal(
             Line::from(vec![
                 Span::styled(" Bank: ", Style::default().fg(pal.dim)),
                 Span::styled(sc.hindsight_bank.clone(), Style::default().fg(pal.accent)),
-                Span::styled("  ·  Melange: ", Style::default().fg(pal.dim)),
-                Span::styled(mel_str, Style::default().fg(pal.muted)),
             ]),
             Line::from(vec![
                 Span::styled(" Roots: ", Style::default().fg(pal.dim)),

@@ -13,76 +13,10 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const UPDATES_SCHEMA_VERSION: u32 = 1;
-pub const DEFAULT_UPDATE_CHANNEL: &str = "stable";
-
-/// A single published release entry inside `<updates_dir>/manifest.json`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ReleaseArtifact {
-    /// Target platform key, e.g. `android`, `ios`, `desktop`, `desktop-windows-x86_64`,
-    /// `desktop-linux-x86_64`, `server-linux-x86_64`, `server-windows-x86_64`, or `server`.
-    pub platform: String,
-    /// Release channel (`stable` or `canary`).
-    #[serde(default = "default_channel")]
-    pub channel: String,
-    /// Human-readable version string (e.g. `0.6.6` or `0.2.0`).
-    pub version: String,
-    /// Optional monotonic build number (e.g. Android `versionCode`, iOS `CFBundleVersion`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version_code: Option<u64>,
-    /// Artifact filename stored under `<updates_dir>/releases/<platform>/<version>/<filename>`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub filename: Option<String>,
-    /// Lowercase hex SHA-256 of the artifact file (when `filename` is present).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sha256: Option<String>,
-    /// Byte size of the artifact file.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bytes: Option<u64>,
-    /// Optional external install URL (e.g. TestFlight link for iOS or direct download URL).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub install_url: Option<String>,
-    /// Markdown / plain-text summary of changes shown in the update banner and Settings.
-    #[serde(default)]
-    pub release_notes: String,
-    /// RFC 3339 UTC publication timestamp.
-    pub published_at: String,
-    /// Optional publisher identifier (`user@host` or CI tag).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub published_by: Option<String>,
-    /// Whether clients should emphasize this update as required/recommended.
-    #[serde(default)]
-    pub mandatory: bool,
-}
-
-fn default_channel() -> String {
-    DEFAULT_UPDATE_CHANNEL.to_string()
-}
-
-/// Root JSON document stored at `<updates_dir>/manifest.json`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UpdatesManifest {
-    #[serde(default = "default_schema_version")]
-    pub schema_version: u32,
-    #[serde(default)]
-    pub updated_at: String,
-    #[serde(default)]
-    pub releases: Vec<ReleaseArtifact>,
-}
-
-fn default_schema_version() -> u32 {
-    UPDATES_SCHEMA_VERSION
-}
-
-impl Default for UpdatesManifest {
-    fn default() -> Self {
-        Self {
-            schema_version: UPDATES_SCHEMA_VERSION,
-            updated_at: Utc::now().to_rfc3339(),
-            releases: Vec::new(),
-        }
-    }
-}
+pub use modesty_peer::updates::{
+    is_newer_version, normalize_channel, platform_candidates, ReleaseArtifact, UpdatesManifest,
+    DEFAULT_UPDATE_CHANNEL, UPDATES_SCHEMA_VERSION,
+};
 
 /// Parameters supplied by a client checking for updates.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,28 +86,8 @@ pub struct PublishReleaseInput {
 
 /// Validate a path segment (platform, version, or filename) against path traversal.
 pub fn validate_segment(raw: &str) -> Result<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
-        bail!("invalid update path segment length");
-    }
-    if trimmed == "." || trimmed == ".." || trimmed.contains("..") {
-        bail!("path traversal not allowed in update segment: {trimmed}");
-    }
-    if !trimmed
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
-    {
-        bail!("disallowed characters in update segment: {trimmed}");
-    }
-    Ok(trimmed.to_string())
-}
-
-/// Normalize channel name to `stable` or `canary`.
-pub fn normalize_channel(raw: Option<&str>) -> String {
-    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some("canary") | Some("beta") | Some("nightly") => "canary".to_string(),
-        _ => DEFAULT_UPDATE_CHANNEL.to_string(),
-    }
+    modesty_peer::updates::validate_segment_opt(raw)
+        .ok_or_else(|| anyhow::anyhow!("invalid update path segment: {}", raw.trim()))
 }
 
 /// Normalize and validate a platform identifier.
@@ -196,80 +110,6 @@ pub fn current_desktop_platform() -> String {
     )
 }
 
-/// Return platform lookup candidates from most specific to least specific.
-/// For example `desktop-windows-x86_64` -> `["desktop-windows-x86_64", "desktop-windows", "desktop"]`.
-pub fn platform_candidates(platform: &str) -> Vec<String> {
-    let norm = platform.trim().to_ascii_lowercase();
-    let mut out = Vec::new();
-    if norm.is_empty() {
-        return out;
-    }
-    out.push(norm.clone());
-    let parts: Vec<&str> = norm.split('-').collect();
-    if parts.len() >= 3 {
-        out.push(format!("{}-{}", parts[0], parts[1]));
-    }
-    if parts.len() >= 2 {
-        out.push(parts[0].to_string());
-    }
-    out
-}
-
-/// Parse a semver-like string such as `v0.6.5-stream-guards` into `(major, minor, patch, pre)`.
-fn parse_semver_loose(raw: &str) -> Option<(u64, u64, u64, Option<String>)> {
-    let s = raw.trim().trim_start_matches(['v', 'V']);
-    if s.is_empty() {
-        return None;
-    }
-    let without_build = s.split('+').next().unwrap_or(s);
-    let (core, pre) = match without_build.split_once('-') {
-        Some((c, p)) => (c, Some(p.to_ascii_lowercase())),
-        None => (without_build, None),
-    };
-    let mut nums = core.split('.');
-    let major = nums.next()?.parse::<u64>().ok()?;
-    let minor = nums.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-    let patch = nums.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-    Some((major, minor, patch, pre))
-}
-
-/// Determine whether `latest` is strictly newer than `current`.
-///
-/// When both numeric build codes (`current_code` and `latest_code`) are present,
-/// numeric build code comparison is authoritative (matching Android `versionCode`
-/// and iOS `CFBundleVersion` semantics).
-pub fn is_newer_version(
-    current_version: &str,
-    current_code: Option<u64>,
-    latest_version: &str,
-    latest_code: Option<u64>,
-) -> bool {
-    if let (Some(cur_c), Some(lat_c)) = (current_code, latest_code) {
-        return lat_c > cur_c;
-    }
-    match (
-        parse_semver_loose(current_version),
-        parse_semver_loose(latest_version),
-    ) {
-        (Some((cmaj, cmin, cpat, cpre)), Some((lmaj, lmin, lpat, lpre))) => {
-            if (lmaj, lmin, lpat) != (cmaj, cmin, cpat) {
-                return (lmaj, lmin, lpat) > (cmaj, cmin, cpat);
-            }
-            match (cpre, lpre) {
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (Some(cp), Some(lp)) => lp > cp,
-                (None, None) => false,
-            }
-        }
-        _ => {
-            let cur = current_version.trim();
-            let lat = latest_version.trim();
-            !lat.is_empty() && lat != cur
-        }
-    }
-}
-
 /// Compute lowercase hex SHA-256 and byte length of a file by streaming in 64 KiB chunks.
 pub fn sha256_file(path: &Path) -> Result<(String, u64)> {
     let mut file = File::open(path)
@@ -290,9 +130,7 @@ pub fn sha256_file(path: &Path) -> Result<(String, u64)> {
 
 /// Compute lowercase hex SHA-256 of an in-memory byte slice.
 pub fn sha256_bytes(data: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    hex_lower(&hasher.finalize())
+    modesty_peer::sha256_hex(data)
 }
 
 /// Verify a file's SHA-256 digest matches `expected_hex` (case-insensitive).

@@ -1,59 +1,9 @@
-#[allow(unused_imports)]
 use crate::*;
-#[allow(unused_imports)]
-use anyhow::Result;
-#[allow(unused_imports)]
-use crossterm::{
-    cursor,
-    event::{
-        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
-    },
-    execute,
-    terminal::{
-        disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
-    },
-};
-#[allow(unused_imports)]
-use modesty_core::{
-    BackgroundTaskInfo, BackgroundTaskOutput, BasaltStatus, ModelInfo, ModestyConfig,
-    ModestyRuntime, MorningDeskSnapshot, ScopeDefinition, SentinelCase, SessionSummary,
-    SpeculateEvent, SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo,
-    SubagentSpawnRequest, ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
-};
-#[allow(unused_imports)]
-use modesty_effects::{AuditVerifyReport, PendingApproval};
-#[allow(unused_imports)]
-use modesty_rsi::RsiStore;
-#[allow(unused_imports)]
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-#[allow(unused_imports)]
 use ratatui::{
-    backend::CrosstermBackend,
-    layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Wrap},
-    Frame, Terminal,
 };
-#[allow(unused_imports)]
-use serde_json::Value;
-#[allow(unused_imports)]
-use std::collections::VecDeque;
-#[allow(unused_imports)]
-use std::io::{IsTerminal, Write as _};
-#[allow(unused_imports)]
-use std::sync::atomic::{AtomicBool, Ordering};
-#[allow(unused_imports)]
-use std::sync::{Arc, Once};
-#[allow(unused_imports)]
-use std::time::{Duration, Instant};
-#[allow(unused_imports)]
-use tokio::task::JoinHandle;
-#[allow(unused_imports)]
-use unicode_segmentation::UnicodeSegmentation;
-#[allow(unused_imports)]
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use std::time::Instant;
 
 // ---------------------------------------------------------------------------
 // Terminal Markdown Renderer

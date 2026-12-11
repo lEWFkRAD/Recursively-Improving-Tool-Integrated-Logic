@@ -1,59 +1,21 @@
-#[allow(unused_imports)]
 use crate::*;
-#[allow(unused_imports)]
-use anyhow::Result;
-#[allow(unused_imports)]
-use crossterm::{
-    cursor,
-    event::{
-        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
-    },
-    execute,
-    terminal::{
-        disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
-    },
-};
-#[allow(unused_imports)]
+use crossterm::event::{
+        KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    };
 use modesty_core::{
-    BackgroundTaskInfo, BackgroundTaskOutput, BasaltStatus, ModelInfo, ModestyConfig,
-    ModestyRuntime, MorningDeskSnapshot, ScopeDefinition, SentinelCase, SessionSummary,
-    SpeculateEvent, SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo,
-    SubagentSpawnRequest, ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
+    BackgroundTaskInfo, BackgroundTaskOutput, ModelInfo, ModestyConfig,
+    ModestyRuntime, MorningDeskSnapshot, SentinelCase, SessionSummary,
+    SpeculateEvent, SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo, ThinkingLevel, TodoItem,
 };
-#[allow(unused_imports)]
 use modesty_effects::{AuditVerifyReport, PendingApproval};
-#[allow(unused_imports)]
-use modesty_rsi::{RsiStore, TurnTrace};
-#[allow(unused_imports)]
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-#[allow(unused_imports)]
+use modesty_rsi::TurnTrace;
 use ratatui::{
-    backend::CrosstermBackend,
-    layout::{Alignment, Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Wrap},
-    Frame, Terminal,
+    layout::Rect,
+    style::Color,
+    text::Line, Terminal,
 };
-#[allow(unused_imports)]
 use serde_json::Value;
-#[allow(unused_imports)]
-use std::collections::VecDeque;
-#[allow(unused_imports)]
-use std::io::{IsTerminal, Write as _};
-#[allow(unused_imports)]
-use std::sync::atomic::{AtomicBool, Ordering};
-#[allow(unused_imports)]
-use std::sync::{Arc, Once};
-#[allow(unused_imports)]
 use std::time::{Duration, Instant};
-#[allow(unused_imports)]
-use tokio::task::JoinHandle;
-#[allow(unused_imports)]
-use unicode_segmentation::UnicodeSegmentation;
-#[allow(unused_imports)]
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use modesty_effects::{EffectRequest, RiskTier};
 
@@ -354,18 +316,9 @@ fn render_smoke_wide_narrow_and_modals() {
         ..Default::default()
     };
 
-    // 1. Wide welcome screen with Greco-neon mouse ASCII emblem + full gradient banner + sidebar
-    for row in EMBLEM_ART {
-        assert_eq!(row.chars().count(), 39);
-    }
+    // 1. Wide welcome screen with mouse emblem + sidebar
     let emblem_lines = render_mouse_emblem_lines(0.5);
-    assert_eq!(emblem_lines.len(), EMBLEM_ART.len());
-    for (rendered, expected) in emblem_lines.iter().zip(EMBLEM_ART.iter()) {
-        assert_eq!(rendered.to_string(), *expected);
-    }
-    for row in BANNER_ART {
-        assert_eq!(row.chars().count(), 62);
-    }
+    assert!(!emblem_lines.is_empty());
     let mut wide = Terminal::new(TestBackend::new(120, 36)).unwrap();
     wide.draw(|f| render(f, &mut state)).unwrap();
     state.sidebar_visible = true;
@@ -551,7 +504,6 @@ fn header_renders_living_scope_audit_seal_and_sentinels() {
         proof: "Reproduced in bwrap (38ms)".into(),
         repo_path: Some("~/modesty".into()),
         diff: Some("--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n-old\n+new".into()),
-        melange_recording: None,
         severity: "high".into(),
         status: "open".into(),
         created_at: "2026-12-01T00:00:00Z".into(),
@@ -679,89 +631,6 @@ fn speculate_k4_ghost_race_updates_lanes_and_promotes_winner() {
 }
 
 #[test]
-fn melange_ribbon_renders_online_and_honest_offline_states() {
-    use ratatui::backend::TestBackend;
-
-    let mut state = AppState::default();
-    state.melange.open = true;
-    state.melange.focused = true;
-    state.melange.online = false;
-
-    let mut term = Terminal::new(TestBackend::new(132, 24)).unwrap();
-    term.draw(|f| render(f, &mut state)).unwrap();
-    let offline_txt = buffer_text(&term);
-    assert!(offline_txt.contains("offline"), "got:\n{offline_txt}");
-    assert!(
-            offline_txt.contains("keys: space play/pause · ←/→ step · i try differently · n note · w where-from · g rules · Esc close"),
-            "got:\n{offline_txt}"
-        );
-
-    // Online state with shaded fork scrubber
-    state.melange.online = true;
-    state.melange.step = 25;
-    state.melange.total_steps = 153;
-    state.melange.fork_step = Some(10);
-    state.melange.seal_checked = Some(true);
-    state.melange.branch_label = "Original".into();
-    state.melange.fidelity_label = "full recording".into();
-
-    term.draw(|f| render(f, &mut state)).unwrap();
-    let online_txt = buffer_text(&term);
-    assert!(
-        online_txt.contains("[<<] [> play] [>>]"),
-        "got:\n{online_txt}"
-    );
-    assert!(online_txt.contains("step 25/153"), "got:\n{online_txt}");
-    assert!(
-        online_txt.contains("Original | checked | full recording"),
-        "got:\n{online_txt}"
-    );
-    assert!(
-        online_txt.contains('╏') && online_txt.contains('●'),
-        "got:\n{online_txt}"
-    );
-}
-
-#[tokio::test]
-async fn melange_ribbon_keys_do_not_collide_with_prompt_when_focused_or_closed() {
-    let mut state = AppState::default();
-    state.melange.open = true;
-    state.melange.focused = true;
-    state.melange.online = true;
-    state.melange.step = 5;
-    state.melange.total_steps = 20;
-
-    // Space toggles play without inserting space into prompt input
-    handle_melange_key(
-        &mut state,
-        KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
-    )
-    .await;
-    assert!(state.melange.playing);
-    assert!(state.input.is_empty());
-
-    // `i` opens inline Try Differently prompt without mutating chat input
-    handle_melange_key(
-        &mut state,
-        KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE),
-    )
-    .await;
-    assert_eq!(
-        state.melange.prompt_mode,
-        Some(MelangePromptMode::TryDifferently)
-    );
-    assert!(state.input.is_empty());
-
-    // Esc cancels inline prompt, then second Esc closes ribbon
-    handle_melange_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).await;
-    assert_eq!(state.melange.prompt_mode, None);
-    assert!(state.melange.open);
-    handle_melange_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).await;
-    assert!(!state.melange.open);
-    assert!(!state.melange.focused);
-}
-
-#[test]
 fn scope_sentinel_and_morning_desk_modals_render_cleanly() {
     use modesty_core::{FrontierQueueItem, ProposalItem, ScopesFile};
     use ratatui::backend::TestBackend;
@@ -780,7 +649,6 @@ fn scope_sentinel_and_morning_desk_modals_render_cleanly() {
     let scope_txt = buffer_text(&term);
     assert!(scope_txt.contains("Accounting"), "got:\n{scope_txt}");
     assert!(scope_txt.contains("No-Export"), "got:\n{scope_txt}");
-    assert!(scope_txt.contains("AES-256-GCM"), "got:\n{scope_txt}");
 
     // 2. Sentinel Pulse Drawer with case proof, diff, and honest safety footer
     state.modal = Some(ActiveModal::SentinelDrawer {
@@ -795,7 +663,6 @@ fn scope_sentinel_and_morning_desk_modals_render_cleanly() {
             diff: Some(
                 "--- a/2026.beancount\n+++ b/2026.beancount\n@@ -1 +1 @@\n-10.00\n+10.04".into(),
             ),
-            melange_recording: None,
             severity: "medium".into(),
             status: "open".into(),
             created_at: "2026-12-01T00:00:00Z".into(),
@@ -868,19 +735,6 @@ fn scope_sentinel_and_morning_desk_modals_render_cleanly() {
     );
     assert!(desk_txt.contains("642.5 tok/s"), "got:\n{desk_txt}");
     assert!(desk_txt.contains(".bng healthy"), "got:\n{desk_txt}");
-}
-
-#[test]
-fn http_response_parser_handles_plain_and_chunked() {
-    let plain = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}";
-    let (st, body) = parse_http_response(plain).unwrap();
-    assert_eq!(st, 200);
-    assert_eq!(body, "{\"ok\":true}");
-
-    let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\n{\"ok\":t\r\n4\r\nrue}\r\n0\r\n\r\n";
-    let (st2, body2) = parse_http_response(chunked).unwrap();
-    assert_eq!(st2, 200);
-    assert_eq!(body2, "{\"ok\":true}");
 }
 
 #[test]
@@ -1421,10 +1275,10 @@ fn is_streaming_not_poisoned_by_subagent_done_or_toast() {
         "SubagentDone must not peg 62.5Hz redraws"
     );
 
-    s.set_toast_status("Melange step 2/10 · edit", Duration::from_secs(5));
+    s.set_toast_status("status toast", Duration::from_secs(5));
     assert!(
         !s.is_streaming(),
-        "Melange toast must NOT poison is_streaming()"
+        "Status toast must NOT poison is_streaming()"
     );
 }
 
@@ -1553,10 +1407,6 @@ fn ansi_escape_and_control_sanitization() {
 
     let line = sanitize_effect_line("\x1b[2J\x1b[Hok\tval\nnext");
     assert_eq!(line, "ok  val next");
-
-    // Melange path encoding rejects CRLF and percent-encodes slashes/spaces
-    assert!(encode_path_segment("bad\r\nHost: evil").is_err());
-    assert_eq!(encode_path_segment("a/b c").unwrap(), "a%2Fb%20c");
 }
 
 #[test]

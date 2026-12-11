@@ -1,5 +1,5 @@
-const $ = (s) => document.querySelector(s);
-const $$ = (s) => Array.from(document.querySelectorAll(s));
+const $ = (s) => (window.ModestyUtils ? window.ModestyUtils.$(s) : document.querySelector(s));
+const $$ = (s) => (window.ModestyUtils ? window.ModestyUtils.$$(s) : Array.from(document.querySelectorAll(s)));
 
 let API = 'http://127.0.0.1:8790';
 let HOME_DIR = '';
@@ -128,14 +128,14 @@ function parseSseDataPayload(frame) {
   return dataLines.length ? dataLines.join('\n') : null;
 }
 
-const VALID_THEMES = ['rack', 'barbatos', 'tekkadan', 'nocturne', 'nocturne-paper', 'instrument', 'oled', 'glassos', 'glassos-light', 'fireside', 'obsidian', 'matcha', 'twilight', 'daylight', 'synthwave'];
+const VALID_THEMES = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'daylight', 'oled'];
 
 const VIEW_TITLES = {
   chat: 'Chat',
   memory: 'Memory',
   gateways: 'Channels',
   approvals: 'Approvals',
-  rsi: 'Briefing',
+  rsi: 'Telemetry',
   audit: 'Activity Log',
   plugins: 'Connectors & Keys',
   settings: 'Settings',
@@ -355,7 +355,7 @@ const splitState = {
   tab: 'screen', // screen | steps | inside | provenance
   title: 'Inspector',
   subtitle: 'Diffs, previews, steps, and provenance',
-  kind: 'empty', // empty | diff | compare | html | image | markdown | melange-screen | terminal
+  kind: 'empty', // empty | diff | compare | html | image | markdown | terminal
   diff: '',
   html: '',
   image: '',
@@ -474,13 +474,6 @@ function renderSplitCanvas() {
         <div class="split-toolbar"><span class="split-kind-pill">Image Preview</span></div>
         <div class="split-img-wrap"><img src="${escAttr(resolveAssetSrc(splitState.image))}" alt="${escAttr(splitState.title)}" /></div>
       `;
-    } else if (splitState.kind === 'melange-screen') {
-      body.innerHTML = `
-        <div class="split-toolbar">
-          <span class="split-kind-pill">Re-drawn from the recording</span>
-        </div>
-        <pre class="split-melange-screen">${escHtml(splitState.screenText || '(Empty screen at this step)')}</pre>
-      `;
     } else if (splitState.kind === 'terminal') {
       const prevPre = $('#split-terminal-log');
       const wasNearBottom = !prevPre || (prevPre.scrollHeight - prevPre.scrollTop - prevPre.clientHeight < 48);
@@ -514,7 +507,7 @@ function renderSplitCanvas() {
       body.innerHTML = `
         <div class="split-empty">
           <div class="split-empty-title">Inspector Stage</div>
-          <p>Inspect any code diff, <code>/preview</code> artifact, Ghost Race branch, Sentinel Case, or Melange step here side-by-side with chat.</p>
+          <p>Inspect any code diff, <code>/preview</code> artifact, or Sentinel Case here side-by-side with chat.</p>
         </div>
       `;
     }
@@ -523,7 +516,7 @@ function renderSplitCanvas() {
   } else if (splitState.tab === 'steps') {
     const steps = splitState.steps.length ? splitState.steps : lastTurnSteps;
     if (!steps.length) {
-      body.innerHTML = '<div class="split-empty"><p>No steps recorded in this view yet. Run a turn or open the Melange Recording Ribbon (<code>Ctrl+R</code>).</p></div>';
+      body.innerHTML = '<div class="split-empty"><p>No steps recorded in this view yet. Run a turn to inspect live step traces.</p></div>';
     } else {
       const notesByStep = new Map();
       for (const n of splitState.notes || []) {
@@ -551,7 +544,7 @@ function renderSplitCanvas() {
   } else if (splitState.tab === 'inside') {
     const hops = lastTurnSteps;
     if (splitState.tree) {
-      body.innerHTML = `<pre class="split-melange-screen">${escHtml(JSON.stringify(splitState.tree, null, 2))}</pre>`;
+      body.innerHTML = `<pre class="split-terminal-log">${escHtml(JSON.stringify(splitState.tree, null, 2))}</pre>`;
     } else if (hops.length) {
       body.innerHTML = `
         <div class="split-toolbar"><span class="split-kind-pill">TIR &amp; Tool Hop Tree</span></div>
@@ -567,7 +560,7 @@ function renderSplitCanvas() {
         `).join('')}</div>
       `;
     } else {
-      body.innerHTML = '<div class="split-empty"><p>Look inside shows Melange outline parts or live step traces once a step or turn runs.</p></div>';
+      body.innerHTML = '<div class="split-empty"><p>Look inside shows live step traces once a turn runs.</p></div>';
     }
   } else if (splitState.tab === 'provenance') {
     const prov = splitState.provenance;
@@ -578,7 +571,7 @@ function renderSplitCanvas() {
         ${prov
           ? `<div class="split-prov-sentence">${escHtml(prov.sentence || '')}</div>
              ${prov.snippet ? `<div class="split-prov-snip">Selected: <code>${escHtml(prov.snippet)}</code></div>` : ''}`
-          : '<div class="muted">Click <strong>Where did this come from?</strong> in the Melange Recording Ribbon (<code>Ctrl+R</code>), then click any word or number in chat or Inspector.</div>'}
+          : '<div class="muted">Select any audited turn or step to inspect provenance details here.</div>'}
       </div>
       <div class="split-prov-card">
         <div class="split-prov-k">House rules</div>
@@ -736,17 +729,130 @@ function updateTerminalOutput(taskId, text, subtitle, running) {
   return true;
 }
 
-function escHtml(s) {
-  return String(s ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+const escHtml = (s) => (window.ModestyUtils ? window.ModestyUtils.escHtml(s) : String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
 
 function escAttr(s) {
   return escHtml(s);
+}
+
+function createStreamMarkdownPainter(bub, onAfterPaint) {
+  let committed = [];
+  let rawMd = '';
+  let lastPaint = 0;
+  let raf = null;
+  let timer = null;
+  let finalized = false;
+
+  const ensureContainers = () => {
+    let stableWrap = bub.querySelector(':scope > .md-stable');
+    let tailWrap = bub.querySelector(':scope > .md-tail');
+    if (!stableWrap) {
+      bub.innerHTML = '';
+      stableWrap = document.createElement('div');
+      stableWrap.className = 'md-stable';
+      tailWrap = document.createElement('div');
+      tailWrap.className = 'md-tail';
+      bub.appendChild(stableWrap);
+      bub.appendChild(tailWrap);
+    }
+    return { stableWrap, tailWrap };
+  };
+  const cancel = () => {
+    if (raf) { cancelAnimationFrame(raf); raf = null; }
+    if (timer) { clearTimeout(timer); timer = null; }
+  };
+  const paint = (streaming) => {
+    if (!bub || !rawMd) return;
+    bub.classList.remove('hidden');
+    if (!streaming) finalized = true;
+    const { stableWrap, tailWrap } = ensureContainers();
+    const { stable, tail } = splitStableMarkdownBlocks(rawMd);
+    let d = 0;
+    while (d < committed.length && d < stable.length && committed[d] === stable[d]) d++;
+    while (stableWrap.children.length > d) stableWrap.removeChild(stableWrap.lastElementChild);
+    committed.length = d;
+    for (let i = d; i < stable.length; i++) {
+      const blockEl = document.createElement('div');
+      blockEl.className = 'md-block';
+      blockEl.innerHTML = renderMarkdown(stable[i], false);
+      stableWrap.appendChild(blockEl);
+      committed.push(stable[i]);
+    }
+    tailWrap.innerHTML = tail.trim() ? renderMarkdown(tail, streaming) : '';
+    if (typeof onAfterPaint === 'function') onAfterPaint();
+  };
+  const schedule = () => {
+    if (finalized || raf || timer) return;
+    raf = requestAnimationFrame((ts) => {
+      raf = null;
+      if (finalized) return;
+      if (ts - lastPaint < 40) {
+        timer = setTimeout(() => { timer = null; schedule(); }, 36);
+        return;
+      }
+      lastPaint = ts;
+      paint(true);
+    });
+  };
+  return {
+    append(text) { rawMd += text; schedule(); },
+    getText() { return rawMd; },
+    isFinalized() { return finalized; },
+    flush() { cancel(); if (rawMd) paint(false); },
+    cancel,
+  };
+}
+
+async function readSseEvents(reader, onEvent) {
+  const dec = new TextDecoder();
+  let buf = '';
+  const dispatch = (frame) => {
+    const rawPayload = parseSseDataPayload(frame);
+    if (!rawPayload) return;
+    let ev;
+    try { ev = JSON.parse(rawPayload); } catch { return; }
+    onEvent(ev);
+  };
+  while (true) {
+    const { done, value } = await readChunkWithStallWatchdog(reader);
+    if (done) {
+      buf += dec.decode().replace(/\r\n/g, '\n');
+      break;
+    }
+    buf += dec.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+    let start = 0;
+    let idx;
+    while ((idx = buf.indexOf('\n\n', start)) !== -1) {
+      dispatch(buf.slice(start, idx));
+      start = idx + 2;
+    }
+    if (start > 0) buf = buf.slice(start);
+  }
+  if (buf.trim()) {
+    for (const tailFrame of buf.split('\n\n')) {
+      if (tailFrame.trim()) dispatch(tailFrame);
+    }
+  }
+}
+
+function buildApprovalCardDom(ap, onDecide) {
+  const card = document.createElement('div');
+  card.className = 'approval-card';
+  const riskSlug = String(ap.risk || 'Medium').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'medium';
+  card.innerHTML = `
+    <div class="approval-head">
+      <span class="approval-kind">${escHtml(ap.request?.kind || 'Effect')}</span>
+      <span class="risk-badge ${escAttr(riskSlug)}">${escHtml(ap.risk || 'Medium')}</span>
+    </div>
+    <div class="approval-summary">${escHtml(ap.summary || 'Action requires confirmation')}</div>
+    <div class="approval-actions">
+      <button type="button" class="btn-primary btn-xs" data-ap="approve">Approve</button>
+      <button type="button" class="btn-ghost btn-xs" data-ap="deny">Deny</button>
+    </div>
+  `;
+  card.querySelector('[data-ap="approve"]').onclick = () => onDecide(true, card);
+  card.querySelector('[data-ap="deny"]').onclick = () => onDecide(false, card);
+  return card;
 }
 
 function resolveAssetSrc(raw) {
@@ -1307,10 +1413,6 @@ function openLightbox(src, caption) {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (e.defaultPrevented) return;
-    if (window.StudioModules?.WorkbenchOptics?.isMenuOpen?.()) {
-      window.StudioModules.WorkbenchOptics.closeMenu();
-      return;
-    }
     const effPop = document.getElementById('composer-effort-popover');
     if (effPop && !effPop.classList.contains('hidden')) {
       effPop.classList.add('hidden');
@@ -1357,12 +1459,6 @@ document.addEventListener('keydown', (e) => {
       auditPop?.classList.add('hidden');
       return;
     }
-    const melPop = document.getElementById('mel-popover');
-    if ((melPop && !melPop.classList.contains('hidden')) || window.StudioModules?.MelangeRibbon?.isPopoverOpen?.()) {
-      window.StudioModules?.MelangeRibbon?.closePopover?.();
-      melPop?.classList.add('hidden');
-      return;
-    }
     const splitCtx = document.getElementById('split-pane-ctx-menu');
     if (splitCtx && !splitCtx.classList.contains('hidden')) {
       splitCtx.classList.add('hidden');
@@ -1390,18 +1486,8 @@ document.addEventListener('keydown', (e) => {
       lb.classList.remove('open');
     } else if (busy) {
       stopSessionStream(currentSession, true);
-    } else if (window.StudioModules?.GhostRace?.isRunning?.()) {
-      window.StudioModules.GhostRace.abort();
     } else if (window.StudioModules?.SplitChat?.isStreaming?.()) {
       window.StudioModules.SplitChat.abort();
-    }
-    return;
-  }
-  if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
-    const k = e.key.toLowerCase();
-    if (k === 's') {
-      e.preventDefault();
-      window.StudioModules?.GhostRace?.toggle?.();
     }
     return;
   }
@@ -1427,9 +1513,6 @@ document.addEventListener('keydown', (e) => {
     } else if (k === 'g') {
       e.preventDefault();
       window.StudioModules?.ScopeFrame?.toggleScopeMenu?.();
-    } else if (k === 'r') {
-      e.preventDefault();
-      window.StudioModules?.MelangeRibbon?.toggle?.();
     } else if (e.key === '\\') {
       e.preventDefault();
       toggleSplitCanvas();
@@ -1602,7 +1685,6 @@ function syncEmptyChatLayout() {
   if (!pane || !chat) return;
   const hasMessages = Boolean(chat.querySelector('.msg-row'));
   pane.classList.toggle('is-empty', !hasMessages);
-  window.StudioModules?.WorkbenchOptics?.syncChat?.();
 }
 
 function toggleSidebar() {
@@ -1660,11 +1742,9 @@ async function setAutoApprove(enabled) {
 }
 
 function setStreamingUi(isStreaming) {
-  const wasBusy = busy;
   busy = isStreaming;
   if (!isStreaming) {
     document.body.dataset.workMode = 'idle';
-    if (wasBusy) window.ObsidianMouseHologram?.celebrate?.();
   } else if (!document.body.dataset.workMode || document.body.dataset.workMode === 'idle') {
     document.body.dataset.workMode = 'thinking';
   }
@@ -1715,13 +1795,11 @@ async function createNewChat() {
 }
 
 function resetChatView() {
-  const banner = $('#morning-brief-banner');
   const empty = $('#empty-state');
   const chat = $('#chat');
   chat.innerHTML = '';
   lastUserPrompt = '';
   renderedSessionSig = '';
-  if (banner) chat.appendChild(banner);
   if (empty) {
     empty.classList.remove('hidden');
     chat.appendChild(empty);
@@ -1742,7 +1820,6 @@ function switchView(name) {
   const subnav = $('#settings-subnav');
   if (subnav) subnav.classList.toggle('hidden', !inSettingsHub);
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
-  $('#workbench-optics-bar')?.classList.toggle('hidden', name !== 'chat');
   if (name === 'chat') {
     $('#header-title').textContent = currentSession ? (currentSessionTitle || 'Chat') : 'Chat';
   } else {
@@ -1751,10 +1828,7 @@ function switchView(name) {
   if (name === 'memory') loadMemory();
   if (name === 'gateways') loadGateways();
   if (name === 'approvals') loadApprovals();
-  if (name === 'rsi') {
-    window.StudioModules?.MorningDesk?.load?.();
-    loadRsi();
-  }
+  if (name === 'rsi') loadRsi();
   if (name === 'audit') loadAudit();
   if (name === 'plugins') loadPluginsAndVault();
   if (name === 'settings') loadSettings();
@@ -1937,11 +2011,6 @@ async function pollStatus(force = false) {
     $('#gpu-conn-dot')?.classList.toggle('online', Boolean(b.reachable));
     renderModelAndThinking();
     $('#temp-label').textContent = b.temp_c ? `${Math.round(b.temp_c)}°C` : '—°C';
-    window.ObsidianMouseHologram?.setEnvironment?.({
-      gpuTempC: Number.isFinite(Number(b.temp_c)) && Number(b.temp_c) > 0 ? Number(b.temp_c) : null,
-      gpuUtil: Number.isFinite(Number(b.util_pct)) ? Number(b.util_pct) : 0,
-      subagents: Number(d.active_subagents || 0),
-    });
     $('#ctx-label').textContent = b.ctx ? `${Math.round(b.ctx / 1024)}K` : '—';
     if (b.ctx) updateKvMeter({ ctx: Number(b.ctx) });
     $('#plugins-chip').textContent = `${d.plugins || 0} MCP`;
@@ -3292,11 +3361,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         }
       }
     } else if (kind === 'tool_call_progress') {
-      if (isVisibleSession()) {
-        const H = window.ObsidianMouseHologram;
-        const m = H?.classifyToolMode ? H.classifyToolMode(ev.tool || '') : 'coding';
-        H?.setWorkMode ? H.setWorkMode(m, { tool: ev.tool || '' }) : (document.body.dataset.workMode = m);
-      }
+      if (isVisibleSession()) document.body.dataset.workMode = 'coding';
       const kb = (Number(ev.bytes || 0) / 1024).toFixed(1);
       reasoning.setLabel(`Drafting ${ev.tool || 'tool'} (${kb} KB)…`);
       if (typeof ev.preview_html === 'string' && ev.preview_html.length >= 48 && isVisibleSession()) {
@@ -3312,11 +3377,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         });
       }
     } else if (kind === 'tir_hop') {
-      if (isVisibleSession()) {
-        const H = window.ObsidianMouseHologram;
-        const m = H?.classifyToolMode ? H.classifyToolMode(ev.tool || '') : 'coding';
-        H?.setWorkMode ? H.setWorkMode(m, { tool: ev.tool || '' }) : (document.body.dataset.workMode = m);
-      }
+      if (isVisibleSession()) document.body.dataset.workMode = 'coding';
       hopCount += 1;
       const ms = Number(ev.latency_ms || 0);
       hopMs += ms;
@@ -3331,21 +3392,11 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       if (liveTirEnabled) {
         const act = ensureTirBar(row);
         renderTirHopChip(act, ev);
-        window.StudioModules?.WorkbenchOptics?.recordHop?.(row, {
-          kind: 'tir_hop',
-          tool: ev.tool || 'tir',
-          ms,
-          ok: ev.ok !== false,
-          summary: ev.summary || '',
-          batch_id: ev.batch_id || null,
-          execution_mode: ev.execution_mode || null,
-        });
       }
     } else if (kind === 'kv_rollback') {
       const reclaimed = Number(ev.tokens_reclaimed || ev.tokens || ev.tokens_saved || 0);
       if (isVisibleSession()) {
         updateKvMeter({ delta: -reclaimed, pulse: true });
-        window.ObsidianMouseHologram?.triggerEmote?.('startle');
       }
       if (liveTirEnabled) {
         const act = ensureTirBar(row);
@@ -3355,13 +3406,6 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         chip.textContent = `↩ KV rollback -${reclaimed} tok`;
         act.querySelector('.tir-chips-tray').appendChild(chip);
         act._refreshSummary();
-        window.StudioModules?.WorkbenchOptics?.recordHop?.(row, {
-          kind: 'kv_rollback',
-          tool: 'kv_rollback',
-          ms: 2,
-          ok: true,
-          tokens: reclaimed,
-        });
       }
     } else if (kind === 'kv_fold') {
       const saved = Number(ev.tokens_saved || ev.tokens || 0);
@@ -3374,13 +3418,6 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         chip.textContent = `⤓ KV fold -${saved} tok`;
         act.querySelector('.tir-chips-tray').appendChild(chip);
         act._refreshSummary();
-        window.StudioModules?.WorkbenchOptics?.recordHop?.(row, {
-          kind: 'kv_fold',
-          tool: 'kv_fold',
-          ms: 1,
-          ok: true,
-          tokens: saved,
-        });
       }
     } else if (kind === 'file_attached') {
       const bar = ensureFileAttachBar(row);
@@ -3417,10 +3454,6 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
           .catch(() => {});
       }
     } else if (kind === 'tool_executed' && ev.outcome) {
-      if (isVisibleSession() && ev.outcome.ok === false) {
-        window.ObsidianMouseHologram?.setWorkMode?.('error');
-        window.ObsidianMouseHologram?.triggerEmote?.('startle');
-      }
       if (onToolExecuted) {
         onToolExecuted(ev.tool, ev.outcome);
       } else if (liveTirEnabled) {
@@ -3433,12 +3466,6 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         act.querySelector('.tir-chips-tray').appendChild(chip);
         act._refreshSummary();
       }
-      window.StudioModules?.WorkbenchOptics?.recordEffect?.(row, {
-        tool: ev.tool,
-        ok: ev.outcome.ok !== false,
-        status: ev.outcome.status || (ev.outcome.ok ? 'applied' : 'failed'),
-        output: ev.outcome.output || '',
-      });
       if (/^(write_file|edit_file|create_file|patch|write|edit|apply_verified_diff|apply_patch)$/i.test(String(ev.tool || ''))) {
         if (bwToolHtmlActive) {
           bwToolHtmlActive = false;
@@ -3448,7 +3475,6 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         setTimeout(() => window.StudioModules?.BuildWatchPanel?.pollNow?.(), 800);
       }
     } else if (kind === 'tool_call_pending' && ev.approval) {
-      if (isVisibleSession()) window.ObsidianMouseHologram?.setWorkMode?.('alert');
       reasoning.setLabel(`Waiting for approval (${ev.approval.request?.kind || 'effect'})`);
       const targetBox = isVisibleSession() ? $('#chat') : (streamEntry?.extraHost || null);
       if (targetBox) {
@@ -3463,7 +3489,6 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         window.StudioModules?.HarnessErgonomics?.handleTodoUpdated?.(ev);
       }
     } else if (kind === 'ask_user') {
-      if (isVisibleSession()) window.ObsidianMouseHologram?.setWorkMode?.('alert');
       reasoning.setLabel('Waiting for your clarification…');
       const targetBox = isVisibleSession() ? $('#chat') : (streamEntry?.extraHost || null);
       if (targetBox) {
@@ -3474,9 +3499,6 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       }
     } else if (kind === 'subagent_start') {
       subagentCount += 1;
-      if (isVisibleSession()) {
-        window.ObsidianMouseHologram?.setWorkMode?.('swarm', { subagents: subagentCount });
-      }
       stepList.push({
         index: stepList.length + 1,
         id: ev.id || null,
@@ -3578,8 +3600,6 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
           });
         }
       }
-      window.StudioModules?.WorkbenchOptics?.onTurnComplete?.(row, ev.trace, totalSec);
-
       const foot = document.createElement('div');
       foot.className = 'msg-footer';
       turnFooter = foot;
@@ -3895,25 +3915,6 @@ async function send() {
       }
     }
     input.focus();
-    return;
-  }
-
-  // Speculative K=4 Ghost Tournament trigger (via composer toggle or /speculate)
-  const isSlashSpec = text.startsWith('/speculate ');
-  const specPrompt = isSlashSpec ? text.slice(11).trim() : text;
-  if ((isSlashSpec || window.StudioModules?.GhostRace?.isEnabled?.()) && window.StudioModules?.GhostRace) {
-    if (!specPrompt) {
-      input.focus();
-      return;
-    }
-    setStreamingUi(true);
-    triggerHairlineSweep();
-    try {
-      await window.StudioModules.GhostRace.run(specPrompt);
-    } finally {
-      setStreamingUi(false);
-      input.focus();
-    }
     return;
   }
 
@@ -4653,15 +4654,15 @@ async function init() {
     buildSandboxedSrcdoc,
     copyToClipboard,
     splitStableMarkdownBlocks,
+    createStreamMarkdownPainter,
+    readSseEvents,
+    buildApprovalCardDom,
     on: studioOn,
     emit: studioEmit,
   };
   window.StudioHost = studioHost;
 
   window.StudioModules?.ScopeFrame?.init?.(studioHost);
-  window.StudioModules?.GhostRace?.init?.(studioHost);
-  window.StudioModules?.MelangeRibbon?.init?.(studioHost);
-  window.StudioModules?.MorningDesk?.init?.(studioHost);
   window.StudioModules?.Omnibox?.init?.(studioHost);
   window.StudioModules?.HarnessErgonomics?.init?.(studioHost);
   window.StudioModules?.SubagentsPanel?.init?.(studioHost);
@@ -4670,7 +4671,6 @@ async function init() {
   window.StudioModules?.JobsPanel?.init?.(studioHost);
   window.StudioModules?.PeersPanel?.init?.(studioHost);
   window.StudioModules?.SitesPanel?.init?.(studioHost);
-  window.StudioModules?.WorkbenchOptics?.init?.(studioHost);
   window.StudioModules?.SplitChat?.init?.(studioHost);
   window.StudioModules?.UpdatesPanel?.init?.(studioHost);
 
@@ -4886,11 +4886,6 @@ async function init() {
       glassCheckbox.onchange = async () => {
         try {
           const res = await window.modestyDesktop.setGlassWindow(glassCheckbox.checked);
-          const curTheme = document.documentElement.dataset.theme;
-          if (glassCheckbox.checked && curTheme !== 'glassos' && curTheme !== 'glassos-light') {
-            applyTheme('glassos');
-            localStorage.setItem('modesty_theme', 'glassos');
-          }
           if (glassRelaunchBtn) glassRelaunchBtn.classList.toggle('hidden', !res?.needsRelaunch);
           showToast(
             res?.needsRelaunch
@@ -5061,7 +5056,6 @@ async function init() {
     ['chrome-topbar-tools', 'chromeTopbarTools', false],
     ['chrome-topbar-status', 'chromeTopbarStatus', false],
     ['chrome-composer-extra', 'chromeComposerExtra', false],
-    ['chrome-m01-rail', 'chromeM01Rail', true],
   ];
   let savedChrome = {};
   try { savedChrome = JSON.parse(localStorage.getItem('modesty_chrome_prefs') || '{}') || {}; } catch {}
@@ -5106,10 +5100,10 @@ async function init() {
   $('#refresh-memory').onclick = loadMemory;
   $('#save-memory').onclick = saveMemory;
   $('#refresh-approvals').onclick = loadApprovals;
-  $('#refresh-rsi').onclick = () => {
-    window.StudioModules?.MorningDesk?.load?.();
-    loadRsi();
-  };
+  $('#refresh-rsi').onclick = loadRsi;
+  $('#btn-launch-desktop-hologram')?.addEventListener('click', () => {
+    window.modestyDesktop?.launchDesktopHologram?.();
+  });
   $('#refresh-audit').onclick = loadAudit;
   $('#refresh-plugins').onclick = loadPluginsAndVault;
   $('#refresh-settings').onclick = loadSettings;

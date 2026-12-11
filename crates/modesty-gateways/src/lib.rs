@@ -45,8 +45,17 @@ pub(crate) use telegram::*;
 #[allow(unused_imports)]
 pub(crate) use web::*;
 
-/// Self-contained mobile-first single-page PWA Web UI (zero CDN/build step).
-pub const WEB_UI_HTML: &str = include_str!("../assets/web_ui.html");
+/// Pre-gzipped self-contained mobile-first single-page PWA Web UI (zero CDN/build step).
+pub const WEB_UI_HTML_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web_ui.html.gz"));
+
+/// Decompress `WEB_UI_HTML_GZ` into plain HTML (used for clients without gzip Accept-Encoding and tests).
+pub fn web_ui_html() -> String {
+    use std::io::Read;
+    let mut dec = flate2::read::GzDecoder::new(WEB_UI_HTML_GZ);
+    let mut out = String::new();
+    let _ = dec.read_to_string(&mut out);
+    out
+}
 
 /// Build the Modesty gateway router.
 /// Shared Axum gateway application state owning runtime and per-gateway registries.
@@ -91,7 +100,6 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/icon-light.png", get(api_icon_light_png))
         .route("/apple-touch-icon.png", get(api_icon_png))
         .route("/icon.svg", get(api_icon_svg))
-        .route("/obsidian-mouse-hologram.js", get(api_obsidian_hologram_js))
         .route("/sw.js", get(api_sw_js))
         .route("/modules/{file}", get(api_static_module))
         .route("/api/health", get(api_health))
@@ -273,17 +281,6 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/secrets/{scope}/{name}", delete(api_secrets_delete))
         .route("/api/audit", get(api_audit))
         .route("/api/audit/verify", post(api_audit_verify))
-        .route("/api/melange/status", get(api_melange_status))
-        .route("/api/melange/recordings", get(api_melange_recordings))
-        .route("/api/melange/step", get(api_melange_step))
-        .route(
-            "/api/melange/try-differently",
-            post(api_melange_try_differently),
-        )
-        .route("/api/melange/note", post(api_melange_note))
-        .route("/api/melange/where-from", get(api_melange_where_from))
-        .route("/api/melange/house-rules", get(api_melange_house_rules))
-        .route("/api/melange/verify", get(api_melange_verify))
         .route("/api/sentinels/cases", get(api_sentinels_cases))
         .route("/api/sentinels/stream", get(api_sentinels_stream))
         .route(

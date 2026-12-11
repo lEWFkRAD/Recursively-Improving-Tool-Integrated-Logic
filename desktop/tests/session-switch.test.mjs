@@ -178,14 +178,16 @@ test('Desktop reflects backend-active turns and reconciles split panes on missin
   assert.match(consumePaneBody, /return\s*\{\s*sawDone,\s*sawError\s*\}/, 'consumePaneStream must report sawDone/sawError');
 
   const sendPaneBody = sliceFunction(sc, 'async function sendInPane(pane)');
+  const finalizePaneBody = sliceFunction(sc, 'function finalizePaneStream(');
+  assert.match(sendPaneBody, /finalizePaneStream\(/, 'sendInPane must finalize streams via finalizePaneStream');
   assert.match(
-    sendPaneBody,
+    finalizePaneBody,
     /!streamResult\?\.sawDone\s*\|\|\s*streamFailed/,
-    'sendInPane must detect streams that closed without a terminal done event'
+    'finalizePaneStream must detect streams that closed without a terminal done event'
   );
   assert.match(
-    sendPaneBody,
+    finalizePaneBody,
     /loadPaneSession\(attachedPane,\s*finalSid/,
-    'sendInPane must reconcile the pane transcript from the gateway when done was missed'
+    'finalizePaneStream must reconcile the pane transcript from the gateway when done was missed'
   );
 });

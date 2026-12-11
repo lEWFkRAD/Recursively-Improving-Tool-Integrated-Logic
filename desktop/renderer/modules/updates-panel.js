@@ -23,18 +23,7 @@
     lastCheckedAt: null,
   };
 
-  function $(sel) {
-    return document.querySelector(sel);
-  }
-
-  function esc(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
+  const { $, escHtml: esc } = window.ModestyUtils;
 
   function formatBytes(n) {
     const num = Number(n || 0);

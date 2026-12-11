@@ -1,59 +1,16 @@
-#[allow(unused_imports)]
 use crate::*;
-#[allow(unused_imports)]
-use anyhow::Result;
-#[allow(unused_imports)]
-use crossterm::{
-    cursor,
-    event::{
-        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
-    },
-    execute,
-    terminal::{
-        disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
-    },
-};
-#[allow(unused_imports)]
+use crossterm::event::{
+        KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    };
 use modesty_core::{
-    BackgroundTaskInfo, BackgroundTaskOutput, BasaltStatus, ModelInfo, ModestyConfig,
-    ModestyRuntime, MorningDeskSnapshot, ScopeDefinition, SentinelCase, SessionSummary,
-    SpeculateEvent, SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo,
-    SubagentSpawnRequest, ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
+    ModestyRuntime, SentinelCase,
+    SpeculateEvent, StreamEvent,
+    SubagentSpawnRequest, ThinkingLevel,
 };
-#[allow(unused_imports)]
-use modesty_effects::{AuditVerifyReport, PendingApproval};
-#[allow(unused_imports)]
+use modesty_effects::AuditVerifyReport;
 use modesty_rsi::RsiStore;
-#[allow(unused_imports)]
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-#[allow(unused_imports)]
-use ratatui::{
-    backend::CrosstermBackend,
-    layout::{Alignment, Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Wrap},
-    Frame, Terminal,
-};
-#[allow(unused_imports)]
-use serde_json::Value;
-#[allow(unused_imports)]
-use std::collections::VecDeque;
-#[allow(unused_imports)]
-use std::io::{IsTerminal, Write as _};
-#[allow(unused_imports)]
-use std::sync::atomic::{AtomicBool, Ordering};
-#[allow(unused_imports)]
-use std::sync::{Arc, Once};
-#[allow(unused_imports)]
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-#[allow(unused_imports)]
-use tokio::task::JoinHandle;
-#[allow(unused_imports)]
-use unicode_segmentation::UnicodeSegmentation;
-#[allow(unused_imports)]
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 // ---------------------------------------------------------------------------
 // Input & Command Handling
@@ -1154,20 +1111,6 @@ pub(crate) async fn handle_key(
                 open_scope_picker(state, runtime);
                 return;
             }
-            KeyCode::Char('r') | KeyCode::Char('R') => {
-                if state.melange.open && state.melange.focused {
-                    state.melange.open = false;
-                    state.melange.focused = false;
-                    state.melange.playing = false;
-                    state.melange.prompt_mode = None;
-                    state.melange.prompt_input.clear();
-                } else {
-                    state.melange.open = true;
-                    state.melange.focused = true;
-                    melange_refresh_state(state).await;
-                }
-                return;
-            }
             KeyCode::Char('e') | KeyCode::Char('E') => {
                 open_sentinel_drawer(state, runtime).await;
                 return;
@@ -1229,13 +1172,7 @@ pub(crate) async fn handle_key(
         }
     }
 
-    // 4. Focused Melange Recording Ribbon captures transport & action keys cleanly.
-    if state.melange.open && state.melange.focused {
-        handle_melange_key(state, key).await;
-        return;
-    }
-
-    // 5. Standard keys & editing.
+    // 4. Standard keys & editing.
     match key.code {
         KeyCode::Esc => {
             if state.is_streaming() {
@@ -1373,104 +1310,37 @@ pub(crate) async fn handle_key(
     }
 }
 
-pub(crate) async fn handle_melange_key(state: &mut AppState, key: KeyEvent) {
-    // Inline prompt inside Melange ribbon (for `i` Try it differently / `n` Note)
-    if let Some(mode) = state.melange.prompt_mode {
-        match key.code {
-            KeyCode::Esc => {
-                state.melange.prompt_mode = None;
-                state.melange.prompt_input.clear();
+pub(crate) fn handle_paste(state: &mut AppState, raw: &str) {
+    if state.pending().is_some() {
+        return;
+    }
+    let clean = sanitize_terminal_text(raw);
+    if clean.is_empty() {
+        return;
+    }
+    if let Some(modal) = &mut state.modal {
+        match modal {
+            ActiveModal::AskUser {
+                options,
+                cursor,
+                custom_input,
+                ..
+            } => {
+                *cursor = options.len();
+                custom_input.push_str(&clean.replace('\n', " "));
             }
-            KeyCode::Enter => {
-                let text = std::mem::take(&mut state.melange.prompt_input);
-                state.melange.prompt_mode = None;
-                melange_submit_prompt(state, mode, text).await;
-            }
-            KeyCode::Backspace => {
-                state.melange.prompt_input.pop();
-            }
-            KeyCode::Char(c) => {
-                state.melange.prompt_input.push(c);
+            ActiveModal::Subagents {
+                input_mode,
+                input_buf,
+                ..
+            } if !matches!(input_mode, SubagentModalInput::None) => {
+                input_buf.push_str(&clean.replace('\n', " "));
             }
             _ => {}
         }
         return;
     }
-
-    match key.code {
-        KeyCode::Esc => {
-            state.melange.open = false;
-            state.melange.focused = false;
-            state.melange.playing = false;
-        }
-        KeyCode::Tab => {
-            // Return typing focus to chat prompt while keeping ribbon visible.
-            state.melange.focused = false;
-        }
-        KeyCode::Char(' ') => {
-            if !state.melange.online {
-                state.push_system(format!("🔒 {}", state.melange.offline_reason));
-            } else if state.melange.total_steps == 0 {
-                state.push_system("This recording has no steps yet.");
-            } else {
-                state.melange.playing = !state.melange.playing;
-                if state.melange.playing && state.melange.step >= state.melange.total_steps {
-                    state.melange.step = 1;
-                }
-            }
-        }
-        KeyCode::Left => {
-            state.melange.playing = false;
-            let delta = if key.modifiers.contains(KeyModifiers::SHIFT) {
-                10
-            } else {
-                1
-            };
-            let target = state.melange.step.saturating_sub(delta).max(1);
-            melange_step_to(state, target).await;
-        }
-        KeyCode::Right => {
-            state.melange.playing = false;
-            let delta = if key.modifiers.contains(KeyModifiers::SHIFT) {
-                10
-            } else {
-                1
-            };
-            let target = state
-                .melange
-                .step
-                .saturating_add(delta)
-                .min(state.melange.total_steps.max(1));
-            melange_step_to(state, target).await;
-        }
-        KeyCode::Char('i') | KeyCode::Char('I') => {
-            if !state.melange.online {
-                state.push_system(format!("🔒 {}", state.melange.offline_reason));
-            } else if state.melange.seal_checked == Some(false) {
-                state.push_system(format!("🔒 {SEAL_BROKEN_BANNER}"));
-            } else {
-                state.melange.playing = false;
-                state.melange.prompt_input.clear();
-                state.melange.prompt_mode = Some(MelangePromptMode::TryDifferently);
-            }
-        }
-        KeyCode::Char('n') | KeyCode::Char('N') => {
-            if !state.melange.online {
-                state.push_system(format!("🔒 {}", state.melange.offline_reason));
-            } else {
-                state.melange.playing = false;
-                state.melange.prompt_input.clear();
-                state.melange.prompt_mode = Some(MelangePromptMode::Note);
-            }
-        }
-        KeyCode::Char('w') | KeyCode::Char('W') => {
-            melange_query_where_from(state).await;
-        }
-        KeyCode::Char('g') | KeyCode::Char('G') => {
-            melange_query_house_rules(state).await;
-        }
-        _ => {}
-    }
+    state.insert_pasted(&clean);
 }
 
 pub(crate) async fn apply_scope_selection(
@@ -2047,15 +1917,6 @@ pub(crate) async fn handle_command(
         }
         "/sentinels" | "/sentinel" => open_sentinel_drawer(state, runtime).await,
         "/morning" | "/desk" => open_morning_desk(state, runtime).await,
-        "/melange" | "/replay" => {
-            state.melange.open = !state.melange.open;
-            state.melange.focused = state.melange.open;
-            if state.melange.open {
-                melange_refresh_state(state).await;
-            } else {
-                state.melange.playing = false;
-            }
-        }
         "/verify" => {
             let rt = runtime.clone();
             match tokio::task::spawn_blocking(move || rt.effects.audit_verify()).await {
@@ -2328,7 +2189,7 @@ pub(crate) async fn handle_command(
         "/help" => {
             let mut text = String::from(
                 "── Shortcuts ──\n\
-                 • Ctrl+G scope switcher · Ctrl+Shift+S Speculate K=4 · Ctrl+R Melange ribbon\n\
+                 • Ctrl+G scope switcher · Ctrl+Shift+S Speculate K=4\n\
                  • Ctrl+E Sentinel Pulse drawer · Ctrl+D Morning Desk · Ctrl+M model picker\n\
                  • Ctrl+T cycle thinking · Ctrl+S sessions · Ctrl+B sidebar · Ctrl+A auto\n\
                  • Tab expand/collapse trace (or autocomplete /) · Esc cancel / close\n\

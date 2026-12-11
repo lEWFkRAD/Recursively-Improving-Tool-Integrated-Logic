@@ -42,15 +42,15 @@
     } catch {}
   }
 
+  const rawFetch = window.ModestyUtils.createApiFetch({
+    getBase: () => apiBase,
+    getToken: () => apiToken,
+  });
+
   async function apiFetch(path, opts = {}) {
-    const headers = Object.assign({}, opts.headers || {});
-    if (apiToken) headers['Authorization'] = `Bearer ${apiToken}`;
-    const res = await fetch(`${apiBase}${path}`, Object.assign({}, opts, { headers }));
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
-    }
-    return data;
+    const { ok, status, data } = await window.ModestyUtils.fetchJson(rawFetch, path, opts);
+    if (!ok) throw new Error(data?.error || `HTTP ${status}`);
+    return data || {};
   }
 
   function fileExt(name) {

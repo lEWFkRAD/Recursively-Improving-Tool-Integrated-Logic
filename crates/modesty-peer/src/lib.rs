@@ -6,6 +6,21 @@ pub mod crypto;
 pub mod envelope;
 pub mod error;
 pub mod store;
+pub mod updates;
+
+/// Parse an HTTP `Authorization: Bearer <token>` header value (case-insensitive scheme).
+pub fn extract_bearer_token_str(raw: &str) -> Option<&str> {
+    let (scheme, token) = raw.trim().split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = token.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
+}
 
 pub use card::{
     canonical_card_string, is_blocked_ip, validate_relay_url, ContactCard, CARD_VERSION,

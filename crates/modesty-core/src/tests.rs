@@ -678,7 +678,6 @@ fn scopes_defaults_and_toml_override() {
         "hermes-accounting"
     );
     assert!(defaults.get("accounting").unwrap().no_rsi_export);
-    assert!(defaults.get("accounting").unwrap().encrypt_melange_timeline);
     assert!(!defaults.get("code").unwrap().no_rsi_export);
     assert!(defaults.get("personal").unwrap().no_rsi_export);
     assert_eq!(
@@ -697,7 +696,6 @@ fn scopes_defaults_and_toml_override() {
 allowed_roots = ["~/papers"]
 hindsight_bank = "hermes-research"
 no_rsi_export = true
-encrypt_melange_timeline = false
 "#,
     )
     .unwrap();
@@ -892,7 +890,6 @@ async fn sentinel_case_dedup_and_approve_applies_diff_with_audit() {
             proof: "Reproduced in bwrap (12ms)".to_string(),
             repo_path: Some(repo.to_string_lossy().to_string()),
             diff: Some(diff.to_string()),
-            melange_recording: None,
             severity: Some("warn".to_string()),
         })
         .await
@@ -915,7 +912,6 @@ async fn sentinel_case_dedup_and_approve_applies_diff_with_audit() {
             proof: "Reproduced in bwrap (11ms)".to_string(),
             repo_path: Some(repo.to_string_lossy().to_string()),
             diff: Some(diff.to_string()),
-            melange_recording: None,
             severity: Some("warn".to_string()),
         })
         .await
@@ -2682,7 +2678,6 @@ async fn list_dir_enforces_scope_confinement() {
         denied_subpaths: vec![],
         hindsight_bank: "hermes".into(),
         no_rsi_export: true,
-        encrypt_melange_timeline: false,
         locked_reason: None,
         accent_hint: String::new(),
         enabled_plugins: vec![],

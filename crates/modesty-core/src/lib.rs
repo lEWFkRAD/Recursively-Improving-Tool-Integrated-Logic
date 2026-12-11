@@ -13,7 +13,6 @@ pub use modesty_llm::events;
 pub mod history;
 pub use modesty_jobs as jobs;
 pub use modesty_llm as llm;
-pub mod melange;
 pub mod memory;
 pub mod parallel_tools;
 pub mod peers;

@@ -15,9 +15,8 @@
       subtitle: '~/modesty, ~/basalt-tir-rsi',
       badge: 'Code · TIR + RSI Learning',
       no_rsi_export: false,
-      encrypt_melange_timeline: false,
       read_only_fs: false,
-      allowed_roots: ['~/modesty', '~/basalt-tir-rsi', '~/melange'],
+      allowed_roots: ['~/modesty', '~/basalt-tir-rsi'],
       lock_reason: null,
     },
     {
@@ -27,7 +26,6 @@
       subtitle: '~/bearden-ledger, ~/bearden-portal',
       badge: 'Vaulted · No Training Export',
       no_rsi_export: true,
-      encrypt_melange_timeline: true,
       read_only_fs: false,
       allowed_roots: ['~/bearden-ledger', '~/bearden-portal'],
       lock_reason: 'Training export is locked in the Accounting scope so private ledger data never enters rsi.db.',
@@ -39,7 +37,6 @@
       subtitle: 'Tailscale + systemd (Read-Only FS)',
       badge: 'Fleet · Read-Only FS',
       no_rsi_export: false,
-      encrypt_melange_timeline: false,
       read_only_fs: true,
       allowed_roots: [],
       lock_reason: 'Home-directory file tools are locked in the Fleet scope; only sys_probe and fleet health tools run here.',
@@ -51,7 +48,6 @@
       subtitle: 'Private Bank · No Training Export',
       badge: 'Vaulted · No Training Export',
       no_rsi_export: true,
-      encrypt_melange_timeline: true,
       read_only_fs: false,
       allowed_roots: [],
       lock_reason: 'Training export is locked in the Personal scope so private notes never leave the local vault.',
@@ -71,16 +67,12 @@
       subtitle: (raw.allowed_roots || []).join(', ') || 'Scoped workspace',
       badge: raw.no_rsi_export ? 'Vaulted · No Training Export' : `${name} scope`,
       no_rsi_export: Boolean(raw.no_rsi_export),
-      encrypt_melange_timeline: Boolean(raw.encrypt_melange_timeline),
       read_only_fs: Boolean(raw.read_only_fs),
       allowed_roots: raw.allowed_roots || [],
       lock_reason: null,
     };
 
     const noRsi = raw.no_rsi_export != null ? Boolean(raw.no_rsi_export) : fallback.no_rsi_export;
-    const enc = raw.encrypt_melange_timeline != null
-      ? Boolean(raw.encrypt_melange_timeline)
-      : fallback.encrypt_melange_timeline;
     const roots = Array.isArray(raw.allowed_roots) ? raw.allowed_roots : fallback.allowed_roots;
     const readOnlyFs = raw.read_only_fs != null
       ? Boolean(raw.read_only_fs)
@@ -98,7 +90,6 @@
       subtitle: raw.subtitle || (roots.length ? roots.join(', ') : fallback.subtitle),
       badge,
       no_rsi_export: noRsi,
-      encrypt_melange_timeline: enc,
       read_only_fs: readOnlyFs,
       allowed_roots: roots,
       denied_subpaths: Array.isArray(raw.denied_subpaths) ? raw.denied_subpaths : [],
@@ -120,7 +111,7 @@
     let scopeMenuOpen = false;
     let auditPopoverOpen = false;
 
-    const $ = (sel) => document.querySelector(sel);
+    const $ = window.ModestyUtils.$;
 
     function getActive() {
       return activeScope;

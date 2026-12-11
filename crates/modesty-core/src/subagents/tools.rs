@@ -298,7 +298,6 @@ mod subagent_audit_tests {
             denied_subpaths: vec![],
             enabled_plugins: vec![],
             no_rsi_export: false,
-            encrypt_melange_timeline: false,
             locked_reason: None,
             accent_hint: String::new(),
         };

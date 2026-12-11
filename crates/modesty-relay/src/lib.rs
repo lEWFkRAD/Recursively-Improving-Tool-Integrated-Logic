@@ -477,16 +477,7 @@ fn random_b64url_32() -> String {
 
 fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
     let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, token) = raw.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return None;
-    }
-    let token = token.trim();
-    if token.is_empty() {
-        None
-    } else {
-        Some(token)
-    }
+    modesty_peer::extract_bearer_token_str(raw)
 }
 
 fn extract_client_ip(

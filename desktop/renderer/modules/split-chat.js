@@ -551,24 +551,32 @@
       return bar;
     }
 
+    function finalizePaneStream(streamEntry, targetSid, myAbort, streamResult, streamFailed) {
+      if (targetSid && activePaneStreams.get(targetSid) === streamEntry) activePaneStreams.delete(targetSid);
+      if (streamEntry.sessionId && activePaneStreams.get(streamEntry.sessionId) === streamEntry) activePaneStreams.delete(streamEntry.sessionId);
+      const runCleanup = async () => {
+        if (!streamResult?.sawDone || streamFailed) await host.pollStatus?.();
+        const finalSid = streamEntry.sessionId || targetSid;
+        const attachedPane = streamEntry.pane && streamEntry.pane.sessionId === finalSid ? streamEntry.pane : null;
+        if (attachedPane) {
+          syncPaneStreamUi(attachedPane);
+        } else if (streamEntry.pane && streamEntry.pane.abort === myAbort) {
+          streamEntry.pane.abort = null;
+          setPaneStreamingUi(streamEntry.pane, false);
+        }
+        host.refreshSessions?.();
+        if (attachedPane && finalSid && !myAbort.signal.aborted && (!streamResult?.sawDone || streamFailed)) {
+          if (!host.isBackendSessionActive?.(finalSid)) {
+            await loadPaneSession(attachedPane, finalSid, attachedPane.title || 'Chat');
+          }
+        }
+      };
+      return runCleanup();
+    }
+
     function renderPaneApprovalCard(pane, ap, container) {
       if (!ap || !container) return;
-      const card = document.createElement('div');
-      card.className = 'approval-card';
-      const risk = String(ap.risk || 'Medium').toLowerCase();
-      const riskSlug = risk.replace(/[^a-z0-9_-]/g, '') || 'medium';
-      card.innerHTML = `
-        <div class="approval-head">
-          <span class="approval-kind">${esc(ap.request?.kind || 'Effect')}</span>
-          <span class="risk-badge ${escA(riskSlug)}">${esc(ap.risk || 'Medium')}</span>
-        </div>
-        <div class="approval-summary">${esc(ap.summary || 'Action requires confirmation')}</div>
-        <div class="approval-actions">
-          <button type="button" class="btn-primary btn-xs" data-ap="approve">Approve</button>
-          <button type="button" class="btn-ghost btn-xs" data-ap="deny">Deny</button>
-        </div>
-      `;
-      const decide = async (approved) => {
+      const decide = async (approved, card) => {
         const targetSid = ap.session_id || pane.sessionId;
         if ((targetSid && activePaneStreams.has(targetSid)) || pane.busy) {
           host.showToast?.('Wait for the current turn in this pane to finish first.', 'warn');
@@ -619,33 +627,10 @@
             host.showToast?.(`Approval failed: ${err.message}`, 'warn');
           }
         } finally {
-          if (targetSid && activePaneStreams.get(targetSid) === streamEntry) {
-            activePaneStreams.delete(targetSid);
-          }
-          if (streamEntry.sessionId && activePaneStreams.get(streamEntry.sessionId) === streamEntry) {
-            activePaneStreams.delete(streamEntry.sessionId);
-          }
-          if (!streamResult?.sawDone || streamFailed) {
-            await host.pollStatus?.();
-          }
-          const finalSid = streamEntry.sessionId || targetSid;
-          const attachedPane = streamEntry.pane && streamEntry.pane.sessionId === finalSid ? streamEntry.pane : null;
-          if (attachedPane) {
-            syncPaneStreamUi(attachedPane);
-          } else if (streamEntry.pane && streamEntry.pane.abort === myAbort) {
-            streamEntry.pane.abort = null;
-            setPaneStreamingUi(streamEntry.pane, false);
-          }
-          host.refreshSessions?.();
-          if (attachedPane && finalSid && !myAbort.signal.aborted && (!streamResult?.sawDone || streamFailed)) {
-            if (!host.isBackendSessionActive?.(finalSid)) {
-              await loadPaneSession(attachedPane, finalSid, attachedPane.title || 'Chat');
-            }
-          }
+          await finalizePaneStream(streamEntry, targetSid, myAbort, streamResult, streamFailed);
         }
       };
-      card.querySelector('[data-ap="approve"]').onclick = () => decide(true);
-      card.querySelector('[data-ap="deny"]').onclick = () => decide(false);
+      const card = host.buildApprovalCardDom(ap, decide);
       container.appendChild(card);
       if (pane && pane.el?.contains(container)) {
         scrollPaneBottom(pane, true);
@@ -680,18 +665,17 @@
       rpHead.onclick = () => rp.classList.toggle('open');
       row?.insertBefore(rp, bub);
 
-      let rawMd = '';
       let rawReason = '';
       let pendingReason = '';
       let reasonRaf = null;
       let hopCount = 0;
-      let lastPaint = 0;
-      let raf = null;
-      let paintTimer = null;
-      let finalized = false;
       let sawDone = false;
       let sawError = false;
-      let committedBlockTexts = [];
+
+      const painter = host.createStreamMarkdownPainter(bub, () => {
+        const attachedPane = getAttachedPane();
+        if (attachedPane) scrollPaneBottom(attachedPane, false);
+      });
 
       const flushPendingReason = () => {
         reasonRaf = null;
@@ -702,104 +686,17 @@
       const queueReasonDelta = (chunk) => {
         rawReason += chunk;
         pendingReason += chunk;
-        if (!reasonRaf) {
-          reasonRaf = requestAnimationFrame(flushPendingReason);
-        }
-      };
-
-      const cancelPaintTimers = () => {
-        if (raf) { cancelAnimationFrame(raf); raf = null; }
-        if (paintTimer) { clearTimeout(paintTimer); paintTimer = null; }
-      };
-
-      const ensurePaneStreamContainers = () => {
-        let stableWrap = bub.querySelector(':scope > .md-stable');
-        let tailWrap = bub.querySelector(':scope > .md-tail');
-        if (!stableWrap) {
-          bub.innerHTML = '';
-          stableWrap = document.createElement('div');
-          stableWrap.className = 'md-stable';
-          tailWrap = document.createElement('div');
-          tailWrap.className = 'md-tail';
-          bub.appendChild(stableWrap);
-          bub.appendChild(tailWrap);
-        }
-        return { stableWrap, tailWrap };
-      };
-
-      const paint = (streaming) => {
-        if (!bub || !rawMd) return;
-        bub.classList.remove('hidden');
-        if (!streaming) finalized = true;
-        if (typeof host.splitStableMarkdownBlocks === 'function') {
-          const { stableWrap, tailWrap } = ensurePaneStreamContainers();
-          const { stable, tail } = host.splitStableMarkdownBlocks(rawMd);
-          let divergeIdx = 0;
-          while (
-            divergeIdx < committedBlockTexts.length &&
-            divergeIdx < stable.length &&
-            committedBlockTexts[divergeIdx] === stable[divergeIdx]
-          ) {
-            divergeIdx++;
-          }
-          while (stableWrap.children.length > divergeIdx) {
-            stableWrap.removeChild(stableWrap.lastElementChild);
-          }
-          committedBlockTexts.length = divergeIdx;
-          for (let idx = divergeIdx; idx < stable.length; idx++) {
-            const blockEl = document.createElement('div');
-            blockEl.className = 'md-block';
-            blockEl.innerHTML = host.renderMarkdown(stable[idx], false);
-            stableWrap.appendChild(blockEl);
-            committedBlockTexts.push(stable[idx]);
-          }
-          tailWrap.innerHTML = tail.trim() ? host.renderMarkdown(tail, streaming) : '';
-        } else {
-          bub.innerHTML = host.renderMarkdown(rawMd, streaming);
-        }
-        const attachedPane = getAttachedPane();
-        if (attachedPane) scrollPaneBottom(attachedPane, false);
-      };
-
-      const schedulePaint = () => {
-        if (finalized || raf || paintTimer) return;
-        raf = requestAnimationFrame((ts) => {
-          raf = null;
-          if (finalized) return;
-          if (ts - lastPaint < 40) {
-            paintTimer = setTimeout(() => {
-              paintTimer = null;
-              schedulePaint();
-            }, 36);
-            return;
-          }
-          lastPaint = ts;
-          paint(true);
-        });
+        if (!reasonRaf) reasonRaf = requestAnimationFrame(flushPendingReason);
       };
 
       try {
-        const reader = res.body.getReader();
-        const dec = new TextDecoder();
-        let buf = '';
-
-        const processFrame = (frame) => {
-          const dataLines = frame
-            .split('\n')
-            .filter((l) => l.startsWith('data:'))
-            .map((l) => l.slice(5).trimStart());
-          if (!dataLines.length) return;
-          const rawPayload = dataLines.join('\n').trim();
-          if (!rawPayload) return;
-          let ev;
-          try { ev = JSON.parse(rawPayload); } catch { return; }
+        await host.readSseEvents(res.body.getReader(), (ev) => {
           const kind = ev.event || ev.type;
           if (kind === 'reasoning_delta' && ev.text) {
             queueReasonDelta(ev.text);
           } else if (kind === 'content_delta' && ev.text) {
             rp.classList.remove('thinking');
-            rawMd += ev.text;
-            schedulePaint();
+            painter.append(ev.text);
           } else if (kind === 'tir_hop') {
             hopCount += 1;
             rpLabel.textContent = `Working · ${hopCount} step${hopCount === 1 ? '' : 's'}…`;
@@ -857,8 +754,8 @@
             window.StudioModules?.SubagentsPanel?.handleSubagentDone?.({ ...ev, parent_session_id: ev.parent_session_id || streamEntry.sessionId });
           } else if (kind === 'error') {
             sawError = true;
-            rawMd += `\n\n> **Error:** ${ev.message || 'unknown'}`;
-            paint(false);
+            painter.append(`\n\n> **Error:** ${ev.message || 'unknown'}`);
+            painter.flush();
           } else if (kind === 'done') {
             sawDone = true;
             if (ev.trace?.session_id) {
@@ -878,9 +775,8 @@
               rp.classList.remove('thinking');
               rpLabel.textContent = `Thought for ${sec}s${hopCount ? ` · ${hopCount} steps` : ''}`;
             }
-            cancelPaintTimers();
             flushPendingReason();
-            paint(false);
+            painter.flush();
 
             const foot = document.createElement('div');
             foot.className = 'msg-footer';
@@ -888,7 +784,8 @@
             meta.className = 'meta-txt';
             meta.textContent = `${Number(ev.trace?.decode_tok_s || 0).toFixed(0)} tok/s · ${sec}s`;
             foot.appendChild(meta);
-            if (rawMd.trim()) {
+            const finalMd = painter.getText();
+            if (finalMd.trim()) {
               const cp = document.createElement('button');
               cp.type = 'button';
               cp.className = 'fb-btn';
@@ -898,58 +795,29 @@
                   cp.textContent = 'Copied';
                   setTimeout(() => { cp.textContent = 'Copy'; }, 1200);
                 };
-                if (typeof host.copyToClipboard === 'function') {
-                  host.copyToClipboard(rawMd, onCopied);
-                } else {
-                  navigator.clipboard?.writeText(rawMd).then(onCopied, () => {});
-                }
+                if (typeof host.copyToClipboard === 'function') host.copyToClipboard(finalMd, onCopied);
+                else navigator.clipboard?.writeText(finalMd).then(onCopied, () => {});
               };
               foot.appendChild(cp);
             }
             row?.appendChild(foot);
           }
-        };
-
-        const readChunk = host.readChunkWithStallWatchdog || ((r) => r.read());
-        while (true) {
-          const { done, value } = await readChunk(reader);
-          if (done) {
-            buf += dec.decode();
-            buf = buf.replace(/\r\n/g, '\n');
-            break;
-          }
-          buf += dec.decode(value, { stream: true });
-          buf = buf.replace(/\r\n/g, '\n');
-          let start = 0;
-          let idx;
-          while ((idx = buf.indexOf('\n\n', start)) !== -1) {
-            processFrame(buf.slice(start, idx));
-            start = idx + 2;
-          }
-          if (start > 0) buf = buf.slice(start);
-        }
-        if (buf.trim()) {
-          for (const tailFrame of buf.split('\n\n')) {
-            if (tailFrame.trim()) processFrame(tailFrame);
-          }
-        }
+        });
       } catch (err) {
         if (err.name !== 'AbortError') {
           sawError = true;
           rp.remove();
-          rawMd += `\n\n> **Error:** ${err.message}`;
-          paint(false);
+          painter.append(`\n\n> **Error:** ${err.message}`);
+          painter.flush();
         } else {
           rp.classList.remove('thinking');
           rpLabel.textContent = 'Stopped';
         }
       } finally {
-        cancelPaintTimers();
+        painter.cancel();
         if (reasonRaf) { cancelAnimationFrame(reasonRaf); reasonRaf = null; }
         flushPendingReason();
-        if (!finalized && rawMd) {
-          paint(false);
-        }
+        if (!painter.isFinalized() && painter.getText()) painter.flush();
       }
       return { sawDone, sawError };
     }
@@ -1023,29 +891,7 @@
           }
         }
       } finally {
-        if (targetSid && activePaneStreams.get(targetSid) === streamEntry) {
-          activePaneStreams.delete(targetSid);
-        }
-        if (streamEntry.sessionId && activePaneStreams.get(streamEntry.sessionId) === streamEntry) {
-          activePaneStreams.delete(streamEntry.sessionId);
-        }
-        if (!streamResult?.sawDone || streamFailed) {
-          await host.pollStatus?.();
-        }
-        const finalSid = streamEntry.sessionId || targetSid;
-        const attachedPane = streamEntry.pane && streamEntry.pane.sessionId === finalSid ? streamEntry.pane : null;
-        if (attachedPane) {
-          syncPaneStreamUi(attachedPane);
-        } else if (streamEntry.pane && streamEntry.pane.abort === myAbort) {
-          streamEntry.pane.abort = null;
-          setPaneStreamingUi(streamEntry.pane, false);
-        }
-        host.refreshSessions?.();
-        if (attachedPane && finalSid && !myAbort.signal.aborted && (!streamResult?.sawDone || streamFailed)) {
-          if (!host.isBackendSessionActive?.(finalSid)) {
-            await loadPaneSession(attachedPane, finalSid, attachedPane.title || 'Chat');
-          }
-        }
+        await finalizePaneStream(streamEntry, targetSid, myAbort, streamResult, streamFailed);
       }
     }
 
@@ -1063,7 +909,6 @@
           <div class="chat-column split-chat-messages">
             <div class="empty-state split-empty-state">
               <h1 class="empty-heading">What shall we build?</h1>
-              <div class="synth-horizon" aria-hidden="true"><span class="horizon-core">◈</span></div>
               <p class="empty-sub">
                 Running <strong class="split-empty-model">qwen4-35b-a3b</strong> · drag any thread here or start typing.
               </p>

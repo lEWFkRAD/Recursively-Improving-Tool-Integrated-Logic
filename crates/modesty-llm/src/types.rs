@@ -169,17 +169,17 @@ impl Default for LlmClientConfig {
     }
 }
 
+/// Read a trimmed non-empty token string from a `~`-expandable path.
+pub fn load_token_file(raw: Option<&str>) -> Option<String> {
+    let path = modesty_effects::expand_path(raw?);
+    let text = std::fs::read_to_string(path).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 impl LlmClientConfig {
     pub fn load_kernel_token(&self) -> Option<String> {
-        let raw = self.kernel_token_file.as_deref()?;
-        let path = modesty_effects::expand_path(raw);
-        let text = std::fs::read_to_string(path).ok()?;
-        let trimmed = text.trim().to_string();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed)
-        }
+        load_token_file(self.kernel_token_file.as_deref())
     }
 }
 

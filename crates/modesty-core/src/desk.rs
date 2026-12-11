@@ -25,8 +25,6 @@ pub struct SentinelCase {
     #[serde(default)]
     pub diff: Option<String>,
     #[serde(default)]
-    pub melange_recording: Option<String>,
-    #[serde(default)]
     pub severity: String,
     pub status: String,
     pub created_at: String,
@@ -50,8 +48,6 @@ pub struct NewSentinelCase {
     pub repo_path: Option<String>,
     #[serde(default)]
     pub diff: Option<String>,
-    #[serde(default)]
-    pub melange_recording: Option<String>,
     #[serde(default)]
     pub severity: Option<String>,
 }

@@ -752,14 +752,7 @@
   }
 
   // ── 5. Searchable Model & Favorites Picker (⌘M / /model / Composer Pill) ──
-  function escapeHtml(s) {
-    return String(s ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
+  const escapeHtml = window.ModestyUtils.escHtml;
 
   const modelState = {
     active: 'qwen4-35b-a3b',

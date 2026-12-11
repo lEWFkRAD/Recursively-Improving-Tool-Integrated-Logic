@@ -14,53 +14,14 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use serde::{Deserialize, Serialize};
+use modesty_peer::updates::{
+    find_matching_release, is_newer_version as is_newer, normalize_channel,
+    validate_segment_opt as valid_seg, UpdatesManifest as RelayUpdatesManifest,
+};
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::RelayState;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RelayReleaseArtifact {
-    pub platform: String,
-    #[serde(default = "default_stable")]
-    pub channel: String,
-    pub version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version_code: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub filename: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub install_url: Option<String>,
-    #[serde(default)]
-    pub release_notes: String,
-    pub published_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub published_by: Option<String>,
-    #[serde(default)]
-    pub mandatory: bool,
-}
-
-fn default_stable() -> String {
-    "stable".to_string()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct RelayUpdatesManifest {
-    #[serde(default = "default_schema")]
-    pub schema_version: u32,
-    #[serde(default)]
-    pub updated_at: String,
-    #[serde(default)]
-    pub releases: Vec<RelayReleaseArtifact>,
-}
-
-fn default_schema() -> u32 {
-    1
-}
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct RelayUpdateCheckQuery {
@@ -71,78 +32,6 @@ pub(crate) struct RelayUpdateCheckQuery {
     pub current_code: Option<u64>,
     #[serde(default)]
     pub channel: Option<String>,
-}
-
-fn valid_seg(raw: &str) -> Option<String> {
-    let t = raw.trim();
-    if t.is_empty() || t.len() > 128 || t == "." || t == ".." || t.contains("..") {
-        return None;
-    }
-    if t.chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
-    {
-        Some(t.to_string())
-    } else {
-        None
-    }
-}
-
-fn normalize_channel(raw: Option<&str>) -> String {
-    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some("canary") | Some("beta") | Some("nightly") => "canary".to_string(),
-        _ => "stable".to_string(),
-    }
-}
-
-fn platform_candidates(platform: &str) -> Vec<String> {
-    let norm = platform.trim().to_ascii_lowercase();
-    let mut out = Vec::new();
-    if norm.is_empty() {
-        return out;
-    }
-    out.push(norm.clone());
-    let parts: Vec<&str> = norm.split('-').collect();
-    if parts.len() >= 3 {
-        out.push(format!("{}-{}", parts[0], parts[1]));
-    }
-    if parts.len() >= 2 {
-        out.push(parts[0].to_string());
-    }
-    out
-}
-
-fn parse_semver(raw: &str) -> Option<(u64, u64, u64, Option<String>)> {
-    let s = raw.trim().trim_start_matches(['v', 'V']);
-    let no_build = s.split('+').next().unwrap_or(s);
-    let (core, pre) = match no_build.split_once('-') {
-        Some((c, p)) => (c, Some(p.to_ascii_lowercase())),
-        None => (no_build, None),
-    };
-    let mut nums = core.split('.');
-    let major = nums.next()?.parse::<u64>().ok()?;
-    let minor = nums.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-    let patch = nums.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-    Some((major, minor, patch, pre))
-}
-
-fn is_newer(cur_v: &str, cur_code: Option<u64>, lat_v: &str, lat_code: Option<u64>) -> bool {
-    if let (Some(c), Some(l)) = (cur_code, lat_code) {
-        return l > c;
-    }
-    match (parse_semver(cur_v), parse_semver(lat_v)) {
-        (Some((cm, cn, cp, cpre)), Some((lm, ln, lp, lpre))) => {
-            if (lm, ln, lp) != (cm, cn, cp) {
-                return (lm, ln, lp) > (cm, cn, cp);
-            }
-            match (cpre, lpre) {
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (Some(a), Some(b)) => b > a,
-                (None, None) => false,
-            }
-        }
-        _ => !lat_v.trim().is_empty() && lat_v.trim() != cur_v.trim(),
-    }
 }
 
 fn load_manifest(dir: &Path) -> RelayUpdatesManifest {
@@ -203,25 +92,7 @@ pub(crate) async fn get_updates_check(
         .map(load_manifest)
         .unwrap_or_default();
 
-    let cands = platform_candidates(&platform);
-    let chs: Vec<&str> = if channel == "canary" {
-        vec!["canary", "stable"]
-    } else {
-        vec!["stable"]
-    };
-    let mut matched = None;
-    'outer: for c in &cands {
-        for ch in &chs {
-            if let Some(rel) = manifest
-                .releases
-                .iter()
-                .find(|r| r.platform.eq_ignore_ascii_case(c) && r.channel.eq_ignore_ascii_case(ch))
-            {
-                matched = Some(rel);
-                break 'outer;
-            }
-        }
-    }
+    let matched = find_matching_release(&manifest, &platform, &channel);
 
     let (update_available, latest_json) = match matched {
         Some(rel) => {

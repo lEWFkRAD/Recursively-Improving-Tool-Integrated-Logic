@@ -38,7 +38,7 @@
     let flatItems = [];
     let previousFocus = null;
 
-    const $ = (sel) => document.querySelector(sel);
+    const $ = window.ModestyUtils.$;
 
     function buildActions() {
       const scopes = window.StudioModules.ScopeFrame?.getScopes?.() || [];
@@ -57,26 +57,6 @@
       const actionItems = [
         {
           group: 'Actions',
-          icon: '▷',
-          title: 'Toggle Melange Ribbon',
-          sub: 'Open or hide the 2-row recording timeline bar',
-          shortcut: 'Ctrl+R',
-          search: 'toggle melange ribbon recording timeline replay',
-          run: () => window.StudioModules.MelangeRibbon?.toggle(),
-        },
-        {
-          group: 'Actions',
-          icon: '❖',
-          title: 'Toggle Spec ×4',
-          sub: window.StudioModules.GhostRace?.isEnabled()
-            ? 'Currently Spec ×4 — switch back to Single mode'
-            : 'Race 4 parallel sandboxed branches and pick the best result',
-          shortcut: 'Ctrl+Shift+S',
-          search: 'toggle spec x4 speculate ghost tournament parallel',
-          run: () => window.StudioModules.GhostRace?.toggle(),
-        },
-        {
-          group: 'Actions',
           icon: '✓',
           title: 'Verify Audit Chain',
           sub: 'Run SHA-256 verification on the append-only audit log',
@@ -87,10 +67,10 @@
         {
           group: 'Actions',
           icon: '☼',
-          title: 'Open Briefing',
-          sub: 'Overnight summary, staged updates, and performance telemetry',
+          title: 'Open Telemetry',
+          sub: 'Performance metrics and trace exports',
           shortcut: '',
-          search: 'open briefing morning desk dream brief rsi triage',
+          search: 'open telemetry rsi metrics traces',
           run: () => host.switchView('rsi'),
         },
         {
@@ -176,19 +156,6 @@
         },
         {
           group: 'Actions',
-          icon: '⛨',
-          title: 'Toggle Changes Only Filter',
-          sub: 'Filter chat to show only file edits and commands run',
-          shortcut: 'Ctrl+Shift+E',
-          search: 'toggle changes only filter effects lens membrane ledger changelog mutations',
-          run: () => {
-            const wo = window.StudioModules.WorkbenchOptics;
-            const chat = document.getElementById('chat');
-            if (wo) wo.setEffectsOnly(!chat?.classList.contains('effects-only-lens'));
-          },
-        },
-        {
-          group: 'Actions',
           icon: '◫',
           title: 'Toggle Inspector',
           sub: 'Open or close the Inspector panel (Diff, Preview, Steps, Provenance)',
@@ -204,18 +171,6 @@
           shortcut: 'Ctrl+N',
           search: 'new chat session thread',
           run: () => host.createNewChat(),
-        },
-        {
-          group: 'Actions',
-          icon: '↻',
-          title: 'Refresh .bng Drafter',
-          sub: 'Rebuild Corpus N-gram speculative drafter table',
-          shortcut: '',
-          search: 'refresh bng drafter speed corpus ngram',
-          run: () => {
-            host.switchView('rsi');
-            window.StudioModules.MorningDesk?.refreshBngNow();
-          },
         },
         {
           group: 'Navigate',
@@ -293,29 +248,6 @@
       });
     }
 
-    function buildStepItems() {
-      const steps = window.StudioModules.MelangeRibbon?.getStepsForOmnibox?.() || [];
-      return steps.map((st) => ({
-        group: 'Steps',
-        icon: '▸',
-        title: `Step ${st.step}: ${st.label}`,
-        sub: st.branch || 'Original',
-        shortcut: `@${st.step}`,
-        search: `step ${st.step} ${st.label} ${st.branch || ''}`,
-        run: () => {
-          host.switchView('chat');
-          if (st.domRow) {
-            st.domRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            st.domRow.classList.add('omnibox-flash');
-            setTimeout(() => st.domRow.classList.remove('omnibox-flash'), 1200);
-          } else {
-            window.StudioModules.MelangeRibbon?.open(true);
-            window.StudioModules.MelangeRibbon?.scrubTo(st.step, true);
-          }
-        },
-      }));
-    }
-
     function computeResults(rawQuery) {
       const q = String(rawQuery || '').trim();
       let pool = [];
@@ -324,11 +256,8 @@
       if (q.startsWith('>')) {
         filterText = q.slice(1).trim();
         pool = buildActions();
-      } else if (q.startsWith('@')) {
-        filterText = q.slice(1).trim();
-        pool = buildStepItems();
       } else {
-        pool = [...buildActions(), ...buildThreadItems(), ...buildStepItems()];
+        pool = [...buildActions(), ...buildThreadItems()];
       }
 
       if (!filterText) {

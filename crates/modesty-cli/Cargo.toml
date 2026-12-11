@@ -7,10 +7,6 @@ edition.workspace = true
 name = "modesty"
 path = "src/main.rs"
 
-[[bin]]
-name = "modesty-jobs"
-path = "src/bin/modesty-jobs.rs"
-
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true

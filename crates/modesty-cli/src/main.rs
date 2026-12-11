@@ -1,3 +1,4 @@
+mod jobs_worker;
 mod sites;
 mod update;
 use std::fmt::Write as _;
@@ -1521,8 +1522,8 @@ fn cmd_scope(cli: &Cli, action: ScopeAction) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&list)?);
             } else {
                 println!(
-                    "{:<14} {:<20} {:<14} {:<16} ROOTS",
-                    "SCOPE", "HINDSIGHT_BANK", "NO_RSI_EXPORT", "ENCRYPT_MELANGE"
+                    "{:<14} {:<20} {:<14} ROOTS",
+                    "SCOPE", "HINDSIGHT_BANK", "NO_RSI_EXPORT"
                 );
                 for s in list {
                     let roots = if s.allowed_roots.is_empty() {
@@ -1531,11 +1532,10 @@ fn cmd_scope(cli: &Cli, action: ScopeAction) -> Result<()> {
                         s.allowed_roots.join(", ")
                     };
                     println!(
-                        "{:<14} {:<20} {:<14} {:<16} {}",
+                        "{:<14} {:<20} {:<14} {}",
                         s.name,
                         s.hindsight_bank,
                         s.no_rsi_export,
-                        s.encrypt_melange_timeline,
                         roots
                     );
                 }
@@ -1738,13 +1738,24 @@ fn find_in_repo(rel: &Path) -> Option<PathBuf> {
 /// `launch.sh` (sandbox and glass flags). Windows cannot exec a shell
 /// script, so it starts Electron directly, as the Start-menu shortcut does.
 fn desktop_launch_command(desktop_dir: &Path) -> Option<std::process::Command> {
-    if cfg!(windows) {
-        let electron = desktop_dir.join(r"node_modules\electron\dist\electron.exe");
-        if !electron.is_file() {
-            return None;
+    let bin_name = if cfg!(windows) {
+        "modesty-desktop.exe"
+    } else {
+        "modesty-desktop"
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(bin_name);
+            if sibling.is_file() {
+                let mut cmd = std::process::Command::new(sibling);
+                cmd.env("MODESTY_DESKTOP_DIR", desktop_dir);
+                return Some(cmd);
+            }
         }
-        let mut cmd = std::process::Command::new(electron);
-        cmd.arg(desktop_dir);
+    }
+    if cfg!(windows) {
+        let mut cmd = std::process::Command::new(bin_name);
+        cmd.env("MODESTY_DESKTOP_DIR", desktop_dir);
         Some(cmd)
     } else {
         let script = desktop_dir.join("launch.sh");
@@ -1830,6 +1841,29 @@ fn current_thread_rt() -> Result<tokio::runtime::Runtime> {
 }
 
 fn main() -> Result<()> {
+    // Multicall dispatch: invoking via `modesty-jobs` symlink or `modesty jobs --db ...`
+    // runs the durable jobs worker CLI without building a separate binary.
+    let raw_args: Vec<String> = std::env::args().collect();
+    if let Some(arg0) = raw_args.first() {
+        let stem = Path::new(arg0)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if stem.eq_ignore_ascii_case("modesty-jobs") {
+            let slice = if raw_args.get(1).map(String::as_str) == Some("jobs") {
+                &raw_args[2..]
+            } else {
+                &raw_args[1..]
+            };
+            return jobs_worker::run_from_args(slice);
+        }
+    }
+    if raw_args.get(1).map(String::as_str) == Some("jobs")
+        && raw_args.iter().skip(2).any(|a| a == "--db")
+    {
+        return jobs_worker::run_from_args(&raw_args[2..]);
+    }
+
     let cli = Cli::parse();
 
     // Pure synchronous subcommands: zero Tokio threads, zero TLS/plugin overhead

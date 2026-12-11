@@ -53,7 +53,7 @@ impl SessionStore {
             // 2) For recently resolved/dismissed cases, honor a 15-minute cooldown before reopening.
             let existing: Option<SentinelCase> = conn
                 .query_row(
-                    "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+                    "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, severity, status, created_at, updated_at, resolution_note
                      FROM sentinel_cases WHERE issue_hash = ?1 ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1",
                     params![&issue_hash],
                     Self::row_to_sentinel_case,
@@ -76,13 +76,12 @@ impl SessionStore {
                         input.proof.clone()
                     };
                     let next_diff = input.diff.or(prev.diff.clone());
-                    let next_rec = input.melange_recording.or(prev.melange_recording.clone());
                     conn.execute(
-                        "UPDATE sentinel_cases SET summary = ?1, proof = ?2, diff = ?3, melange_recording = ?4, updated_at = ?5 WHERE id = ?6",
-                        params![next_summary, next_proof, next_diff, next_rec, now_str, prev.id],
+                        "UPDATE sentinel_cases SET summary = ?1, proof = ?2, diff = ?3, updated_at = ?4 WHERE id = ?5",
+                        params![next_summary, next_proof, next_diff, now_str, prev.id],
                     )?;
                     let updated = conn.query_row(
-                        "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+                        "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, severity, status, created_at, updated_at, resolution_note
                          FROM sentinel_cases WHERE id = ?1",
                         params![prev.id],
                         Self::row_to_sentinel_case,
@@ -103,7 +102,6 @@ impl SessionStore {
                 proof: input.proof,
                 repo_path: input.repo_path,
                 diff: input.diff,
-                melange_recording: input.melange_recording,
                 severity,
                 status: "open".to_string(),
                 created_at: now_str.clone(),
@@ -111,8 +109,8 @@ impl SessionStore {
                 resolution_note: None,
             };
             conn.execute(
-                "INSERT INTO sentinel_cases (id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                "INSERT INTO sentinel_cases (id, issue_hash, source, title, summary, proof, repo_path, diff, severity, status, created_at, updated_at, resolution_note)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     case.id,
                     case.issue_hash,
@@ -122,7 +120,6 @@ impl SessionStore {
                     case.proof,
                     case.repo_path,
                     case.diff,
-                    case.melange_recording,
                     case.severity,
                     case.status,
                     case.created_at,
@@ -147,7 +144,7 @@ impl SessionStore {
             let mut out = Vec::new();
             if let Some(status) = status_filter {
                 let mut stmt = conn.prepare_cached(
-                    "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+                    "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, severity, status, created_at, updated_at, resolution_note
                      FROM sentinel_cases WHERE status = ?1 ORDER BY updated_at DESC LIMIT 100",
                 )?;
                 let rows = stmt.query_map(params![status], Self::row_to_sentinel_case)?;
@@ -156,7 +153,7 @@ impl SessionStore {
                 }
             } else {
                 let mut stmt = conn.prepare_cached(
-                    "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+                    "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, severity, status, created_at, updated_at, resolution_note
                      FROM sentinel_cases ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END, updated_at DESC LIMIT 100",
                 )?;
                 let rows = stmt.query_map([], Self::row_to_sentinel_case)?;
@@ -173,7 +170,7 @@ impl SessionStore {
         let id = id.to_string();
         self.with_conn(move |conn| {
             let res = conn.query_row(
-                "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+                "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, severity, status, created_at, updated_at, resolution_note
                  FROM sentinel_cases WHERE id = ?1",
                 params![id],
                 Self::row_to_sentinel_case,
@@ -206,7 +203,7 @@ impl SessionStore {
                 return Ok(None);
             }
             let updated = conn.query_row(
-                "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, melange_recording, severity, status, created_at, updated_at, resolution_note
+                "SELECT id, issue_hash, source, title, summary, proof, repo_path, diff, severity, status, created_at, updated_at, resolution_note
                  FROM sentinel_cases WHERE id = ?1",
                 params![id],
                 Self::row_to_sentinel_case,
@@ -226,12 +223,11 @@ impl SessionStore {
             proof: r.get(5)?,
             repo_path: r.get(6)?,
             diff: r.get(7)?,
-            melange_recording: r.get(8)?,
-            severity: r.get(9)?,
-            status: r.get(10)?,
-            created_at: r.get(11)?,
-            updated_at: r.get(12)?,
-            resolution_note: r.get(13)?,
+            severity: r.get(8)?,
+            status: r.get(9)?,
+            created_at: r.get(10)?,
+            updated_at: r.get(11)?,
+            resolution_note: r.get(12)?,
         })
     }
 }

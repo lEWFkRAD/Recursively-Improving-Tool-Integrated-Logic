@@ -47,27 +47,24 @@ function parseColor(val) {
   return null;
 }
 
-test('Electron main.js security, zoom math, and lifecycle invariants', () => {
-  const main = read('main.js');
-  assert.doesNotMatch(main, /setZoomLevel\s*\(\s*Math\.log2/, 'Must not use broken Math.log2 zoom formula');
-  assert.match(main, /setZoomFactor\s*\(/, 'Must apply exact setZoomFactor');
-  assert.match(main, /assertTrustedSender/, 'Must validate IPC senderFrame');
-  assert.match(main, /setPermissionRequestHandler/, 'Must set Electron permission request handler');
-  assert.match(main, /requestSingleInstanceLock/, 'Must enforce single-instance lock');
-  assert.doesNotMatch(main, /realpathSync\(\s*['"]\/tmp['"]\s*\)/, 'Must use os.tmpdir() instead of /tmp');
-  assert.match(main, /ALLOWED_OPEN_EXTS/, 'Must use safe file extension allowlist');
+test('Native Rust modesty-desktop security, bridge, and widget invariants', () => {
+  const rustMain = fs.readFileSync(path.join(REPO, 'crates/modesty-desktop/src/main.rs'), 'utf8');
+  const bridge = fs.readFileSync(path.join(REPO, 'crates/modesty-desktop/src/bridge.js'), 'utf8');
+
+  assert.match(rustMain, /ALLOWED_OPEN_EXTS/, 'Rust shell must enforce safe file extension allowlist');
+  assert.match(rustMain, /is_sensitive_home_path/, 'Rust shell must block sensitive credential dirs');
+  assert.match(rustMain, /with_custom_protocol\("modesty"/, 'Rust shell must serve assets over modesty:// protocol');
+  assert.match(rustMain, /"--widget"/, 'Rust shell must support --widget mode');
+  assert.match(rustMain, /hostname_str/, 'Rust shell must expose clientOrigin hostname');
+  assert.match(bridge, /window\.modestyDesktop\s*=/, 'Bridge must expose window.modestyDesktop');
+  assert.match(bridge, /window\.modestyWidget\s*=/, 'Bridge must expose window.modestyWidget');
 });
 
-test('Electron widget-main.js lock exit, NaN clamp, and IPC guards', () => {
-  const wm = read('widget-main.js');
-  assert.match(wm, /if\s*\(\s*!gotLock\s*\)\s*\{\s*app\.quit\(\);\s*\}\s*else\s*\{/, 'Second widget instance must guard boot inside else block');
-  assert.match(wm, /setPermissionRequestHandler/, 'Widget must set permission handler');
-  assert.match(wm, /display-removed/, 'Widget must re-clamp on display removal');
-});
-
-test('Renderer HTML CSP, Build Watch sandbox, Split-Chat scope, and Glassen orthogonal tangent', () => {
+test('Renderer HTML CSP, Build Watch sandbox, and Split-Chat scope', () => {
   const html = read('renderer/index.html');
   assert.match(html, /http-equiv="Content-Security-Policy"/, 'index.html must declare a CSP');
+  assert.doesNotMatch(html, /wasm-unsafe-eval/, 'CSP must not allow wasm-unsafe-eval after Glassen removal');
+  assert.match(html, /id="btn-launch-desktop-hologram"/, 'Settings must keep native hologram launcher button');
 
   const bw = read('renderer/modules/build-watch-panel.js');
   assert.match(bw, /<iframe[^>]*id="bw-preview-iframe"[^>]*sandbox=/, 'Build Watch iframe must be sandboxed');
@@ -75,10 +72,6 @@ test('Renderer HTML CSP, Build Watch sandbox, Split-Chat scope, and Glassen orth
 
   const sc = read('renderer/modules/split-chat.js');
   assert.match(sc, /scope\s*:/, 'Split-Chat must propagate active workspace scope');
-
-  const gl = read('renderer/glassen-bundle.js');
-  assert.match(gl, /vec2\(-normal\.y,normal\.x\)\*fringe/, 'Glassen dispersion must use orthogonal 90° tangent');
-  assert.doesNotMatch(gl, /vec2\(normal\.y,normal\.x\)\*fringe/, 'Must not use broken y=x reflection');
 
   const app = read('renderer/app.js');
   assert.match(app, /e\.deltaY\s*!==\s*0\s*\?\s*e\.deltaY\s*:\s*e\.deltaX/, 'Shift+scroll must support both deltaY and Shift-remapped deltaX');
@@ -113,54 +106,45 @@ test('Document Reader placement, native theme framing, composer target, and shor
   assert.doesNotMatch(wp, /createElement\(\s*['"]style['"]\s*\)/, 'Word Peek styles must live in styles.css, not runtime <style> injection');
 });
 
-test('Phase 1 & 2 UX audit invariants: ModalManager, drop-veil guard, theme parity, typography, z-index', () => {
+test('UX audit invariants: utils.js, ModalManager, drop-veil guard, 6 curated themes parity, typography, z-index', () => {
   const html = read('renderer/index.html');
   const css = read('renderer/styles.css');
   const app = read('renderer/app.js');
   const nu = read('renderer/modules/nocturne-upgrades.js');
   const mm = read('renderer/modules/modal-manager.js');
 
-  // Shared ModalManager loaded first & wired for Esc + Tab focus trap
+  assert.match(html, /<script src="modules\/utils\.js"><\/script>/, 'index.html must load shared utils.js');
   assert.match(html, /<script src="modules\/modal-manager\.js"><\/script>/, 'index.html must load modal-manager.js');
   assert.match(mm, /aria-modal/, 'ModalManager must enforce aria-modal');
   assert.match(mm, /e\.key === 'Tab'/, 'ModalManager must trap Tab focus inside active modal');
   assert.match(mm, /e\.key === 'Escape'/, 'ModalManager must close top modal on Escape');
 
-  // Nocturne modals set role="dialog", aria-modal="true", and use ModalManager
   assert.match(nu, /nocturne-slash-modal[\s\S]{0,240}aria-modal/, 'Slash modal must set aria-modal');
   assert.match(nu, /nocturne-artifact-modal[\s\S]{0,240}aria-modal/, 'Artifact modal must set aria-modal');
   assert.match(nu, /nocturne-model-modal[\s\S]{0,240}aria-modal/, 'Model modal must set aria-modal');
   assert.doesNotMatch(nu, /background:#0d0d11/, 'Artifact preview iframe must not hardcode dark #0d0d11 background');
 
-  // Global drop-veil must not hijack file drops while a modal is open
   assert.match(app, /hasActiveModalForDrop/, 'Global drag/drop must skip when a modal is open');
 
-  // Theme parity: all 15 themes in both sidebar dots and Settings cards, with rack first
+  const expectedThemes = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'daylight', 'oled'];
   const dots = [...html.matchAll(/class="theme-dot"[^>]*data-pick-theme="([^"]+)"/g)].map((m) => m[1]);
   const cards = [...html.matchAll(/class="theme-card"[^>]*data-pick-theme="([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(dots.length, 15, 'Sidebar theme dots should expose all 15 themes');
-  assert.equal(cards.length, 15, 'Settings theme cards should expose all 15 themes');
-  assert.deepEqual(dots, cards, 'Sidebar theme dots and Settings theme cards must share identical order and coverage');
-  assert.equal(dots[0], 'rack', 'Rack (official default) must be listed first');
+  assert.deepEqual(dots, expectedThemes, 'Sidebar theme dots should expose the 6 curated themes');
+  assert.deepEqual(cards, expectedThemes, 'Settings theme cards should expose the 6 curated themes');
 
-  // Typography & z-index hygiene
-  assert.doesNotMatch(css, /font-weight:\s*(550|620|650)\b/, 'Must not use phantom font-weights unavailable in static Chakra Petch TTFs');
+  assert.doesNotMatch(css, /font-weight:\s*(550|620|650)\b/, 'Must not use phantom font-weights');
   assert.doesNotMatch(css, /font-family:\s*ui-monospace, SFMono-Regular, Menlo, monospace;/, 'Monospace rules must use var(--font-mono)');
   assert.match(css, /--ui-font-size\s*:/, '--ui-font-size must be defined in :root');
   assert.match(css, /--z-drop-veil\s*:\s*850/, '--z-drop-veil must sit below --z-modal (900)');
   assert.match(css, /--z-lightbox\s*:/, '--z-lightbox token must be defined');
   assert.doesNotMatch(css, /z-index:\s*(950|999)\b/, 'Drop veil and lightbox must use z-index tokens, not raw 950/999');
-
-  // M-01 rail explicit Settings toggle + deduplication of expanded composer thinking bar
-  assert.match(html, /id="chrome-m01-rail"/, 'Settings must provide M-01 hardware rail toggle');
-  assert.match(css, /:not\(\[data-chrome-m01-rail="0"\]\) #composer-think-seg/, 'M-01 rail must deduplicate #composer-think-seg too');
+  assert.match(css, /ChakraPetch-Regular\.woff2/, 'styles.css must load WOFF2 fonts');
 });
 
-test('Desktop styles.css WCAG 2.1 AA contrast (>= 4.5:1) across all 15 themes, focus, emboss & z-index', () => {
+test('Desktop styles.css WCAG 2.1 AA contrast (>= 4.5:1) across curated themes, balanced braces & focus', () => {
   const css = read('renderer/styles.css');
   const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
-  // Balanced braces
   let depth = 0;
   for (const ch of noComments) {
     if (ch === '{') depth++;
@@ -169,14 +153,10 @@ test('Desktop styles.css WCAG 2.1 AA contrast (>= 4.5:1) across all 15 themes, f
   }
   assert.equal(depth, 0, 'Unclosed brace in styles.css');
 
-  // Z-index hierarchy & reduced motion & focus-visible & emboss
   assert.match(noComments, /--z-omnibox\s*:\s*960/, 'Omnibox z-index token must be > modal (900)');
   assert.match(noComments, /:focus-visible/, 'Global :focus-visible rule must exist');
   assert.match(noComments, /--ink-emboss-body/, 'Embossed typewriter typography tokens must exist');
-  const embossCount = (css.match(/Tactile Struck-Ink/g) || []).length;
-  assert.equal(embossCount, 1, 'Tactile Struck-Ink block should appear exactly once');
 
-  // Parse all theme blocks and verify WCAG 2.1 AA >= 4.5:1
   const themes = new Map();
   const blockRe = /(?::root|body\[data-theme="([^"]+)"\]|html\[data-theme="([^"]+)"\]|\[data-theme="([^"]+)"\])\s*\{([^}]+)\}/g;
   let m;
@@ -205,11 +185,12 @@ test('Desktop styles.css WCAG 2.1 AA contrast (>= 4.5:1) across all 15 themes, f
       assert.ok(cr >= 4.5, `Theme ${tname} ${key} on --bg failed WCAG AA: ${cr.toFixed(2)}:1 (< 4.5)`);
     }
   }
-  assert.ok(checkedThemes >= 14, `Expected >= 14 desktop themes checked, got ${checkedThemes}`);
+  assert.ok(checkedThemes >= 5, `Expected >= 5 desktop themes checked, got ${checkedThemes}`);
 });
 
-test('Widget widget.css WCAG 2.1 AA contrast, focus-visible, reduced-motion, and emboss', () => {
+test('Widget widget.css WCAG 2.1 AA contrast, WOFF2 fonts, focus-visible, reduced-motion, and emboss', () => {
   const css = read('widget/widget.css');
+  assert.match(css, /ChakraPetch-Regular\.woff2/, 'widget.css must load WOFF2 fonts');
   assert.match(css, /:focus-visible/, 'widget.css must define :focus-visible');
   assert.match(css, /prefers-reduced-motion/, 'widget.css must respect prefers-reduced-motion');
   assert.match(css, /--w-ink-emboss/, 'widget.css must define embossed typewriter tokens');
@@ -223,20 +204,19 @@ test('Embedded PWA web_ui.html exists, passes JS syntax & WCAG tokens', () => {
 });
 
 test('Renderer inlineMd and widget renderSimpleMarkdown preserve sentinels and restore inline code', () => {
+  const utilsSrc = read('renderer/modules/utils.js');
+  const uCtx = { window: {}, document: { querySelector: () => null, querySelectorAll: () => [] } };
+  vm.runInNewContext(utilsSrc, uCtx);
+  const escHtml = uCtx.window.ModestyUtils.escHtml;
+
   const appSrc = read('renderer/app.js');
   const start = appSrc.indexOf('const INLINE_HTML_TAGS = new Set');
   const end = appSrc.indexOf('\n/* ── Global Event Delegation', start);
   assert.ok(start > 0 && end > start, 'Could not locate inlineMd block in app.js');
 
   const ctx = {
-    escHtml: (s) =>
-      String(s ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;'),
-    escAttr: (s) => ctx.escHtml(s),
+    escHtml,
+    escAttr: escHtml,
     unescapeBasicEntities: (s) =>
       String(s || '')
         .replace(/&quot;/g, '"')
@@ -261,10 +241,10 @@ test('Renderer inlineMd and widget renderSimpleMarkdown preserve sentinels and r
   assert.ok(!spoofed.includes('\u0000') && !spoofed.includes('\u0001'), 'Control sentinels must not remain in output');
 
   const widgetSrc = read('widget/widget.js');
-  const wStart = widgetSrc.indexOf('  function escHtml(s)');
+  const wStart = widgetSrc.indexOf('  function formatInline(raw)');
   const wEnd = widgetSrc.indexOf('\n  function parseSseDataPayload', wStart);
   assert.ok(wStart > 0 && wEnd > wStart, 'Could not locate widget markdown helpers');
-  const wCtx = {};
+  const wCtx = { escHtml };
   vm.runInNewContext(widgetSrc.slice(wStart, wEnd) + '\nthis.renderSimpleMarkdown = renderSimpleMarkdown;', wCtx);
 
   const wHtml = wCtx.renderSimpleMarkdown('Before `inline_ok`\n```js\nconst x = 1;\n```\nAfter `also_ok`');
@@ -283,7 +263,6 @@ test('splitStableMarkdownBlocks never loses or duplicates list items across part
   const ctx = {};
   vm.runInNewContext(appSrc.slice(sIdx, eIdx) + '\nthis.splitStableMarkdownBlocks = splitStableMarkdownBlocks;', ctx);
 
-  // Simulate incremental chunks: "Hello\n\n-" -> "Hello\n\n- item" -> "Hello\n\n- item\n\nNext"
   const step1 = ctx.splitStableMarkdownBlocks('Hello\n\n-');
   const step2 = ctx.splitStableMarkdownBlocks('Hello\n\n- item');
   const step3 = ctx.splitStableMarkdownBlocks('Hello\n\n- item\n\nNext');
@@ -293,38 +272,11 @@ test('splitStableMarkdownBlocks never loses or duplicates list items across part
   assert.equal(step3.tail, 'Next');
 });
 
-test('M-01 hardware telemetry styling for Read File, Shell Command, and inline tool cards', () => {
-  const wo = read('renderer/modules/workbench-optics.js');
-  const css = read('renderer/styles.css');
-
-  assert.match(wo, /read_file.*'Read file'/, 'friendlyToolLabel must map read_file cleanly');
-  assert.match(wo, /terminal.*'Ran shell command'/, 'friendlyToolLabel must map terminal/exec cleanly');
-  assert.match(wo, /function toolChannelMeta/, 'workbench-optics must classify hardware channel stamps');
-  assert.match(wo, /membrane-led/, 'Tool receipts must include hardware status LED element');
-  assert.match(wo, /membrane-chan/, 'Tool receipts must include engraved channel stamp element');
-  assert.match(wo, /card\.dataset\.toolKind/, 'Tool receipts must tag data-tool-kind');
-
-  assert.doesNotMatch(css, /\.membrane-receipt\s*\{[^}]*border-left:\s*3px solid var\(--accent\)/, 'Tool receipts must not use generic AI 3px accent left stripe');
-  assert.match(css, /:is\(body\[data-theme="rack"\],\s*body\[data-theme="nocturne"\]\)\s+\.membrane-receipt\b/, 'M-01 themes must style .membrane-receipt as recessed CNC module');
-  assert.match(css, /:is\(body\[data-theme="rack"\],\s*body\[data-theme="nocturne"\]\)\s+\.membrane-led\.ok\b/, 'M-01 themes must style phosphor status LEDs');
-  assert.match(css, /:is\(body\[data-theme="rack"\],\s*body\[data-theme="nocturne"\]\)\s+\.tir-summary-pill\b/, 'M-01 themes must style .tir-summary-pill');
-  assert.match(css, /:is\(body\[data-theme="rack"\],\s*body\[data-theme="nocturne"\]\)\s+\.approval-card\b/, 'M-01 themes must style .approval-card');
-  assert.match(css, /:is\(body\[data-theme="rack"\],\s*body\[data-theme="nocturne"\]\)\s+\.ask-user-card\b/, 'M-01 themes must style .ask-user-card');
-});
-
-test('Session origin (MOD-41): hostname IPC, safe header/body propagation, and muted panel sub-label', () => {
-  const main = read('main.js');
-  const wm = read('widget-main.js');
+test('Session origin (MOD-41): safe header/body propagation and muted panel sub-label', () => {
   const app = read('renderer/app.js');
   const sc = read('renderer/modules/split-chat.js');
   const widget = read('widget/widget.js');
   const css = read('renderer/styles.css');
-
-  assert.match(main, /clientOrigin\s*:\s*getClientOrigin\(\)/, 'main.js get-config must expose clientOrigin');
-  assert.match(main, /os\.hostname\(\)/, 'main.js must read os.hostname() for default clientOrigin');
-  assert.match(main, /'x-modesty-client'/, 'main.js stream proxy must allow X-Modesty-Client header');
-  assert.match(wm, /os\.hostname\(\)/, 'widget-main.js must read os.hostname() for clientOrigin');
-  assert.match(wm, /clientOrigin/, 'widget-main.js get-config must expose clientOrigin');
 
   assert.match(app, /isAsciiHeaderValue\(CLIENT_ORIGIN\)[\s\S]{0,80}X-Modesty-Client/, 'app.js must guard X-Modesty-Client to printable ASCII');
   assert.match(app, /JSON\.stringify\(\{\s*origin:\s*CLIENT_ORIGIN\s*\}\)/, 'app.js must send UTF-8 origin in POST /api/sessions body');
@@ -340,285 +292,43 @@ test('Session origin (MOD-41): hostname IPC, safe header/body propagation, and m
   assert.match(css, /\.session-origin\s*\{[\s\S]*?font-weight:\s*400/, '.session-origin must stay unbolded on active session items');
 });
 
-test('Closed-loop spiral idle icon wiring, styling, and headless canvas simulation', () => {
+test('Lightweight SVG spiral idle spinner wiring and API', () => {
   const html = read('renderer/index.html');
   const css = read('renderer/styles.css');
   const mod = read('renderer/modules/spiral-idle-icon.js');
 
+  assert.ok(mod.trim().split('\n').length < 40, 'spiral-idle-icon.js must stay under 40 LOC');
   assert.match(html, /id="spiral-topbar-orb"/, 'index.html must mount topbar spiral orb');
   assert.match(html, /id="spiral-empty-vessel"/, 'index.html must mount empty-state spiral vessel');
-  assert.match(html, /id="set-spiral-style"/, 'Settings must expose spiral style selector');
-  assert.match(html, /id="set-spiral-palette"/, 'Settings must expose spiral palette selector');
-  assert.match(html, /<script src="modules\/spiral-idle-icon\.js"><\/script>/, 'index.html must load spiral-idle-icon.js');
+  assert.match(css, /\.spiral-svg\s*\{/, 'styles.css must style lightweight .spiral-svg');
 
-  assert.doesNotMatch(mod, /createElement\(\s*['"]style['"]\s*\)/, 'spiral-idle-icon.js must not inject runtime <style> tags');
-  assert.match(mod, /prefers-reduced-motion:\s*reduce/, 'spiral-idle-icon.js must respect prefers-reduced-motion');
-  assert.match(css, /\.spiral-hero-vessel\s*\{/, 'styles.css must style .spiral-hero-vessel');
-  assert.match(css, /\.spiral-topbar-orb\s*\{/, 'styles.css must style .spiral-topbar-orb');
-  assert.match(css, /\.reason-pulse\.has-spiral\s*\{/, 'styles.css must style active reasoning spiral slot');
-  assert.match(css, /body\[data-spiral-icon="off"\]/, 'styles.css must hide vessels when style is off');
-
-  // Headless VM render pass across all styles, palettes, and sys-states
-  let drawCalls = 0;
-  const checkFinite = (...nums) => {
-    for (const n of nums) assert.ok(typeof n === 'number' && Number.isFinite(n), `Non-finite canvas arg: ${n}`);
+  const attrs = {};
+  const els = {
+    'spiral-empty-vessel': { innerHTML: '', addEventListener() {} },
+    'spiral-topbar-orb': { innerHTML: '', addEventListener() {} },
   };
-  const makeGrad = () => ({
-    addColorStop(o, c) {
-      checkFinite(o);
-      assert.ok(o >= 0 && o <= 1, `Gradient stop out of bounds: ${o}`);
-      assert.ok(typeof c === 'string' && !c.includes('NaN'), `Bad gradient color: ${c}`);
-    },
-  });
-  const makeCtx = () => ({
-    save() {}, restore() {},
-    setTransform(a, b, c, d, e, f) { checkFinite(a, b, c, d, e, f); },
-    clearRect(x, y, w, h) { checkFinite(x, y, w, h); },
-    scale(x, y) { checkFinite(x, y); },
-    translate(x, y) { checkFinite(x, y); },
-    rotate(a) { checkFinite(a); },
-    beginPath() {}, clip() {},
-    fill() { drawCalls++; }, stroke() { drawCalls++; },
-    moveTo(x, y) { checkFinite(x, y); },
-    lineTo(x, y) { checkFinite(x, y); },
-    arc(x, y, r, s, e) { checkFinite(x, y, r, s, e); assert.ok(r >= 0); },
-    ellipse(x, y, rx, ry, rot, s, e) { checkFinite(x, y, rx, ry, rot, s, e); assert.ok(rx >= 0 && ry >= 0); },
-    fillRect(x, y, w, h) { checkFinite(x, y, w, h); drawCalls++; },
-    roundRect(x, y, w, h, r) { checkFinite(x, y, w, h, r); },
-    createLinearGradient(x0, y0, x1, y1) { checkFinite(x0, y0, x1, y1); return makeGrad(); },
-    createRadialGradient(x0, y0, r0, x1, y1, r1) { checkFinite(x0, y0, r0, x1, y1, r1); return makeGrad(); },
-  });
-  const makeCanvas = () => ({
-    style: {}, width: 0, height: 0, isConnected: true, offsetParent: {},
-    getContext() { return makeCtx(); },
-    setAttribute() {},
-    remove() {},
-  });
-  const makeEl = (extra = {}) => ({
-    style: {}, dataset: {}, classList: { contains: () => true, add() {}, remove() {} },
-    addEventListener() {}, setAttribute() {}, querySelector: () => null,
-    ...extra,
-  });
-
-  const ids = {
-    'spiral-hero-canvas': makeCanvas(),
-    'spiral-topbar-canvas': makeCanvas(),
-    'spiral-empty-vessel': makeEl(),
-    'spiral-topbar-orb': makeEl(),
-    'chat-pane': makeEl(),
-    'chat-stage': makeEl(),
-    'set-spiral-style': makeEl({ value: 'silk' }),
-    'set-spiral-palette': makeEl({ value: 'lagoon' }),
-  };
-
-  let rafCb = null;
   const store = new Map();
   const sandbox = {
-    window: {
-      devicePixelRatio: 2,
-      matchMedia: () => ({ matches: false, addEventListener() {} }),
-      StudioModules: {},
-    },
-    localStorage: {
-      getItem: (k) => store.get(k) ?? null,
-      setItem: (k, v) => store.set(k, String(v)),
-    },
+    window: { StudioModules: {} },
+    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
     document: {
       readyState: 'complete',
-      hidden: false,
-      body: { dataset: { sysState: 'normal', activeView: 'chat', theme: 'rack' } },
-      getElementById: (id) => ids[id] || null,
-      querySelectorAll: () => [],
+      body: {
+        setAttribute: (k, v) => { attrs[k] = v; },
+        classList: { add() {}, remove() {} },
+        offsetWidth: 1,
+      },
+      getElementById: (id) => els[id] || null,
       addEventListener() {},
     },
-    MutationObserver: class { observe() {} },
-    requestAnimationFrame: (cb) => { rafCb = cb; return 1; },
-    cancelAnimationFrame() { rafCb = null; },
-    queueMicrotask: (fn) => fn(),
-    Math, Number, Set, WeakMap,
+    Set,
   };
   vm.runInNewContext(mod, sandbox);
   const api = sandbox.window.StudioModules.SpiralIdleIcon;
-  assert.ok(api && typeof api.pulse === 'function', 'SpiralIdleIcon module API must register on window.StudioModules');
-
-  let t = 1000;
-  api.pulse();
-  for (const style of ['silk', 'crystal', 'lumen']) {
-    api.setStyle(style);
-    for (const pal of ['lagoon', 'moonstone', 'gilded']) {
-      api.setPalette(pal);
-      for (const st of ['normal', 'busy', 'alert']) {
-        sandbox.document.body.dataset.sysState = st;
-        t += 33;
-        if (rafCb) rafCb(t);
-      }
-    }
-  }
-  assert.ok(drawCalls > 1000, `Expected substantial canvas draw calls, got ${drawCalls}`);
+  assert.ok(api && typeof api.pulse === 'function');
+  assert.match(els['spiral-empty-vessel'].innerHTML, /<svg class="spiral-svg"/);
   api.setStyle('off');
-  assert.equal(sandbox.document.body.dataset.spiralIcon, 'off');
-  assert.equal(rafCb, null, 'Setting style to off must cancel rAF loop');
-});
-
-test('3D Obsidian Mouse Hologram (30 fps) wiring, styling, and headless 3D canvas simulation', () => {
-  const html = read('renderer/index.html');
-  const css = read('renderer/styles.css');
-  const widgetHtml = read('widget/widget.html');
-  const webUi = fs.readFileSync(path.join(REPO, 'crates', 'modesty-gateways', 'assets', 'web_ui.html'), 'utf8');
-  const mod = read('renderer/modules/obsidian-mouse-hologram.js');
-
-  assert.match(html, /id="hologram-empty-vessel"/, 'index.html must mount empty-state obsidian mouse hologram');
-  assert.match(html, /id="hologram-topbar-orb"/, 'index.html must mount topbar obsidian mouse hologram');
-  assert.match(html, /id="hologram-companion"/, 'index.html must mount floating hologram companion');
-  assert.match(html, /id="set-hologram-mode"/, 'Settings must expose hologram centerpiece mode selector');
-  assert.match(html, /id="set-hologram-companion"/, 'Settings must expose floating companion toggle');
-  assert.match(html, /<script src="modules\/obsidian-mouse-hologram\.js"><\/script>/, 'index.html must load obsidian-mouse-hologram.js');
-  assert.match(widgetHtml, /obsidian-mouse-hologram\.js/, 'widget.html must load obsidian-mouse-hologram.js');
-  assert.match(widgetHtml, /id="widget-hologram-hero"/, 'widget.html must mount hero hologram');
-  assert.match(widgetHtml, /id="widget-hologram-companion"/, 'widget.html must mount floating companion');
-  assert.match(webUi, /obsidian-mouse-hologram\.js/, 'web_ui.html must load obsidian-mouse-hologram.js');
-  assert.match(webUi, /id="web-hologram-companion"/, 'web_ui.html must mount floating companion');
-  assert.match(mod, /TARGET_FPS\s*=\s*30\b/, 'hologram engine must target 30 FPS');
-  assert.match(mod, /prefers-reduced-motion:\s*reduce/, 'hologram engine must respect prefers-reduced-motion');
-  assert.match(css, /\.hologram-hero-vessel\s*\{/, 'styles.css must style .hologram-hero-vessel');
-  assert.match(css, /\.hologram-companion\s*\{/, 'styles.css must style .hologram-companion');
-
-  // Headless simulation exercising Canvas2D 3D fallback across idle/busy/alert & pulse
-  let drawCalls = 0;
-  const makeCtx2D = () => ({
-    fillStyle: '',
-    strokeStyle: '',
-    lineWidth: 1,
-    globalCompositeOperation: 'source-over',
-    clearRect() {},
-    save() {},
-    restore() {},
-    beginPath() {},
-    closePath() {},
-    moveTo() {},
-    lineTo() {},
-    arc() { drawCalls++; },
-    ellipse() { drawCalls++; },
-    fill() { drawCalls++; },
-    stroke() { drawCalls++; },
-  });
-  const makeCanvas = (w, h) => ({
-    width: w,
-    height: h,
-    isConnected: true,
-    getContext: (kind) => (kind === '2d' ? makeCtx2D() : null),
-    getBoundingClientRect: () => ({ width: w, height: h, right: w, bottom: h }),
-    addEventListener() {},
-  });
-  const makeEl = (extra = {}) => ({
-    value: 'hologram',
-    checked: true,
-    style: {},
-    offsetWidth: 118,
-    offsetHeight: 118,
-    classList: {
-      set: new Set(),
-      toggle(c, f) { if (f === undefined) { this.set.has(c) ? this.set.delete(c) : this.set.add(c); } else if (f) this.set.add(c); else this.set.delete(c); },
-      add(c) { this.set.add(c); },
-      remove(c) { this.set.delete(c); },
-      contains(c) { return this.set.has(c); },
-    },
-    getBoundingClientRect: () => ({ width: 118, height: 118, right: 1200, bottom: 700 }),
-    querySelector: () => null,
-    addEventListener() {},
-    setAttribute() {},
-    ...extra,
-  });
-
-  const ids = {
-    'hologram-hero-canvas': makeCanvas(148, 148),
-    'hologram-topbar-canvas': makeCanvas(28, 28),
-    'hologram-companion-canvas': makeCanvas(118, 118),
-    'hologram-empty-vessel': makeEl(),
-    'hologram-topbar-orb': makeEl(),
-    'hologram-companion': makeEl(),
-    'set-hologram-mode': makeEl({ value: 'hologram' }),
-    'set-hologram-companion': makeEl({ checked: true }),
-  };
-
-  let rafCb = null;
-  const store = new Map();
-  const sandbox = {
-    window: {
-      devicePixelRatio: 1,
-      innerWidth: 1280,
-      innerHeight: 800,
-      matchMedia: () => ({ matches: false, addEventListener() {} }),
-      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
-      addEventListener() {},
-      StudioModules: {},
-    },
-    localStorage: {
-      getItem: (k) => store.get(k) ?? null,
-      setItem: (k, v) => store.set(k, String(v)),
-    },
-    document: {
-      readyState: 'complete',
-      hidden: false,
-      body: { dataset: { sysState: 'idle', theme: 'rack' } },
-      getElementById: (id) => ids[id] || null,
-      querySelectorAll: () => [],
-      addEventListener() {},
-    },
-    performance: { now: () => 1000 },
-    MutationObserver: class { observe() {} },
-    requestAnimationFrame: (cb) => { rafCb = cb; return 1; },
-    cancelAnimationFrame() { rafCb = null; },
-    Float32Array, Uint8Array, Math, Number, Set, WeakMap, JSON, Date,
-  };
-  vm.runInNewContext(mod, sandbox);
-  const api = sandbox.window.StudioModules.ObsidianMouseHologram;
-  assert.ok(api && api.TARGET_FPS === 30, 'ObsidianMouseHologram must register with TARGET_FPS=30');
-  assert.ok(api.VERTEX_COUNT >= 200 && api.TRIANGLE_COUNT >= 400 && api.EDGE_COUNT >= 400, '3D mesh must be populated');
-
-  api.pulse(1.0);
-  api.setExternalLook(0.4, -0.2);
-  api.setEnvironment({ gpuTempC: 76, gpuUtil: 84, cpuLoad: 3.5, subagents: 4 });
-  assert.ok(Array.isArray(api.TOYS) && api.TOYS.length >= 10, 'Must expose >= 10 interactive 3D toys');
-  assert.ok(Array.isArray(api.EMOTES) && api.EMOTES.length >= 12, 'Must expose >= 12 emotes & quirks');
-  assert.equal(api.classifyToolMode('edit_file'), 'coding');
-  assert.equal(api.classifyToolMode('run_command'), 'building');
-  assert.equal(api.classifyToolMode('grep_search'), 'searching');
-  assert.equal(api.classifyToolMode('read_file'), 'reading');
-  assert.equal(api.classifyToolMode('invoke_subagent'), 'swarm');
-
-  let t = 1000;
-  for (const st of ['idle', 'thinking', 'coding', 'building', 'searching', 'reading', 'writing', 'swarm', 'listening', 'alert', 'error']) {
-    api.setWorkMode(st, { tool: 'edit_file', subagents: 3 });
-    sandbox.document.body.dataset.sysState = st === 'idle' ? 'idle' : (st === 'alert' ? 'alert' : 'busy');
-    t += 34;
-    if (rafCb) rafCb(t);
-  }
-  for (const toy of api.TOYS) {
-    api.playToy(toy, 2.0);
-    t += 34;
-    if (rafCb) rafCb(t);
-  }
-  for (const em of ['wave', 'groom', 'stretch', 'tail_chase', 'nap', 'startle', 'tip_crown', 'somersault', 'zoomies', 'peekaboo', 'boop', 'celebrate']) {
-    api.triggerEmote(em);
-    t += 34;
-    if (rafCb) rafCb(t);
-  }
-  api.celebrate();
-  assert.ok(drawCalls > 4000, `Expected full 3D mesh polygon + edge + vertex draw calls, got ${drawCalls}`);
-  api.setCompanionEnabled(false);
-  assert.equal(sandbox.document.body.dataset.hologramCompanion, 'off');
-  api.setHeroMode('spiral');
-  assert.equal(sandbox.document.body.dataset.hologramMode, 'spiral');
-
-  // Verify standalone independent desktop hologram app files exist and stay transparent
-  const holoMain = read('hologram-main.js');
-  const holoHtml = read('hologram/hologram.html');
-  const launchSh = read('launch-hologram.sh');
-  assert.match(holoMain, /transparent:\s*true/, 'Standalone hologram window must be transparent');
-  assert.match(holoMain, /frame:\s*false/, 'Standalone hologram window must be frameless');
-  assert.match(holoMain, /getCursorScreenPoint/, 'Standalone hologram must track OS cursor');
-  assert.match(holoMain, /3D Toy Box/, 'Standalone hologram menu must expose 3D Toy Box');
-  assert.match(holoHtml, /obsidian-mouse-hologram\.js/, 'Standalone hologram must load 3D engine');
-  assert.match(launchSh, /modesty-hologram/, 'Launcher should prefer ultra-lightweight native Rust binary');
+  assert.equal(attrs['data-spiral-style'], 'off');
+  api.setPalette('gilded');
+  assert.equal(attrs['data-spiral-palette'], 'gilded');
 });

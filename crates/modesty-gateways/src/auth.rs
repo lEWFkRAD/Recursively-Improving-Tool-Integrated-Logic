@@ -1,53 +1,28 @@
-#[allow(unused_imports)]
 use crate::*;
-#[allow(unused_imports)]
-use anyhow::{Context, Result};
-#[allow(unused_imports)]
+use anyhow::Result;
 use axum::{
-    body::{Body, Bytes},
-    extract::{Form, Path, Query, State},
+    body::Body,
+    extract::{Path, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{
-        sse::{Event, KeepAlive, Sse},
-        Html, IntoResponse,
+        sse::{Event, KeepAlive, Sse}, IntoResponse,
     },
-    routing::{delete, get, patch, post},
-    Json, Router,
+    Json,
 };
-#[allow(unused_imports)]
 use modesty_core::{
-    normalize_session_origin, BasaltStatus, ChatMessage, MemorySnapshot, ModestyConfig,
-    ModestyRuntime, MorningDeskSnapshot, NewSentinelCase, SentinelCase, SessionSummary,
-    SpeculateEvent, SpeculateOptions, StreamEvent, ThinkingLevel,
+    ModestyRuntime, StreamEvent,
 };
-#[allow(unused_imports)]
 use modesty_effects::{
-    AuditRecord, AuditVerifyReport, EffectDecision, EffectOutcome, EffectPolicy, PendingApproval,
+    AuditRecord, EffectOutcome, PendingApproval,
 };
-#[allow(unused_imports)]
-use modesty_rsi::{RsiScorecard, RsiTrainConfig};
-#[allow(unused_imports)]
-use serde::{Deserialize, Serialize};
-#[allow(unused_imports)]
+use modesty_rsi::RsiScorecard;
+use serde::Deserialize;
 use serde_json::{json, Value};
-#[allow(unused_imports)]
 use std::collections::{BTreeMap, HashMap};
-#[allow(unused_imports)]
 use std::convert::Infallible;
-#[allow(unused_imports)]
-use std::io::{Read, Seek, SeekFrom};
-#[allow(unused_imports)]
-use std::path::{Component, Path as FsPath, PathBuf};
-#[allow(unused_imports)]
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, OnceLock};
-#[allow(unused_imports)]
 use std::time::Duration;
-#[allow(unused_imports)]
-use tokio::sync::Mutex as TokioMutex;
-#[allow(unused_imports)]
-use tokio::task::JoinHandle;
-#[allow(unused_imports)]
-use tracing::{info, warn};
 
 pub(crate) const DEFAULT_PUBLIC_HOST: &str = "";
 pub(crate) const SESSION_COOKIE_NAME: &str = "modesty_session";
@@ -339,15 +314,8 @@ pub(crate) fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| {
-            let trimmed = v.trim();
-            if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
-                Some(trimmed[7..].trim().to_string())
-            } else {
-                None
-            }
-        })
-        .filter(|s| !s.is_empty())
+        .and_then(modesty_peer::extract_bearer_token_str)
+        .map(str::to_string)
 }
 
 pub(crate) fn extract_cookie_token(headers: &HeaderMap) -> Option<String> {
@@ -426,7 +394,6 @@ pub(crate) fn is_static_pwa_shell_path(path: &str) -> bool {
             | "/icon-light.png"
             | "/apple-touch-icon.png"
             | "/icon.svg"
-            | "/obsidian-mouse-hologram.js"
             | "/sw.js"
     )
 }
@@ -750,11 +717,11 @@ pub(crate) async fn csrf_origin_guard(
                 .and_then(|v| v.to_str().ok())
                 .map(normalize_host)
                 .unwrap_or_default();
-            let is_electron_ua = headers
+            let is_desktop_ua = headers
                 .get(header::USER_AGENT)
                 .and_then(|v| v.to_str().ok())
-                .is_some_and(|ua| ua.contains("Electron/"));
-            is_loopback_host(host) && is_electron_ua
+                .is_some_and(|ua| ua.contains("Electron/") || ua.contains("ModestyDesktop/"));
+            is_loopback_host(host) && is_desktop_ua
         };
 
         let is_same_origin_with_host = |orig: &str| -> bool {
@@ -785,8 +752,9 @@ pub(crate) async fn csrf_origin_guard(
         };
 
         if let Some(orig) = origin {
-            let is_null_or_file =
-                orig.eq_ignore_ascii_case("null") || orig.eq_ignore_ascii_case("file://");
+            let is_null_or_file = orig.eq_ignore_ascii_case("null")
+                || orig.eq_ignore_ascii_case("file://")
+                || orig.eq_ignore_ascii_case("modesty://localhost");
             if is_null_or_file {
                 if !(has_valid_bearer() || is_electron_loopback()) {
                     return (StatusCode::FORBIDDEN, "forbidden cross-origin request")
@@ -815,8 +783,42 @@ pub(crate) async fn security_headers_middleware(
         || path.starts_with("/api/build-watch/")
         || path == "/api/file"
         || path.starts_with("/api/raw/");
-    let mut resp = next.run(req).await;
+    let allow_desktop_cors = !is_public_host(req.headers())
+        && req
+            .headers()
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(normalize_host)
+            .is_some_and(is_loopback_host)
+        && req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|o| o.eq_ignore_ascii_case("modesty://localhost"));
+    let mut resp = if allow_desktop_cors && *req.method() == Method::OPTIONS {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(req).await
+    };
     let h = resp.headers_mut();
+    if allow_desktop_cors {
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("modesty://localhost"),
+        );
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
+        );
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static(
+                "Authorization, Content-Type, X-CSRF-Token, X-Basalt-Scope, X-Modesty-Client",
+            ),
+        );
+        h.entry(header::VARY)
+            .or_insert_with(|| HeaderValue::from_static("Origin"));
+    }
     h.entry(header::X_CONTENT_TYPE_OPTIONS)
         .or_insert_with(|| HeaderValue::from_static("nosniff"));
     h.entry(header::REFERRER_POLICY)

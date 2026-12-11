@@ -1,9 +1,10 @@
 (() => {
-  const THEMES = ['rack', 'instrument', 'fireside', 'matcha', 'twilight'];
+  const THEMES = ['rack', 'instrument'];
   const MAX_SSE_BUFFER_CHARS = 4 * 1024 * 1024;
   const STREAM_FRAME_MS = 33; // ~30 Hz markdown render cadence
 
   const $ = (id) => document.getElementById(id);
+  const escHtml = window.ModestyUtils.escHtml;
 
   let apiBase = 'http://127.0.0.1:8790';
   let apiToken = '';
@@ -84,29 +85,14 @@
     if (hideBtn) hideBtn.title = `Stow to tray (${scLabel})`;
   }
 
-  function apiHeaders(extra = {}) {
-    const h = { ...extra };
-    if (apiToken) h.Authorization = `Bearer ${apiToken}`;
-    if (clientOrigin && /^[\x20-\x7e]+$/.test(clientOrigin) && !h['X-Modesty-Client']) {
-      h['X-Modesty-Client'] = clientOrigin;
-    }
-    return h;
-  }
-
-  async function apiFetch(route, opts = {}) {
-    const url = `${apiBase.replace(/\/+$/, '')}${route}`;
-    const headers = apiHeaders(opts.headers || {});
-    return fetch(url, { ...opts, headers });
-  }
-
-  function escHtml(s) {
-    return String(s ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
+  const apiFetch = window.ModestyUtils.createApiFetch({
+    getBase: () => apiBase,
+    getToken: () => apiToken,
+    getHeaders: () =>
+      clientOrigin && /^[\x20-\x7e]+$/.test(clientOrigin)
+        ? { 'X-Modesty-Client': clientOrigin }
+        : {},
+  });
 
   function formatInline(raw) {
     const clean = String(raw ?? '').replace(/\u0001/g, '');
@@ -308,11 +294,6 @@
 
       const pendingApprovals = Number(health.pending_approvals || 0);
       const activeSubagents = Number(health.active_subagents || 0);
-      window.ObsidianMouseHologram?.setEnvironment?.({
-        gpuTempC: Number.isFinite(Number(health.basalt?.temp_c)) && Number(health.basalt?.temp_c) > 0 ? Number(health.basalt.temp_c) : null,
-        gpuUtil: Number.isFinite(Number(health.basalt?.util_pct)) ? Number(health.basalt.util_pct) : 0,
-        subagents: activeSubagents,
-      });
       if (document.body && document.body.dataset) {
         if (pendingApprovals > 0) document.body.dataset.workMode = 'alert';
         else if (activeSubagents > 0) document.body.dataset.workMode = 'swarm';
@@ -472,14 +453,10 @@
   }
 
   function setStreaming(active) {
-    const wasStreaming = isStreaming;
     isStreaming = active;
     if (document.body && document.body.dataset) {
       document.body.dataset.sysState = active ? 'busy' : 'idle';
       document.body.dataset.workMode = active ? 'coding' : 'idle';
-    }
-    if (wasStreaming && !active) {
-      window.ObsidianMouseHologram?.celebrate?.();
     }
     const sendBtn = $('btn-send');
     const compactSend = $('compact-send');
@@ -736,6 +713,10 @@
       );
     }
 
+    $('btn-hologram')?.addEventListener('click', () => {
+      window.modestyWidget?.launchHologram?.();
+    });
+
     $('btn-theme').addEventListener('click', async () => {
       const idx = THEMES.indexOf(prefs.theme);
       const nextTheme = THEMES[(idx + 1) % THEMES.length];
@@ -872,59 +853,7 @@
     });
   }
 
-  function initWidgetHologram() {
-    const H = window.ObsidianMouseHologram;
-    if (!H) return;
-    const LS_KEY = 'modesty_widget_hologram_companion';
-    let showComp = true;
-    try {
-      const saved = localStorage.getItem(LS_KEY);
-      if (saved === 'off') showComp = false;
-    } catch {}
-
-    const heroBtn = $('widget-hologram-hero');
-    const heroCanvas = $('widget-hologram-hero-canvas');
-    if (heroCanvas) {
-      const heroMount = H.mount(heroCanvas, { compact: false, size: 104, interactive: true });
-      if (heroBtn) heroBtn.addEventListener('click', () => heroMount?.triggerPulse(1.0));
-    }
-
-    const compEl = $('widget-hologram-companion');
-    const compCanvas = $('widget-hologram-companion-canvas');
-    const toggleBtn = $('btn-hologram');
-    const applyComp = () => {
-      if (compEl) compEl.classList.toggle('hidden', !showComp);
-      if (toggleBtn) toggleBtn.setAttribute('aria-pressed', showComp ? 'true' : 'false');
-    };
-
-    if (compEl && compCanvas) {
-      H.wireFloatingCompanion(compEl, compCanvas, {
-        size: 84,
-        storageKey: 'modesty_widget_hologram_pos',
-      });
-      const closeBtn = compEl.querySelector('.holo-companion-close');
-      if (closeBtn) {
-        closeBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          showComp = false;
-          try { localStorage.setItem(LS_KEY, 'off'); } catch {}
-          applyComp();
-        });
-      }
-    }
-    if (toggleBtn) {
-      toggleBtn.addEventListener('click', () => {
-        showComp = !showComp;
-        try { localStorage.setItem(LS_KEY, showComp ? 'on' : 'off'); } catch {}
-        applyComp();
-        if (showComp) H.pulse(0.9);
-      });
-    }
-    applyComp();
-  }
-
   async function init() {
-    initWidgetHologram();
     const cfg = await window.modestyWidget.getConfig();
     if (cfg?.apiBase) apiBase = String(cfg.apiBase).replace(/\/+$/, '');
     if (cfg?.apiToken) apiToken = cfg.apiToken;

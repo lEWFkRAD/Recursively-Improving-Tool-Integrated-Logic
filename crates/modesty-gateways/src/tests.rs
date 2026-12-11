@@ -1,53 +1,16 @@
-#[allow(unused_imports)]
 use crate::*;
-#[allow(unused_imports)]
-use anyhow::{Context, Result};
-#[allow(unused_imports)]
 use axum::{
-    body::{Body, Bytes},
-    extract::{Form, Path, Query, State},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
-    response::{
-        sse::{Event, KeepAlive, Sse},
-        Html, IntoResponse,
-    },
-    routing::{delete, get, patch, post},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     Json, Router,
 };
-#[allow(unused_imports)]
 use modesty_core::{
-    normalize_session_origin, BasaltStatus, ChatMessage, MemorySnapshot, ModestyConfig,
-    ModestyRuntime, MorningDeskSnapshot, NewSentinelCase, SentinelCase, SessionSummary,
-    SpeculateEvent, SpeculateOptions, StreamEvent, ThinkingLevel,
+    ChatMessage, ModestyConfig,
+    ModestyRuntime, SessionSummary, StreamEvent,
 };
-#[allow(unused_imports)]
-use modesty_effects::{
-    AuditRecord, AuditVerifyReport, EffectDecision, EffectOutcome, EffectPolicy, PendingApproval,
-};
-#[allow(unused_imports)]
-use modesty_rsi::{RsiScorecard, RsiTrainConfig};
-#[allow(unused_imports)]
-use serde::{Deserialize, Serialize};
-#[allow(unused_imports)]
 use serde_json::{json, Value};
-#[allow(unused_imports)]
 use std::collections::{BTreeMap, HashMap};
-#[allow(unused_imports)]
-use std::convert::Infallible;
-#[allow(unused_imports)]
-use std::io::{Read, Seek, SeekFrom};
-#[allow(unused_imports)]
-use std::path::{Component, Path as FsPath, PathBuf};
-#[allow(unused_imports)]
-use std::sync::{Arc, OnceLock};
-#[allow(unused_imports)]
+use std::sync::Arc;
 use std::time::Duration;
-#[allow(unused_imports)]
-use tokio::sync::Mutex as TokioMutex;
-#[allow(unused_imports)]
-use tokio::task::JoinHandle;
-#[allow(unused_imports)]
-use tracing::{info, warn};
 
 /// /api/health memory figures must be real on both Linux (/proc) and
 /// Windows (kernel32), not the all-zero fallback.
@@ -84,14 +47,15 @@ fn telegram_file_url_uses_file_prefix() {
 
 #[test]
 fn web_ui_has_required_markers() {
-    assert!(WEB_UI_HTML.contains("/api/status"));
-    assert!(WEB_UI_HTML.contains("/api/chat"));
-    assert!(WEB_UI_HTML.contains("/api/rsi"));
-    assert!(WEB_UI_HTML.contains("/api/approvals"));
-    assert!(WEB_UI_HTML.contains("/api/sessions"));
-    assert!(WEB_UI_HTML.contains("/api/rsi/feedback"));
-    assert!(WEB_UI_HTML.contains("tool_call_pending"));
-    assert!(WEB_UI_HTML.contains("Basalt") || WEB_UI_HTML.contains("basalt"));
+    let html = web_ui_html();
+    assert!(html.contains("/api/status"));
+    assert!(html.contains("/api/chat"));
+    assert!(html.contains("/api/rsi"));
+    assert!(html.contains("/api/approvals"));
+    assert!(html.contains("/api/sessions"));
+    assert!(html.contains("/api/rsi/feedback"));
+    assert!(html.contains("tool_call_pending"));
+    assert!(html.contains("Basalt") || html.contains("basalt"));
 }
 
 #[test]
@@ -354,23 +318,7 @@ async fn sovereign_studio_endpoints_end_to_end() {
         .unwrap();
     assert_eq!(av["ok"], true);
 
-    // 3. Melange offline Rule Zero honesty (point to an unused port if unset)
-    std::env::set_var("MODESTY_MELANGE_URL", "http://127.0.0.1:1");
-    let mel: Value = client
-        .get(format!("{base}/api/melange/status"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(mel["online"], false);
-    assert!(mel["locked_reason"]
-        .as_str()
-        .unwrap()
-        .contains("melange_service"));
-
-    // 4. Sentinel webhook ingest (no mutation) -> list -> approve (applies diff + audits)
+    // 3. Sentinel webhook ingest (no mutation) -> list -> approve (applies diff + audits)
     let diff = "--- a/sample.txt\n+++ b/sample.txt\n@@ -1,1 +1,1 @@\n-before\n+after\n";
     let ingested: Value = client
         .post(format!("{base}/api/webhook/sentinel"))
@@ -1177,7 +1125,7 @@ async fn morning_desk_promote_fails_closed_on_missing_or_low_gates() {
 }
 
 #[tokio::test]
-async fn speculate_apply_melange_validation_and_twilio_hmac() {
+async fn speculate_apply_and_twilio_hmac() {
     let tmp = std::env::temp_dir().join(format!("modesty-spec-twilio-{}", uuid::Uuid::new_v4()));
     let data_dir = tmp.join("data");
     let repo_dir = tmp.join("repo");
@@ -1230,16 +1178,7 @@ async fn speculate_apply_melange_validation_and_twilio_hmac() {
         "new\n"
     );
 
-    // 2. Melange proxy rejects path traversal parameters with 400
-    let bad_mel = client
-        .get(format!("{base}/api/melange/step"))
-        .query(&[("store", "../etc"), ("branch", "main")])
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(bad_mel.status(), StatusCode::BAD_REQUEST);
-
-    // 3. Twilio webhook rejects missing/bad HMAC signature with 403, accepts valid HMAC-SHA1
+    // 2. Twilio webhook rejects missing/bad HMAC signature with 403, accepts valid HMAC-SHA1
     let missing_sig = client
         .post(format!("{base}/api/sms/twilio"))
         .form(&[("From", "+15551234567"), ("Body", "/rsi")])

@@ -86,7 +86,6 @@ async fn sentinel_upsert_updates_open_case_in_place_past_cooldown() {
             proof: "failed".into(),
             repo_path: None,
             diff: None,
-            melange_recording: None,
             severity: Some("error".into()),
         })
         .await
@@ -110,7 +109,6 @@ async fn sentinel_upsert_updates_open_case_in_place_past_cooldown() {
             proof: "still failed".into(),
             repo_path: None,
             diff: None,
-            melange_recording: None,
             severity: Some("error".into()),
         })
         .await

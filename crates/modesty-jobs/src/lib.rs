@@ -3654,7 +3654,6 @@ fn builtin_job_scopes() -> BTreeMap<String, JobScopeEntry> {
             allowed_roots: vec![
                 "~/modesty".to_string(),
                 "~/basalt-tir-rsi".to_string(),
-                "~/melange".to_string(),
                 "~/model-tests/basalt-inkling-20261121".to_string(),
                 "~/recursive-self-improving-loopers".to_string(),
             ],

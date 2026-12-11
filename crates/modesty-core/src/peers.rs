@@ -657,7 +657,6 @@ mod tests {
             denied_subpaths: Vec::new(),
             hindsight_bank: "hermes".to_string(),
             no_rsi_export,
-            encrypt_melange_timeline: false,
             locked_reason: None,
             accent_hint: String::new(),
             enabled_plugins: Vec::new(),

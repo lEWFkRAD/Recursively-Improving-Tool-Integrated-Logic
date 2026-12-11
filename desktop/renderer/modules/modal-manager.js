@@ -1,7 +1,7 @@
 /* Modesty Desktop — Shared Modal Manager (Zero-Build, Accessible)
  * - Centralized modal stack with Escape-to-close (LIFO), Tab focus trap, and focus restoration
  * - Ensures role="dialog" + aria-modal="true" on every managed modal
- * - Single source of truth for hasOpenModal() (used by drop-veil, Escape abort guard, Melange)
+ * - Single source of truth for hasOpenModal() (used by drop-veil, Escape abort guard)
  */
 (() => {
   'use strict';

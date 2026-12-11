@@ -14,7 +14,6 @@
 //! workdir it is pointed at.
 
 use std::path::PathBuf;
-use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use modesty_core::jobs::*;
@@ -27,8 +26,7 @@ struct Args {
     rest: Vec<String>,
 }
 
-fn parse_args() -> Result<Args> {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+fn parse_args(argv: &[String]) -> Result<Args> {
     let mut db: Option<PathBuf> = None;
     let mut workdir: Option<PathBuf> = None;
     let mut data_dir: Option<PathBuf> = None;
@@ -158,18 +156,8 @@ fn print_json(v: &serde_json::Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
-fn main() -> ExitCode {
-    match real_main() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn real_main() -> Result<()> {
-    let args = parse_args()?;
+pub fn run_from_args(argv: &[String]) -> Result<()> {
+    let args = parse_args(argv)?;
     let rest = &args.rest;
     let cmd = rest
         .first()
@@ -292,7 +280,8 @@ fn real_main() -> Result<()> {
                 let mut dispatched = Vec::new();
                 for job_id in eligible {
                     let mut cmd = std::process::Command::new(&exe);
-                    cmd.arg("--db")
+                    cmd.arg("jobs")
+                        .arg("--db")
                         .arg(&args.db)
                         .arg("--workdir")
                         .arg(&args.workdir)

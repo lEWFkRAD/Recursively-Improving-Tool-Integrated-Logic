@@ -7,7 +7,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -611,21 +611,12 @@ pub struct AuditVerifyReport {
     pub message: String,
 }
 
-/// Genesis hash for the SHA-256 audit log chain (64 hex zeros, matching Melange store.py GENESIS).
+/// Genesis hash for the SHA-256 audit log chain (64 hex zeros).
 pub const AUDIT_GENESIS_HASH: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 
-/// Hardware-accelerated FIPS 180-4 SHA-256 returning 64 lowercase hex characters via `sha2`.
-pub fn sha256_hex(data: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(data);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
+/// Hardware-accelerated FIPS 180-4 SHA-256 returning 64 lowercase hex characters.
+pub use modesty_peer::sha256_hex;
 
 /// Legacy v1 delimiter-based SHA-256 hash retained ONLY for verifying pre-v2 audit rows.
 fn compute_audit_hash_v1(prev_hash: &str, rec: &AuditRecord) -> String {
@@ -2202,153 +2193,10 @@ impl EffectEngine {
 // Module 1: SSRF Public URL Guard
 // ---------------------------------------------------------------------------
 
-fn is_blocked_ipv4(v4: Ipv4Addr) -> bool {
-    let o = v4.octets();
-    // 0.0.0.0/8 (unspecified / "this network")
-    if o[0] == 0 {
-        return true;
-    }
-    // 10.0.0.0/8 (RFC 1918 private)
-    if o[0] == 10 {
-        return true;
-    }
-    // 100.64.0.0/10 (RFC 6598 CGNAT)
-    if o[0] == 100 && (o[1] & 0b1100_0000) == 64 {
-        return true;
-    }
-    // 127.0.0.0/8 (loopback)
-    if o[0] == 127 {
-        return true;
-    }
-    // 169.254.0.0/16 (link-local & AWS/GCP/Azure metadata 169.254.169.254)
-    if o[0] == 169 && o[1] == 254 {
-        return true;
-    }
-    // 172.16.0.0/12 (RFC 1918 private)
-    if o[0] == 172 && (o[1] & 0b1111_0000) == 16 {
-        return true;
-    }
-    // 192.0.0.0/24 (IETF protocol assignments)
-    if o[0] == 192 && o[1] == 0 && o[2] == 0 {
-        return true;
-    }
-    // 192.0.2.0/24 (TEST-NET-1 documentation)
-    if o[0] == 192 && o[1] == 0 && o[2] == 2 {
-        return true;
-    }
-    // 192.88.99.0/24 (6to4 relay anycast, RFC 7526)
-    if o[0] == 192 && o[1] == 88 && o[2] == 99 {
-        return true;
-    }
-    // 192.168.0.0/16 (RFC 1918 private)
-    if o[0] == 192 && o[1] == 168 {
-        return true;
-    }
-    // 198.18.0.0/15 (RFC 2544 benchmarking)
-    if o[0] == 198 && (o[1] & 0b1111_1110) == 18 {
-        return true;
-    }
-    // 198.51.100.0/24 (TEST-NET-2 documentation)
-    if o[0] == 198 && o[1] == 51 && o[2] == 100 {
-        return true;
-    }
-    // 203.0.113.0/24 (TEST-NET-3 documentation)
-    if o[0] == 203 && o[1] == 0 && o[2] == 113 {
-        return true;
-    }
-    // 224.0.0.0/4 (multicast) and 240.0.0.0/4 (reserved / broadcast)
-    if o[0] >= 224 {
-        return true;
-    }
-    false
-}
-
-fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
-    // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1, ::ffff:169.254.169.254)
-    if let Some(v4) = v6.to_ipv4_mapped() {
-        return is_blocked_ipv4(v4);
-    }
-    // :: (unspecified) and ::1 (loopback)
-    if v6.is_unspecified() || v6.is_loopback() {
-        return true;
-    }
-    let segs = v6.segments();
-    // Deprecated IPv4-compatible IPv6 (::a.b.c.d)
-    if segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0
-    {
-        let v4 = Ipv4Addr::from(((segs[6] as u32) << 16) | (segs[7] as u32));
-        return is_blocked_ipv4(v4);
-    }
-    // 64:ff9b::/96 (NAT64 well-known prefix, RFC 6052)
-    if segs[0] == 0x0064
-        && segs[1] == 0xff9b
-        && segs[2] == 0
-        && segs[3] == 0
-        && segs[4] == 0
-        && segs[5] == 0
-    {
-        return true;
-    }
-    // 64:ff9b:1::/48 (NAT64 local-use prefix, RFC 8215)
-    if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001 {
-        return true;
-    }
-    // 100::/64 (Discard-only prefix, RFC 6666)
-    if segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 {
-        return true;
-    }
-    // ::ffff:0:0:0/96 (IPv4-translated, RFC 2765)
-    if segs[0] == 0
-        && segs[1] == 0
-        && segs[2] == 0
-        && segs[3] == 0
-        && segs[4] == 0xffff
-        && segs[5] == 0
-    {
-        return true;
-    }
-    // 2001::/23 (IETF protocol assignments, includes Teredo 2001::/32, benchmarking 2001:2::/48, ORCHID)
-    if segs[0] == 0x2001 && (segs[1] & 0xfe00) == 0x0000 {
-        return true;
-    }
-    // 2001:db8::/32 (Documentation, RFC 3849) & 3fff::/20 (Documentation, RFC 9637)
-    if (segs[0] == 0x2001 && segs[1] == 0x0db8)
-        || (segs[0] == 0x3fff && (segs[1] & 0xf000) == 0x0000)
-    {
-        return true;
-    }
-    // 5f00::/16 (SRv6 SIDs, RFC 9602)
-    if segs[0] == 0x5f00 {
-        return true;
-    }
-    // 2002::/16 (6to4 tunneling, RFC 3056)
-    if segs[0] == 0x2002 {
-        return true;
-    }
-    // fc00::/7 (Unique Local Addresses)
-    if (segs[0] & 0xfe00) == 0xfc00 {
-        return true;
-    }
-    // fe80::/10 (Link-local unicast) & fec0::/10 (Deprecated site-local, RFC 3879)
-    if (segs[0] & 0xffc0) == 0xfe80 || (segs[0] & 0xffc0) == 0xfec0 {
-        return true;
-    }
-    // ff00::/8 (Multicast)
-    if (segs[0] & 0xff00) == 0xff00 {
-        return true;
-    }
-    false
-}
-
 /// Returns `true` if `ip` belongs to any non-public / restricted network range
 /// (loopback, RFC1918 private, CGNAT, link-local / cloud metadata, ULA, multicast,
 /// unspecified, reserved, or IPv4-mapped IPv6 of any blocked IPv4 range).
-pub fn is_blocked_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_blocked_ipv4(v4),
-        IpAddr::V6(v6) => is_blocked_ipv6(v6),
-    }
-}
+pub use modesty_peer::is_blocked_ip;
 
 fn is_blocked_hostname(host_lower: &str) -> bool {
     host_lower.is_empty()

@@ -18,18 +18,22 @@ dirs.workspace = true
 tracing.workspace = true
 base64.workspace = true
 rand.workspace = true
-sha2 = "0.11"
+sha2.workspace = true
 subtle.workspace = true
 url.workspace = true
 percent-encoding = "2.3"
 p256.workspace = true
-qrcode = "0.15"
+flate2 = "1.1"
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 modesty-core = { path = "../modesty-core" }
 modesty-effects = { path = "../modesty-effects" }
 modesty-plugins = { path = "../modesty-plugins" }
 modesty-secrets = { path = "../modesty-secrets" }
 modesty-rsi = { path = "../modesty-rsi" }
 modesty-peer = { path = "../modesty-peer" }
+
+[build-dependencies]
+flate2 = "1.1"
 
 [dev-dependencies]
 modesty-relay = { path = "../modesty-relay" }

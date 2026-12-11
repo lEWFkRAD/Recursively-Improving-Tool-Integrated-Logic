@@ -102,17 +102,7 @@ pub enum UpdateAction {
 }
 
 fn load_gateway_token(cfg: &ModestyConfig) -> Option<String> {
-    if let Ok(tok) = std::env::var("MODESTY_GATEWAY_TOKEN") {
-        let trimmed = tok.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-    let path = ModestyConfig::expand_path(&cfg.data_dir).join("gateway_token");
-    fs::read_to_string(path)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    cfg.load_gateway_token()
 }
 
 fn build_http_client() -> Result<reqwest::Client> {

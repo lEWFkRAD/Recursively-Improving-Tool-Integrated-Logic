@@ -2,10 +2,9 @@
 <html lang="en" data-theme="rack" data-scope="code">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob: http://127.0.0.1:* http://localhost:* https:; media-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https: wss:; frame-src data: blob: http://127.0.0.1:* http://localhost:* https:; font-src 'self' file: data:;" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' modesty: file:; script-src 'self' modesty: 'unsafe-inline'; style-src 'self' modesty: 'unsafe-inline'; img-src 'self' modesty: file: data: blob: http://127.0.0.1:* http://localhost:* https:; media-src 'self' modesty: data: blob: http://127.0.0.1:* http://localhost:* https:; connect-src 'self' modesty: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https: wss:; frame-src data: blob: http://127.0.0.1:* http://localhost:* https:; font-src 'self' modesty: file: data:;" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Modesty</title>
-  <link rel="stylesheet" href="glassen.css" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body data-sys-state="normal" data-theme="rack" data-scope="code" data-active-view="chat">
@@ -17,68 +16,18 @@
           <div class="logo-mark" title="Modesty">
             <img class="brand-icon brand-icon-dark" src="assets/app-icon-dark-256.png" alt="Modesty" width="24" height="24" />
             <img class="brand-icon brand-icon-light" src="assets/app-icon-light-256.png" alt="Modesty" width="24" height="24" />
-            <svg class="brand-icon-svg brand-icon-barbatos" viewBox="0 0 256 256" width="24" height="24" aria-hidden="true">
-              <!-- Modesty 3-Peak Crown -->
-              <polygon points="96,54 90,26 112,40 128,14 144,40 166,26 160,54" fill="#e8b931" stroke="#e8b931" stroke-width="5" stroke-linejoin="round"/>
-              <!-- Cobalt Ear Vents -->
-              <polygon points="68,122 54,134 60,166 76,172" fill="#3b82f6"/>
-              <polygon points="188,122 202,134 196,166 180,172" fill="#3b82f6"/>
-              <!-- Barbatos Angular Helmet & Faceplate -->
-              <polygon points="88,66 128,56 168,66 184,96 188,148 174,178 150,206 128,224 106,206 82,178 68,148 72,96" fill="#f1f4fa" stroke="#f1f4fa" stroke-width="4" stroke-linejoin="round"/>
-              <!-- Dark Visor Brow Recess -->
-              <polygon points="78,124 128,138 178,124 172,152 128,162 84,152" fill="#0d1016"/>
-              <!-- Glowing Twin Emerald Sensor Eyes -->
-              <polygon points="88,135 117,143 113,152 92,146" fill="#2dd4bf"/>
-              <polygon points="168,135 139,143 143,152 164,146" fill="#2dd4bf"/>
-              <!-- Faceplate Vent Slits -->
-              <path d="M108 176 L122 182 M148 176 L134 182 M112 187 L123 192 M144 187 L133 192" stroke="#6f7c94" stroke-width="4" stroke-linecap="round"/>
-              <!-- Crimson Chin Guard -->
-              <polygon points="114,198 142,198 135,224 128,232 121,224" fill="#e63946"/>
-              <!-- Iconic Sweeping Barbatos V-Fin Horns -->
-              <polygon points="128,114 80,96 26,62 38,86 86,116 128,126" fill="#e8b931"/>
-              <polygon points="128,114 176,96 230,62 218,86 170,116 128,126" fill="#e8b931"/>
-              <polygon points="96,112 50,98 62,114 102,122" fill="#e8b931"/>
-              <polygon points="160,112 206,98 194,114 154,122" fill="#e8b931"/>
-              <!-- Forehead Crimson Crest Gem -->
-              <polygon points="128,96 139,114 128,130 117,114" fill="#e63946"/>
-            </svg>
-            <svg class="brand-icon-svg brand-icon-tekkadan" viewBox="0 0 256 256" width="24" height="24" aria-hidden="true">
-              <!-- Aged Brass Modesty Crown -->
-              <polygon points="98,52 92,26 113,39 128,16 143,39 164,26 158,52" fill="#d4a13b" stroke="#d4a13b" stroke-width="5" stroke-linejoin="round"/>
-              <!-- Tekkadan Crimson Iron Flower Petals -->
-              <polygon points="128,62 144,108 128,134 112,108" fill="#dc3a2b"/>
-              <polygon points="66,78 114,110 116,138 82,126" fill="#dc3a2b"/>
-              <polygon points="190,78 174,126 140,138 142,110" fill="#dc3a2b"/>
-              <polygon points="46,128 98,136 116,158 72,166" fill="#dc3a2b"/>
-              <polygon points="210,128 184,166 140,158 158,136" fill="#dc3a2b"/>
-              <!-- Mars Chalk Calyx, Stem & Iron Leaves -->
-              <polygon points="106,154 128,146 150,154 140,184 134,234 122,234 116,184" fill="#f2e7d8"/>
-              <polygon points="118,192 76,184 94,214 120,208" fill="#f2e7d8"/>
-              <polygon points="138,192 180,184 162,214 136,208" fill="#f2e7d8"/>
-              <!-- Center Ahab Brass Core -->
-              <polygon points="128,120 138,132 128,144 118,132" fill="#d4a13b"/>
-            </svg>
           </div>
           <span class="brand-name">Modesty</span>
           <span class="status-dot" id="conn-dot" title="Basalt connection"></span>
         </div>
 
         <div class="theme-dots" aria-label="Theme switcher">
-          <button class="theme-dot" data-pick-theme="rack" title="Rack (Modesty V6)" style="background:linear-gradient(135deg,#ff6556,#3fbdb6)"></button>
-          <button class="theme-dot" data-pick-theme="barbatos" title="Barbatos (ASW-G-08)" style="background:linear-gradient(135deg,#e8b931,#3b82f6 55%,#e63946)"></button>
-          <button class="theme-dot" data-pick-theme="tekkadan" title="Tekkadan (IBO Mars)" style="background:linear-gradient(135deg,#dc3a2b,#171211 58%,#d4a13b)"></button>
+          <button class="theme-dot" data-pick-theme="rack" title="Rack" style="background:linear-gradient(135deg,#ff6556,#3fbdb6)"></button>
           <button class="theme-dot" data-pick-theme="nocturne" title="Nocturne" style="background:linear-gradient(135deg,#272524,#ff5442 58%,#6cf2ea)"></button>
           <button class="theme-dot" data-pick-theme="nocturne-paper" title="Paper" style="background:linear-gradient(135deg,#f8f5ef,#b4741d)"></button>
           <button class="theme-dot" data-pick-theme="instrument" title="Instrument" style="background:linear-gradient(135deg,#f2efe9,#e85d2a)"></button>
-          <button class="theme-dot" data-pick-theme="oled" title="OLED" style="background:linear-gradient(135deg,#0a84ff,#000000)"></button>
-          <button class="theme-dot" data-pick-theme="fireside" title="Fireside" style="background:#e09b52"></button>
-          <button class="theme-dot" data-pick-theme="obsidian" title="Obsidian" style="background:linear-gradient(135deg,#0f1012,#f4f4f5)"></button>
-          <button class="theme-dot" data-pick-theme="glassos" title="Glass" style="background:linear-gradient(135deg,#8ec5ff,#101726)"></button>
-          <button class="theme-dot" data-pick-theme="glassos-light" title="Glass Light" style="background:linear-gradient(135deg,#edf2fa,#2563eb)"></button>
-          <button class="theme-dot" data-pick-theme="matcha" title="Matcha" style="background:linear-gradient(135deg,#171d1a,#8cc29b)"></button>
-          <button class="theme-dot" data-pick-theme="twilight" title="Twilight" style="background:linear-gradient(135deg,#191823,#a699ed)"></button>
           <button class="theme-dot" data-pick-theme="daylight" title="Daylight" style="background:#f5efe6"></button>
-          <button class="theme-dot" data-pick-theme="synthwave" title="Synthwave" style="background:linear-gradient(135deg,#38f2ff,#ff3ea5)"></button>
+          <button class="theme-dot" data-pick-theme="oled" title="OLED" style="background:linear-gradient(135deg,#0a84ff,#000000)"></button>
         </div>
       </div>
 
@@ -156,12 +105,7 @@
             <svg viewBox="0 0 16 16" width="16" height="16"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 2.5v11" stroke="currentColor" stroke-width="1.4"/></svg>
           </button>
 
-          <button type="button" class="hologram-topbar-orb" id="hologram-topbar-orb" title="Obsidian Mouse Hologram · click to pulse &amp; toggle floating companion" aria-label="Obsidian Mouse Hologram">
-            <canvas id="hologram-topbar-canvas" width="28" height="28" aria-hidden="true"></canvas>
-          </button>
-          <button type="button" class="spiral-topbar-orb" id="spiral-topbar-orb" title="Modesty · Idle (click to pulse)" aria-label="Modesty · Idle (click to pulse)">
-            <canvas id="spiral-topbar-canvas" width="22" height="22" aria-hidden="true"></canvas>
-          </button>
+          <button type="button" class="spiral-topbar-orb" id="spiral-topbar-orb" title="Modesty · Idle (click to pulse)" aria-label="Modesty · Idle (click to pulse)"></button>
           <div class="topbar-title" id="header-title">Chat</div>
           <span class="condition-pill" id="condition-pill">Ready</span>
         </div>
@@ -175,11 +119,6 @@
             </button>
             <div class="studio-popover align-right hidden" id="audit-seal-popover" role="dialog" aria-label="Audit chain verification"></div>
           </div>
-
-          <!-- Melange Ribbon Toggle -->
-          <button class="icon-btn" id="melange-toggle-btn" title="Toggle Melange Recording Ribbon (Ctrl+R)" aria-label="Toggle Melange Recording Ribbon" aria-pressed="false">
-            <svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="3.5" width="12" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M6.5 6.2L10.3 8l-3.8 1.8V6.2z" fill="currentColor"/></svg>
-          </button>
 
           <!-- Preview Pane Toggle -->
           <button class="icon-btn" id="build-watch-toggle-btn" title="Preview Pane (Ctrl+Shift+W)" aria-label="Toggle Preview Pane" aria-pressed="false">
@@ -201,7 +140,7 @@
         </div>
       </header>
 
-      <!-- Melange Tamper Warning Banner (hidden unless SHA-256 verification fails) -->
+      <!-- Audit Tamper Warning Banner (hidden unless SHA-256 verification fails) -->
       <div class="audit-tamper-banner hidden" id="audit-tamper-banner" role="alert"></div>
       <div class="update-available-banner hidden" id="update-available-banner" role="status" aria-live="polite"></div>
 
@@ -221,8 +160,7 @@
           </button>
           <button type="button" class="subnav-tab" data-subview="audit">Activity Log</button>
           <button type="button" class="subnav-tab" data-subview="rsi">
-            <span>Briefing</span>
-            <span class="nav-badge ok hidden" id="morning-nav-badge">0</span>
+            <span>Telemetry</span>
           </button>
         </div>
       </nav>
@@ -233,71 +171,20 @@
           <div class="chat-pane is-empty" id="chat-pane">
             <div class="chat-scroll" id="chat-scroll">
               <div class="chat-column" id="chat">
-                <!-- Dismissible Morning Dream Brief Banner (only shown when latest_brief is present) -->
-                <div class="morning-brief-banner hidden" id="morning-brief-banner"></div>
-
                 <div class="empty-state" id="empty-state">
-                  <button type="button" class="hologram-hero-vessel" id="hologram-empty-vessel" title="3D Obsidian Mouse Hologram (30 fps) — click to pulse" aria-label="3D Obsidian Mouse Hologram — click to pulse">
-                    <canvas id="hologram-hero-canvas" width="148" height="148" aria-hidden="true"></canvas>
-                  </button>
-                  <button type="button" class="spiral-hero-vessel" id="spiral-empty-vessel" title="Closed-loop spiral idle icon — click for a rising pulse" aria-label="Closed-loop spiral idle icon — click for a rising pulse">
-                    <canvas id="spiral-hero-canvas" width="68" height="68" aria-hidden="true"></canvas>
-                  </button>
+                  <button type="button" class="spiral-hero-vessel" id="spiral-empty-vessel" title="Modesty idle spinner — click to pulse" aria-label="Modesty idle spinner — click to pulse"></button>
                   <img class="empty-wordmark wm-dark-bg" src="assets/wordmark-light-on-transparent.png" alt="Modesty" />
                   <img class="empty-wordmark wm-light-bg" src="assets/wordmark-dark-on-transparent.png" alt="Modesty" />
-                  <div class="empty-wordmark-custom empty-wordmark-barbatos" aria-label="Modesty Barbatos">
-                    <svg class="hero-emblem-svg" viewBox="0 0 256 256" width="76" height="76" aria-hidden="true">
-                      <polygon points="96,54 90,26 112,40 128,14 144,40 166,26 160,54" fill="#e8b931" stroke="#e8b931" stroke-width="5" stroke-linejoin="round"/>
-                      <polygon points="68,122 54,134 60,166 76,172" fill="#3b82f6"/>
-                      <polygon points="188,122 202,134 196,166 180,172" fill="#3b82f6"/>
-                      <polygon points="88,66 128,56 168,66 184,96 188,148 174,178 150,206 128,224 106,206 82,178 68,148 72,96" fill="#f1f4fa" stroke="#f1f4fa" stroke-width="4" stroke-linejoin="round"/>
-                      <polygon points="78,124 128,138 178,124 172,152 128,162 84,152" fill="#0d1016"/>
-                      <polygon points="88,135 117,143 113,152 92,146" fill="#2dd4bf"/>
-                      <polygon points="168,135 139,143 143,152 164,146" fill="#2dd4bf"/>
-                      <path d="M108 176 L122 182 M148 176 L134 182 M112 187 L123 192 M144 187 L133 192" stroke="#6f7c94" stroke-width="4" stroke-linecap="round"/>
-                      <polygon points="114,198 142,198 135,224 128,232 121,224" fill="#e63946"/>
-                      <polygon points="128,114 80,96 26,62 38,86 86,116 128,126" fill="#e8b931"/>
-                      <polygon points="128,114 176,96 230,62 218,86 170,116 128,126" fill="#e8b931"/>
-                      <polygon points="96,112 50,98 62,114 102,122" fill="#e8b931"/>
-                      <polygon points="160,112 206,98 194,114 154,122" fill="#e8b931"/>
-                      <polygon points="128,96 139,114 128,130 117,114" fill="#e63946"/>
-                    </svg>
-                    <div class="hero-wordmark-text">
-                      <span class="hero-wm-main">MODESTY</span>
-                      <span class="hero-wm-tag">ASW-G-08 // BARBATOS</span>
-                    </div>
-                  </div>
-                  <div class="empty-wordmark-custom empty-wordmark-tekkadan" aria-label="Modesty Tekkadan">
-                    <svg class="hero-emblem-svg" viewBox="0 0 256 256" width="76" height="76" aria-hidden="true">
-                      <polygon points="98,52 92,26 113,39 128,16 143,39 164,26 158,52" fill="#d4a13b" stroke="#d4a13b" stroke-width="5" stroke-linejoin="round"/>
-                      <polygon points="128,62 144,108 128,134 112,108" fill="#dc3a2b"/>
-                      <polygon points="66,78 114,110 116,138 82,126" fill="#dc3a2b"/>
-                      <polygon points="190,78 174,126 140,138 142,110" fill="#dc3a2b"/>
-                      <polygon points="46,128 98,136 116,158 72,166" fill="#dc3a2b"/>
-                      <polygon points="210,128 184,166 140,158 158,136" fill="#dc3a2b"/>
-                      <polygon points="106,154 128,146 150,154 140,184 134,234 122,234 116,184" fill="#f2e7d8"/>
-                      <polygon points="118,192 76,184 94,214 120,208" fill="#f2e7d8"/>
-                      <polygon points="138,192 180,184 162,214 136,208" fill="#f2e7d8"/>
-                      <polygon points="128,120 138,132 128,144 118,132" fill="#d4a13b"/>
-                    </svg>
-                    <div class="hero-wordmark-text">
-                      <span class="hero-wm-main">MODESTY</span>
-                      <span class="hero-wm-tag">TEKKADAN // IRON-BLOODED</span>
-                    </div>
-                  </div>
                   <h1 class="empty-heading">What shall we build?</h1>
-                  <div class="synth-horizon" aria-hidden="true"><span class="horizon-core">◈</span></div>
                 </div>
               </div>
             </div>
 
-            <!-- GROK-BOT FLOATING COMPOSER + GHOST RACE STRIP -->
+            <!-- FLOATING COMPOSER -->
             <div class="composer-dock">
               <button type="button" class="scroll-latest-btn hidden" id="scroll-latest-btn" title="Jump to latest message" aria-label="Jump to latest message">
                 <span>↓ Latest</span>
               </button>
-              <!-- 4-Lane Speculative Ghost Tournament Strip (unfolds during Spec x4 runs) -->
-              <div class="ghost-race-strip hidden" id="ghost-race-strip" aria-live="polite"></div>
 
               <!-- Live Subagent Fleet Dock (unfolds when subagents exist in thread) -->
               <div class="subagents-dock hidden" id="subagents-dock" aria-live="polite"></div>
@@ -347,10 +234,6 @@
                       <button type="button" class="think-opt active" data-think="high">High</button>
                       <button type="button" class="think-opt" data-think="max">Max</button>
                     </div>
-                    <div class="spec-seg" id="spec-mode-toggle" role="group" aria-label="Execution mode" title="Toggle Speculative K=4 Ghost Tournament (Ctrl+Shift+S)">
-                      <button type="button" class="spec-opt active" data-spec-mode="single">Single</button>
-                      <button type="button" class="spec-opt" data-spec-mode="spec4">Spec ×4</button>
-                    </div>
                     <label class="composer-toggle" title="Auto-expand reasoning trace while streaming">
                       <input type="checkbox" id="show-thinking" checked />
                       <span class="toggle-dot" aria-hidden="true"></span>
@@ -393,53 +276,10 @@
             <div class="split-body" id="split-inspector-body">
               <div class="split-empty">
                 <div class="split-empty-title">Ready to inspect</div>
-                <div>Select a verified diff, <code>/preview</code> artifact, Sentinel case, or Melange step to inspect it side-by-side here.</div>
+                <div>Select a verified diff, <code>/preview</code> artifact, or Sentinel case to inspect it side-by-side here.</div>
               </div>
             </div>
           </aside>
-        </div>
-
-        <!-- DOCKED 2-ROW MELANGE RECORDING RIBBON (Ctrl+R) -->
-        <div class="melange-ribbon hidden" id="melange-ribbon" role="region" aria-label="Melange Recording Ribbon">
-          <div class="mel-popover hidden" id="mel-popover"></div>
-          <div class="mel-row mel-row-transport">
-            <div class="mel-transport-btns">
-              <button type="button" class="mel-btn" id="mel-prev" title="Previous step (←)" aria-label="Previous step">
-                <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 3.5v9M12 3.8L6.5 8l5.5 4.2V3.8z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/></svg>
-              </button>
-              <button type="button" class="mel-btn primary" id="mel-play" title="Play / Pause (Space)">▶&#xFE0E; Play</button>
-              <button type="button" class="mel-btn" id="mel-next" title="Next step (→)" aria-label="Next step">
-                <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M12 3.5v9M4 3.8L9.5 8 4 12.2V3.8z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/></svg>
-              </button>
-              <button type="button" class="mel-btn mel-speed" id="mel-speed" title="Playback speed">1×</button>
-            </div>
-            <div class="mel-scrubber-wrap" id="mel-scrubber-wrap">
-              <div class="mel-track-bg">
-                <div class="mel-shared-fill hidden" id="mel-shared-fill"></div>
-                <div class="mel-split-mark hidden" id="mel-split-mark"></div>
-                <div class="mel-note-dots" id="mel-note-dots"></div>
-              </div>
-              <input type="range" class="mel-scrubber" id="mel-scrubber" min="0" max="1" value="0" aria-label="Slide through steps" />
-              <span class="mel-live-dot hidden" id="mel-live-dot" title="Recording now"></span>
-            </div>
-            <div class="mel-meta-group">
-              <span class="mel-step-readout" id="mel-step-readout">No recording</span>
-              <span class="mel-sep">·</span>
-              <select class="mel-version-select" id="mel-version-select" aria-label="Recording version">
-                <option value="Original">Original</option>
-              </select>
-              <button type="button" class="mel-pill offline" id="mel-seal-btn" title="Check recording integrity">○ Offline</button>
-              <span class="mel-fidelity-badge" id="mel-fidelity-badge" data-fidelity="offline">No recording</span>
-              <button type="button" class="icon-btn-xs" id="mel-close-btn" title="Hide recording bar (Ctrl+R)" aria-label="Close">×</button>
-            </div>
-          </div>
-          <div class="mel-row mel-row-actions">
-            <button type="button" class="mel-act-btn" id="mel-try-diff">Try it differently from here…</button>
-            <button type="button" class="mel-act-btn" id="mel-change-step">Change this step…</button>
-            <button type="button" class="mel-act-btn" id="mel-note-btn">Note</button>
-            <button type="button" class="mel-act-btn" id="mel-where-btn">Where did this come from?</button>
-            <button type="button" class="mel-act-btn" id="mel-rules-btn">House rules</button>
-          </div>
         </div>
       </section>
 
@@ -619,14 +459,14 @@
         </div>
       </section>
 
-      <!-- BRIEFING VIEW -->
+      <!-- TELEMETRY VIEW -->
       <section class="view" id="view-rsi">
         <div class="page-scroll">
           <div class="page-column page-column-wide">
             <div class="page-intro row-between">
               <div>
-                <h2>Briefing</h2>
-                <p>Overnight summary, staged updates, and performance metrics.</p>
+                <h2>Telemetry</h2>
+                <p>Performance metrics and trace exports.</p>
               </div>
               <div class="btn-row">
                 <button class="btn-primary" id="rsi-export-btn">Export Traces</button>
@@ -635,10 +475,6 @@
             </div>
 
             <div class="scope-lock-banner hidden" id="scope-lock-banner"></div>
-            <div id="morning-hero"></div>
-            <div id="morning-triage"></div>
-
-            <div class="section-divider">Performance &amp; Telemetry</div>
             <div id="rsi-export-out" class="panel-card hidden"></div>
             <div id="rsi-body" class="stack"></div>
           </div>
@@ -763,14 +599,6 @@
                   <div class="theme-swatch"><span style="background:#26262a"></span><span style="background:#ff6556"></span><span style="background:#3fbdb6"></span></div>
                   <div class="theme-card-name">Rack</div>
                 </button>
-                <button class="theme-card" data-pick-theme="barbatos">
-                  <div class="theme-swatch"><span style="background:#13161d"></span><span style="background:#e8b931"></span><span style="background:#3b82f6"></span><span style="background:#e63946"></span></div>
-                  <div class="theme-card-name">Barbatos</div>
-                </button>
-                <button class="theme-card" data-pick-theme="tekkadan">
-                  <div class="theme-swatch"><span style="background:#171211"></span><span style="background:#dc3a2b"></span><span style="background:#d4a13b"></span><span style="background:#f2e7d8"></span></div>
-                  <div class="theme-card-name">Tekkadan</div>
-                </button>
                 <button class="theme-card" data-pick-theme="nocturne">
                   <div class="theme-swatch"><span style="background:#272524"></span><span style="background:#ff5442"></span><span style="background:#6cf2ea"></span></div>
                   <div class="theme-card-name">Nocturne</div>
@@ -783,41 +611,13 @@
                   <div class="theme-swatch"><span style="background:#f2efe9"></span><span style="background:#e85d2a"></span><span style="background:#1d1d1b"></span></div>
                   <div class="theme-card-name">Instrument</div>
                 </button>
-                <button class="theme-card" data-pick-theme="oled">
-                  <div class="theme-swatch"><span style="background:#000000"></span><span style="background:#0a84ff"></span><span style="background:#1c1c1e"></span></div>
-                  <div class="theme-card-name">OLED</div>
-                </button>
-                <button class="theme-card" data-pick-theme="fireside">
-                  <div class="theme-swatch"><span style="background:#1c1816"></span><span style="background:#e09b52"></span><span style="background:#8cc29b"></span></div>
-                  <div class="theme-card-name">Fireside</div>
-                </button>
-                <button class="theme-card" data-pick-theme="obsidian">
-                  <div class="theme-swatch"><span style="background:#0f1012"></span><span style="background:#f4f4f5"></span><span style="background:#71717a"></span></div>
-                  <div class="theme-card-name">Obsidian</div>
-                </button>
-                <button class="theme-card" data-pick-theme="glassos">
-                  <div class="theme-swatch"><span style="background:#101726"></span><span style="background:#8ec5ff"></span><span style="background:rgba(255,255,255,0.65)"></span></div>
-                  <div class="theme-card-name">Glass</div>
-                </button>
-                <button class="theme-card" data-pick-theme="glassos-light">
-                  <div class="theme-swatch"><span style="background:#edf2fa"></span><span style="background:#2563eb"></span><span style="background:#ffffff"></span></div>
-                  <div class="theme-card-name">Glass Light</div>
-                </button>
-                <button class="theme-card" data-pick-theme="matcha">
-                  <div class="theme-swatch"><span style="background:#171d1a"></span><span style="background:#8cc29b"></span><span style="background:#dfc074"></span></div>
-                  <div class="theme-card-name">Matcha</div>
-                </button>
-                <button class="theme-card" data-pick-theme="twilight">
-                  <div class="theme-swatch"><span style="background:#191823"></span><span style="background:#a699ed"></span><span style="background:#89d4bc"></span></div>
-                  <div class="theme-card-name">Twilight</div>
-                </button>
                 <button class="theme-card" data-pick-theme="daylight">
                   <div class="theme-swatch"><span style="background:#fdfcfa"></span><span style="background:#0f766e"></span><span style="background:#e6dfd3"></span></div>
                   <div class="theme-card-name">Daylight</div>
                 </button>
-                <button class="theme-card" data-pick-theme="synthwave">
-                  <div class="theme-swatch"><span style="background:#0c0a18"></span><span style="background:#38f2ff"></span><span style="background:#ff3ea5"></span></div>
-                  <div class="theme-card-name">Synthwave</div>
+                <button class="theme-card" data-pick-theme="oled">
+                  <div class="theme-swatch"><span style="background:#000000"></span><span style="background:#0a84ff"></span><span style="background:#1c1c1e"></span></div>
+                  <div class="theme-card-name">OLED</div>
                 </button>
               </div>
 
@@ -881,29 +681,13 @@
                     <input type="checkbox" id="set-glass-window" />
                   </div>
                 </div>
-                <div class="toggle-row" id="glassen-ui-row">
-                  <div>
-                    <div class="toggle-title">Elastic glass (Glassen)</div>
-                    <div class="toggle-sub">Subtle optical glass deck on the composer. Off by default on matte CNC themes.</div>
-                  </div>
-                  <input type="checkbox" id="set-glassen-ui" />
-                </div>
                 <div class="toggle-row" id="hologram-mouse-row">
                   <div>
-                    <div class="toggle-title">Obsidian Mouse Hologram (3D · 30 fps)</div>
-                    <div class="toggle-sub">Translucent faceted obsidian mouse with glowing polygon nodes &amp; crown in the hero, thinking badge, and floating companion.</div>
+                    <div class="toggle-title">Native Desktop Hologram</div>
+                    <div class="toggle-sub">Launch the lightweight native Rust <code>modesty-hologram</code> companion on your desktop.</div>
                   </div>
                   <div class="spiral-settings-controls">
-                    <select id="set-hologram-mode" aria-label="Hologram centerpiece mode">
-                      <option value="hologram">Obsidian Hologram</option>
-                      <option value="spiral">Closed-Loop Spiral</option>
-                      <option value="off">Off</option>
-                    </select>
-                    <label class="holo-companion-toggle-label" title="Show draggable floating 3D obsidian mouse companion">
-                      <input type="checkbox" id="set-hologram-companion" checked />
-                      <span>Companion</span>
-                    </label>
-                    <button type="button" class="btn-ghost" id="btn-launch-desktop-hologram" title="Launch independent transparent 3D obsidian mouse on your OS desktop (Ctrl+Shift+H)">Desktop Mouse ↗</button>
+                    <button type="button" class="btn-ghost" id="btn-launch-desktop-hologram" title="Launch native modesty-hologram companion">Launch Native Hologram ↗</button>
                   </div>
                 </div>
                 <div class="toggle-row" id="spiral-icon-row">
@@ -1105,17 +889,10 @@
                 </label>
                 <label class="toggle-row">
                   <div>
-                    <div class="toggle-title">Topbar recording &amp; inspector buttons</div>
-                    <div class="toggle-sub">Always show Melange (<code>Ctrl+R</code>), Artifact Library (<code>Ctrl+Shift+A</code>), and Inspector (<code>Ctrl+\</code>) icons.</div>
+                    <div class="toggle-title">Topbar inspector buttons</div>
+                    <div class="toggle-sub">Always show Preview (<code>Ctrl+Shift+W</code>) and Inspector (<code>Ctrl+\</code>) icons.</div>
                   </div>
                   <input type="checkbox" id="chrome-topbar-tools" />
-                </label>
-                <label class="toggle-row">
-                  <div>
-                    <div class="toggle-title">M-01 hardware control rail</div>
-                    <div class="toggle-sub">Show the right-edge physical fascia (Auto, Effort dial, Execute) on Rack &amp; Nocturne themes. Turn off to keep Auto and Effort in the topbar &amp; composer.</div>
-                  </div>
-                  <input type="checkbox" id="chrome-m01-rail" checked />
                 </label>
                 <label class="toggle-row">
                   <div>
@@ -1127,7 +904,7 @@
                 <label class="toggle-row">
                   <div>
                     <div class="toggle-title">Expanded composer controls</div>
-                    <div class="toggle-sub">Show 5-button thinking bar, Spec ×4, and trace toggle inline.</div>
+                    <div class="toggle-sub">Show 5-button thinking bar and trace toggle inline.</div>
                   </div>
                   <input type="checkbox" id="chrome-composer-extra" />
                 </label>
@@ -1191,56 +968,6 @@
         </div>
       </section>
     </main>
-
-    <!-- M-01 HARDWARE CONTROL FASCIA (Rack & Nocturne physical instrument strip) -->
-    <aside class="m01-rail" id="m01-rail" aria-label="M-01 Hardware Control Fascia">
-      <div class="m01-rail-groove" aria-hidden="true"></div>
-      <div class="m01-rail-body">
-        <div class="m01-rail-head">
-          <span class="m01-rail-model">M-01</span>
-          <span class="m01-torx" aria-hidden="true"></span>
-        </div>
-
-        <div class="m01-rail-controls">
-          <div class="m01-module m01-module-toggle">
-            <button type="button" class="m01-slide-switch" id="m01-priv-toggle" role="switch" aria-checked="false" title="Auto-approve execution policy (replaces topbar Auto toggle)">
-              <span class="m01-slide-cap">
-                <span class="m01-slide-led" aria-hidden="true"></span>
-              </span>
-            </button>
-            <span class="m01-silk">AUTO</span>
-          </div>
-
-          <div class="m01-module m01-module-dial">
-            <span class="m01-silk">EFFORT</span>
-            <button type="button" class="m01-encoder-socket" id="m01-effort-dial" title="Thinking Effort — click, Shift+click, or scroll to adjust (Ctrl+T)">
-              <span class="m01-encoder-ring" aria-hidden="true"></span>
-              <span class="m01-encoder-knob" id="m01-effort-knob">
-                <span class="m01-encoder-pip" aria-hidden="true"></span>
-              </span>
-            </button>
-            <span class="m01-silk m01-effort-readout" id="m01-effort-readout">HIGH</span>
-            <div class="m01-eyes" aria-label="Gateway and stream indicators">
-              <span class="m01-eye" id="m01-eye-online" title="Gateway Online"></span>
-              <span class="m01-eye" id="m01-eye-stream" title="Model Active / Streaming"></span>
-            </div>
-          </div>
-        </div>
-
-        <div class="m01-module m01-module-exec">
-          <div class="m01-exec-row">
-            <span class="m01-exec-led" id="m01-exec-led" aria-hidden="true"></span>
-            <button type="button" class="m01-exec-socket" id="m01-execute-btn" title="Execute / Send prompt (or Stop streaming)">
-              <span class="m01-exec-cap"></span>
-            </button>
-          </div>
-          <div class="m01-rail-foot">
-            <span class="m01-silk">EXEC</span>
-            <span class="m01-torx" aria-hidden="true"></span>
-          </div>
-        </div>
-      </div>
-    </aside>
   </div>
 
   <!-- UNIVERSAL CTRL+K OMNIBOX -->
@@ -1281,21 +1008,13 @@
     </div>
   </div>
 
-  <!-- FLOATING 3D OBSIDIAN MOUSE HOLOGRAM COMPANION (draggable corner mascot) -->
-  <div class="hologram-companion" id="hologram-companion" role="region" aria-label="Obsidian Mouse Hologram Companion" title="Drag to move · Click to pulse">
-    <canvas id="hologram-companion-canvas" width="118" height="118" aria-hidden="true"></canvas>
-    <button type="button" class="holo-companion-close" aria-label="Hide hologram companion" title="Hide floating companion">&times;</button>
-  </div>
-
   <!-- CALM EPHEMERAL TOAST STACK -->
   <div class="studio-toast-stack" id="studio-toast-stack" aria-live="polite"></div>
 
-  <!-- Zero-build classic scripts (works identically on Electron file:// and http://) -->
+  <!-- Zero-build classic scripts -->
+  <script src="modules/utils.js"></script>
   <script src="modules/modal-manager.js"></script>
   <script src="modules/scope-frame.js"></script>
-  <script src="modules/ghost-race.js"></script>
-  <script src="modules/melange-ribbon.js"></script>
-  <script src="modules/morning-desk.js"></script>
   <script src="modules/omnibox.js"></script>
   <script src="modules/harness-ergonomics.js"></script>
   <script src="modules/subagents-panel.js"></script>
@@ -1304,17 +1023,12 @@
   <script src="modules/peers-panel.js"></script>
   <script src="modules/sites-panel.js"></script>
   <script src="modules/connectors-panel.js"></script>
-  <script src="modules/workbench-optics.js"></script>
   <script src="modules/split-chat.js"></script>
   <script src="app.js"></script>
-  <script src="glassen-bundle.js"></script>
-  <script src="modules/glassen-ui.js"></script>
-  <script src="modules/m01-console.js"></script>
   <script src="modules/nocturne-upgrades.js"></script>
   <script src="modules/document-reader.js"></script>
   <script src="modules/word-peek.js"></script>
   <script src="modules/spiral-idle-icon.js"></script>
-  <script src="modules/obsidian-mouse-hologram.js"></script>
   <script src="modules/updates-panel.js"></script>
 </body>
 </html>

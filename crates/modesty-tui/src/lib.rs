@@ -79,7 +79,7 @@ pub(crate) fn no_color_enabled() -> bool {
 }
 
 /// Strip ANSI CSI/OSC/DCS/2-byte escape sequences and C0/C1 control characters
-/// from untrusted text (LLM output, tool output, sentinel diffs, Melange responses),
+/// from untrusted text (LLM output, tool output, sentinel diffs),
 /// preserving `\n` and printable ASCII/Unicode.
 pub fn sanitize_terminal_text(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -196,7 +196,6 @@ pub(crate) fn truncate_to_width(s: &str, max_width: usize) -> String {
 
 mod input;
 mod markdown;
-mod melange;
 mod render;
 mod state;
 mod themes;
@@ -208,8 +207,6 @@ mod tests;
 pub(crate) use input::*;
 #[allow(unused_imports)]
 pub(crate) use markdown::*;
-#[allow(unused_imports)]
-pub(crate) use melange::*;
 #[allow(unused_imports)]
 pub(crate) use render::*;
 #[allow(unused_imports)]
@@ -359,9 +356,6 @@ pub async fn run_tui(
     let mut idle_tick = tokio::time::interval(Duration::from_millis(110));
     idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    let mut melange_play_tick = tokio::time::interval(Duration::from_millis(650));
-    melange_play_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
     let mut last_title_sid: Option<String> = state.session_id.clone();
     // Background non-blocking Basalt status poll channel so slow/offline Basalt never freezes TUI input.
     let (basalt_tx, mut basalt_rx) = tokio::sync::mpsc::channel::<BasaltStatus>(2);
@@ -383,7 +377,6 @@ pub async fn run_tui(
 
         let fast_active = state.needs_fast_tick();
         let welcome_breathe = state.motion_enabled && state.messages.is_empty() && !fast_active;
-        let melange_playing = state.melange.open && state.melange.playing && state.melange.online;
 
         tokio::select! {
             _ = &mut sig_rx => {
@@ -464,14 +457,6 @@ pub async fn run_tui(
                     Ok(case) => state.upsert_sentinel_case(scrub_sentinel_case(&runtime, case)),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {}
-                }
-            }
-            _ = melange_play_tick.tick(), if melange_playing => {
-                if state.melange.step < state.melange.total_steps {
-                    let next = state.melange.step + 1;
-                    melange_step_to(&mut state, next).await;
-                } else {
-                    state.melange.playing = false;
                 }
             }
             _ = fast_tick.tick(), if fast_active => {

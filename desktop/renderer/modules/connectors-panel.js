@@ -29,14 +29,7 @@
     oauthPollTimer: null,
   };
 
-  function esc(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
+  const esc = window.ModestyUtils.escHtml;
 
   function api() {
     if (typeof window.apiFetch === 'function') return window.apiFetch;

@@ -29,8 +29,6 @@ pub struct ScopeDefinition {
     #[serde(default)]
     pub no_rsi_export: bool,
     #[serde(default)]
-    pub encrypt_melange_timeline: bool,
-    #[serde(default)]
     pub locked_reason: Option<String>,
     #[serde(default)]
     pub accent_hint: String,
@@ -62,14 +60,12 @@ impl ScopesFile {
                 allowed_roots: vec![
                     "~/modesty".to_string(),
                     "~/basalt-tir-rsi".to_string(),
-                    "~/melange".to_string(),
                     "~/model-tests/basalt-inkling-20261121".to_string(),
                     "~/recursive-self-improving-loopers".to_string(),
                 ],
                 denied_subpaths: vec!["bearden-ledger".to_string(), "bearden-portal".to_string()],
                 hindsight_bank: "hermes-code".to_string(),
                 no_rsi_export: false,
-                encrypt_melange_timeline: false,
                 locked_reason: None,
                 accent_hint: "amber".to_string(),
                 enabled_plugins: vec![],
@@ -88,7 +84,6 @@ impl ScopesFile {
                 denied_subpaths: vec![],
                 hindsight_bank: "hermes-accounting".to_string(),
                 no_rsi_export: true,
-                encrypt_melange_timeline: true,
                 locked_reason: Some(
                     "Accounting scope is vaulted: RSI training export is locked to prevent client PII leakage."
                         .to_string(),
@@ -107,7 +102,6 @@ impl ScopesFile {
                 denied_subpaths: vec!["~".to_string()],
                 hindsight_bank: "hermes-fleet".to_string(),
                 no_rsi_export: false,
-                encrypt_melange_timeline: false,
                 locked_reason: Some(
                     "Fleet scope blocks home-directory file reads; only sys_probe and fleet tools are permitted."
                         .to_string(),
@@ -129,7 +123,6 @@ impl ScopesFile {
                 ],
                 hindsight_bank: "hermes-personal".to_string(),
                 no_rsi_export: true,
-                encrypt_melange_timeline: true,
                 locked_reason: Some(
                     "Personal scope is private: RSI training export is locked and stays in your local encrypted store."
                         .to_string(),
@@ -148,7 +141,6 @@ impl ScopesFile {
                 denied_subpaths: vec![],
                 hindsight_bank: DEFAULT_HINDSIGHT_BANK.to_string(),
                 no_rsi_export: false,
-                encrypt_melange_timeline: false,
                 locked_reason: None,
                 accent_hint: "default".to_string(),
                 enabled_plugins: vec![],

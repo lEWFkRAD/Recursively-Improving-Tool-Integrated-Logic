@@ -1,53 +1,23 @@
-#[allow(unused_imports)]
 use crate::*;
-#[allow(unused_imports)]
-use anyhow::{Context, Result};
-#[allow(unused_imports)]
+use anyhow::Result;
 use axum::{
-    body::{Body, Bytes},
-    extract::{Form, Path, Query, State},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    body::Body,
+    extract::{Query, State},
+    http::{header, HeaderMap, StatusCode},
     response::{
-        sse::{Event, KeepAlive, Sse},
         Html, IntoResponse,
     },
-    routing::{delete, get, patch, post},
-    Json, Router,
+    Json,
 };
-#[allow(unused_imports)]
 use modesty_core::{
-    normalize_session_origin, BasaltStatus, ChatMessage, MemorySnapshot, ModestyConfig,
-    ModestyRuntime, MorningDeskSnapshot, NewSentinelCase, SentinelCase, SessionSummary,
-    SpeculateEvent, SpeculateOptions, StreamEvent, ThinkingLevel,
+    normalize_session_origin, BasaltStatus, ModestyConfig,
+    ModestyRuntime, ThinkingLevel,
 };
-#[allow(unused_imports)]
-use modesty_effects::{
-    AuditRecord, AuditVerifyReport, EffectDecision, EffectOutcome, EffectPolicy, PendingApproval,
-};
-#[allow(unused_imports)]
-use modesty_rsi::{RsiScorecard, RsiTrainConfig};
-#[allow(unused_imports)]
 use serde::{Deserialize, Serialize};
-#[allow(unused_imports)]
 use serde_json::{json, Value};
-#[allow(unused_imports)]
-use std::collections::{BTreeMap, HashMap};
-#[allow(unused_imports)]
-use std::convert::Infallible;
-#[allow(unused_imports)]
-use std::io::{Read, Seek, SeekFrom};
-#[allow(unused_imports)]
-use std::path::{Component, Path as FsPath, PathBuf};
-#[allow(unused_imports)]
+use std::path::Path as FsPath;
 use std::sync::{Arc, OnceLock};
-#[allow(unused_imports)]
 use std::time::Duration;
-#[allow(unused_imports)]
-use tokio::sync::Mutex as TokioMutex;
-#[allow(unused_imports)]
-use tokio::task::JoinHandle;
-#[allow(unused_imports)]
-use tracing::{info, warn};
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct UploadedFile {
@@ -120,10 +90,8 @@ pub(crate) fn extract_session_origin(
 }
 
 pub(crate) const PWA_ICON_PNG: &[u8] = include_bytes!("../../../desktop/icon.png");
-pub(crate) const PWA_ICON_DARK_PNG: &[u8] = include_bytes!("../../../desktop/icon-dark.png");
+pub(crate) const PWA_ICON_DARK_PNG: &[u8] = PWA_ICON_PNG;
 pub(crate) const PWA_ICON_LIGHT_PNG: &[u8] = include_bytes!("../../../desktop/icon-light.png");
-pub(crate) const OBSIDIAN_HOLOGRAM_JS: &str =
-    include_str!("../../../desktop/renderer/modules/obsidian-mouse-hologram.js");
 pub(crate) const PWA_ICON_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1b1b1f"/><rect x="6" y="6" width="52" height="52" rx="10" fill="#26262a" stroke="#ff6556" stroke-width="2"/><path d="M18 44V20h6l8 12 8-12h6v24h-6V30l-8 11-8-11v14z" fill="#e9e6dd"/><circle cx="50" cy="14" r="3" fill="#3fbdb6"/></svg>"##;
 
 pub(crate) const PWA_MANIFEST_JSON: &str = r##"{
@@ -174,8 +142,24 @@ self.addEventListener('fetch', (e) => {
 });
 "##;
 
-pub(crate) async fn root() -> Html<&'static str> {
-    Html(WEB_UI_HTML)
+pub(crate) async fn root(headers: HeaderMap) -> axum::response::Response {
+    let accepts_gzip = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| s.to_ascii_lowercase().contains("gzip"));
+    if accepts_gzip {
+        (
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CONTENT_ENCODING, "gzip"),
+                (header::VARY, "Accept-Encoding"),
+            ],
+            WEB_UI_HTML_GZ,
+        )
+            .into_response()
+    } else {
+        Html(web_ui_html()).into_response()
+    }
 }
 
 pub(crate) async fn api_manifest() -> impl axum::response::IntoResponse {
@@ -228,19 +212,6 @@ pub(crate) async fn api_icon_svg() -> impl axum::response::IntoResponse {
             (axum::http::header::CACHE_CONTROL, "public, max-age=86400"),
         ],
         PWA_ICON_SVG,
-    )
-}
-
-pub(crate) async fn api_obsidian_hologram_js() -> impl axum::response::IntoResponse {
-    (
-        [
-            (
-                axum::http::header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            ),
-            (axum::http::header::CACHE_CONTROL, "public, max-age=3600"),
-        ],
-        OBSIDIAN_HOLOGRAM_JS,
     )
 }
 

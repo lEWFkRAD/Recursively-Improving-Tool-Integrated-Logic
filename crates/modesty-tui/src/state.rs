@@ -1,59 +1,15 @@
-#[allow(unused_imports)]
 use crate::*;
-#[allow(unused_imports)]
-use anyhow::Result;
-#[allow(unused_imports)]
-use crossterm::{
-    cursor,
-    event::{
-        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
-    },
-    execute,
-    terminal::{
-        disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
-    },
-};
-#[allow(unused_imports)]
 use modesty_core::{
     BackgroundTaskInfo, BackgroundTaskOutput, SiteLogsResult, SitesSnapshot, BasaltStatus, ModelInfo, ModestyConfig,
     ModestyRuntime, MorningDeskSnapshot, ScopeDefinition, SentinelCase, SessionSummary,
-    SpeculateEvent, SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo,
-    SubagentSpawnRequest, ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
+    SpeculateEvent, SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo, ThinkingLevel, TodoItem,
 };
-#[allow(unused_imports)]
 use modesty_effects::{AuditVerifyReport, PendingApproval};
-#[allow(unused_imports)]
-use modesty_rsi::RsiStore;
-#[allow(unused_imports)]
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-#[allow(unused_imports)]
-use ratatui::{
-    backend::CrosstermBackend,
-    layout::{Alignment, Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Wrap},
-    Frame, Terminal,
-};
-#[allow(unused_imports)]
-use serde_json::Value;
-#[allow(unused_imports)]
 use std::collections::VecDeque;
-#[allow(unused_imports)]
-use std::io::{IsTerminal, Write as _};
-#[allow(unused_imports)]
-use std::sync::atomic::{AtomicBool, Ordering};
-#[allow(unused_imports)]
-use std::sync::{Arc, Once};
-#[allow(unused_imports)]
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-#[allow(unused_imports)]
 use tokio::task::JoinHandle;
-#[allow(unused_imports)]
 use unicode_segmentation::UnicodeSegmentation;
-#[allow(unused_imports)]
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 // ---------------------------------------------------------------------------
 // State & Modals
@@ -302,115 +258,6 @@ impl GhostRaceState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MelangePromptMode {
-    TryDifferently,
-    Note,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct MelangeState {
-    pub(crate) open: bool,
-    pub(crate) focused: bool,
-    pub(crate) online: bool,
-    pub(crate) offline_reason: String,
-    pub(crate) store_id: Option<String>,
-    pub(crate) raw_branch: String,
-    pub(crate) branch_label: String,
-    pub(crate) step: usize,
-    pub(crate) total_steps: usize,
-    pub(crate) fork_step: Option<usize>,
-    pub(crate) playing: bool,
-    pub(crate) seal_checked: Option<bool>,
-    pub(crate) fidelity_label: String,
-    pub(crate) note_steps: Vec<usize>,
-    pub(crate) prompt_mode: Option<MelangePromptMode>,
-    pub(crate) prompt_input: String,
-}
-
-impl Default for MelangeState {
-    fn default() -> Self {
-        Self {
-            open: false,
-            focused: false,
-            online: false,
-            offline_reason: MELANGE_OFFLINE_REASON.to_string(),
-            store_id: None,
-            raw_branch: "main".to_string(),
-            branch_label: "Original".to_string(),
-            step: 0,
-            total_steps: 0,
-            fork_step: None,
-            playing: false,
-            seal_checked: None,
-            fidelity_label: "full recording".to_string(),
-            note_steps: Vec::new(),
-            prompt_mode: None,
-            prompt_input: String::new(),
-        }
-    }
-}
-
-impl MelangeState {
-    pub(crate) fn render_scrubber(&self, width: usize) -> String {
-        let w = width.clamp(8, 28);
-        if !self.online {
-            return "─".repeat(w);
-        }
-        if self.total_steps == 0 {
-            return "─".repeat(w);
-        }
-        let max_idx = w.saturating_sub(1);
-        let cur_pos = if self.total_steps <= 1 {
-            max_idx
-        } else {
-            ((self.step.saturating_sub(1)) * max_idx) / (self.total_steps - 1)
-        }
-        .min(max_idx);
-        let fork_pos = self.fork_step.map(|fs| {
-            if self.total_steps <= 1 {
-                0
-            } else {
-                ((fs.saturating_sub(1)) * max_idx) / (self.total_steps - 1)
-            }
-            .min(max_idx)
-        });
-        let note_positions: Vec<usize> = self
-            .note_steps
-            .iter()
-            .map(|&ns| {
-                if self.total_steps <= 1 {
-                    0
-                } else {
-                    ((ns.saturating_sub(1)) * max_idx) / (self.total_steps - 1)
-                }
-                .min(max_idx)
-            })
-            .collect();
-
-        let mut out = String::with_capacity(w * 3);
-        for i in 0..w {
-            if i == cur_pos {
-                out.push('●');
-            } else if fork_pos == Some(i) {
-                out.push('╏');
-            } else if note_positions.contains(&i) {
-                out.push('·');
-            } else if i < cur_pos {
-                // Show elapsed progress up to cur_pos even when forked; distinguish pre-fork with `═`.
-                if fork_pos.is_some_and(|fp| i < fp) {
-                    out.push('═');
-                } else {
-                    out.push('━');
-                }
-            } else {
-                out.push('─');
-            }
-        }
-        out
-    }
-}
-
 pub(crate) enum ActiveModal {
     ModelPicker {
         models: Vec<ModelInfo>,
@@ -510,7 +357,6 @@ pub(crate) struct AppState {
     pub(crate) open_sentinels: Vec<SentinelCase>,
     pub(crate) speculate_mode: bool,
     pub(crate) ghost_race: Option<GhostRaceState>,
-    pub(crate) melange: MelangeState,
     pub(crate) active_todos: Vec<TodoItem>,
     pub(crate) session_subagents: Vec<SubagentInfo>,
     pub(crate) latest_checkpoint: Option<LatestCheckpoint>,
@@ -530,7 +376,7 @@ pub(crate) struct AppState {
     pub(crate) auto_approve: bool,
     /// True only while an active chat / speculate / approval-continuation turn is running.
     pub(crate) turn_active: bool,
-    /// Transient status line (may be set by subagents or Melange without poisoning `is_streaming()`).
+    /// Transient status line (may be set by subagents without poisoning `is_streaming()`).
     pub(crate) live_status: Option<String>,
     pub(crate) live_status_expires: Option<Instant>,
     pub(crate) turn_started: Option<Instant>,
@@ -573,7 +419,6 @@ impl Default for AppState {
             open_sentinels: Vec::new(),
             speculate_mode: false,
             ghost_race: None,
-            melange: MelangeState::default(),
             active_todos: Vec::new(),
             session_subagents: Vec::new(),
             latest_checkpoint: None,

@@ -551,15 +551,18 @@ impl ModestyConfig {
     }
 
     pub fn load_kernel_token(&self) -> Option<String> {
-        let raw = self.kernel_token_file.as_ref()?;
-        let path = Self::expand_path(raw);
-        let text = std::fs::read_to_string(path).ok()?;
-        let token = text.trim().to_string();
-        if token.is_empty() {
-            None
-        } else {
-            Some(token)
+        modesty_llm::types::load_token_file(self.kernel_token_file.as_deref())
+    }
+
+    pub fn load_gateway_token(&self) -> Option<String> {
+        if let Ok(tok) = std::env::var("MODESTY_GATEWAY_TOKEN") {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
         }
+        let path = Self::expand_path(&self.data_dir).join("gateway_token");
+        modesty_llm::types::load_token_file(path.to_str())
     }
 }
 
