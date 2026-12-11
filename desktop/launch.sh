@@ -2,6 +2,8 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 export MODESTY_DESKTOP_DIR="$SCRIPT_DIR"
+export GTK_IM_MODULE="${GTK_IM_MODULE:-gtk-im-context-simple}"
+export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
 
 for cand in \
   "$SCRIPT_DIR/../target/release/modesty-desktop" \
