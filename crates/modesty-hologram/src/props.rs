@@ -4,8 +4,8 @@
 use crate::brain::{lerp, Pose, PropKind, Toy};
 use std::f32::consts::PI;
 
-pub const MAX_PROP_TRIS: usize = 260;
-pub const MAX_EXTRA_LINES: usize = 360;
+pub const MAX_PROP_TRIS: usize = 340;
+pub const MAX_EXTRA_LINES: usize = 480;
 const RING_SEGS: usize = 36;
 
 pub struct GeometrySink<'a> {
@@ -536,6 +536,111 @@ pub fn build_scene_extras(
         PropKind::Toy(Toy::Party) => {
             add_ring(sink, [pose.body_x, 0.45 + pose.hover_y, 0.0], 0.68 * sc, 20, tt * 2.4, 0.52, tt * 1.2, 0.0, 4);
             add_ring(sink, [pose.body_x, 0.45 + pose.hover_y, 0.0], 0.54 * sc, 16, -tt * 3.1, -0.64, -tt * 1.5, 0.0, 2);
+        }
+        PropKind::Toy(Toy::Wheel) => {
+            // 3D Glowing Spoked Holographic Exercise Wheel + Sleek A-Frame Stand!
+            let wc = [pose.body_x, 0.04, -0.02];
+            let r = 0.96 * sc;
+            let hw = 0.24 * sc; // half-width in Z
+            let segs = 20usize;
+            let spin = -tt * 8.2; // bottom rungs rush backward right under his feet!
+            let (mut prev_f, mut prev_b) = ([0.0_f32; 3], [0.0_f32; 3]);
+            for i in 0..=segs {
+                let a = (i as f32 / segs as f32) * PI * 2.0 + spin;
+                let (ca, sa) = (a.cos() * r, a.sin() * r);
+                let pf = [wc[0] + ca, wc[1] + sa, wc[2] + hw];
+                let pb = [wc[0] + ca, wc[1] + sa, wc[2] - hw];
+                if i > 0 {
+                    let rim_mat = if i % 2 == 0 { 0 } else { 4 };
+                    sink.push_line(prev_f, pf, rim_mat, i as f32 * 0.25);
+                    sink.push_line(prev_b, pb, rim_mat, i as f32 * 0.25 + 0.5);
+                    // Subtle translucent tread strip facets on every other segment
+                    if i % 2 == 0 {
+                        sink.push_tri(prev_f, pf, pb, 0);
+                        sink.push_tri(prev_f, pb, prev_b, 0);
+                    }
+                    // Rotating cross-rungs & back spokes!
+                    if i % 2 == 0 {
+                        sink.push_line(pf, pb, 4, i as f32 * 0.4);
+                    }
+                    if i % 4 == 0 {
+                        sink.push_line([wc[0], wc[1], wc[2] - hw], pb, 6, i as f32 * 0.3);
+                    }
+                }
+                prev_f = pf;
+                prev_b = pb;
+            }
+            // Glowing emerald/gold axle hub behind him
+            let hub = [wc[0], wc[1], wc[2] - hw - 0.04];
+            add_octahedron(sink, hub, 0.11 * sc, 0.0, 0.0, spin, 6, Some(4));
+            // Sleek A-frame holographic stand anchored to the floor below the wheel!
+            let fl = [wc[0] - 0.56 * sc, wc[1] - r - 0.04, wc[2] - hw - 0.10];
+            let fr = [wc[0] + 0.56 * sc, wc[1] - r - 0.04, wc[2] - hw - 0.10];
+            let f_front_l = [wc[0] - 0.56 * sc, wc[1] - r - 0.04, wc[2] + hw + 0.06];
+            let f_front_r = [wc[0] + 0.56 * sc, wc[1] - r - 0.04, wc[2] + hw + 0.06];
+            sink.push_line(hub, fl, 0, 0.0);
+            sink.push_line(hub, fr, 0, 0.5);
+            sink.push_line(fl, fr, 6, 1.0);
+            sink.push_line(fl, f_front_l, 0, 1.5);
+            sink.push_line(fr, f_front_r, 0, 2.0);
+            sink.push_line(f_front_l, f_front_r, 6, 2.5);
+        }
+        PropKind::Toy(Toy::HamsterBall) => {
+            // 3D Translucent Crystal Geodesic Hamster Ball enclosing the mouse & rolling physically!
+            let bc = [pose.body_x, 0.04, 0.0];
+            let r = 1.06 * sc;
+            let rz = pose.ball_spin[0];
+            let rx = pose.ball_spin[1];
+            let rot_ball = |p: [f32; 3]| -> [f32; 3] {
+                // Rotate around Z (horizontal rolling), then X (vertical rolling)
+                let (cz, sz) = (rz.cos(), rz.sin());
+                let x1 = p[0] * cz - p[1] * sz;
+                let y1 = p[0] * sz + p[1] * cz;
+                let z1 = p[2];
+                let (cx, sx) = (rx.cos(), rx.sin());
+                let y2 = y1 * cx - z1 * sx;
+                let z2 = y1 * sx + z1 * cx;
+                [bc[0] + x1, bc[1] + y2, bc[2] + z2]
+            };
+
+            let segs = 22usize;
+            // 1. Equatorial amber-gold latch seam ring (XZ plane)
+            let mut prev = rot_ball([r, 0.0, 0.0]);
+            for i in 1..=segs {
+                let a = (i as f32 / segs as f32) * PI * 2.0;
+                let cur = rot_ball([a.cos() * r, 0.0, a.sin() * r]);
+                sink.push_line(prev, cur, 4, i as f32 * 0.2);
+                prev = cur;
+            }
+            // 2. Two orthogonal glowing cyan/emerald meridian rings (XY & YZ planes)
+            let mut prev_xy = rot_ball([r, 0.0, 0.0]);
+            let mut prev_yz = rot_ball([0.0, r, 0.0]);
+            for i in 1..=segs {
+                let a = (i as f32 / segs as f32) * PI * 2.0;
+                let cur_xy = rot_ball([a.cos() * r, a.sin() * r, 0.0]);
+                let cur_yz = rot_ball([0.0, a.cos() * r, a.sin() * r]);
+                sink.push_line(prev_xy, cur_xy, 0, i as f32 * 0.25);
+                sink.push_line(prev_yz, cur_yz, 6, i as f32 * 0.25 + 0.5);
+                prev_xy = cur_xy;
+                prev_yz = cur_yz;
+            }
+            // 3. Diagonal geodesic ribs + air-vent latitude rings (north & south)
+            for lat_sign in [-1.0_f32, 1.0_f32] {
+                let y_lat = lat_sign * r * 0.56;
+                let r_lat = (r * r - y_lat * y_lat).sqrt();
+                let mut pl = rot_ball([r_lat, y_lat, 0.0]);
+                for i in 1..=14 {
+                    let a = (i as f32 / 14.0) * PI * 2.0;
+                    let cl = rot_ball([a.cos() * r_lat, y_lat, a.sin() * r_lat]);
+                    sink.push_line(pl, cl, 0, i as f32 * 0.35);
+                    // Subtle crystal vent facets (only 14 tiny triangles per hemisphere -> ultra-transparent!)
+                    if i % 2 == 0 {
+                        let pole = rot_ball([0.0, lat_sign * r, 0.0]);
+                        sink.push_tri(pole, pl, cl, 6);
+                    }
+                    pl = cl;
+                }
+            }
         }
     }
 }

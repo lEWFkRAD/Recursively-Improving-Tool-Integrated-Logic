@@ -43,7 +43,7 @@ const GL_PROGRAM_POINT_SIZE: u32 = 0x8642;
 const GL_MULTISAMPLE: u32 = 0x809D;
 
 const AMBIENT_MOTES: usize = 12;
-const MAX_HUD_VERTS: usize = 24_000; // Plenty for rounded glass panel + pills + crisp bitmap text
+const MAX_HUD_VERTS: usize = 32_000; // Plenty for desktop stardust trails + glass HUD + crisp bitmap text
 
 struct GlFns {
     viewport: unsafe extern "C" fn(c_int, c_int, c_int, c_int),
@@ -985,10 +985,10 @@ impl GlRenderer {
             dyn_pt_count += 1;
         }
 
-        // Tighter hero framing for superior visibility!
+        // Generous full-body hero framing so crown, hops, tail, whiskers & toys NEVER clip!
         let [mvx, mvy, mvw, mvh] = mouse_vp;
-        let eye_pos = [0.0_f32, 0.14, 2.58];
-        let proj = mat4_perspective(0.73, (mvw.max(1) as f32) / (mvh.max(1) as f32), 0.2, 20.0);
+        let eye_pos = [0.0_f32, 0.14, 3.45];
+        let proj = mat4_perspective(0.74, (mvw.max(1) as f32) / (mvh.max(1) as f32), 0.2, 20.0);
         let view = mat4_look_at(eye_pos, [0.0, 0.08, 0.0], [0.0, 1.0, 0.0]);
         let mvp = mat4_mul(&proj, &view);
 

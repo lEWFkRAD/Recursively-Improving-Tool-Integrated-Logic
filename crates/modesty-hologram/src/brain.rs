@@ -114,10 +114,12 @@ pub enum Toy {
     Drone,
     Juggle,
     Party,
+    Wheel,
+    HamsterBall,
 }
 
 impl Toy {
-    pub const ALL: [Toy; 10] = [
+    pub const ALL: [Toy; 12] = [
         Toy::Cheese,
         Toy::Yarn,
         Toy::Laser,
@@ -128,6 +130,8 @@ impl Toy {
         Toy::Drone,
         Toy::Juggle,
         Toy::Party,
+        Toy::Wheel,
+        Toy::HamsterBall,
     ];
 
     pub fn from_str(s: &str) -> Option<Self> {
@@ -142,6 +146,8 @@ impl Toy {
             "drone" | "glider" => Some(Self::Drone),
             "juggle" => Some(Self::Juggle),
             "party" | "fireworks" => Some(Self::Party),
+            "wheel" | "run" | "exercise" => Some(Self::Wheel),
+            "ball" | "hamster" | "hamsterball" | "hamster-ball" | "roll" => Some(Self::HamsterBall),
             _ => None,
         }
     }
@@ -158,6 +164,8 @@ impl Toy {
             Self::Drone => "Holo-Drone Glider",
             Self::Juggle => "Crown Juggle",
             Self::Party => "Fireworks Party",
+            Self::Wheel => "Holo-Wheel Sprint",
+            Self::HamsterBall => "Hamster Ball Roll",
         }
     }
 }
@@ -405,6 +413,7 @@ pub struct Pose {
     pub prop_intensity: f32,
     pub subagent_count: u32,
     pub laser_pos: [f32; 2],
+    pub ball_spin: [f32; 2],
 }
 
 impl Default for Pose {
@@ -460,6 +469,7 @@ impl Default for Pose {
             prop_intensity: 0.0,
             subagent_count: 3,
             laser_pos: [0.0, 0.55],
+            ball_spin: [0.0, 0.0],
         }
     }
 }
@@ -574,6 +584,9 @@ pub struct CharacterBrain {
     drag_vel: [f32; 2],
     walk_vel: [f32; 2],
     walk_phase: f32,
+    roam_crouch: f32,
+    roam_jump: f32,
+    ball_spin: [f32; 2],
     click_combo: u8,
     last_click_t: f32,
     prev_look: [f32; 2],
@@ -653,6 +666,9 @@ impl CharacterBrain {
             drag_vel: [0.0; 2],
             walk_vel: [0.0; 2],
             walk_phase: 0.0,
+            roam_crouch: 0.0,
+            roam_jump: 0.0,
+            ball_spin: [0.0; 2],
             click_combo: 0,
             last_click_t: -10.0,
             prev_look: [0.0; 2],
@@ -736,6 +752,8 @@ impl CharacterBrain {
         let duration = duration_opt.unwrap_or(match toy {
             Toy::Party => 7.5,
             Toy::Coffee => 9.5,
+            Toy::Wheel => 13.0,
+            Toy::HamsterBall => 18.0,
             _ => 13.0,
         });
         self.active_toy = Some(ActiveToy { toy, start_t: t, duration });
@@ -746,6 +764,8 @@ impl CharacterBrain {
             Toy::Cheese => self.burst_particles(10, [0.0, 0.05, 0.48], 0.55, &[4], 6.4, 0.9, -0.3),
             Toy::Cube => self.burst_particles(12, [0.0, 0.0, 0.52], 0.65, &[5, 0], 6.0, 1.0, 0.15),
             Toy::Laser => self.burst_particles(8, [0.25, -0.68, 0.45], 0.6, &[2, 4], 5.6, 0.6, 0.0),
+            Toy::Wheel => self.burst_particles(14, [0.0, -0.55, 0.0], 0.85, &[4, 0, 6], 5.8, 0.85, -0.25),
+            Toy::HamsterBall => self.burst_particles(18, [0.0, 0.10, 0.0], 1.05, &[0, 6, 4], 6.0, 1.0, 0.05),
             _ => {}
         }
     }
@@ -882,10 +902,25 @@ impl CharacterBrain {
         self.last_user_act_t = t;
     }
 
-    /// Feed real desktop roaming velocity (pixels/sec) so the 3D mouse turns, scurries,
-    /// alternates paws/feet, hops, and trails sparks while roaming across the screen!
+    /// Feed real desktop roaming velocity (pixels/sec), pounce crouch [0..1], and jump arc [0..1]
+    /// so the 3D mouse turns, scurries, crouches with a butt-wiggle, leaps, and trails sparks!
     pub fn set_locomotion(&mut self, vx_px_s: f32, vy_px_s: f32) {
         self.walk_vel = [vx_px_s, vy_px_s];
+        self.roam_crouch = 0.0;
+        self.roam_jump = 0.0;
+    }
+
+    pub fn set_roam_motion(&mut self, vx_px_s: f32, vy_px_s: f32, crouch: f32, jump_arc: f32) {
+        self.walk_vel = [vx_px_s, vy_px_s];
+        self.roam_crouch = crouch.clamp(0.0, 1.0);
+        self.roam_jump = jump_arc.clamp(0.0, 1.0);
+    }
+
+    pub fn on_land_bounce(&mut self) {
+        self.sp_squash_y.vel -= 2.6;
+        self.sp_hover_y.vel -= 0.7;
+        self.sp_crown_lift.vel += 1.4;
+        self.burst_particles(10, [0.0, -0.66, 0.08], 0.65, &[0, 4, 6], 5.4, 0.72, -0.3);
     }
 
     pub fn is_napping(&self) -> bool {
@@ -900,9 +935,17 @@ impl CharacterBrain {
         matches!(self.active_emote, Some(ActiveEmote { emote: Emote::Zoomies, .. }))
     }
 
+    pub fn is_hamster_ball(&self) -> bool {
+        matches!(self.active_toy, Some(ActiveToy { toy: Toy::HamsterBall, .. }))
+    }
+
+    pub fn set_ball_spin(&mut self, roll_z: f32, pitch_x: f32) {
+        self.ball_spin = [roll_z, pitch_x];
+    }
+
     /// Adaptive frame-rate hint: 60 FPS when active/roaming/interacting, 30 FPS calm idle, 15 FPS nap.
     pub fn target_fps(&self, mode: WorkMode, hovered: bool, hud_open: bool) -> u64 {
-        let walking = self.walk_vel[0].hypot(self.walk_vel[1]) > 8.0;
+        let walking = self.walk_vel[0].hypot(self.walk_vel[1]) > 8.0 || self.roam_crouch > 0.05 || self.roam_jump > 0.02;
         if self.napping && !hovered && !hud_open && !walking && mode == WorkMode::Idle {
             return 15;
         }
@@ -931,23 +974,23 @@ impl CharacterBrain {
                 return;
             }
         }
-        // Encoded choices: 0..9 => Toy, 10..22 => Emote
+        // Encoded choices: 0..11 => Toy (10=Wheel, 11=HamsterBall), 12..24 => Emote
         let pool: &[u8] = match circ.period {
-            "morning" => &[3, 14, 13, 0, 18, 4],
-            "evening" => &[6, 13, 0, 8, 18, 7, 14],
-            "night" => &[14, 13, 4, 5, 16, 7],
-            _ => &[0, 1, 4, 7, 13, 15, 18, 19, 8, 2],
+            "morning" => &[10, 11, 3, 16, 15, 0, 20, 4],
+            "evening" => &[11, 10, 6, 15, 0, 8, 20, 7, 16],
+            "night" => &[16, 15, 10, 4, 5, 18, 7],
+            _ => &[10, 11, 0, 1, 4, 7, 15, 17, 20, 21, 8, 2],
         };
         let mut pick = pool[(self.rng.next_u32() as usize) % pool.len()];
         if pick == self.last_quirk_id {
             pick = pool[((self.rng.next_u32() as usize) + 1) % pool.len()];
         }
         self.last_quirk_id = pick;
-        let dur = 7.5 + self.rng.f01() * 4.5;
+        let dur = if pick == 11 { 15.0 + self.rng.f01() * 5.0 } else { 8.5 + self.rng.f01() * 4.5 };
         if (pick as usize) < Toy::ALL.len() {
             self.play_toy(Toy::ALL[pick as usize], t, Some(dur));
         } else {
-            let eidx = (pick as usize) - 10;
+            let eidx = (pick as usize) - Toy::ALL.len();
             if eidx < Emote::ALL.len() {
                 self.trigger_emote(Emote::ALL[eidx], t);
             }
@@ -1606,6 +1649,89 @@ impl CharacterBrain {
                         self.burst_particles(5, [0.0, 0.98, 0.08], 1.15, &[0, 2, 4, 5, 6], 6.8, 1.25, -0.78);
                     }
                 }
+                Toy::Wheel => {
+                    // Full turbo sprint inside the glowing 3D exercise wheel!
+                    let ramp_in = (tt / 1.4).clamp(0.25, 1.0);
+                    let ramp_out = ((at.duration - tt) / 1.4).clamp(0.15, 1.0);
+                    let surge = 0.85 + 0.25 * (tt * 1.9).sin();
+                    let spd = ramp_in * ramp_out * surge;
+                    label = if spd > 0.85 { "TURBO WHEEL SPRINT!".into() } else { "RUNNING ON HOLO-WHEEL".into() };
+                    let phase = tt * (14.0 + spd * 11.0);
+                    let stride = phase.sin();
+                    let hop = stride.abs();
+                    t_body_yaw = 1.16; // Side profile inside the wheel!
+                    t_body_pitch = 0.22 + spd * 0.16;
+                    t_body_roll = stride * 0.065 * spd;
+                    t_hover_y = -0.10 + hop * 0.075 * spd;
+                    t_squash_y = 0.92 + hop * 0.14 * spd;
+                    t_head_yaw = 0.12 + look_x * 0.14;
+                    t_head_pitch = -0.08 + hop * 0.05;
+                    t_ear_l = 0.18 * spd + stride * 0.07; // ears streamlined in the wind!
+                    t_ear_r = 0.18 * spd - stride * 0.07;
+                    t_crown_lift += 0.02 + hop * 0.03 * spd;
+                    t_eye_happy = 0.58 * spd;
+                    t_eye_focus = 0.45 * spd;
+                    t_sniff = (phase * 1.3).sin().abs() * 0.4;
+                    t_foot_l_pitch = stride * 0.72 * spd;
+                    t_foot_r_pitch = -stride * 0.72 * spd;
+                    t_foot_l_y = stride.max(0.0) * 0.08 * spd;
+                    t_foot_r_y = (-stride).max(0.0) * 0.08 * spd;
+                    t_paw_l = [0.0, (-stride).max(0.0) * 0.11 * spd, 0.12 + (-stride) * 0.09 * spd];
+                    t_paw_l_pitch = -0.38 - (-stride) * 0.55 * spd;
+                    t_paw_r = [0.0, stride.max(0.0) * 0.11 * spd, 0.12 + stride * 0.09 * spd];
+                    t_paw_r_pitch = -0.38 - stride * 0.55 * spd;
+                    t_tail_speed = 9.0 + spd * 6.0;
+                    t_tail_wag = 1.35 + spd * 0.45;
+                    t_happy = t_happy.max(0.62 * spd);
+                    eye_mood = [1.0, 0.84, 0.34];
+                    if t - self.last_particle_t > 0.075 {
+                        self.last_particle_t = t;
+                        let mat = if self.rng.f01() < 0.55 { 4 } else { 0 };
+                        let vz = (self.rng.f01() - 0.5) * 0.25;
+                        self.spawn_particle([-0.24, -0.76, 0.0], [-1.15 * spd, 0.42, vz], mat, 4.8, 0.52, -0.45, 0.0, 0.94);
+                    }
+                }
+                Toy::HamsterBall => {
+                    // Rolling all around the desktop inside a glowing crystal 3D hamster ball!
+                    let walk_spd = self.walk_vel[0].hypot(self.walk_vel[1]);
+                    let w = (walk_spd / 220.0).clamp(0.32, 1.55);
+                    label = "ROLLING IN HAMSTER BALL!".into();
+                    let dir_x = if walk_spd > 8.0 {
+                        (self.walk_vel[0] / walk_spd).clamp(-1.0, 1.0)
+                    } else {
+                        (tt * 0.8).sin()
+                    };
+                    self.walk_phase += safe_dt * (12.0 + w * 11.0);
+                    let stride = self.walk_phase.sin();
+                    let hop = stride.abs();
+                    t_body_yaw = dir_x * 1.08;
+                    t_body_pitch = 0.18 + w * 0.12;
+                    t_body_roll = -dir_x * 0.10 * w + stride * 0.05 * w;
+                    t_hover_y = -0.14 + hop * 0.06 * w;
+                    t_squash_y = 0.94 + hop * 0.11 * w;
+                    t_head_yaw = dir_x * 0.20 + look_x * 0.15;
+                    t_head_pitch = -0.08;
+                    t_ear_l = -0.14 + stride * 0.08;
+                    t_ear_r = -0.14 - stride * 0.08;
+                    t_eye_happy = 0.72;
+                    t_foot_l_pitch = stride * 0.64 * w;
+                    t_foot_r_pitch = -stride * 0.64 * w;
+                    t_foot_l_y = stride.max(0.0) * 0.07 * w;
+                    t_foot_r_y = (-stride).max(0.0) * 0.07 * w;
+                    t_paw_l = [0.0, (-stride).max(0.0) * 0.10 * w, 0.13 + (-stride) * 0.08 * w];
+                    t_paw_l_pitch = -0.35 - (-stride) * 0.48 * w;
+                    t_paw_r = [0.0, stride.max(0.0) * 0.10 * w, 0.13 + stride * 0.08 * w];
+                    t_paw_r_pitch = -0.35 - stride * 0.48 * w;
+                    t_tail_speed = 8.5 + w * 4.5;
+                    t_tail_wag = 1.45;
+                    t_happy = t_happy.max(0.75);
+                    eye_mood = [0.34, 1.0, 0.84];
+                    if t - self.last_particle_t > 0.09 {
+                        self.last_particle_t = t;
+                        let mat = if self.rng.f01() < 0.5 { 6 } else { 0 };
+                        self.spawn_particle([-dir_x * 0.35, -0.82, 0.0], [-dir_x * 0.65, 0.25, 0.0], mat, 4.6, 0.55, -0.25, 0.0, 0.94);
+                    }
+                }
             }
         }
 
@@ -1824,42 +1950,86 @@ impl CharacterBrain {
             eye_mood[2] = lerp(eye_mood[2], 0.58, p * 0.55);
         }
 
-        // ── 4.5. Free-Roaming Desktop Scurry / Scamper Gait ──
+        // ── 4.5. Free-Roaming Desktop Scurry, Pounce Crouch & Arc Leap ──
         let walk_spd_px = self.walk_vel[0].hypot(self.walk_vel[1]);
-        if walk_spd_px > 6.0 && !self.is_dragging && self.active_emote.is_none() && self.active_toy.is_none() {
-            let w = (walk_spd_px / 220.0).clamp(0.0, 1.35);
-            self.walk_phase += safe_dt * (12.0 + w * 11.0);
-            let stride = self.walk_phase.sin();
-            let hop = stride.abs();
-            // Turn 3D body toward horizontal travel direction while staying slightly angled toward user
-            let dir_x = (self.walk_vel[0] / walk_spd_px).clamp(-1.0, 1.0);
-            t_body_yaw = dir_x * 0.92;
-            t_body_pitch = 0.14 + w * 0.11 + (self.walk_vel[1] / 360.0).clamp(-0.18, 0.18);
-            t_body_roll = -dir_x * 0.08 * w + stride * 0.055 * w;
-            t_hover_y = hop * 0.068 * w;
-            t_squash_y = 0.94 + hop * 0.12 * w;
-            // Head looks eagerly forward in travel direction with curious bounce
-            t_head_yaw = dir_x * 0.22 + look_x * 0.16;
-            t_head_pitch = -0.06 + hop * 0.05;
-            t_ear_l = -0.14 + stride * 0.08 * w;
-            t_ear_r = -0.14 - stride * 0.08 * w;
-            t_sniff = (self.walk_phase * 1.4).sin().abs() * 0.45 * w;
-            // Alternating scamper gait on hind feet & front paws!
-            t_foot_l_pitch = stride * 0.52 * w;
-            t_foot_r_pitch = -stride * 0.52 * w;
-            t_foot_l_y = stride.max(0.0) * 0.055 * w;
-            t_foot_r_y = (-stride).max(0.0) * 0.055 * w;
-            t_paw_l = [0.0, (-stride).max(0.0) * 0.08 * w, 0.09 + (-stride) * 0.06 * w];
-            t_paw_l_pitch = -0.30 - (-stride) * 0.42 * w;
-            t_paw_r = [0.0, stride.max(0.0) * 0.08 * w, 0.09 + stride * 0.06 * w];
-            t_paw_r_pitch = -0.30 - stride * 0.42 * w;
-            // Streaming energetic tail + subtle cyan footstep sparks!
-            t_tail_speed = 6.5 + w * 5.0;
-            t_tail_wag = 1.25 + w * 0.35;
-            if t - self.last_particle_t > 0.12 {
-                self.last_particle_t = t;
-                let mat = if self.rng.f01() < 0.25 { 6 } else { 0 };
-                self.spawn_particle([-dir_x * 0.22, -0.66, 0.0], [-dir_x * 0.45, 0.24, 0.0], mat, 4.2, 0.48, -0.35, 0.0, 0.94);
+        if !self.is_dragging && (self.active_emote.is_none() || self.is_zoomies()) && self.active_toy.is_none() {
+            if self.roam_crouch > 0.05 {
+                // Playful predator pounce crouch + rump wiggle!
+                let c = self.roam_crouch;
+                let wig = (t * 28.0).sin();
+                t_squash_y = lerp(t_squash_y, 0.79, c);
+                t_hover_y = lerp(t_hover_y, -0.09, c);
+                t_body_pitch = lerp(t_body_pitch, 0.28, c);
+                t_body_roll += wig * 0.11 * c;
+                t_ear_l = lerp(t_ear_l, -0.22, c);
+                t_ear_r = lerp(t_ear_r, -0.22, c);
+                t_eye_focus = t_eye_focus.max(0.75 * c);
+                t_paw_l = [0.0, -0.06 * c, 0.14 * c];
+                t_paw_r = [0.0, -0.06 * c, 0.14 * c];
+                t_paw_l_pitch = -0.35 * c;
+                t_paw_r_pitch = -0.35 * c;
+                t_tail_speed = 11.0;
+                t_tail_wag = 1.65;
+            } else if self.roam_jump > 0.02 {
+                // Springy parabolic leap through the air!
+                let j = self.roam_jump;
+                let dir_x = if walk_spd_px > 5.0 { (self.walk_vel[0] / walk_spd_px).clamp(-1.0, 1.0) } else { 0.0 };
+                t_body_yaw = dir_x * 1.05;
+                t_body_pitch = -0.24 + (1.0 - j) * 0.44;
+                t_body_roll = -dir_x * 0.12;
+                t_hover_y = j * 0.28;
+                t_squash_y = 1.06 + j * 0.14;
+                t_crown_lift += j * 0.08;
+                t_ear_l = 0.24 * j;
+                t_ear_r = 0.24 * j;
+                t_paw_l = [0.0, 0.14 * j, 0.22 * j];
+                t_paw_r = [0.0, 0.14 * j, 0.22 * j];
+                t_paw_l_pitch = -0.72 * j;
+                t_paw_r_pitch = -0.72 * j;
+                t_foot_l_pitch = 0.58 * j;
+                t_foot_r_pitch = 0.58 * j;
+                t_tail_speed = 8.5;
+                t_tail_wag = 1.3;
+                if t - self.last_particle_t > 0.055 {
+                    self.last_particle_t = t;
+                    let mat = if self.rng.f01() < 0.45 { 4 } else { 0 };
+                    self.spawn_particle([-dir_x * 0.25, -0.42, 0.0], [-dir_x * 0.65, -0.15, 0.0], mat, 5.2, 0.55, -0.15, 0.0, 0.92);
+                }
+            } else if walk_spd_px > 6.0 {
+                let w = (walk_spd_px / 230.0).clamp(0.0, 1.55);
+                self.walk_phase += safe_dt * (13.0 + w * 12.0);
+                let stride = self.walk_phase.sin();
+                let hop = stride.abs();
+                // Turn 3D body clearly toward travel direction so he genuinely runs across the screen!
+                let dir_x = (self.walk_vel[0] / walk_spd_px).clamp(-1.0, 1.0);
+                t_body_yaw = dir_x * 1.04;
+                t_body_pitch = 0.16 + w * 0.12 + (self.walk_vel[1] / 340.0).clamp(-0.20, 0.20);
+                t_body_roll = -dir_x * 0.09 * w + stride * 0.065 * w;
+                t_hover_y = hop * 0.085 * w;
+                t_squash_y = 0.93 + hop * 0.14 * w;
+                // Head looks eagerly forward in travel direction with curious bounce
+                t_head_yaw = dir_x * 0.26 + look_x * 0.14;
+                t_head_pitch = -0.07 + hop * 0.05;
+                t_ear_l = -0.15 + stride * 0.09 * w;
+                t_ear_r = -0.15 - stride * 0.09 * w;
+                t_sniff = (self.walk_phase * 1.4).sin().abs() * 0.48 * w;
+                // Alternating scamper gait on hind feet & front paws!
+                t_foot_l_pitch = stride * 0.58 * w;
+                t_foot_r_pitch = -stride * 0.58 * w;
+                t_foot_l_y = stride.max(0.0) * 0.065 * w;
+                t_foot_r_y = (-stride).max(0.0) * 0.065 * w;
+                t_paw_l = [0.0, (-stride).max(0.0) * 0.09 * w, 0.10 + (-stride) * 0.07 * w];
+                t_paw_l_pitch = -0.32 - (-stride) * 0.46 * w;
+                t_paw_r = [0.0, stride.max(0.0) * 0.09 * w, 0.10 + stride * 0.07 * w];
+                t_paw_r_pitch = -0.32 - stride * 0.46 * w;
+                // Streaming energetic tail + subtle cyan footstep sparks!
+                t_tail_speed = 7.0 + w * 5.5;
+                t_tail_wag = 1.30 + w * 0.40;
+                if t - self.last_particle_t > 0.10 {
+                    self.last_particle_t = t;
+                    let mat = if self.rng.f01() < 0.28 { 6 } else { 0 };
+                    self.spawn_particle([-dir_x * 0.24, -0.66, 0.0], [-dir_x * 0.50, 0.24, 0.0], mat, 4.4, 0.48, -0.32, 0.0, 0.94);
+                }
             }
         }
 
@@ -1947,6 +2117,7 @@ impl CharacterBrain {
         p.prop_t = prop_t;
         p.prop_intensity = prop_intensity;
         p.subagent_count = env.subagents.clamp(2, 6);
+        p.ball_spin = self.ball_spin;
         self.activity_label = label;
 
         // ── 7. Step 3D Particle Pool ──

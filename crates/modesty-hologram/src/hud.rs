@@ -26,6 +26,7 @@ pub struct HudState {
     pub reply: String,
     pub pending_approvals: u32,
     pub verts: Vec<f32>,
+    pub panel_rect: [f32; 4],
     // Cached button rects (x, y, w, h) in logical window pixels for instant click hit-testing
     btn_chat: [f32; 4],
     btn_job: [f32; 4],
@@ -45,6 +46,7 @@ impl HudState {
             reply: "Hi! Ask me anything or switch to JOB to launch a background task.".into(),
             pending_approvals: 0,
             verts: Vec::with_capacity(8192),
+            panel_rect: [0.0; 4],
             btn_chat: [0.0; 4],
             btn_job: [0.0; 4],
             btn_toy: [0.0; 4],
@@ -76,13 +78,32 @@ impl HudState {
         }
     }
 
-    /// Build 2D HUD triangles into `self.verts` (pos2 + rgba4, pixel coordinates top-left origin).
-    pub fn build(&mut self, w: f32, h: f32, mouse_h: f32, t: f32, hovered: bool, live_label: &str) {
-        self.verts.clear();
-        let pad = 8.0;
+    /// Push a crisp glowing diamond/pixel sparkle quad in desktop screen coordinates (for free-roam trails!).
+    pub fn push_trail_spark(&mut self, cx: f32, cy: f32, r: f32, c: [f32; 4]) {
+        // Outer soft halo
+        let hr = r * 2.1;
+        self.push_rect(cx - hr, cy - hr, hr * 2.0, hr * 2.0, [c[0], c[1], c[2], c[3] * 0.28]);
+        // Bright core
+        self.push_rect(cx - r, cy - r, r * 2.0, r * 2.0, c);
+    }
 
+    /// Build 2D HUD triangles anchored anywhere on a full-desktop overlay (or compact window).
+    /// Note: does NOT clear `self.verts` if caller pre-pushed desktop trail sparks — call `self.verts.clear()` first!
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_anchored(
+        &mut self,
+        screen_w: f32,
+        screen_h: f32,
+        mouse_cx: f32,
+        mouse_cy: f32,
+        mouse_half_h: f32,
+        t: f32,
+        hovered: bool,
+        live_label: &str,
+    ) {
         if !self.open {
-            // 100% chrome-free while free-roaming! Only show a compact pill on hover or urgent approval.
+            self.panel_rect = [0.0; 4];
+            // 100% chrome-free while free-roaming! Only show a tiny floating pill on hover or urgent approval.
             if hovered || self.pending_approvals > 0 {
                 let text = if self.pending_approvals > 0 {
                     format!("APPROVAL ({}) - CLICK", self.pending_approvals)
@@ -92,28 +113,39 @@ impl HudState {
                     "CLICK TO TALK / JOB".into()
                 };
                 let scale = 1.4_f32;
-                let max_chars = ((w - 22.0) / (6.0 * scale)).floor().max(6.0) as usize;
+                let max_chars = 28usize;
                 let shown: String = text.chars().take(max_chars).collect();
                 let tw = shown.len() as f32 * 6.0 * scale;
-                let pw = (tw + 16.0).min(w - 10.0);
-                let ph = 18.0;
-                let px = (w - pw) * 0.5;
-                let py = h - ph - 4.0;
+                let pw = (tw + 18.0).min(screen_w - 16.0);
+                let ph = 20.0;
+                let px = (mouse_cx - pw * 0.5).clamp(8.0, (screen_w - pw - 8.0).max(8.0));
+                let mut py = mouse_cy + mouse_half_h + 6.0;
+                if py + ph + 8.0 > screen_h {
+                    py = (mouse_cy - mouse_half_h - ph - 8.0).max(8.0);
+                }
                 let border = if self.pending_approvals > 0 {
                     [1.0, 0.36, 0.32, 0.92]
                 } else {
                     [0.24, 0.94, 1.0, 0.62]
                 };
-                self.push_box(px, py, pw, ph, [0.04, 0.06, 0.10, 0.78], border);
-                self.push_text(px + 8.0, py + 4.5, scale, &shown, [0.88, 0.96, 1.0, 0.96]);
+                self.push_box(px, py, pw, ph, [0.04, 0.06, 0.10, 0.80], border);
+                self.push_text(px + 9.0, py + 5.0, scale, &shown, [0.88, 0.96, 1.0, 0.96]);
             }
             return;
         }
 
-        // Expanded Obsidian Glass Command & Talk Panel below the 3D mouse!
-        let panel_y = mouse_h + 2.0;
-        let panel_w = w - pad * 2.0;
-        let panel_h = (h - panel_y - pad).max(110.0);
+        // Expanded Obsidian Glass Command & Talk Panel floating cleanly right next to the mouse!
+        let panel_w = 340.0_f32.min((screen_w - 16.0).max(220.0));
+        let panel_h = 142.0_f32;
+        let panel_x = (mouse_cx - panel_w * 0.5).clamp(10.0, (screen_w - panel_w - 10.0).max(10.0));
+        let below_y = mouse_cy + mouse_half_h + 10.0;
+        let panel_y = if below_y + panel_h + 10.0 <= screen_h {
+            below_y
+        } else {
+            (mouse_cy - mouse_half_h - panel_h - 10.0).max(10.0)
+        };
+        self.panel_rect = [panel_x, panel_y, panel_w, panel_h];
+
         let border_col = if self.pending_approvals > 0 {
             [1.0, 0.38, 0.34, 0.95]
         } else if self.mode == HudMode::Job {
@@ -122,12 +154,12 @@ impl HudState {
             [0.26, 0.95, 1.0, 0.88]
         };
 
-        self.push_box(pad, panel_y, panel_w, panel_h, [0.04, 0.06, 0.10, 0.91], border_col);
+        self.push_box(panel_x, panel_y, panel_w, panel_h, [0.04, 0.06, 0.10, 0.92], border_col);
 
         // Top pill row: [CHAT] [JOB] [TOY] [APPROVE?] ... [X]
         let pill_y = panel_y + 7.0;
         let pill_h = 20.0;
-        let mut cx = pad + 8.0;
+        let mut cx = panel_x + 8.0;
 
         let chat_active = self.mode == HudMode::Chat;
         self.btn_chat = [cx, pill_y, 50.0, pill_h];
@@ -164,7 +196,7 @@ impl HudState {
         }
 
         // Close button [X] top-right
-        let close_x = pad + panel_w - 28.0;
+        let close_x = panel_x + panel_w - 28.0;
         self.btn_close = [close_x, pill_y, 20.0, pill_h];
         self.push_box(close_x, pill_y, 20.0, pill_h, [0.14, 0.16, 0.22, 0.88], [0.65, 0.75, 0.86, 0.55]);
         self.push_text(close_x + 6.0, pill_y + 5.0, 1.5, "X", [0.92, 0.95, 1.0, 0.95]);
@@ -178,7 +210,7 @@ impl HudState {
         };
         let max_st = ((panel_w - 18.0) / 8.0).floor().max(8.0) as usize;
         let st_trunc: String = st_text.chars().take(max_st).collect();
-        self.push_text(pad + 9.0, st_y, 1.3, &st_trunc, [0.46, 0.92, 1.0, 0.88]);
+        self.push_text(panel_x + 9.0, st_y, 1.3, &st_trunc, [0.46, 0.92, 1.0, 0.88]);
 
         // Speech Bubble Reply Area (word-wrapped up to 4 lines!)
         let rep_y = st_y + 14.0;
@@ -186,13 +218,13 @@ impl HudState {
         let cols = ((panel_w - 20.0) / (6.0 * scale)).floor().max(12.0) as usize;
         let lines = wrap_lines(&self.reply, cols, 4);
         for (i, ln) in lines.iter().enumerate() {
-            self.push_text(pad + 10.0, rep_y + i as f32 * 14.0, scale, ln, [0.90, 0.95, 1.0, 0.95]);
+            self.push_text(panel_x + 10.0, rep_y + i as f32 * 14.0, scale, ln, [0.90, 0.95, 1.0, 0.95]);
         }
 
         // Input Box at bottom of panel
         let in_h = 26.0;
         let in_y = panel_y + panel_h - in_h - 8.0;
-        let in_x = pad + 8.0;
+        let in_x = panel_x + 8.0;
         let in_w = panel_w - 16.0;
         self.input_rect = [in_x, in_y, in_w, in_h];
         self.push_box(in_x, in_y, in_w, in_h, [0.02, 0.04, 0.07, 0.96], border_col);
@@ -224,6 +256,12 @@ impl HudState {
             };
             self.push_rect(caret_x, in_y + 5.0, 2.0, 15.0, border_col);
         }
+    }
+
+    /// Backwards-compatible wrapper for unit tests & compact window fallback.
+    pub fn build(&mut self, w: f32, h: f32, mouse_h: f32, t: f32, hovered: bool, live_label: &str) {
+        self.verts.clear();
+        self.build_anchored(w, h, w * 0.5, mouse_h * 0.5, mouse_h * 0.5, t, hovered, live_label);
     }
 
     fn push_rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: [f32; 4]) {

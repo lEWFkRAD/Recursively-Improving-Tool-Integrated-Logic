@@ -146,6 +146,9 @@ pub struct Sdl3 {
     pub set_window_always_on_top: unsafe extern "C" fn(*mut c_void, bool) -> bool,
     pub set_window_focusable: Option<unsafe extern "C" fn(*mut c_void, bool) -> bool>,
     pub raise_window: Option<unsafe extern "C" fn(*mut c_void) -> bool>,
+    pub get_window_properties: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
+    pub get_pointer_property: Option<unsafe extern "C" fn(u32, *const c_char, *mut c_void) -> *mut c_void>,
+    pub get_number_property: Option<unsafe extern "C" fn(u32, *const c_char, i64) -> i64>,
     pub get_primary_display: unsafe extern "C" fn() -> u32,
     pub get_display_usable_bounds: unsafe extern "C" fn(u32, *mut SDL_Rect) -> bool,
     pub get_global_mouse_state: unsafe extern "C" fn(*mut c_float, *mut c_float) -> u32,
@@ -232,6 +235,9 @@ impl Sdl3 {
                 set_window_always_on_top: load_sym(handle, "SDL_SetWindowAlwaysOnTop")?,
                 set_window_focusable: load_opt_sym(handle, "SDL_SetWindowFocusable"),
                 raise_window: load_opt_sym(handle, "SDL_RaiseWindow"),
+                get_window_properties: load_opt_sym(handle, "SDL_GetWindowProperties"),
+                get_pointer_property: load_opt_sym(handle, "SDL_GetPointerProperty"),
+                get_number_property: load_opt_sym(handle, "SDL_GetNumberProperty"),
                 get_primary_display: load_sym(handle, "SDL_GetPrimaryDisplay")?,
                 get_display_usable_bounds: load_sym(handle, "SDL_GetDisplayUsableBounds")?,
                 get_global_mouse_state: load_sym(handle, "SDL_GetGlobalMouseState")?,
@@ -402,4 +408,168 @@ pub fn pick_x11_argb_glx_visual_id() -> Option<u64> {
 #[cfg(not(unix))]
 pub fn pick_x11_argb_glx_visual_id() -> Option<u64> {
     None
+}
+
+/// Native X11 Shape Extension (`ShapeInput`) click-through overlay helper.
+/// Makes the entire full-desktop transparent canvas 100% click-through EXCEPT
+/// the tight hitbox around the living 3D mouse (and open Talk/Job HUD)!
+#[cfg(unix)]
+pub struct X11OverlayHelper {
+    dpy: *mut c_void,
+    win: libc::c_ulong,
+    x_shape_combine_rects: unsafe extern "C" fn(
+        *mut c_void,
+        libc::c_ulong,
+        c_int,
+        c_int,
+        c_int,
+        *const XRect,
+        c_int,
+        c_int,
+        c_int,
+    ),
+    x_flush: unsafe extern "C" fn(*mut c_void) -> c_int,
+    x_intern_atom: Option<unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> libc::c_ulong>,
+    x_change_property: Option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            libc::c_ulong,
+            libc::c_ulong,
+            libc::c_ulong,
+            c_int,
+            c_int,
+            *const u8,
+            c_int,
+        ) -> c_int,
+    >,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct XRect {
+    x: i16,
+    y: i16,
+    width: u16,
+    height: u16,
+}
+
+#[cfg(unix)]
+impl X11OverlayHelper {
+    pub fn from_sdl_window(sdl: &Sdl3, window: *mut c_void) -> Option<Self> {
+        let get_props = sdl.get_window_properties?;
+        let get_ptr = sdl.get_pointer_property?;
+        let get_num = sdl.get_number_property?;
+        let props = unsafe { get_props(window) };
+        if props == 0 {
+            return None;
+        }
+        let dpy_key = CString::new("SDL.window.x11.display").ok()?;
+        let win_key = CString::new("SDL.window.x11.window").ok()?;
+        let dpy = unsafe { get_ptr(props, dpy_key.as_ptr(), ptr::null_mut()) };
+        let win_num = unsafe { get_num(props, win_key.as_ptr(), 0) };
+        if dpy.is_null() || win_num <= 0 {
+            return None;
+        }
+
+        unsafe {
+            let open_lib = |names: &[&str]| -> *mut c_void {
+                for n in names {
+                    if let Ok(cs) = CString::new(*n) {
+                        let h = libc::dlopen(cs.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+                        if !h.is_null() {
+                            return h;
+                        }
+                    }
+                }
+                ptr::null_mut()
+            };
+            let x11 = open_lib(&["libX11.so.6", "libX11.so"]);
+            let xext = open_lib(&["libXext.so.6", "libXext.so"]);
+            if x11.is_null() || xext.is_null() {
+                return None;
+            }
+            let x_shape_combine_rects = load_opt_sym(xext, "XShapeCombineRectangles")?;
+            let x_flush = load_opt_sym(x11, "XFlush")?;
+            let x_intern_atom = load_opt_sym(x11, "XInternAtom");
+            let x_change_property = load_opt_sym(x11, "XChangeProperty");
+
+            Some(Self {
+                dpy,
+                win: win_num as libc::c_ulong,
+                x_shape_combine_rects,
+                x_flush,
+                x_intern_atom,
+                x_change_property,
+            })
+        }
+    }
+
+    /// Pin overlay to all workspaces (`_NET_WM_DESKTOP = 0xFFFFFFFF`) and remove any shadow/taskbar entry.
+    pub fn configure_desktop_overlay(&self) {
+        let (Some(intern), Some(change_prop)) = (self.x_intern_atom, self.x_change_property) else {
+            return;
+        };
+        unsafe {
+            let prop_desktop = CString::new("_NET_WM_DESKTOP").unwrap();
+            let atom_cardinal = CString::new("CARDINAL").unwrap();
+            let a_desktop = intern(self.dpy, prop_desktop.as_ptr(), 0);
+            let a_card = intern(self.dpy, atom_cardinal.as_ptr(), 0);
+            if a_desktop != 0 && a_card != 0 {
+                let all_desktops: libc::c_ulong = 0xFFFF_FFFF;
+                change_prop(
+                    self.dpy,
+                    self.win,
+                    a_desktop,
+                    a_card,
+                    32,
+                    0, // PropModeReplace
+                    (&all_desktops as *const libc::c_ulong) as *const u8,
+                    1,
+                );
+            }
+            (self.x_flush)(self.dpy);
+        }
+    }
+
+    /// Update the X11 `ShapeInput` hit-test mask so ONLY `rects` receive mouse clicks
+    /// and the rest of the desktop is 100% click-through!
+    pub fn set_input_rects(&self, rects: &[(i16, i16, u16, u16)]) {
+        let mut xrects = [XRect { x: 0, y: 0, width: 1, height: 1 }; 4];
+        let n = rects.len().min(4);
+        for (i, &(x, y, w, h)) in rects.iter().take(n).enumerate() {
+            xrects[i] = XRect {
+                x,
+                y,
+                width: w.max(1),
+                height: h.max(1),
+            };
+        }
+        unsafe {
+            // ShapeInput = 2, ShapeSet = 0, Unsorted = 0
+            (self.x_shape_combine_rects)(
+                self.dpy,
+                self.win,
+                2,
+                0,
+                0,
+                xrects.as_ptr(),
+                n as c_int,
+                0,
+                0,
+            );
+            (self.x_flush)(self.dpy);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub struct X11OverlayHelper;
+
+#[cfg(not(unix))]
+impl X11OverlayHelper {
+    pub fn from_sdl_window(_sdl: &Sdl3, _window: *mut c_void) -> Option<Self> {
+        None
+    }
+    pub fn configure_desktop_overlay(&self) {}
+    pub fn set_input_rects(&self, _rects: &[(i16, i16, u16, u16)]) {}
 }
