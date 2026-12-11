@@ -65,7 +65,7 @@ fn parse_cli() -> CliArgs {
         mode: "auto".into(),
         toy: None,
         emote: None,
-        roam: false,
+        roam: true,
         no_quirks: false,
         url: None,
         token: None,
@@ -80,6 +80,7 @@ fn parse_cli() -> CliArgs {
             "--toy" => out.toy = it.next(),
             "--emote" => out.emote = it.next(),
             "--roam" => out.roam = true,
+            "--stay" | "--no-roam" => out.roam = false,
             "--no-quirks" => out.no_quirks = true,
             "--talk" | "--hud" => out.open_hud = true,
             "--url" => out.url = it.next(),
@@ -90,14 +91,15 @@ fn parse_cli() -> CliArgs {
             }
             "-h" | "--help" => {
                 println!(
-                    "modesty-hologram (Native Rust GPU-Skinned 60 FPS Obsidian Mouse)\n\
+                    "modesty-hologram (Native Rust Free-Roaming 60 FPS Obsidian Mouse)\n\
                      Usage: modesty-hologram [OPTIONS]\n\
-                       --size <compact|standard|hero|PX>  Window size (default: standard=210)\n\
+                       --size <compact|standard|hero|PX>  Mouse size (default: standard=210)\n\
                        --mode <auto|idle|coding|...>      Activity mode (default: auto)\n\
                        --toy <cheese|yarn|laser|...>      Start with a 3D toy\n\
                        --emote <wave|celebrate|...>       Start with an emote\n\
                        --talk                             Start with Talk/Job HUD open\n\
-                       --roam                             Enable autonomous desktop roam\n\
+                       --roam                             Free-roam across desktop (default)\n\
+                       --stay                             Stay anchored in one spot\n\
                        --no-quirks                        Disable autonomous idle quirks\n\
                        --url <URL> --token <TOKEN>        Modesty gateway override\n\
                        --headless-bench <N>               Benchmark N frames headlessly"
@@ -186,7 +188,7 @@ fn setup_tray(sdl: &Sdl3, queue: &Arc<TrayQueue>, roam: bool, quirks: bool) -> O
     add_item(root, "Show / Hide Mouse", SDL_TRAYENTRY_BUTTON, Some(TrayCmd::ToggleVisible));
     add_item(
         root,
-        "Autonomous Desktop Roam",
+        "Free-Roam Desktop",
         SDL_TRAYENTRY_CHECKBOX | if roam { SDL_TRAYENTRY_CHECKED } else { 0 },
         Some(TrayCmd::ToggleRoam),
     );
@@ -330,6 +332,241 @@ fn run_headless_bench(frames: usize) {
     );
 }
 
+#[derive(Clone, Copy, Debug)]
+enum RoamPhase {
+    Scurry { tx: f32, ty: f32, max_speed: f32 },
+    Pause { until_t: f32 },
+    Dart { tx: f32, ty: f32 },
+}
+
+/// Autonomous desktop-wide free-roaming AI so the mouse explores the entire screen
+/// like a real little desktop creature (baseboard patrols, curious cursor peeks,
+/// corner visits, zoomies laps, and playful fast-swipe dodges).
+struct RoamAi {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    phase: RoamPhase,
+    rng: u32,
+    last_dodge_t: f32,
+}
+
+impl RoamAi {
+    fn new(x: f32, y: f32, seed: u32) -> Self {
+        Self {
+            x,
+            y,
+            vx: 0.0,
+            vy: 0.0,
+            phase: RoamPhase::Pause { until_t: 1.5 },
+            rng: seed.max(1),
+            last_dodge_t: -10.0,
+        }
+    }
+
+    fn next_f01(&mut self) -> f32 {
+        let mut s = self.rng;
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        self.rng = s;
+        (s & 0x00FF_FFFF) as f32 / 16_777_216.0
+    }
+
+    fn sync_pos(&mut self, x: f32, y: f32, pause_until: f32) {
+        self.x = x;
+        self.y = y;
+        self.vx = 0.0;
+        self.vy = 0.0;
+        self.phase = RoamPhase::Pause { until_t: pause_until };
+    }
+
+    fn pick_waypoint(
+        &mut self,
+        usable: SDL_Rect,
+        win_w: i32,
+        win_h: i32,
+        cursor_x: f32,
+        cursor_y: f32,
+        zoomies: bool,
+    ) -> (f32, f32, f32) {
+        let min_x = usable.x as f32 + 8.0;
+        let max_x = (usable.x + (usable.w - win_w).max(16)) as f32 - 8.0;
+        let min_y = usable.y as f32 + 8.0;
+        let max_y = (usable.y + (usable.h - win_h).max(16)) as f32 - 6.0;
+        let span_x = (max_x - min_x).max(1.0);
+        let span_y = (max_y - min_y).max(1.0);
+
+        if zoomies {
+            // Rocket to the opposite side of the desktop!
+            let tx = if self.x < min_x + span_x * 0.5 {
+                max_x - self.next_f01() * (span_x * 0.25)
+            } else {
+                min_x + self.next_f01() * (span_x * 0.25)
+            };
+            let ty = min_y + self.next_f01() * span_y;
+            return (tx.clamp(min_x, max_x), ty.clamp(min_y, max_y), 370.0 + self.next_f01() * 60.0);
+        }
+
+        let roll = self.next_f01();
+        let (raw_x, raw_y) = if roll < 0.45 {
+            // 45%: Bottom taskbar / baseboard patrol (classic little mouse!)
+            let mut tx = min_x + self.next_f01() * span_x;
+            if (tx - self.x).abs() < 180.0 {
+                tx = if self.x < min_x + span_x * 0.5 {
+                    (self.x + 260.0 + self.next_f01() * 340.0).min(max_x)
+                } else {
+                    (self.x - 260.0 - self.next_f01() * 340.0).max(min_x)
+                };
+            }
+            let ty = max_y - self.next_f01() * 32.0;
+            (tx, ty)
+        } else if roll < 0.70 {
+            // 25%: Curious peek near user cursor (stops ~175-250px away so it never blocks clicks!)
+            let ang = self.next_f01() * std::f32::consts::TAU;
+            let dist = 175.0 + self.next_f01() * 85.0;
+            let tx = cursor_x + ang.cos() * dist - win_w as f32 * 0.5;
+            let ty = cursor_y + ang.sin() * dist - win_h as f32 * 0.5;
+            (tx, ty)
+        } else if roll < 0.90 {
+            // 20%: Screen edges & cozy corners
+            let edge = (self.next_f01() * 3.0) as u32;
+            match edge {
+                0 => (min_x + self.next_f01() * 28.0, min_y + self.next_f01() * span_y),
+                1 => (max_x - self.next_f01() * 28.0, min_y + self.next_f01() * span_y),
+                _ => (min_x + self.next_f01() * span_x, min_y + self.next_f01() * 36.0),
+            }
+        } else {
+            // 10%: Adventurous cross-screen scurry
+            (min_x + self.next_f01() * span_x, min_y + self.next_f01() * span_y)
+        };
+
+        let speed = 135.0 + self.next_f01() * 85.0;
+        (raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y), speed)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step(
+        &mut self,
+        t: f32,
+        dt: f32,
+        usable: SDL_Rect,
+        win_w: i32,
+        win_h: i32,
+        cursor_x: f32,
+        cursor_y: f32,
+        cursor_speed: f32,
+        hovered: bool,
+        zoomies: bool,
+        paused: bool,
+    ) -> (i32, i32, f32, f32, bool) {
+        let min_x = usable.x as f32;
+        let max_x = (usable.x + (usable.w - win_w).max(0)) as f32;
+        let min_y = usable.y as f32;
+        let max_y = (usable.y + (usable.h - win_h).max(0)) as f32;
+
+        if paused {
+            let damp = (1.0 - 11.0 * dt).max(0.0);
+            self.vx *= damp;
+            self.vy *= damp;
+            if self.vx.hypot(self.vy) < 4.0 {
+                self.vx = 0.0;
+                self.vy = 0.0;
+            }
+            return (self.x.round() as i32, self.y.round() as i32, self.vx, self.vy, false);
+        }
+
+        let mut dodged = false;
+        if hovered {
+            if cursor_speed > 1750.0 && t - self.last_dodge_t > 5.5 {
+                // Playful dodge when cursor whips super fast into the mouse!
+                self.last_dodge_t = t;
+                let side = if self.x + win_w as f32 * 0.5 >= cursor_x { 1.0 } else { -1.0 };
+                let tx = (self.x + side * (210.0 + self.next_f01() * 110.0)).clamp(min_x + 8.0, (max_x - 8.0).max(min_x));
+                let ty = (self.y + (self.next_f01() - 0.5) * 140.0).clamp(min_y + 8.0, (max_y - 6.0).max(min_y));
+                self.phase = RoamPhase::Dart { tx, ty };
+                dodged = true;
+            } else if !matches!(self.phase, RoamPhase::Dart { .. }) {
+                // Polite gentle stop when user hovers over the mouse so it's effortless to click or pet!
+                let damp = (1.0 - 14.0 * dt).max(0.0);
+                self.vx *= damp;
+                self.vy *= damp;
+                if self.vx.hypot(self.vy) < 4.0 {
+                    self.vx = 0.0;
+                    self.vy = 0.0;
+                }
+                return (self.x.round() as i32, self.y.round() as i32, self.vx, self.vy, false);
+            }
+        }
+
+        if zoomies {
+            let needs_sprint = match self.phase {
+                RoamPhase::Scurry { max_speed, .. } => max_speed < 320.0,
+                RoamPhase::Pause { .. } => true,
+                RoamPhase::Dart { .. } => false,
+            };
+            if needs_sprint {
+                let (tx, ty, spd) = self.pick_waypoint(usable, win_w, win_h, cursor_x, cursor_y, true);
+                self.phase = RoamPhase::Scurry { tx, ty, max_speed: spd };
+            }
+        }
+
+        match self.phase {
+            RoamPhase::Pause { until_t } => {
+                let damp = (1.0 - 10.0 * dt).max(0.0);
+                self.vx *= damp;
+                self.vy *= damp;
+                if self.vx.hypot(self.vy) < 3.0 {
+                    self.vx = 0.0;
+                    self.vy = 0.0;
+                }
+                if t >= until_t {
+                    let (tx, ty, spd) = self.pick_waypoint(usable, win_w, win_h, cursor_x, cursor_y, zoomies);
+                    self.phase = RoamPhase::Scurry { tx, ty, max_speed: spd };
+                }
+            }
+            RoamPhase::Scurry { tx, ty, max_speed } => {
+                let dx = tx - self.x;
+                let dy = ty - self.y;
+                let dist = dx.hypot(dy);
+                if dist < 10.0 {
+                    let wait = if zoomies { 0.25 } else { 2.2 + self.next_f01() * 3.8 };
+                    self.phase = RoamPhase::Pause { until_t: t + wait };
+                } else {
+                    let ramp = (dist / 92.0).clamp(0.18, 1.0);
+                    let target_vx = (dx / dist) * max_speed * ramp;
+                    let target_vy = (dy / dist) * max_speed * ramp;
+                    let accel = if zoomies { 9.0 } else { 5.2 };
+                    let k = (accel * dt).min(1.0);
+                    self.vx += (target_vx - self.vx) * k;
+                    self.vy += (target_vy - self.vy) * k;
+                    self.x = (self.x + self.vx * dt).clamp(min_x, max_x);
+                    self.y = (self.y + self.vy * dt).clamp(min_y, max_y);
+                }
+            }
+            RoamPhase::Dart { tx, ty } => {
+                let dx = tx - self.x;
+                let dy = ty - self.y;
+                let dist = dx.hypot(dy);
+                if dist < 12.0 {
+                    self.phase = RoamPhase::Pause { until_t: t + 1.5 };
+                } else {
+                    let target_vx = (dx / dist) * 380.0;
+                    let target_vy = (dy / dist) * 380.0;
+                    let k = (11.0 * dt).min(1.0);
+                    self.vx += (target_vx - self.vx) * k;
+                    self.vy += (target_vy - self.vy) * k;
+                    self.x = (self.x + self.vx * dt).clamp(min_x, max_x);
+                    self.y = (self.y + self.vy * dt).clamp(min_y, max_y);
+                }
+            }
+        }
+
+        (self.x.round() as i32, self.y.round() as i32, self.vx, self.vy, dodged)
+    }
+}
+
 fn apply_window_layout(
     sdl: &Sdl3,
     window: *mut c_void,
@@ -338,7 +575,7 @@ fn apply_window_layout(
     hud_open: bool,
 ) -> (i32, i32) {
     let target_w = if hud_open { mouse_size.max(344) } else { mouse_size };
-    let target_h = if hud_open { mouse_size + 148 } else { mouse_size + 26 };
+    let target_h = if hud_open { mouse_size + 148 } else { mouse_size };
     unsafe {
         let (mut wx, mut wy) = (0_i32, 0_i32);
         (sdl.get_window_position)(window, &mut wx, &mut wy);
@@ -369,6 +606,17 @@ fn main() {
     };
 
     unsafe {
+        // Guarantee per-pixel alpha compositing on Linux X11 (NVIDIA GLX + GNOME Mutter)!
+        let hint_bypass = CString::new("SDL_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR").unwrap();
+        let val_zero = CString::new("0").unwrap();
+        (sdl.set_hint)(hint_bypass.as_ptr(), val_zero.as_ptr());
+
+        if let Some(vid) = pick_x11_argb_glx_visual_id() {
+            let hint_vis = CString::new("SDL_VIDEO_X11_WINDOW_VISUALID").unwrap();
+            let val_vis = CString::new(format!("{vid}")).unwrap();
+            (sdl.set_hint)(hint_vis.as_ptr(), val_vis.as_ptr());
+        }
+
         if !(sdl.init)(SDL_INIT_VIDEO) {
             eprintln!("SDL_Init failed: {}", sdl.last_error());
             std::process::exit(1);
@@ -379,8 +627,6 @@ fn main() {
         (sdl.gl_set_attribute)(SDL_GL_ALPHA_SIZE, 8);
         (sdl.gl_set_attribute)(SDL_GL_DEPTH_SIZE, 24);
         (sdl.gl_set_attribute)(SDL_GL_DOUBLEBUFFER, 1);
-        (sdl.gl_set_attribute)(SDL_GL_MULTISAMPLEBUFFERS, 1);
-        (sdl.gl_set_attribute)(SDL_GL_MULTISAMPLESAMPLES, 4);
         (sdl.gl_set_attribute)(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
         (sdl.gl_set_attribute)(SDL_GL_CONTEXT_MINOR_VERSION, 3);
         (sdl.gl_set_attribute)(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
@@ -391,15 +637,18 @@ fn main() {
     hud.open = cli.open_hud;
 
     let init_w = if hud.open { mouse_size.max(344) } else { mouse_size };
-    let init_h = if hud.open { mouse_size + 148 } else { mouse_size + 26 };
+    let init_h = if hud.open { mouse_size + 148 } else { mouse_size };
 
     let title = CString::new("Modesty Obsidian Mouse").unwrap();
-    let flags = SDL_WINDOW_OPENGL
+    let mut flags = SDL_WINDOW_OPENGL
         | SDL_WINDOW_BORDERLESS
         | SDL_WINDOW_ALWAYS_ON_TOP
         | SDL_WINDOW_UTILITY
         | SDL_WINDOW_TRANSPARENT
         | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if !hud.open {
+        flags |= SDL_WINDOW_NOT_FOCUSABLE;
+    }
 
     let window = unsafe { (sdl.create_window)(title.as_ptr(), init_w, init_h, flags) };
     if window.is_null() {
@@ -499,9 +748,13 @@ fn main() {
     let mut pet_last_t = 0.0_f32;
     let mut toy_cycle_idx = 0usize;
 
-    let mut roam_phase = 0.0_f32;
-    let (mut roam_anchor_x, mut roam_anchor_y) = (0_i32, 0_i32);
-    unsafe { (sdl.get_window_position)(window, &mut roam_anchor_x, &mut roam_anchor_y) };
+    let mut prev_cursor_gx = 0.0_f32;
+    let mut prev_cursor_gy = 0.0_f32;
+    let mut has_prev_cursor = false;
+
+    let (mut init_wx, mut init_wy) = (0_i32, 0_i32);
+    unsafe { (sdl.get_window_position)(window, &mut init_wx, &mut init_wy) };
+    let mut roam_ai = RoamAi::new(init_wx as f32, init_wy as f32, 0xC0FF_EE42);
     let mut last_tooltip = String::new();
 
     let set_hud_open = |open: bool, hud: &mut HudState, win_w: &mut i32, win_h: &mut i32, mouse_size: i32| {
@@ -513,7 +766,11 @@ fn main() {
         *win_w = nw;
         *win_h = nh;
         unsafe {
+            if let Some(set_foc) = sdl.set_window_focusable {
+                set_foc(window, open);
+            }
             if open {
+                if let Some(raise) = sdl.raise_window { raise(window); }
                 if let Some(st) = sdl.start_text_input { st(window); }
             } else if let Some(sp) = sdl.stop_text_input {
                 sp(window);
@@ -550,7 +807,11 @@ fn main() {
                     TrayCmd::ToggleRoam => {
                         roam_enabled = !roam_enabled;
                         if roam_enabled {
-                            unsafe { (sdl.get_window_position)(window, &mut roam_anchor_x, &mut roam_anchor_y) };
+                            let (mut cx, mut cy) = (0_i32, 0_i32);
+                            unsafe { (sdl.get_window_position)(window, &mut cx, &mut cy) };
+                            roam_ai.sync_pos(cx as f32, cy as f32, t + 0.5);
+                        } else {
+                            brain.set_locomotion(0.0, 0.0);
                         }
                     }
                     TrayCmd::ToggleQuirks => quirks_enabled = !quirks_enabled,
@@ -622,10 +883,14 @@ fn main() {
                                     } else if msg == "/roam" {
                                         roam_enabled = !roam_enabled;
                                         if roam_enabled {
-                                            unsafe { (sdl.get_window_position)(window, &mut roam_anchor_x, &mut roam_anchor_y) };
+                                            let (mut cx, mut cy) = (0_i32, 0_i32);
+                                            unsafe { (sdl.get_window_position)(window, &mut cx, &mut cy) };
+                                            roam_ai.sync_pos(cx as f32, cy as f32, t + 0.5);
+                                        } else {
+                                            brain.set_locomotion(0.0, 0.0);
                                         }
                                         hud.status = if roam_enabled { "ROAM: ON".into() } else { "ROAM: OFF".into() };
-                                        hud.reply = if roam_enabled { "Autonomous desktop roam enabled!".into() } else { "Staying put!".into() };
+                                        hud.reply = if roam_enabled { "Free-roaming across desktop!".into() } else { "Staying put!".into() };
                                     } else if msg == "/status" {
                                         let gtemp = gw_shared.lock().ok().and_then(|g| g.env.gpu_temp_c).map(|v| format!("{}C", v.round() as i32)).unwrap_or_else(|| "N/A".into());
                                         let online = gw_shared.lock().map(|g| g.online).unwrap_or(false);
@@ -664,7 +929,11 @@ fn main() {
                             114 => {
                                 roam_enabled = !roam_enabled;
                                 if roam_enabled {
-                                    unsafe { (sdl.get_window_position)(window, &mut roam_anchor_x, &mut roam_anchor_y) };
+                                    let (mut cx, mut cy) = (0_i32, 0_i32);
+                                    unsafe { (sdl.get_window_position)(window, &mut cx, &mut cy) };
+                                    roam_ai.sync_pos(cx as f32, cy as f32, t + 0.5);
+                                } else {
+                                    brain.set_locomotion(0.0, 0.0);
                                 }
                             }
                             113 => quirks_enabled = !quirks_enabled,
@@ -745,7 +1014,9 @@ fn main() {
                                 set_hud_open(true, &mut hud, &mut win_w, &mut win_h, mouse_size);
                             }
                         } else {
-                            unsafe { (sdl.get_window_position)(window, &mut roam_anchor_x, &mut roam_anchor_y) };
+                            let (mut cx, mut cy) = (0_i32, 0_i32);
+                            unsafe { (sdl.get_window_position)(window, &mut cx, &mut cy) };
+                            roam_ai.sync_pos(cx as f32, cy as f32, t + 2.8);
                         }
                     }
                 }
@@ -784,6 +1055,14 @@ fn main() {
             (sdl.get_window_position)(window, &mut wx, &mut wy);
         }
         let hovered = gx >= wx as f32 && gx <= (wx + win_w) as f32 && gy >= wy as f32 && gy <= (wy + win_h) as f32;
+        let cursor_speed = if has_prev_cursor {
+            (gx - prev_cursor_gx).hypot(gy - prev_cursor_gy) / dt.max(0.005)
+        } else {
+            0.0
+        };
+        prev_cursor_gx = gx;
+        prev_cursor_gy = gy;
+        has_prev_cursor = true;
 
         if dragging {
             let dx = gx - drag_start_gx;
@@ -844,17 +1123,42 @@ fn main() {
             brain.trigger_emote(Emote::Celebrate, t);
         }
 
-        // 5. Autonomous desktop roam (paused while HUD open or dragging)
+        // 5. Desktop-wide autonomous free-roam AI (scurries across screen like a real little mouse!)
+        let zoomies = brain.is_zoomies();
+        let roam_paused = !roam_enabled
+            || dragging
+            || hud.open
+            || !visible
+            || brain.is_napping()
+            || (!zoomies && brain.has_active_toy_or_emote())
+            || active_mode.is_task_active();
+
         if roam_enabled && !dragging && !hud.open && visible {
-            let spd = if active_mode.is_task_active() { 0.022 } else { 0.011 };
-            roam_phase += spd;
-            let rx = (usable.w as f32 * 0.14).min(180.0);
-            let ry = (usable.h as f32 * 0.05).min(48.0);
-            let tx = (roam_anchor_x as f32 + roam_phase.sin() * rx).round() as i32;
-            let ty = (roam_anchor_y as f32 + (roam_phase * 2.0).sin() * ry).round() as i32;
-            let cx = tx.clamp(usable.x, usable.x + (usable.w - win_w).max(0));
-            let cy = ty.clamp(usable.y, usable.y + (usable.h - win_h).max(0));
-            unsafe { (sdl.set_window_position)(window, cx, cy) };
+            let (nx, ny, rvx, rvy, dodged) = roam_ai.step(
+                t,
+                dt,
+                usable,
+                win_w,
+                win_h,
+                gx,
+                gy,
+                cursor_speed,
+                hovered,
+                zoomies,
+                roam_paused,
+            );
+            brain.set_locomotion(rvx, rvy);
+            if dodged {
+                brain.trigger_pulse(0.9);
+            }
+            if nx != wx || ny != wy {
+                unsafe { (sdl.set_window_position)(window, nx, ny) };
+            }
+        } else {
+            brain.set_locomotion(0.0, 0.0);
+            if dragging || hud.open {
+                roam_ai.sync_pos(wx as f32, wy as f32, t + 2.0);
+            }
         }
 
         // 6. Step character brain + GPU-skinned render + 2D HUD
@@ -1017,5 +1321,32 @@ mod tests {
             build_scene_extras(&mut sink, anchors, &pose, t, 0.0, brain.pulse);
             assert!(sink.line_count > 70);
         }
+    }
+
+    #[test]
+    fn desktop_roam_ai_navigates_within_bounds_and_drives_gait() {
+        let usable = SDL_Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let mut roam = RoamAi::new(1600.0, 840.0, 1337);
+        let mut brain = CharacterBrain::new(1337);
+        let env = EnvTelemetry { quirks_enabled: false, ..Default::default() };
+        let mut moved = false;
+        let mut saw_walking_fps = false;
+        for step in 0..300 {
+            let t = step as f32 / 60.0;
+            let (nx, ny, vx, vy, _) = roam.step(t, 1.0 / 60.0, usable, 210, 210, 960.0, 540.0, 0.0, false, false, false);
+            assert!(nx >= 0 && nx <= 1920 - 210, "x out of bounds: {nx}");
+            assert!(ny >= 0 && ny <= 1080 - 210, "y out of bounds: {ny}");
+            if (nx - 1600).abs() > 25 || (ny - 840).abs() > 25 {
+                moved = true;
+            }
+            brain.set_locomotion(vx, vy);
+            let pose = brain.update(t, 1.0 / 60.0, WorkMode::Idle, 0.0, 0.0, &env);
+            assert!(pose.body_yaw.is_finite());
+            if vx.hypot(vy) > 15.0 && brain.target_fps(WorkMode::Idle, false, false) == 60 {
+                saw_walking_fps = true;
+            }
+        }
+        assert!(moved, "mouse should roam across desktop after initial pause");
+        assert!(saw_walking_fps, "roaming gait should ramp to 60 FPS");
     }
 }

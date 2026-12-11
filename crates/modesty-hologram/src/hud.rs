@@ -82,8 +82,8 @@ impl HudState {
         let pad = 8.0;
 
         if !self.open {
-            // Subtle floating status pill at bottom when hovered, alert, or active!
-            if hovered || self.pending_approvals > 0 || !live_label.is_empty() {
+            // 100% chrome-free while free-roaming! Only show a compact pill on hover or urgent approval.
+            if hovered || self.pending_approvals > 0 {
                 let text = if self.pending_approvals > 0 {
                     format!("APPROVAL ({}) - CLICK", self.pending_approvals)
                 } else if !live_label.is_empty() {
@@ -91,21 +91,21 @@ impl HudState {
                 } else {
                     "CLICK TO TALK / JOB".into()
                 };
-                let scale = 1.5_f32;
-                let max_chars = ((w - 28.0) / (6.0 * scale)).floor().max(6.0) as usize;
+                let scale = 1.4_f32;
+                let max_chars = ((w - 22.0) / (6.0 * scale)).floor().max(6.0) as usize;
                 let shown: String = text.chars().take(max_chars).collect();
                 let tw = shown.len() as f32 * 6.0 * scale;
-                let pw = (tw + 18.0).min(w - 12.0);
-                let ph = 20.0;
+                let pw = (tw + 16.0).min(w - 10.0);
+                let ph = 18.0;
                 let px = (w - pw) * 0.5;
-                let py = h - ph - 5.0;
+                let py = h - ph - 4.0;
                 let border = if self.pending_approvals > 0 {
                     [1.0, 0.36, 0.32, 0.92]
                 } else {
-                    [0.24, 0.94, 1.0, 0.58]
+                    [0.24, 0.94, 1.0, 0.62]
                 };
-                self.push_box(px, py, pw, ph, [0.04, 0.06, 0.10, 0.80], border);
-                self.push_text(px + 9.0, py + 5.0, scale, &shown, [0.88, 0.96, 1.0, 0.96]);
+                self.push_box(px, py, pw, ph, [0.04, 0.06, 0.10, 0.78], border);
+                self.push_text(px + 8.0, py + 4.5, scale, &shown, [0.88, 0.96, 1.0, 0.96]);
             }
             return;
         }

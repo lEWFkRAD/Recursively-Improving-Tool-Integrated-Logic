@@ -14,6 +14,7 @@ pub const SDL_WINDOW_HIGH_PIXEL_DENSITY: u64 = 0x0000_0000_0000_2000;
 pub const SDL_WINDOW_ALWAYS_ON_TOP: u64 = 0x0000_0000_0001_0000;
 pub const SDL_WINDOW_UTILITY: u64 = 0x0000_0000_0002_0000;
 pub const SDL_WINDOW_TRANSPARENT: u64 = 0x0000_0000_4000_0000;
+pub const SDL_WINDOW_NOT_FOCUSABLE: u64 = 0x0000_0000_8000_0000;
 
 pub const SDL_GL_RED_SIZE: c_int = 0;
 pub const SDL_GL_GREEN_SIZE: c_int = 1;
@@ -143,6 +144,8 @@ pub struct Sdl3 {
     pub set_window_size: unsafe extern "C" fn(*mut c_void, c_int, c_int) -> bool,
     pub get_window_size_in_pixels: unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int) -> bool,
     pub set_window_always_on_top: unsafe extern "C" fn(*mut c_void, bool) -> bool,
+    pub set_window_focusable: Option<unsafe extern "C" fn(*mut c_void, bool) -> bool>,
+    pub raise_window: Option<unsafe extern "C" fn(*mut c_void) -> bool>,
     pub get_primary_display: unsafe extern "C" fn() -> u32,
     pub get_display_usable_bounds: unsafe extern "C" fn(u32, *mut SDL_Rect) -> bool,
     pub get_global_mouse_state: unsafe extern "C" fn(*mut c_float, *mut c_float) -> u32,
@@ -227,6 +230,8 @@ impl Sdl3 {
                 set_window_size: load_sym(handle, "SDL_SetWindowSize")?,
                 get_window_size_in_pixels: load_sym(handle, "SDL_GetWindowSizeInPixels")?,
                 set_window_always_on_top: load_sym(handle, "SDL_SetWindowAlwaysOnTop")?,
+                set_window_focusable: load_opt_sym(handle, "SDL_SetWindowFocusable"),
+                raise_window: load_opt_sym(handle, "SDL_RaiseWindow"),
                 get_primary_display: load_sym(handle, "SDL_GetPrimaryDisplay")?,
                 get_display_usable_bounds: load_sym(handle, "SDL_GetDisplayUsableBounds")?,
                 get_global_mouse_state: load_sym(handle, "SDL_GetGlobalMouseState")?,
@@ -266,4 +271,135 @@ impl Sdl3 {
             }
         }
     }
+}
+
+/// On Linux X11 (especially NVIDIA GLX + GNOME Mutter), SDL3's default GLX visual
+/// selection can pick a 24-bit opaque visual unless `SDL_VIDEO_X11_WINDOW_VISUALID`
+/// is explicitly set to a 32-bit ARGB GLX FBConfig visual with `alphaMask != 0`.
+/// This zero-dependency runtime probe guarantees true per-pixel desktop transparency!
+#[cfg(unix)]
+pub fn pick_x11_argb_glx_visual_id() -> Option<u64> {
+    if std::env::var("DISPLAY").unwrap_or_default().is_empty() {
+        return None;
+    }
+    #[repr(C)]
+    struct XVisualInfo {
+        visual: *mut c_void,
+        visualid: libc::c_ulong,
+        screen: c_int,
+        depth: c_int,
+        class: c_int,
+        red_mask: libc::c_ulong,
+        green_mask: libc::c_ulong,
+        blue_mask: libc::c_ulong,
+        colormap_size: c_int,
+        bits_per_rgb: c_int,
+    }
+    #[repr(C)]
+    struct XRenderDirectFormat {
+        red: i16, red_mask: i16,
+        green: i16, green_mask: i16,
+        blue: i16, blue_mask: i16,
+        alpha: i16, alpha_mask: i16,
+    }
+    #[repr(C)]
+    struct XRenderPictFormat {
+        id: libc::c_ulong,
+        r#type: c_int,
+        depth: c_int,
+        direct: XRenderDirectFormat,
+        colormap: libc::c_ulong,
+    }
+
+    unsafe {
+        let open_lib = |names: &[&str]| -> *mut c_void {
+            for n in names {
+                if let Ok(cs) = CString::new(*n) {
+                    let h = libc::dlopen(cs.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+                    if !h.is_null() {
+                        return h;
+                    }
+                }
+            }
+            ptr::null_mut()
+        };
+
+        let x11 = open_lib(&["libX11.so.6", "libX11.so"]);
+        let gl = open_lib(&["libGL.so.1", "libGLX.so.0", "libGL.so"]);
+        let xrender = open_lib(&["libXrender.so.1", "libXrender.so"]);
+        if x11.is_null() || gl.is_null() {
+            return None;
+        }
+
+        let x_open_display: unsafe extern "C" fn(*const c_char) -> *mut c_void = load_opt_sym(x11, "XOpenDisplay")?;
+        let x_close_display: unsafe extern "C" fn(*mut c_void) -> c_int = load_opt_sym(x11, "XCloseDisplay")?;
+        let x_default_screen: unsafe extern "C" fn(*mut c_void) -> c_int = load_opt_sym(x11, "XDefaultScreen")?;
+        let x_free: unsafe extern "C" fn(*mut c_void) -> c_int = load_opt_sym(x11, "XFree")?;
+        let glx_choose_fb: unsafe extern "C" fn(*mut c_void, c_int, *const c_int, *mut c_int) -> *mut *mut c_void =
+            load_opt_sym(gl, "glXChooseFBConfig")?;
+        let glx_vis_from_fb: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut XVisualInfo =
+            load_opt_sym(gl, "glXGetVisualFromFBConfig")?;
+        let xrender_find: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut XRenderPictFormat> =
+            if xrender.is_null() { None } else { load_opt_sym(xrender, "XRenderFindVisualFormat") };
+
+        let dpy = x_open_display(ptr::null());
+        if dpy.is_null() {
+            return None;
+        }
+        let scr = x_default_screen(dpy);
+
+        // GLX constants: X_RENDERABLE=0x8012, DRAWABLE_TYPE=0x8010 (WINDOW_BIT=1),
+        // RENDER_TYPE=0x8011 (RGBA_BIT=1), X_VISUAL_TYPE=0x22 (TRUE_COLOR=0x8002),
+        // RED=8, GREEN=9, BLUE=10, ALPHA=11, DEPTH=12, DOUBLEBUFFER=5
+        const FB_ATTRS: [c_int; 21] = [
+            0x8012, 1,
+            0x8010, 1,
+            0x8011, 1,
+            0x0022, 0x8002,
+            8, 8,
+            9, 8,
+            10, 8,
+            11, 8,
+            12, 24,
+            5, 1,
+            0,
+        ];
+
+        let mut count: c_int = 0;
+        let configs = glx_choose_fb(dpy, scr, FB_ATTRS.as_ptr(), &mut count);
+        let mut chosen_vid: Option<u64> = None;
+
+        if !configs.is_null() && count > 0 {
+            for i in 0..(count as isize) {
+                let cfg = *configs.offset(i);
+                let vi = glx_vis_from_fb(dpy, cfg);
+                if vi.is_null() {
+                    continue;
+                }
+                let depth = (*vi).depth;
+                let vid = (*vi).visualid as u64;
+                let vis_ptr = (*vi).visual;
+                let has_alpha = if let Some(find_fmt) = xrender_find {
+                    let fmt = find_fmt(dpy, vis_ptr);
+                    !fmt.is_null() && (*fmt).direct.alpha_mask > 0
+                } else {
+                    depth == 32
+                };
+                x_free(vi as *mut c_void);
+                if depth == 32 && has_alpha {
+                    chosen_vid = Some(vid);
+                    break;
+                }
+            }
+            x_free(configs as *mut c_void);
+        }
+
+        x_close_display(dpy);
+        chosen_vid
+    }
+}
+
+#[cfg(not(unix))]
+pub fn pick_x11_argb_glx_visual_id() -> Option<u64> {
+    None
 }

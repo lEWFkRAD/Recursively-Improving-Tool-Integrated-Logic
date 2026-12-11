@@ -572,6 +572,8 @@ pub struct CharacterBrain {
     pet_decay_timer: f32,
     pub is_dragging: bool,
     drag_vel: [f32; 2],
+    walk_vel: [f32; 2],
+    walk_phase: f32,
     click_combo: u8,
     last_click_t: f32,
     prev_look: [f32; 2],
@@ -649,6 +651,8 @@ impl CharacterBrain {
             pet_decay_timer: 0.0,
             is_dragging: false,
             drag_vel: [0.0; 2],
+            walk_vel: [0.0; 2],
+            walk_phase: 0.0,
             click_combo: 0,
             last_click_t: -10.0,
             prev_look: [0.0; 2],
@@ -878,13 +882,33 @@ impl CharacterBrain {
         self.last_user_act_t = t;
     }
 
-    /// Adaptive frame-rate hint: 60 FPS when active/interacting, 30 FPS calm idle, 15 FPS nap.
+    /// Feed real desktop roaming velocity (pixels/sec) so the 3D mouse turns, scurries,
+    /// alternates paws/feet, hops, and trails sparks while roaming across the screen!
+    pub fn set_locomotion(&mut self, vx_px_s: f32, vy_px_s: f32) {
+        self.walk_vel = [vx_px_s, vy_px_s];
+    }
+
+    pub fn is_napping(&self) -> bool {
+        self.napping
+    }
+
+    pub fn has_active_toy_or_emote(&self) -> bool {
+        self.active_toy.is_some() || self.active_emote.is_some()
+    }
+
+    pub fn is_zoomies(&self) -> bool {
+        matches!(self.active_emote, Some(ActiveEmote { emote: Emote::Zoomies, .. }))
+    }
+
+    /// Adaptive frame-rate hint: 60 FPS when active/roaming/interacting, 30 FPS calm idle, 15 FPS nap.
     pub fn target_fps(&self, mode: WorkMode, hovered: bool, hud_open: bool) -> u64 {
-        if self.napping && !hovered && !hud_open && mode == WorkMode::Idle {
+        let walking = self.walk_vel[0].hypot(self.walk_vel[1]) > 8.0;
+        if self.napping && !hovered && !hud_open && !walking && mode == WorkMode::Idle {
             return 15;
         }
         if hovered
             || hud_open
+            || walking
             || self.is_dragging
             || self.pet_level > 0.04
             || self.pulse > 0.05
@@ -1798,6 +1822,45 @@ impl CharacterBrain {
             eye_mood[0] = lerp(eye_mood[0], 1.0, p * 0.55);
             eye_mood[1] = lerp(eye_mood[1], 0.82, p * 0.3);
             eye_mood[2] = lerp(eye_mood[2], 0.58, p * 0.55);
+        }
+
+        // ── 4.5. Free-Roaming Desktop Scurry / Scamper Gait ──
+        let walk_spd_px = self.walk_vel[0].hypot(self.walk_vel[1]);
+        if walk_spd_px > 6.0 && !self.is_dragging && self.active_emote.is_none() && self.active_toy.is_none() {
+            let w = (walk_spd_px / 220.0).clamp(0.0, 1.35);
+            self.walk_phase += safe_dt * (12.0 + w * 11.0);
+            let stride = self.walk_phase.sin();
+            let hop = stride.abs();
+            // Turn 3D body toward horizontal travel direction while staying slightly angled toward user
+            let dir_x = (self.walk_vel[0] / walk_spd_px).clamp(-1.0, 1.0);
+            t_body_yaw = dir_x * 0.92;
+            t_body_pitch = 0.14 + w * 0.11 + (self.walk_vel[1] / 360.0).clamp(-0.18, 0.18);
+            t_body_roll = -dir_x * 0.08 * w + stride * 0.055 * w;
+            t_hover_y = hop * 0.068 * w;
+            t_squash_y = 0.94 + hop * 0.12 * w;
+            // Head looks eagerly forward in travel direction with curious bounce
+            t_head_yaw = dir_x * 0.22 + look_x * 0.16;
+            t_head_pitch = -0.06 + hop * 0.05;
+            t_ear_l = -0.14 + stride * 0.08 * w;
+            t_ear_r = -0.14 - stride * 0.08 * w;
+            t_sniff = (self.walk_phase * 1.4).sin().abs() * 0.45 * w;
+            // Alternating scamper gait on hind feet & front paws!
+            t_foot_l_pitch = stride * 0.52 * w;
+            t_foot_r_pitch = -stride * 0.52 * w;
+            t_foot_l_y = stride.max(0.0) * 0.055 * w;
+            t_foot_r_y = (-stride).max(0.0) * 0.055 * w;
+            t_paw_l = [0.0, (-stride).max(0.0) * 0.08 * w, 0.09 + (-stride) * 0.06 * w];
+            t_paw_l_pitch = -0.30 - (-stride) * 0.42 * w;
+            t_paw_r = [0.0, stride.max(0.0) * 0.08 * w, 0.09 + stride * 0.06 * w];
+            t_paw_r_pitch = -0.30 - stride * 0.42 * w;
+            // Streaming energetic tail + subtle cyan footstep sparks!
+            t_tail_speed = 6.5 + w * 5.0;
+            t_tail_wag = 1.25 + w * 0.35;
+            if t - self.last_particle_t > 0.12 {
+                self.last_particle_t = t;
+                let mat = if self.rng.f01() < 0.25 { 6 } else { 0 };
+                self.spawn_particle([-dir_x * 0.22, -0.66, 0.0], [-dir_x * 0.45, 0.24, 0.0], mat, 4.2, 0.48, -0.35, 0.0, 0.94);
+            }
         }
 
         // ── 5. Drag-Dangle Physics ──

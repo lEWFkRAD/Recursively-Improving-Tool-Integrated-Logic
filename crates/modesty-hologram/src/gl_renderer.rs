@@ -53,7 +53,7 @@ struct GlFns {
     disable: unsafe extern "C" fn(u32),
     depth_func: unsafe extern "C" fn(u32),
     depth_mask: unsafe extern "C" fn(u8),
-    blend_func: unsafe extern "C" fn(u32, u32),
+    blend_func_separate: unsafe extern "C" fn(u32, u32, u32, u32),
     cull_face: unsafe extern "C" fn(u32),
     draw_arrays: unsafe extern "C" fn(u32, c_int, c_int),
     create_shader: unsafe extern "C" fn(u32) -> u32,
@@ -104,7 +104,7 @@ impl GlFns {
                 disable: gl_sym(sdl, "glDisable")?,
                 depth_func: gl_sym(sdl, "glDepthFunc")?,
                 depth_mask: gl_sym(sdl, "glDepthMask")?,
-                blend_func: gl_sym(sdl, "glBlendFunc")?,
+                blend_func_separate: gl_sym(sdl, "glBlendFuncSeparate")?,
                 cull_face: gl_sym(sdl, "glCullFace")?,
                 draw_arrays: gl_sym(sdl, "glDrawArrays")?,
                 create_shader: gl_sym(sdl, "glCreateShader")?,
@@ -235,16 +235,6 @@ float ggxSpec(vec3 N, vec3 V, vec3 L, float rough) {
 }
 
 void main() {
-  // Material 7: Soft dark-cyan grounding projection disc (boosts visibility on bright wallpapers!)
-  if (vMat > 6.5) {
-    float r = length(vWorldPos.xz) / 0.74;
-    float disc = exp(-r * r * 2.8);
-    float ring = smoothstep(0.68, 0.90, r) * (1.0 - smoothstep(0.90, 1.02, r));
-    vec3 col = mix(vec3(0.02, 0.05, 0.09), vec3(0.24, 0.94, 1.0), ring * 0.85);
-    outColor = vec4(col, clamp(disc * 0.34 + ring * 0.32, 0.0, 0.52));
-    return;
-  }
-
   vec3 V = normalize(uEyePos - vWorldPos);
   // Crisp hardware flat-facet normal via screen-space derivatives (zero CPU normal work!)
   vec3 N = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
@@ -680,9 +670,6 @@ pub struct GlRenderer {
     stat_tri_vao: u32,
     stat_line_vao: u32,
     stat_pt_vao: u32,
-    // Grounding halo disc VAO (uploaded ONCE at startup!)
-    disc_vao: u32,
-    disc_verts: c_int,
     // Tiny dynamic VAOs ONLY for active props/rings/whiskers/particles & 2D HUD
     dyn_tri_vao: u32,
     dyn_tri_vbo: u32,
@@ -795,28 +782,7 @@ impl GlRenderer {
             (gl.buffer_data)(GL_ARRAY_BUFFER, (stat_pts.len() * 4) as isize, stat_pts.as_ptr() as *const c_void, GL_STATIC_DRAW);
             setup_point_vao(&gl, prog_point, stat_pt_vao, stat_pt_vbo);
 
-            // 4. Static grounding contrast halo disc (uploaded ONCE!)
-            let segs = 28;
-            let mut disc = Vec::with_capacity(segs * 3 * 9);
-            let r_disc = 0.74_f32;
-            let y_disc = -0.80_f32;
-            for i in 0..segs {
-                let a0 = (i as f32 / segs as f32) * PI * 2.0;
-                let a1 = ((i + 1) as f32 / segs as f32) * PI * 2.0;
-                disc.extend_from_slice(&[
-                    0.0, y_disc, 0.0, 0.0, 0.0, 7.0, 1.0, 0.0, 0.0,
-                    a0.cos() * r_disc, y_disc, a0.sin() * r_disc, 0.0, 0.0, 7.0, 0.0, 1.0, 0.0,
-                    a1.cos() * r_disc, y_disc, a1.sin() * r_disc, 0.0, 0.0, 7.0, 0.0, 0.0, 1.0,
-                ]);
-            }
-            let (mut disc_vao, mut disc_vbo) = (0u32, 0u32);
-            (gl.gen_vertex_arrays)(1, &mut disc_vao);
-            (gl.gen_buffers)(1, &mut disc_vbo);
-            (gl.bind_buffer)(GL_ARRAY_BUFFER, disc_vbo);
-            (gl.buffer_data)(GL_ARRAY_BUFFER, (disc.len() * 4) as isize, disc.as_ptr() as *const c_void, GL_STATIC_DRAW);
-            setup_facet_vao(&gl, prog_facet, disc_vao, disc_vbo);
-
-            // 5. Tiny dynamic buffers ONLY for active props/rings/whiskers/particles
+            // 4. Tiny dynamic buffers ONLY for active props/rings/whiskers/particles
             let (mut dyn_tri_vao, mut dyn_tri_vbo) = (0u32, 0u32);
             (gl.gen_vertex_arrays)(1, &mut dyn_tri_vao);
             (gl.gen_buffers)(1, &mut dyn_tri_vbo);
@@ -854,7 +820,6 @@ impl GlRenderer {
 
             (gl.bind_vertex_array)(0);
             (gl.enable)(GL_PROGRAM_POINT_SIZE);
-            (gl.enable)(GL_MULTISAMPLE);
 
             Ok(Self {
                 uf_mvp: uloc(&gl, prog_facet, "uMVP"),
@@ -915,8 +880,6 @@ impl GlRenderer {
                 stat_tri_vao,
                 stat_line_vao,
                 stat_pt_vao,
-                disc_vao,
-                disc_verts: (segs * 3) as c_int,
                 dyn_tri_vao,
                 dyn_tri_vbo,
                 dyn_line_vao,
@@ -1052,7 +1015,7 @@ impl GlRenderer {
             (gl.depth_func)(GL_LEQUAL);
             (gl.enable)(GL_BLEND);
 
-            // ── PASS 0: Subtle Grounding Contrast Disc (makes mouse pop over white wallpapers!) ──
+            // ── PASS 1: Translucent Back Faces (exact premultiplied alpha for 100% transparent desktop!) ──
             (gl.use_program)(self.prog_facet);
             (gl.uniform_matrix4fv)(self.uf_mvp, 1, GL_FALSE, mvp.as_ptr());
             (gl.uniform3fv)(self.uf_eye, 1, eye_pos.as_ptr());
@@ -1069,15 +1032,9 @@ impl GlRenderer {
             (gl.uniform4f)(self.uf_emorph, pose.eye_open_l, pose.eye_open_r, pose.eye_happy, pose.eye_focus);
             (gl.uniform4f)(self.uf_mmorph, pose.eye_gaze[0], pose.eye_gaze[1], pose.sniff, pose.breath);
 
-            (gl.blend_func)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-            (gl.disable)(GL_CULL_FACE);
+            // ── PASS 1: Translucent Back Faces (exact premultiplied alpha for 100% transparent desktop!) ──
+            (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             (gl.depth_mask)(GL_FALSE);
-            (gl.uniform1f)(self.uf_skin, 0.0);
-            (gl.uniform1f)(self.uf_back, 0.0);
-            (gl.bind_vertex_array)(self.disc_vao);
-            (gl.draw_arrays)(GL_TRIANGLES, 0, self.disc_verts);
-
-            // ── PASS 1: Translucent Back Faces (Static GPU-Skinned Mouse + Dynamic Props) ──
             (gl.enable)(GL_CULL_FACE);
             (gl.cull_face)(GL_FRONT);
             (gl.uniform1f)(self.uf_back, 1.0);
@@ -1105,7 +1062,7 @@ impl GlRenderer {
             (gl.uniform_matrix4fv)(self.ul_bones, 15, GL_FALSE, bones.as_ptr() as *const f32);
             (gl.uniform4f)(self.ul_emorph, pose.eye_open_l, pose.eye_open_r, pose.eye_happy, pose.eye_focus);
             (gl.uniform4f)(self.ul_mmorph, pose.eye_gaze[0], pose.eye_gaze[1], pose.sniff, pose.breath);
-            (gl.blend_func)(GL_SRC_ALPHA, GL_ONE);
+            (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             (gl.uniform1f)(self.ul_alpha, 0.40);
             (gl.uniform1f)(self.ul_skin, 1.0);
             (gl.bind_vertex_array)(self.stat_line_vao);
@@ -1113,7 +1070,7 @@ impl GlRenderer {
 
             // ── PASS 3: Front Translucent Obsidian & Crystal Faces ──
             (gl.use_program)(self.prog_facet);
-            (gl.blend_func)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             (gl.cull_face)(GL_BACK);
             (gl.depth_mask)(GL_TRUE);
             (gl.uniform1f)(self.uf_back, 0.0);
@@ -1130,7 +1087,7 @@ impl GlRenderer {
             (gl.use_program)(self.prog_line);
             (gl.disable)(GL_CULL_FACE);
             (gl.depth_mask)(GL_FALSE);
-            (gl.blend_func)(GL_SRC_ALPHA, GL_ONE);
+            (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             (gl.uniform1f)(self.ul_alpha, 0.90);
             (gl.uniform1f)(self.ul_skin, 1.0);
             (gl.bind_vertex_array)(self.stat_line_vao);
@@ -1157,7 +1114,7 @@ impl GlRenderer {
             (gl.uniform4f)(self.up_mmorph, pose.eye_gaze[0], pose.eye_gaze[1], pose.sniff, pose.breath);
 
             (gl.disable)(GL_DEPTH_TEST);
-            (gl.blend_func)(GL_ONE, GL_ONE);
+            (gl.blend_func_separate)(GL_ONE, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             (gl.uniform1f)(self.up_alpha, 0.30);
             (gl.uniform1f)(self.up_skin, 1.0);
             (gl.bind_vertex_array)(self.stat_pt_vao);
@@ -1177,7 +1134,7 @@ impl GlRenderer {
                 (gl.viewport)(0, 0, full_w, full_h);
                 (gl.disable)(GL_DEPTH_TEST);
                 (gl.disable)(GL_CULL_FACE);
-                (gl.blend_func)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 (gl.use_program)(self.prog_hud);
                 (gl.uniform2f)(self.uh_screen, full_w as f32, full_h as f32);
                 (gl.bind_vertex_array)(self.hud_vao);
