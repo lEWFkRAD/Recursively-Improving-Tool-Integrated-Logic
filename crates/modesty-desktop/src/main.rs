@@ -827,7 +827,16 @@ fn handle_ipc(
 }
 
 fn main() -> wry::Result<()> {
-    let widget_mode = std::env::args().any(|a| a == "--widget");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("modesty-desktop {APP_VERSION} (Native Rust WebView Shell)\nUsage: modesty-desktop [--widget] [--version] [--help]");
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "-V" || a == "--version") {
+        println!("modesty-desktop {APP_VERSION}");
+        return Ok(());
+    }
+    let widget_mode = args.iter().any(|a| a == "--widget");
     let desktop_dir = resolve_desktop_dir();
     let saved = read_json_map(&desktop_prefs_path());
 
