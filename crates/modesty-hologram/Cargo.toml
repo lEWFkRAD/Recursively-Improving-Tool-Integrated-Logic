@@ -2,16 +2,11 @@
 name = "modesty-hologram"
 version.workspace = true
 edition.workspace = true
-description = "Ultra-lightweight native Rust 3D Translucent Obsidian Mouse Hologram desktop companion (SDL3 + OpenGL 3.3)"
+description = "Ultra-lightweight native Rust 3D Translucent Obsidian Mouse Hologram desktop companion (GPU-skinned OpenGL 3.3 + SDL3, zero-bloat libc-only)"
 
 [[bin]]
 name = "modesty-hologram"
 path = "src/main.rs"
 
 [dependencies]
-chrono.workspace = true
-clap.workspace = true
-dirs.workspace = true
 libc.workspace = true
-serde.workspace = true
-serde_json.workspace = true

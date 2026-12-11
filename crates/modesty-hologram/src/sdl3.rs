@@ -30,6 +30,7 @@ pub const SDL_GL_CONTEXT_PROFILE_CORE: c_int = 0x0001;
 
 pub const SDL_EVENT_QUIT: u32 = 0x100;
 pub const SDL_EVENT_KEY_DOWN: u32 = 0x300;
+pub const SDL_EVENT_TEXT_INPUT: u32 = 0x303;
 pub const SDL_EVENT_MOUSE_MOTION: u32 = 0x400;
 pub const SDL_EVENT_MOUSE_BUTTON_DOWN: u32 = 0x401;
 pub const SDL_EVENT_MOUSE_BUTTON_UP: u32 = 0x402;
@@ -100,11 +101,22 @@ pub struct SDL_KeyboardEvent {
 
 #[repr(C)]
 #[derive(Copy, Clone)]
+pub struct SDL_TextInputEvent {
+    pub r#type: u32,
+    pub reserved: u32,
+    pub timestamp: u64,
+    pub window_id: u32,
+    pub text: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
 pub union SDL_Event {
     pub r#type: u32,
     pub motion: SDL_MouseMotionEvent,
     pub button: SDL_MouseButtonEvent,
     pub key: SDL_KeyboardEvent,
+    pub text: SDL_TextInputEvent,
     pub padding: [u8; 128],
 }
 
@@ -135,6 +147,8 @@ pub struct Sdl3 {
     pub get_display_usable_bounds: unsafe extern "C" fn(u32, *mut SDL_Rect) -> bool,
     pub get_global_mouse_state: unsafe extern "C" fn(*mut c_float, *mut c_float) -> u32,
     pub poll_event: unsafe extern "C" fn(*mut SDL_Event) -> bool,
+    pub start_text_input: Option<unsafe extern "C" fn(*mut c_void) -> bool>,
+    pub stop_text_input: Option<unsafe extern "C" fn(*mut c_void) -> bool>,
     pub gl_set_attribute: unsafe extern "C" fn(c_int, c_int) -> bool,
     pub gl_create_context: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     pub gl_destroy_context: unsafe extern "C" fn(*mut c_void) -> bool,
@@ -217,6 +231,8 @@ impl Sdl3 {
                 get_display_usable_bounds: load_sym(handle, "SDL_GetDisplayUsableBounds")?,
                 get_global_mouse_state: load_sym(handle, "SDL_GetGlobalMouseState")?,
                 poll_event: load_sym(handle, "SDL_PollEvent")?,
+                start_text_input: load_opt_sym(handle, "SDL_StartTextInput"),
+                stop_text_input: load_opt_sym(handle, "SDL_StopTextInput"),
                 gl_set_attribute: load_sym(handle, "SDL_GL_SetAttribute")?,
                 gl_create_context: load_sym(handle, "SDL_GL_CreateContext")?,
                 gl_destroy_context: load_sym(handle, "SDL_GL_DestroyContext")?,

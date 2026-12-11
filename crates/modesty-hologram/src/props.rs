@@ -2,7 +2,6 @@
 //! Writes directly into pre-allocated flat GPU buffers (zero per-frame heap allocations).
 
 use crate::brain::{lerp, Pose, PropKind, Toy};
-use crate::mesh::V_COUNT;
 use std::f32::consts::PI;
 
 pub const MAX_PROP_TRIS: usize = 260;
@@ -181,7 +180,7 @@ fn add_ring(
 
 pub fn build_scene_extras(
     sink: &mut GeometrySink<'_>,
-    verts: &[[f32; 3]; V_COUNT],
+    whisker_anchors: [[f32; 3]; 3], // [nose, cheek_r, cheek_l]
     pose: &Pose,
     t: f32,
     busy_val: f32,
@@ -212,9 +211,7 @@ pub fn build_scene_extras(
     }
 
     // 2. 6 Live-Anchored Glowing Holographic Whiskers (3 left, 3 right)
-    let nose = verts[83];
-    let cheek_r = verts[76];
-    let cheek_l = verts[80];
+    let [nose, cheek_r, cheek_l] = whisker_anchors;
     let norm3 = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] {
         let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
         let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);

@@ -1,8 +1,6 @@
 //! AAA 15-bone spring-damped character brain, task reactivity, autonomous quirks,
 //! interactive 3D toys, emotes, user/environment telemetry & 96-slot particle pool.
 
-use crate::mesh::{VERTICES, V_COUNT};
-use chrono::Timelike;
 use std::f32::consts::PI;
 
 pub const MAX_PARTICLES: usize = 96;
@@ -274,8 +272,16 @@ pub struct CircadianProfile {
 
 pub fn circadian_profile(override_hour: Option<f32>) -> CircadianProfile {
     let h = override_hour.unwrap_or_else(|| {
-        let now = chrono::Local::now();
-        now.hour() as f32 + (now.minute() as f32) / 60.0
+        #[cfg(unix)]
+        unsafe {
+            let mut now: libc::time_t = 0;
+            libc::time(&mut now);
+            let mut tm: libc::tm = std::mem::zeroed();
+            if !libc::localtime_r(&now, &mut tm).is_null() {
+                return tm.tm_hour as f32 + (tm.tm_min as f32) / 60.0;
+            }
+        }
+        14.0
     });
     if (5.0..11.0).contains(&h) {
         CircadianProfile { period: "morning", warmth: 0.22, night: 0.05, energy: 1.05 }
@@ -870,6 +876,25 @@ impl CharacterBrain {
 
     pub fn notify_user_activity(&mut self, t: f32) {
         self.last_user_act_t = t;
+    }
+
+    /// Adaptive frame-rate hint: 60 FPS when active/interacting, 30 FPS calm idle, 15 FPS nap.
+    pub fn target_fps(&self, mode: WorkMode, hovered: bool, hud_open: bool) -> u64 {
+        if self.napping && !hovered && !hud_open && mode == WorkMode::Idle {
+            return 15;
+        }
+        if hovered
+            || hud_open
+            || self.is_dragging
+            || self.pet_level > 0.04
+            || self.pulse > 0.05
+            || self.active_toy.is_some()
+            || self.active_emote.is_some()
+            || mode != WorkMode::Idle
+        {
+            return 60;
+        }
+        30
     }
 
     fn pick_autonomous_quirk(&mut self, t: f32, circ: CircadianProfile) {
@@ -1893,35 +1918,6 @@ impl CharacterBrain {
 }
 
 #[inline]
-pub fn rot_around(p: [f32; 3], pivot: [f32; 3], yaw: f32, pitch: f32, roll: f32) -> [f32; 3] {
-    let mut lx = p[0] - pivot[0];
-    let mut ly = p[1] - pivot[1];
-    let mut lz = p[2] - pivot[2];
-    if pitch != 0.0 {
-        let (sp, cp) = pitch.sin_cos();
-        let ny = ly * cp - lz * sp;
-        let nz = ly * sp + lz * cp;
-        ly = ny;
-        lz = nz;
-    }
-    if yaw != 0.0 {
-        let (sy, cy) = yaw.sin_cos();
-        let nx = lx * cy + lz * sy;
-        let nz = -lx * sy + lz * cy;
-        lx = nx;
-        lz = nz;
-    }
-    if roll != 0.0 {
-        let (sr, cr) = roll.sin_cos();
-        let nx = lx * cr - ly * sr;
-        let ny = lx * sr + ly * cr;
-        lx = nx;
-        ly = ny;
-    }
-    [lx + pivot[0], ly + pivot[1], lz + pivot[2]]
-}
-
-#[inline]
 pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
@@ -1932,133 +1928,176 @@ pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Deform the full 15-bone articulated skeleton + eye/snout micro-expressions into `out_pos`.
-pub fn deform_skeleton(out_pos: &mut [[f32; 3]; V_COUNT], pose: &Pose, t: f32) {
-    let (s_by, c_by) = pose.body_yaw.sin_cos();
-    let (s_bp, c_bp) = pose.body_pitch.sin_cos();
-    let (s_br, c_br) = pose.body_roll.sin_cos();
+/// Multiply two column-major 4x4 matrices (`a * b`).
+#[inline]
+pub fn m4_mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut out = [0.0_f32; 16];
+    for c in 0..4 {
+        let (b0, b1, b2, b3) = (b[c * 4], b[c * 4 + 1], b[c * 4 + 2], b[c * 4 + 3]);
+        out[c * 4]     = a[0] * b0 + a[4] * b1 + a[8]  * b2 + a[12] * b3;
+        out[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9]  * b2 + a[13] * b3;
+        out[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+        out[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+    }
+    out
+}
+
+#[inline]
+pub fn m4_translate(tx: f32, ty: f32, tz: f32) -> [f32; 16] {
+    [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        tx,  ty,  tz,  1.0,
+    ]
+}
+
+#[inline]
+pub fn m4_scale(sx: f32, sy: f32, sz: f32) -> [f32; 16] {
+    [
+        sx,  0.0, 0.0, 0.0,
+        0.0, sy,  0.0, 0.0,
+        0.0, 0.0, sz,  0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+/// Column-major 4x4 rotation around pivot: `T(p) * Rz(roll) * Ry(yaw) * Rx(pitch) * T(-p)`
+#[inline]
+fn m4_rot_around(pivot: [f32; 3], yaw: f32, pitch: f32, roll: f32) -> [f32; 16] {
+    let (sp, cp) = pitch.sin_cos();
+    let (sy, cy) = yaw.sin_cos();
+    let (sr, cr) = roll.sin_cos();
+
+    // Matches `rot_around` order: pitch (X) -> yaw (Y) -> roll (Z)
+    let r00 = cr * cy;
+    let r01 = cr * sy * sp - sr * cp;
+    let r02 = cr * sy * cp + sr * sp;
+    let r10 = sr * cy;
+    let r11 = sr * sy * sp + cr * cp;
+    let r12 = sr * sy * cp - cr * sp;
+    let r20 = -sy;
+    let r21 = cy * sp;
+    let r22 = cy * cp;
+
+    let [px, py, pz] = pivot;
+    let tx = px - (r00 * px + r01 * py + r02 * pz);
+    let ty = py - (r10 * px + r11 * py + r12 * pz);
+    let tz = pz - (r20 * px + r21 * py + r22 * pz);
+
+    [
+        r00, r10, r20, 0.0,
+        r01, r11, r21, 0.0,
+        r02, r12, r22, 0.0,
+        tx,  ty,  tz,  1.0,
+    ]
+}
+
+#[inline]
+pub fn m4_transform_pt(m: &[f32; 16], p: [f32; 3]) -> [f32; 3] {
+    [
+        m[0] * p[0] + m[4] * p[1] + m[8]  * p[2] + m[12],
+        m[1] * p[0] + m[5] * p[1] + m[9]  * p[2] + m[13],
+        m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+    ]
+}
+
+/// Compute all 15 GPU skinning bone matrices in < 1 microsecond (zero vertex loops!).
+/// Bone layout:
+/// 0=body, 1=head, 2=earL, 3=earR, 4=crown, 5..=10=tail0..5, 11=pawL, 12=pawR, 13=footL, 14=footR.
+pub fn compute_bone_matrices(pose: &Pose) -> [[f32; 16]; 15] {
     let sq_y = pose.squash_y.clamp(0.5, 1.5);
     let sq_xz = 1.0 / sq_y.sqrt();
-    let glitch_active = pose.glitch > 0.03;
 
-    for (i, v) in VERTICES.iter().enumerate() {
-        let [mut x, mut y, mut z] = v.pos;
-        let bone = v.bone;
-        let role = v.role;
+    // Global root: translate(bodyX, hoverY, 0) * Ry(bodyYaw) * Rx(bodyPitch) * Rz(bodyRoll) * squashAround(-0.68)
+    let (sy, cy) = pose.body_yaw.sin_cos();
+    let (sp, cp) = pose.body_pitch.sin_cos();
+    let (sr, cr) = pose.body_roll.sin_cos();
 
-        if bone == 0 && y > -0.52 && y < 0.08 {
-            let bs = 1.0 + pose.breath * 0.022;
-            x *= bs;
-            z *= bs;
-        }
+    // Matches deform_skeleton order: roll (Z) -> pitch (X) -> yaw (Y)
+    let m_rz = [
+        cr, sr, 0.0, 0.0,
+        -sr, cr, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    let m_rx = [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, cp, sp, 0.0,
+        0.0, -sp, cp, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    let m_ry = [
+        cy, 0.0, -sy, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        sy, 0.0, cy, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    let m_squash = m4_mul(
+        &m4_translate(0.0, -0.68, 0.0),
+        &m4_mul(&m4_scale(sq_xz, sq_y, sq_xz), &m4_translate(0.0, 0.68, 0.0)),
+    );
+    let m_root = m4_mul(
+        &m4_translate(pose.body_x, pose.hover_y, 0.0),
+        &m4_mul(&m_ry, &m4_mul(&m_rx, &m4_mul(&m_rz, &m_squash))),
+    );
 
-        // Expressive Eyes
-        if role == 1 || role == 2 {
-            let ecx = if role == 1 { -0.165 } else { 0.165 };
-            let ecy = 0.365;
-            let open = if role == 1 { pose.eye_open_l } else { pose.eye_open_r };
-            let ex = x - ecx;
-            let mut ey = (y - ecy) * open;
-            if pose.eye_focus > 0.01 && ey > 0.0 {
-                let inner_sign = if role == 1 { 1.0 } else { -1.0 };
-                ey -= (ex * inner_sign).max(0.0) * 0.32 * pose.eye_focus;
-            }
-            if pose.eye_happy > 0.01 {
-                let arch = (0.040 - ex * ex * 7.8) * pose.eye_happy;
-                ey = ey * (1.0 - 0.58 * pose.eye_happy) + arch;
-            }
-            x = ecx + ex + pose.eye_gaze[0];
-            y = ecy + ey + pose.eye_gaze[1];
-        }
+    let m_head_local = m4_rot_around([0.0, 0.14, 0.02], pose.head_yaw, pose.head_pitch, pose.head_roll);
+    let m_head = m4_mul(&m_root, &m_head_local);
 
-        // Nose sniff
-        if role == 3 {
-            y += pose.sniff * 0.022;
-            z += pose.sniff * 0.014;
-        } else if role == 4 && pose.sniff > 0.01 {
-            y += pose.sniff * 0.009;
-        }
+    let m_ear_l_local = m4_rot_around(
+        [-0.26, 0.56, -0.02],
+        -pose.ear_l * 0.45 + pose.ear_yaw_l,
+        pose.ear_l * 0.32,
+        pose.ear_l,
+    );
+    let m_ear_r_local = m4_rot_around(
+        [0.26, 0.56, -0.02],
+        pose.ear_r * 0.45 + pose.ear_yaw_r,
+        pose.ear_r * 0.32,
+        -pose.ear_r,
+    );
+    let m_crown_local = m4_mul(
+        &m4_translate(pose.crown_x, pose.crown_lift, pose.crown_z),
+        &m4_rot_around([0.0, 0.78, 0.09], pose.crown_yaw, pose.crown_pitch, pose.crown_roll),
+    );
 
-        // Front paws
-        if bone == 11 {
-            let r = rot_around([x, y, z], [-0.19, -0.16, 0.23], 0.0, pose.paw_l_pitch, pose.paw_l_roll);
-            x = r[0] + pose.paw_l[0];
-            y = r[1] + pose.paw_l[1];
-            z = r[2] + pose.paw_l[2];
-        } else if bone == 12 {
-            let r = rot_around([x, y, z], [0.19, -0.16, 0.23], 0.0, pose.paw_r_pitch, pose.paw_r_roll);
-            x = r[0] + pose.paw_r[0];
-            y = r[1] + pose.paw_r[1];
-            z = r[2] + pose.paw_r[2];
-        } else if bone == 13 {
-            let r = rot_around([x, y, z], [-0.24, -0.62, 0.14], 0.0, pose.foot_l_pitch, 0.0);
-            x = r[0];
-            y = r[1] + pose.foot_l_y;
-            z = r[2];
-        } else if bone == 14 {
-            let r = rot_around([x, y, z], [0.24, -0.62, 0.14], 0.0, pose.foot_r_pitch, 0.0);
-            x = r[0];
-            y = r[1] + pose.foot_r_y;
-            z = r[2];
-        }
+    let m_paw_l_local = m4_mul(
+        &m4_translate(pose.paw_l[0], pose.paw_l[1], pose.paw_l[2]),
+        &m4_rot_around([-0.19, -0.16, 0.23], 0.0, pose.paw_l_pitch, pose.paw_l_roll),
+    );
+    let m_paw_r_local = m4_mul(
+        &m4_translate(pose.paw_r[0], pose.paw_r[1], pose.paw_r[2]),
+        &m4_rot_around([0.19, -0.16, 0.23], 0.0, pose.paw_r_pitch, pose.paw_r_roll),
+    );
+    let m_foot_l_local = m4_mul(
+        &m4_translate(0.0, pose.foot_l_y, 0.0),
+        &m4_rot_around([-0.24, -0.62, 0.14], 0.0, pose.foot_l_pitch, 0.0),
+    );
+    let m_foot_r_local = m4_mul(
+        &m4_translate(0.0, pose.foot_r_y, 0.0),
+        &m4_rot_around([0.24, -0.62, 0.14], 0.0, pose.foot_r_pitch, 0.0),
+    );
 
-        // Ears & Crown
-        if bone == 2 {
-            let r = rot_around([x, y, z], [-0.26, 0.56, -0.02], -pose.ear_l * 0.45 + pose.ear_yaw_l, pose.ear_l * 0.32, pose.ear_l);
-            x = r[0]; y = r[1]; z = r[2];
-        } else if bone == 3 {
-            let r = rot_around([x, y, z], [0.26, 0.56, -0.02], pose.ear_r * 0.45 + pose.ear_yaw_r, pose.ear_r * 0.32, -pose.ear_r);
-            x = r[0]; y = r[1]; z = r[2];
-        } else if bone == 4 {
-            let r = rot_around([x, y, z], [0.0, 0.78, 0.09], pose.crown_yaw, pose.crown_pitch, pose.crown_roll);
-            x = r[0] + pose.crown_x;
-            y = r[1] + pose.crown_lift;
-            z = r[2] + pose.crown_z;
-        }
-
-        // Head + ears + crown around neck pivot
-        if (1..=4).contains(&bone) {
-            let r = rot_around([x, y, z], [0.0, 0.14, 0.02], pose.head_yaw, pose.head_pitch, pose.head_roll);
-            x = r[0]; y = r[1]; z = r[2];
-        }
-
-        // 6-segment tail physics
-        if (5..=10).contains(&bone) {
-            let seg = (bone - 5) as f32 / 5.0;
-            let sway = (pose.tail_phase - seg * 2.2).sin() * (0.042 + seg * 0.105) * pose.tail_wag_amp;
-            let lift = (pose.tail_phase * 0.85 - seg * 1.9).cos() * (0.015 + seg * 0.052) * pose.tail_wag_amp;
-            let curl = pose.tail_curl;
-            x += sway * 0.65 + pose.tail_lag[0] * seg - curl * seg * seg * 0.18;
-            y += lift + pose.tail_lag[1] * seg + if curl > 0.0 { (seg * PI).sin() * curl * 0.14 } else { curl * seg * 0.12 };
-            z += sway * 0.45 + curl * seg * 0.16;
-        }
-
-        // Volume-preserving squash & stretch
-        y = (y + 0.68) * sq_y - 0.68;
-        x *= sq_xz;
-        z *= sq_xz;
-
-        // Glitch horizontal scanline offset
-        if glitch_active {
-            let band = (y * 28.0 + t * 48.0).sin();
-            if band.abs() > 0.78 {
-                x += band.signum() * pose.glitch * 0.055;
-            }
-        }
-
-        // Body orientation + hover + lateral offset
-        let x1 = x * c_br - y * s_br;
-        let y1 = x * s_br + y * c_br;
-        let z1 = z;
-
-        let y2 = y1 * c_bp - z1 * s_bp;
-        let z2 = y1 * s_bp + z1 * c_bp;
-        let x2 = x1;
-
-        out_pos[i] = [
-            x2 * c_by + z2 * s_by + pose.body_x,
-            y2 + pose.hover_y,
-            -x2 * s_by + z2 * c_by,
-        ];
+    let mut bones = [m_root; 15];
+    bones[0] = m_root;
+    bones[1] = m_head;
+    bones[2] = m4_mul(&m_head, &m_ear_l_local);
+    bones[3] = m4_mul(&m_head, &m_ear_r_local);
+    bones[4] = m4_mul(&m_head, &m_crown_local);
+    for seg_idx in 0..6 {
+        let seg = seg_idx as f32 / 5.0;
+        let sway = (pose.tail_phase - seg * 2.2).sin() * (0.042 + seg * 0.105) * pose.tail_wag_amp;
+        let lift = (pose.tail_phase * 0.85 - seg * 1.9).cos() * (0.015 + seg * 0.052) * pose.tail_wag_amp;
+        let curl = pose.tail_curl;
+        let dx = sway * 0.65 + pose.tail_lag[0] * seg - curl * seg * seg * 0.18;
+        let dy = lift + pose.tail_lag[1] * seg + if curl > 0.0 { (seg * PI).sin() * curl * 0.14 } else { curl * seg * 0.12 };
+        let dz = sway * 0.45 + curl * seg * 0.16;
+        bones[5 + seg_idx] = m4_mul(&m_root, &m4_translate(dx, dy, dz));
     }
+    bones[11] = m4_mul(&m_root, &m_paw_l_local);
+    bones[12] = m4_mul(&m_root, &m_paw_r_local);
+    bones[13] = m4_mul(&m_root, &m_foot_l_local);
+    bones[14] = m4_mul(&m_root, &m_foot_r_local);
+    bones
 }
